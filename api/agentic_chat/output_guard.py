@@ -42,6 +42,10 @@ _LEAKED_FIELD_EXPR_RE = re.compile(
     r"\s*\(?`?(?:is_sharia_compliant|data_is_stale|support_1_is_distant|has_active_recommendation|distribution_score|dist_score|acc_score|consecutive)`?\s*[:=]\s*(?:true|false|null|\d+(?:\.\d+)?)\s*`?\)?",
     re.IGNORECASE,
 )
+_ZERO_DIV_PAREN_LEAK_RE = re.compile(
+    r"\s*\(\s*`?(?:dividend_per_share|payout_ratio_pct|dividend_yield_pct)`?\s*[:=]\s*(?:0(?:\.0+)?|null)\s*`?\)",
+    re.IGNORECASE,
+)
 _LEAKED_FIELD_LABELS: Dict[str, str] = {
     "has_active_recommendation": "التوصية المفتوحة",
     "calibrated_target_prob_pct": "احتمال الصعود المعاير",
@@ -54,8 +58,12 @@ _LEAKED_FIELD_LABELS: Dict[str, str] = {
     "hold_watch_symbols": "أسهم المراقبة",
     "do_not_buy_symbols": "الأسهم الممنوعة من الشراء",
     "REDUCE_CONCENTRATION": "تخفيف التركّز",
+    "book_value_per_share": "القيمة الدفترية للسهم",
+    "operating_margin_pct": "الهامش التشغيلي",
     "strong_accumulation": "تجميع قوي",
     "strong_distribution": "تصريف قوي",
+    "dividend_per_share": "التوزيع النقدي للسهم",
+    "dividend_yield_pct": "عائد التوزيعات",
     "weak_accumulation": "تجميع ضعيف",
     "EXIT_PRIORITY": "أولوية خروج",
     "SELL_PRIORITY": "أولوية بيع",
@@ -73,7 +81,13 @@ _LEAKED_FIELD_LABELS: Dict[str, str] = {
     "weak_distribution": "تصريف ضعيف",
     "upcoming_dividend": "التوزيع النقدي القادم",
     "upcoming_events": "الأحداث القادمة ومواعيد النتائج",
+    "payout_ratio_pct": "نسبة توزيع الأرباح",
+    "gross_margin_pct": "هامش مجمل الربح",
     "smart_dca_plan": "خطة التبريد الذكي",
+    "free_cash_flow": "التدفق النقدي الحر",
+    "debt_to_equity": "نسبة الديون لحقوق الملكية",
+    "net_margin_pct": "هامش صافي الربح",
+    "current_ratio": "نسبة التداول",
     "king_ai_score": "تقييم الذكاء الاصطناعي",
     "data_is_stale": "قدم البيانات",
     "setup_regime": "التصنيف الكمي للإعداد",
@@ -87,6 +101,28 @@ _LEAKED_FIELD_LABELS: Dict[str, str] = {
     "min_risk": "أقل مخاطرة",
     "r_vol": "السيولة النسبية",
 }
+_IDX_NAME_RE = r"(?:مؤشر\s+)?(?:EGX\s*(?:30|70|100|33)|TASI|تاسي|QSI|DFMGI|FADGI)"
+_IDX_MAG_RE = r"(?:\d{1,3},\d{3}(?:\.\d+)?|\d{4,}(?:\.\d+)?)"
+_IDX_CURR_RE = r"(?:ج\.م\.?|جنيه(?:\s+مصري)?|ر\.س\.?|ريال(?:\s+سعودي|\s+قطري)?|د\.إ\.?|درهم(?:\s+إماراتي)?|EGP|SAR)"
+_INDEX_TABLE_CURRENCY_RE = re.compile(
+    rf"(^\s*\|\s*[*`_]*\s*{_IDX_NAME_RE}(?:\s*\([^)\n]{{1,20}}\))?\s*[*`_]*\s*\|\s*[*`_]*\s*{_IDX_MAG_RE}\s*){_IDX_CURR_RE}"
+    r"(?=\s*(?:\*\*|\||$|[\s،.,()]))",
+    re.IGNORECASE | re.MULTILINE,
+)
+_INDEX_PROSE_CURRENCY_RE = re.compile(
+    rf"({_IDX_NAME_RE}(?:\s*\([^)\n]{{1,20}}\))?\s*(?:عند|أغلق\s+عند|اغلق\s+عند|يسجل|مسجلاً|مسجلا|مستوى|[:=])\s*[*`_]*\s*{_IDX_MAG_RE}\s*){_IDX_CURR_RE}"
+    r"(?=\s*(?:\*\*|\||$|[\s،.,()]))",
+    re.IGNORECASE,
+)
+_MA_TOKEN_RE = r"(?:EMA\s*(?:20|50|200)|VWAP|المتوسطات(?:\s+المتحركة)?)(?:\s*\([^)\n]{1,20}\))?"
+_EMA_BELOW_PRICE_INVERTED_RE = re.compile(
+    rf"({_MA_TOKEN_RE}(?:\s*(?:و|/|،|,)\s*{_MA_TOKEN_RE}){{0,3}}\s*(?:كلها\s+|جميعها\s+|وكلها\s+)?)تحت\s+السعر(?!\s+(?:العادل|المستهدف[ةه]?|الاسمي|الافتتاحي))",
+    re.IGNORECASE,
+)
+_EMA_ABOVE_PRICE_INVERTED_RE = re.compile(
+    rf"({_MA_TOKEN_RE}(?:\s*(?:و|/|،|,)\s*{_MA_TOKEN_RE}){{0,3}}\s*(?:كلها\s+|جميعها\s+|وكلها\s+)?)فوق\s+السعر(?!\s+(?:العادل|المستهدف[ةه]?|الاسمي|الافتتاحي))",
+    re.IGNORECASE,
+)
 _REDUNDANT_PAREN_FIELD_RE = re.compile(
     r"\s*\(\s*`?("
     + "|".join(sorted((re.escape(k) for k in _LEAKED_FIELD_LABELS), key=len, reverse=True))
@@ -415,6 +451,14 @@ def _extract_single_stock_truth(
                                 rec["fair_value"] = fv_v
                     except (TypeError, ValueError):
                         pass
+                for avg_k in ("ema_50", "ema_200", "vwap_20"):
+                    if node.get(avg_k) is not None and rec.get(avg_k) is None:
+                        try:
+                            av = float(node[avg_k])
+                            if av > 0:
+                                rec[avg_k] = av
+                        except (TypeError, ValueError):
+                            pass
                 for sl_k in ("stop_loss", "tactical_stop_loss"):
                     if node.get(sl_k) is not None:
                         try:
@@ -838,6 +882,10 @@ def verify_and_guard_reply(
         guarded = _LEAKED_FIELD_EXPR_RE.sub("", guarded)
         warnings.append("internal_field_leaked")
 
+    if _ZERO_DIV_PAREN_LEAK_RE.search(guarded):
+        guarded = _ZERO_DIV_PAREN_LEAK_RE.sub("", guarded)
+        warnings.append("internal_field_leaked:dividend_per_share")
+
     for paren_match in list(_REDUNDANT_PAREN_FIELD_RE.finditer(guarded)):
         fname = paren_match.group(1)
         warnings.append(f"internal_field_leaked:{fname}")
@@ -856,6 +904,74 @@ def verify_and_guard_reply(
     if _SHARIA_TAX_TYPO_RE.search(guarded):
         guarded = _SHARIA_TAX_TYPO_RE.sub("الضوابط الشرعية", guarded)
         warnings.append("sharia_typo_fixed")
+
+    # Check D1: Stock Index Unit Sanitizer (indices >= 1,000 in col-1 tables or direct index prose -> 'نقطة')
+    idx_unit_fixed = False
+    if _INDEX_TABLE_CURRENCY_RE.search(guarded):
+        guarded = _INDEX_TABLE_CURRENCY_RE.sub(r"\1نقطة", guarded)
+        idx_unit_fixed = True
+    if _INDEX_PROSE_CURRENCY_RE.search(guarded):
+        guarded = _INDEX_PROSE_CURRENCY_RE.sub(r"\1نقطة", guarded)
+        idx_unit_fixed = True
+    if idx_unit_fixed:
+        warnings.append("index_currency_unit_fixed")
+
+    # Check D2: Equal-Weight Composite Benchmark Transparency Guard
+    ew_indices: List[Tuple[str, float]] = []
+    for pl in (tool_payloads or []):
+        if isinstance(pl, dict):
+            candidates_ew = [pl]
+            if isinstance(pl.get("stocks"), list):
+                candidates_ew.extend(x for x in pl["stocks"] if isinstance(x, dict))
+            for item_ew in candidates_ew:
+                if item_ew.get("index_type") == "equal_weight_composite":
+                    ew_val = item_ew.get("composite_index_close") or item_ew.get("index_close") or item_ew.get("close")
+                    ew_sym = str(item_ew.get("official_index_symbol") or item_ew.get("symbol") or item_ew.get("market") or "").strip().upper()
+                    if ew_val is not None and ew_sym:
+                        try:
+                            ew_f = float(ew_val)
+                            if ew_f > 0 and (ew_sym, ew_f) not in ew_indices:
+                                ew_indices.append((ew_sym, ew_f))
+                        except (TypeError, ValueError):
+                            pass
+    if ew_indices:
+        norm_ew_reply = _norm_ar_guard(guarded)
+        disclosed_ew = any(
+            cue in norm_ew_reply
+            for cue in (
+                "مركب",
+                "متساوي الاوزان",
+                "متساوى الاوزان",
+                "سنة الاساس",
+                "سنه الاساس",
+                "اساس 1000",
+                "الاساس 1000",
+                "الاساس = 1000",
+                "equal weight",
+                "equal-weight",
+            )
+        )
+        if not disclosed_ew:
+            for ew_sym, ew_f in ew_indices:
+                c_plain = f"{ew_f:.2f}"
+                c_comma = f"{ew_f:,.2f}"
+                c_one = f"{ew_f:,.1f}"
+                sym_mentioned = (
+                    ew_sym in guarded.upper()
+                    or (ew_sym == "TASI" and "تاسي" in guarded)
+                )
+                val_mentioned = any(tok in guarded for tok in (c_plain, c_comma, c_one))
+                if sym_mentioned and val_mentioned:
+                    ew_banner = (
+                        f"> ℹ️ **توضيح المؤشر ({ew_sym}):** الرقم المذكور (**{c_comma} نقطة**) يمثّل "
+                        f"**المؤشر المركب متساوي الأوزان الداخلي للمنصة (سنة الأساس = 1000)** لقياس متوسط حركة أسهم السوق، "
+                        f"وليس قيمة مؤشر **{ew_sym}** الرسمي."
+                    )
+                    if f"توضيح المؤشر ({ew_sym})" not in guarded:
+                        guarded = f"{ew_banner}\n\n{guarded}"
+                    warnings.append(f"equal_weight_index_disclosed:{ew_sym}")
+                    block_cache = True
+                    prepended_warning = True
 
     has_div_context = any(
         k in guarded for k in ("Ex-Date", "ex_date", "تاريخ التداول بدون كوبون", "الكوبون")
@@ -1061,6 +1177,19 @@ def verify_and_guard_reply(
             lvl_banner = f"> ⚠️ **تدقيق المستويات الحتمي ({sym_f}):** {' | '.join(lvl_fixes)} ({curr_f})."
             if "تدقيق المستويات الحتمي" not in guarded:
                 guarded = f"{lvl_banner}\n\n{guarded}"
+
+        # Check F2: Inverted Moving-Average Direction Prose Fix (e.g. 'EMA50 (6.49) وEMA200 (6.00) كلها تحت السعر' when close=5.47)
+        ema50_f = rec_f.get("ema_50")
+        ema200_f = rec_f.get("ema_200")
+        if actual_close and actual_close > 0 and ema50_f and ema200_f:
+            if actual_close < ema50_f and actual_close < ema200_f:
+                if _EMA_BELOW_PRICE_INVERTED_RE.search(guarded):
+                    guarded = _EMA_BELOW_PRICE_INVERTED_RE.sub(r"\1فوق السعر (أي السعر أسفلها)", guarded)
+                    warnings.append(f"ema_direction_prose_fixed:{sym_f}")
+            elif actual_close > ema50_f and actual_close > ema200_f:
+                if _EMA_ABOVE_PRICE_INVERTED_RE.search(guarded):
+                    guarded = _EMA_ABOVE_PRICE_INVERTED_RE.sub(r"\1تحت السعر (أي السعر أعلاها)", guarded)
+                    warnings.append(f"ema_direction_prose_fixed:{sym_f}")
 
     if checked_dividends and not has_any_upcoming_dividend and _PHANTOM_DIV_RE.search(guarded):
         warnings.append("phantom_upcoming_dividend")

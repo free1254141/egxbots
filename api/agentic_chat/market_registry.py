@@ -255,7 +255,8 @@ def ui_market_label(market: Optional[str]) -> str:
 
 
 EGX_USD_SYMBOLS = frozenset({
-    "FAITA", "EGBE", "EKHO", "MOIL", "NAHO", "NDRL", "SAIB", "GPPL", "TRTO",
+    "CFGH", "EGBE", "EGSA", "EKHO", "FAITA", "GPPL", "MOIL", "MOSC_USD",
+    "NAHO", "NDRL", "SAIB", "SEIGA", "SPHT", "TRTO", "UNIP_USD", "VLMR",
 })
 
 

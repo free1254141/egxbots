@@ -361,7 +361,7 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                     "disclosure_type": {
                         "type": "string",
                         "enum": ["all", "insider_trading", "major_shareholders", "board_resolution", "material_event"],
-                        "description": "نوع الإفصاح",
+                        "description": "نوع الإفصاح — عند طلب تعاملات الداخليين وهيكل المساهمين والإفصاحات معاً لنفس السهم، استدعِ الأداة مرة واحدة فقط بـ disclosure_type='all' لجلب جميع الأنواع دفعة واحدة دون تكرار الاستدعاء.",
                     },
                     "limit": {
                         "type": "integer",

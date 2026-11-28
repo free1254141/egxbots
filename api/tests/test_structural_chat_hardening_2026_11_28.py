@@ -15,13 +15,20 @@ from pathlib import Path
 import numpy as np
 
 from api.agentic_chat.output_guard import verify_and_guard_reply
-from api.agentic_chat.tools_execution import _detect_and_adjust_price_split, _sync_get_fair_value
+from api.agentic_chat.tools_execution import (
+    _detect_and_adjust_price_split,
+    _sync_get_fair_value,
+    _sync_get_disclosures,
+)
 from api.agentic_chat.pipeline import (
     known_symbol_hints,
     _is_unambiguous_standalone_input,
     _resolve_query_market,
+    _dedupe_redundant_disclosure_calls,
 )
-from api.agentic_chat.analysis_cache import build_analysis_cache_key
+from api.agentic_chat.analysis_cache import build_analysis_cache_key, resolve_scoped_cache_key
+from api.agentic_chat.market_registry import EGX_USD_SYMBOLS, currency_for_symbol
+from api.fair_value_engine import normalize_fundamentals_for_valuation
 from api.stock_aliases import fuzzy_resolve_arabic_alias_match, resolve_stock_symbol
 from api.portfolio_or_optimizer import AssetInput, optimize_portfolio_or
 
@@ -419,4 +426,529 @@ def test_saudi_exact_alias_never_polluted_by_egx_fuzzy_fallback():
     mkt, is_cross = _resolve_query_market("جي آي جي", active_market="EGX", hints=hints)
     assert mkt == "TADAWUL"
     assert is_cross is False
+
+
+# ---------------------------------------------------------------------------
+# 7. 2026-11-28 Evening Audit Fixes: EGX USD Symbols, Intraday Fast-Track,
+#    2-Word Ticker Standalone, Disclosure Dedupe, and Once-Per-Day Web Guard
+# ---------------------------------------------------------------------------
+
+def test_egx_usd_symbols_parity_and_cfgh_usd_conversion():
+    """All 5 newly discovered USD-traded EGX tickers must report '$' and normalize EGP fundamentals to USD."""
+    for sym in ("CFGH", "EGSA", "SEIGA", "SPHT", "VLMR", "FAITA", "EGBE", "MOIL", "SAIB"):
+        assert sym in EGX_USD_SYMBOLS
+        assert currency_for_symbol(sym, "EGX") == "$"
+    # Misclassified EGP stocks must NOT be in EGX_USD_SYMBOLS
+    for egp_sym in ("MENA", "CERA", "VERT", "PHTV", "GMCI", "ADPC", "SCTS", "COMI"):
+        assert egp_sym not in EGX_USD_SYMBOLS
+        assert currency_for_symbol(egp_sym, "EGX") == "ج.م"
+
+    # CFGH EGP fundamentals (eps=1.4008, peRatio=4.22, close=$0.107 -> implied FX ~55.2x) must convert to USD
+    norm_fd, changed = normalize_fundamentals_for_valuation(
+        {"currency": "EGP", "eps": 1.4008, "peRatio": 4.22, "bookValuePerShare": 4.57, "pbRatio": 1.14},
+        0.107,
+        symbol="CFGH",
+        market="EGX",
+    )
+    assert changed is True
+    assert norm_fd["eps"] < 0.05
+    assert norm_fd["bookValuePerShare"] < 0.15
+
+    # Frontend fair-value.ts must have EXACT 16-symbol parity with EGX_USD_SYMBOLS
+    import re as _re
+    ts_src = (ROOT / "web" / "src" / "lib" / "market" / "fair-value.ts").read_text(encoding="utf-8")
+    m_set = _re.search(r"const\s+EGX_USD_SYMBOLS\s*=\s*new\s+Set\(\[(.*?)\]\)", ts_src, _re.DOTALL)
+    assert m_set is not None
+    ts_syms = set(_re.findall(r'"([A-Z0-9_]+)"', m_set.group(1)))
+    assert ts_syms == set(EGX_USD_SYMBOLS)
+
+
+def test_intraday_signals_fast_track_and_two_word_ticker_standalone():
+    """'⚡ إشارات المضاربة اللحظية' maps to vip_intraday_signals + standalone=True; constrained variants stay None."""
+    assert build_analysis_cache_key("⚡ إشارات المضاربة اللحظية", market="EGX") == "vip_intraday_signals"
+    assert _is_unambiguous_standalone_input("⚡ إشارات المضاربة اللحظية", market="EGX") is True
+    assert _is_unambiguous_standalone_input("إشارات المضاربة اللحظية", market="EGX") is True
+
+    # Negative assertions: Sharia, sector, price-filtered, stock-specific, and foreign-market intraday prompts MUST return None
+    for constrained_q in (
+        "إشارات المضاربة اللحظية للأسهم الشرعية",
+        "إشارات المضاربة اللحظية للأسهم المتوافقة مع الشريعة",
+        "إشارات المضاربة اللحظية لقطاع البنوك",
+        "إشارات المضاربة اللحظية تحت 2 جنيه",
+        "إشارات المضاربة اللحظية لأقل من 5 جنيه",
+        "إشارات المضاربة اللحظية لسهم COMI",
+        "إشارات المضاربة اللحظية للتجاري الدولي",
+        "إشارات المضاربة اللحظية لفوري",
+        "إشارات المضاربة اللحظية في قطر",
+    ):
+        assert build_analysis_cache_key(constrained_q, market="EGX") is None, f"Failed constraint guard: {constrained_q}"
+
+    # B2B and cross-market scoped keys stay cleanly isolated
+    assert resolve_scoped_cache_key("vip_intraday_signals", is_b2b=True, allow_recommendations=False, market="EGX") == "b2b_norecs:vip_intraday_signals"
+    assert resolve_scoped_cache_key("vip_intraday_signals", is_b2b=False, allow_recommendations=True, market="TADAWUL") == "mkt_TADAWUL__vip_intraday_signals"
+
+    # 2-word explicit ticker commands unlock Fast-Track while 3-word phrases stay False
+    assert _is_unambiguous_standalone_input("ELKA تحليل", market="EGX") is True
+    assert _is_unambiguous_standalone_input("تحليل ELKA", market="EGX") is True
+    assert _is_unambiguous_standalone_input("حلل COMI", market="EGX") is True
+    assert _is_unambiguous_standalone_input("حلل سهم PHDC", market="EGX") is False
+
+    pipeline_src = (ROOT / "api" / "agentic_chat" / "pipeline.py").read_text(encoding="utf-8")
+    assert '"vip_intraday_signals"' in pipeline_src
+
+
+def test_dedupe_redundant_disclosure_calls_collapses_same_and_cross_round():
+    """Reproduces [05] DGTZ calling get_disclosures 3x in one round -> collapsed into 1 unified 'all' call with safe limit."""
+    calls = [
+        (0, "get_stock", {"symbols": ["DGTZ"], "market": "EGX"}),
+        (1, "get_disclosures", {"symbol": "DGTZ", "disclosure_type": "insider_trading", "limit": 3, "market": "EGX"}),
+        (2, "get_disclosures", {"symbol": "DGTZ", "disclosure_type": "major_shareholders", "limit": 5, "market": "EGX"}),
+        (3, "get_disclosures", {"symbol": "DGTZ", "disclosure_type": "all", "market": "EGX"}),
+    ]
+    active, sc = _dedupe_redundant_disclosure_calls(calls, default_market="EGX")
+    assert len(active) == 2  # get_stock + 1 unified get_disclosures
+    disc_active = [c for c in active if c[1] == "get_disclosures"]
+    assert len(disc_active) == 1
+    assert disc_active[0][0] == 1
+    assert disc_active[0][2]["disclosure_type"] == "all"
+    assert disc_active[0][2]["limit"] >= 10
+    assert set(sc.keys()) == {2, 3}
+
+    # Cross-round dedupe when ('EGX', 'DGTZ') was already fetched as 'all' in Round 1
+    r2_calls = [(0, "get_disclosures", {"symbol": "DGTZ", "disclosure_type": "insider_trading", "market": "EGX"})]
+    active2, sc2 = _dedupe_redundant_disclosure_calls(
+        r2_calls, already_covered_disc_syms={("EGX", "DGTZ")}, default_market="EGX"
+    )
+    assert active2 == []
+    assert 0 in sc2
+
+
+def test_sync_get_disclosures_all_does_not_filter_by_literal_all(monkeypatch):
+    """P0 regression: passing disclosure_type='all' MUST NOT emit .eq('disclosure_type', 'all') to Supabase."""
+    eq_calls: list[tuple[str, str]] = []
+
+    class _FakeResp:
+        def __init__(self, data):
+            self.data = data
+
+    class _FakeQ:
+        def __init__(self, tbl: str):
+            self.tbl = tbl
+
+        def select(self, *_a, **_kw):
+            return self
+
+        def order(self, *_a, **_kw):
+            return self
+
+        def limit(self, *_a, **_kw):
+            return self
+
+        def in_(self, *_a, **_kw):
+            return self
+
+        def eq(self, col: str, val):
+            eq_calls.append((col, str(val)))
+            return self
+
+        def execute(self):
+            if self.tbl == "egx_disclosures":
+                return _FakeResp([
+                    {
+                        "symbol": "DGTZ",
+                        "company_name": "ديجيتايز",
+                        "disclosure_type": "major_shareholders",
+                        "disclosure_date": "2026-11-09",
+                        "title": "هيكل المساهمين",
+                        "ai_summary": "تقرير دوري",
+                        "sentiment": "neutral",
+                    }
+                ])
+            return _FakeResp([])
+
+    class _FakeSB:
+        def from_(self, name: str):
+            return _FakeQ(name)
+
+    monkeypatch.setattr("api.agentic_chat.tools_execution._get_sb", lambda: _FakeSB())
+    res = _sync_get_disclosures(symbol="DGTZ", disclosure_type="all", market="EGX")
+    assert res["status"] == "success"
+    assert res["count"] == 1
+    assert ("disclosure_type", "all") not in eq_calls
+    assert ("symbol", "DGTZ") in eq_calls
+
+    # Specific filter still passes through accurately
+    eq_calls.clear()
+    _sync_get_disclosures(symbol="DGTZ", disclosure_type="insider_trading", market="EGX")
+    assert ("disclosure_type", "insider_trading") in eq_calls
+
+
+def test_once_per_day_vercel_web_deploy_rule_persisted():
+    """Confirm the once-per-day Web/Vercel deploy rule is persisted across all repo AGENTS.md files."""
+    for rel in ("AGENTS.md", ".agent/AGENTS.md", ".agents/AGENTS.md"):
+        content = (ROOT / rel).read_text(encoding="utf-8")
+        assert "Once-Per-Day Web / Vercel Deploy Rule" in content
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 10. Night Audit 2026-11-28 Fixes (TASI Equal-Weight Honesty, Index Unit &
+#     EMA Direction Guards, known_symbol_hints Masking, Sharia Pre-Limit
+#     Filter, Official Market Button Cache, GBCO Aliases & Search Dedupe)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def test_tasi_equal_weight_index_honesty_and_index_unit_guard(monkeypatch):
+    """
+    [14] Equal-weight Saudi index (3,728.98) must NEVER be mislabeled as official TASI in SAR,
+    and output_guard must fix currency units attached to stock indices (EGX30/TASI -> نقطة).
+    """
+    from api.agentic_chat.tools_execution import _sync_get_market
+
+    monkeypatch.setattr("api.agentic_chat.tools_execution._get_tool_cached", lambda _k: None)
+    monkeypatch.setattr("api.agentic_chat.tools_execution._set_tool_cached", lambda _k, _v: None)
+
+    class _FakeResp:
+        def __init__(self, data):
+            self.data = data
+
+    class _FakeQ:
+        def __init__(self, tbl: str):
+            self.tbl = tbl
+
+        def select(self, *_a, **_kw):
+            return self
+
+        def eq(self, *_a, **_kw):
+            return self
+
+        def not_(self, *_a, **_kw):
+            return self
+
+        @property
+        def is_(self):
+            return lambda *_a, **_kw: self
+
+        def order(self, *_a, **_kw):
+            return self
+
+        def limit(self, *_a, **_kw):
+            return self
+
+        def execute(self):
+            if self.tbl == "market_index":
+                return _FakeResp([
+                    {"date": "2026-11-26", "close": 3728.98, "ret": 0.0021, "source": "equal_weight"},
+                ])
+            if self.tbl == "market_cache":
+                return _FakeResp([{"payload": {"top_gainers": [{"symbol": "8260", "close": 3.94, "change_pct": 9.75}], "top_losers": []}}])
+            return _FakeResp([])
+
+    class _FakeSB:
+        def from_(self, name: str):
+            return _FakeQ(name)
+
+    monkeypatch.setattr("api.agentic_chat.tools_execution._get_sb_for_market", lambda _m: _FakeSB())
+    monkeypatch.setattr("api.agentic_chat.tools_execution._is_real_saudi_sb", lambda _sb: False)
+    res = _sync_get_market(market="TASI")
+    assert res["status"] == "success"
+    assert res["is_official_benchmark"] is False
+    assert res["index_type"] == "equal_weight_composite"
+    assert res["index_unit"] == "نقطة"
+    assert res["composite_index_close"] == 3728.98
+    assert "tasi_close" not in res
+    assert "متساوي الأوزان" in res["index_name"]
+
+    # Output guard fixes index currency units while leaving ALL equity prices untouched (even next to EGX30/TASI!)
+    bad_reply = (
+        "| المؤشر | الإغلاق | التغير |\n"
+        "|---|---|---|\n"
+        "| **EGX30** | **50,311.80 ج.م** | -0.45% |\n"
+        "| TASI | 3,728.98 ر.س | +0.21% |\n"
+        "| COMI | EGX30 | 120.50 ج.م |\n"
+        "| 7203 | TASI | 1,050.00 ر.س |\n"
+        "| الراجحي | تاسي | 88.50 ر.س |\n"
+        "سهم الراجحي في تاسي عند 88.50 ر.س، وأقوى سهم في EGX30 بسعر 45.20 ج.م، وضمن مؤشر EGX33 وسعره 15.40 ج.م."
+    )
+    out = verify_and_guard_reply(bad_reply, [res], market="EGX")
+    assert "50,311.80 نقطة" in out["reply"]
+    assert "3,728.98 نقطة" in out["reply"]
+    assert "| COMI | EGX30 | 120.50 ج.م |" in out["reply"]
+    assert "| 7203 | TASI | 1,050.00 ر.س |" in out["reply"]
+    assert "| الراجحي | تاسي | 88.50 ر.س |" in out["reply"]
+    assert "في تاسي عند 88.50 ر.س" in out["reply"]
+    assert "بسعر 45.20 ج.م" in out["reply"]
+    assert "وسعره 15.40 ج.م" in out["reply"]
+    assert "index_currency_unit_fixed" in out["warnings"]
+    assert "equal_weight_index_disclosed:TASI" in out["warnings"]
+    assert out["block_cache"] is True
+
+    # QA Issue 2: 'الأساسي' / 'الأساسية' MUST NOT bypass Check D2 equal-weight disclosure!
+    sneaky_reply = (
+        "### ملخص السوق السعودي (تاسي TASI)\n"
+        "- إغلاق مؤشر TASI اليوم: **3,728.98 نقطة** (+0.21%).\n"
+        "- الاتجاه الأساسي للسوق يميل للتجميع الانتقائي في القطاعات الأساسية."
+    )
+    out_sneaky = verify_and_guard_reply(sneaky_reply, [res], market="TASI")
+    assert "equal_weight_index_disclosed:TASI" in out_sneaky["warnings"]
+    assert out_sneaky["block_cache"] is True
+
+    # Already-disclosed equal-weight composite reply does NOT trigger redundant disclosure banner
+    good_reply = (
+        "| المؤشر | الإغلاق | التغير |\n"
+        "|---|---|---|\n"
+        "| مؤشر تداول المركب متساوي الأوزان (سنة الأساس = 1000) | 3,728.98 نقطة | +0.21% |"
+    )
+    out_good = verify_and_guard_reply(good_reply, [res], market="TASI")
+    assert not any(w.startswith("equal_weight_index_disclosed") for w in out_good["warnings"])
+    assert "index_currency_unit_fixed" not in out_good["warnings"]
+
+
+def test_dividend_per_share_leak_and_inverted_ema_direction_guard():
+    """[02] ADIB leaked `dividend_per_share = 0` and [18] EASB inverted EMA vs price direction."""
+    adib_reply = "لا توزيعات نقدية حالياً (dividend_per_share = 0)، وقيمة dividend_per_share = 1.25 ج.م للسهم."
+    out_adib = verify_and_guard_reply(adib_reply, [], market="EGX")
+    assert "dividend_per_share" not in out_adib["reply"]
+    assert "قيمة التوزيع النقدي للسهم = 1.25 ج.م للسهم." in out_adib["reply"]
+
+    # QA Issue 6: non-zero dividend_yield_pct & payout_ratio_pct preserve numeric values
+    inline_div = "العائد (`dividend_yield_pct: 5.4`) والنسبة (`payout_ratio_pct = 42.5`)."
+    out_inline = verify_and_guard_reply(inline_div, [], market="EGX")
+    assert "5.4" in out_inline["reply"]
+    assert "42.5" in out_inline["reply"]
+    assert "dividend_yield_pct" not in out_inline["reply"]
+    assert "payout_ratio_pct" not in out_inline["reply"]
+
+    easb_payload = [{
+        "status": "success",
+        "stocks": [{
+            "symbol": "EASB",
+            "close": 5.47,
+            "ema_50": 6.494,
+            "ema_200": 5.997,
+            "vwap_20": 6.433,
+            "currency": "ج.م",
+        }],
+    }]
+    bad_easb = "كسر EMA50 (6.494) وEMA200 (5.997) وVWAP (6.433) كلها تحت السعر مما يؤكد المسار الهابط."
+    out_easb = verify_and_guard_reply(bad_easb, easb_payload, market="EGX")
+    assert "فوق السعر (أي السعر أسفلها)" in out_easb["reply"]
+    assert "ema_direction_prose_fixed:EASB" in out_easb["warnings"]
+
+    # Valid phrasing + QA Issue 5 ('السعر العادل' / 'السعر المستهدف') must NOT be mutated
+    safe_easb = (
+        "السعر (5.47) يتداول تحت EMA50 (6.494) وEMA200 (5.997)؛ والدعم الأول (5.34) تحت السعر.\n"
+        "السهم يقع تحت EMA50 (6.49) وEMA200 (5.99) تحت السعر العادل، وEMA50 (6.49) تحت السعر المستهدف 7.00."
+    )
+    out_safe = verify_and_guard_reply(safe_easb, easb_payload, market="EGX")
+    assert out_safe["reply"] == safe_easb
+    assert not any(w.startswith("ema_direction_prose_fixed") for w in out_safe["warnings"])
+
+
+def test_known_symbol_hints_masks_egx_before_saudi_emaar_misr():
+    """[21] Unified longest-first scan resolves EGX 'اعمار مصر' AND all multi-word Saudi names accurately."""
+    from api.agentic_chat.pipeline import _resolve_query_market
+
+    h_egx = known_symbol_hints("حلل سهم اعمار مصر")
+    assert [h["symbols"][0] for h in h_egx] == ["EMFD"]
+    assert h_egx[0]["market"] == "EGX"
+    eff_mkt, is_cm = _resolve_query_market("حلل سهم اعمار مصر", active_market="EGX", hints=h_egx)
+    assert eff_mkt == "EGX"
+    assert is_cm is False
+
+    # Explicit Saudi Emaar + QA Issue 3 multi-word Saudi companies must NEVER be hijacked by short EGX aliases
+    saudi_cases = [
+        ("حلل سهم إعمار السعودية", "4220"),
+        ("حلل سهم اعمار المدينة الاقتصادية", "4220"),
+        ("حلل سهم المطاحن الأولى", "2283"),
+        ("حلل سهم المطاحن الحديثة", "2284"),
+        ("حلل سهم المطاحن العربية", "2285"),
+        ("حلل سهم بنيان ريت", "4347"),
+        ("حلل سهم تعليم ريت", "4333"),
+        ("حلل سهم جدوى ريت الحرمين", "4332"),
+        ("حلل سهم مجموعة سيرا القابضة", "1810"),
+        ("حلل سهم القصيم القابضة للاستثمار", "6020"),
+        ("حلل سهم BUPA ARABIA", "8210"),
+    ]
+    for prompt_sa, expected_code in saudi_cases:
+        h_sa = known_symbol_hints(prompt_sa)
+        assert [h["symbols"][0] for h in h_sa] == [expected_code], f"Failed on {prompt_sa}: {h_sa}"
+        assert h_sa[0]["market"] == "TASI", f"Wrong market on {prompt_sa}: {h_sa}"
+        eff_sa, is_cm_sa = _resolve_query_market(prompt_sa, active_market="TADAWUL", hints=h_sa)
+        assert eff_sa == "TADAWUL"
+        assert is_cm_sa is False
+
+    # Genuine cross-market comparisons keep BOTH symbols
+    for cmp_q in (
+        "قارن اعمار مصر واعمار السعودية",
+        "قارن بين إعمار مصر وإعمار المدينة الاقتصادية",
+    ):
+        h_both = known_symbol_hints(cmp_q)
+        syms_both = {(h["market"], h["symbols"][0]) for h in h_both}
+        assert ("EGX", "EMFD") in syms_both, f"Missing EMFD in {cmp_q}: {h_both}"
+        assert ("TASI", "4220") in syms_both, f"Missing 4220 in {cmp_q}: {h_both}"
+        _, is_cm_both = _resolve_query_market(cmp_q, active_market="EGX", hints=h_both)
+        assert is_cm_both is True
+
+
+def test_sharia_technical_and_accumulation_scans_push_in_filter_before_limit(monkeypatch):
+    """[09]/[10] sharia_only=True must push .in_('symbol', SHARIA_SET) to Supabase BEFORE .limit(30) including intraday fallback."""
+    from api.agentic_chat.tools_execution import (
+        _sync_get_technical_scan,
+        _sync_get_accumulation_stocks,
+        _momentum_scan_intraday_fallback,
+    )
+    from api.sharia_stocks import SHARIA_SET
+
+    in_calls: list[tuple[str, str, list[str]]] = []
+
+    class _FakeResp:
+        def __init__(self, data):
+            self.data = data
+
+    class _FakeQ:
+        def __init__(self, tbl: str):
+            self.tbl = tbl
+            self._filtered_syms = None
+            self._lt_date = False
+
+        def select(self, *_a, **_kw):
+            return self
+
+        def eq(self, *_a, **_kw):
+            return self
+
+        def neq(self, *_a, **_kw):
+            return self
+
+        def gte(self, *_a, **_kw):
+            return self
+
+        def lte(self, *_a, **_kw):
+            return self
+
+        def lt(self, col: str, *_a, **_kw):
+            if col == "date":
+                self._lt_date = True
+            return self
+
+        def in_(self, col: str, vals):
+            in_calls.append((self.tbl, col, list(vals)))
+            self._filtered_syms = set(vals)
+            return self
+
+        def order(self, *_a, **_kw):
+            return self
+
+        def limit(self, *_a, **_kw):
+            return self
+
+        def execute(self):
+            syms = sorted(SHARIA_SET)[:12]
+            if self.tbl == "stock_technical_indicators":
+                if self._lt_date:
+                    return _FakeResp([{"date": "2026-11-25"}])
+                return _FakeResp([
+                    {"symbol": s, "date": "2026-11-26", "close": 10.0, "change_pct": 2.5, "volume": 100000, "r_vol": 1.8, "rsi_14": 55.0, "macd": 0.1, "macd_signal": 0.05, "macd_histogram": 0.05, "bb_upper": 11.0, "bb_lower": 9.0, "ema_50": 9.5, "ema_200": 8.5, "king_ai_score": 60.0}
+                    for s in syms
+                ])
+            if self.tbl == "stock_scans_summary":
+                return _FakeResp([
+                    {"symbol": s, "scan_date": "2026-11-26", "acc_score": 70.0, "dist_score": 10.0, "wyckoff_phase": "accumulation", "vol_ratio": 1.5, "signal": "buy", "consecutive_acc_days": 3}
+                    for s in syms
+                ])
+            return _FakeResp([])
+
+    class _FakeSB:
+        def from_(self, name: str):
+            return _FakeQ(name)
+
+    monkeypatch.setattr("api.agentic_chat.tools_execution._get_sb", lambda: _FakeSB())
+    monkeypatch.setattr("api.agentic_chat.tools_execution._get_latest_table_date", lambda *_a, **_kw: "2026-11-26")
+
+    res_tech = _sync_get_technical_scan(preset="momentum_and_volume", sharia_only=True, market="EGX")
+    assert res_tech["status"] == "success"
+    assert len(res_tech["stocks"]) == 10
+    assert any(tbl == "stock_technical_indicators" and col == "symbol" and "ORAS" in vals for tbl, col, vals in in_calls)
+
+    # QA Issue 4: intraday fallback also pushes allowed_symbols into Supabase query
+    in_calls.clear()
+    fb_rows, _ = _momentum_scan_intraday_fallback(
+        _FakeSB(),
+        exchange="EGX",
+        select_cols="symbol,date,close,change_pct,r_vol",
+        latest_date="2026-11-26",
+        primary_rows=[],
+        min_primary=5,
+        allowed_symbols=sorted(SHARIA_SET),
+    )
+    assert len(fb_rows) >= 10
+    assert any(tbl == "stock_technical_indicators" and col == "symbol" and "ORAS" in vals for tbl, col, vals in in_calls)
+
+    in_calls.clear()
+    res_acc = _sync_get_accumulation_stocks(sharia_only=True, market="EGX")
+    assert res_acc["status"] == "success"
+    assert len(res_acc["stocks"]) == 10
+    assert any(tbl == "stock_scans_summary" and col == "symbol" and "ORAS" in vals for tbl, col, vals in in_calls)
+
+
+def test_night_audit_cache_alias_and_search_dedupe_fixes():
+    """Verify [07] official MarketClient prompts (exchange-bound), [15] GBCO aliases, [11] 'حلل <ARABIC>', and [16] search_stocks dedupe."""
+    from api.agentic_chat.analysis_cache import is_cache_write_intent_safe
+    from api.agentic_chat.pipeline import _dedupe_redundant_search_calls
+
+    egx_btn = "اشرح لي وضع السوق المصري ككل اليوم بالتفصيل: حالة المؤشر العام EGX30 واتجاه السوق، قوة واتساع السوق، السيولة الإجمالية وأهم القطاعات، وإيه الخلاصة للمستثمر حالياً؟"
+    tasi_btn = "اشرح لي وضع السوق السعودي (تاسي TASI) ككل اليوم بالتفصيل: حالة المؤشر العام واتجاه السوق، قوة واتساع السوق، السيولة الإجمالية وأهم القطاعات، وإيه الخلاصة للمستثمر حالياً؟"
+    assert build_analysis_cache_key(egx_btn, market="EGX") == "vip_market_summary"
+    assert build_analysis_cache_key(egx_btn, market="TADAWUL") is None  # QA Issue 7: bound to EGX only!
+    assert is_cache_write_intent_safe(egx_btn, "vip_market_summary", market="EGX") is True
+    assert _is_unambiguous_standalone_input(egx_btn, market="EGX") is True
+    assert _is_unambiguous_standalone_input(egx_btn, market="TADAWUL") is False
+    assert build_analysis_cache_key(tasi_btn, market="TADAWUL") == "vip_market_summary"
+    assert build_analysis_cache_key(tasi_btn, market="EGX") is None  # QA Issue 7: bound to TADAWUL only!
+    assert _is_unambiguous_standalone_input(tasi_btn, market="TADAWUL") is True
+    assert _is_unambiguous_standalone_input(tasi_btn, market="EGX") is False
+
+    # [15] GBCO Arabic aliases
+    for q in ("جي بي كوربريشن", "جي بي كوربوريشن", "حلل جي بي كوربريشن"):
+        assert build_analysis_cache_key(q, market="EGX") == "vip_stock_GBCO"
+        assert _is_unambiguous_standalone_input(q, market="EGX") is True
+
+    # [11] 1-verb Arabic alias without 'سهم' hits Early Cache & Fast-Track while preserving 'حلل سهم ...' False guard
+    assert build_analysis_cache_key("حلل المصرية للاتصالات", market="EGX") == "vip_stock_ETEL"
+    assert _is_unambiguous_standalone_input("حلل المصرية للاتصالات", market="EGX") is True
+    assert _is_unambiguous_standalone_input("المصرية للاتصالات تحليل", market="EGX") is True
+    assert _is_unambiguous_standalone_input("حلل سهم PHDC", market="EGX") is False
+    assert _is_unambiguous_standalone_input("حلل سهم بلم هيلز", market="EGX") is False
+
+    # [16] search_stocks dedupe stops 3-call spiral on same unlisted term
+    calls = [
+        (0, "search_stocks", {"query": "ثمار", "market": "EGX"}),
+        (1, "search_stocks", {"query": "ثمار"}),  # duplicate (EGX, 'ثمار')
+        (2, "search_stocks", {"query": "ثمار", "market": "TASI"}),  # 2nd distinct market allowed
+        (3, "search_stocks", {"query": "ثمار", "market": "QSE"}),  # 3rd call for same term capped!
+        (4, "search_stocks", {"query": "فوري", "market": "EGX"}),  # distinct term allowed
+    ]
+    active, sc = _dedupe_redundant_search_calls(calls, default_market="EGX")
+    assert [idx for idx, _, _ in active] == [0, 2, 4]
+    assert set(sc.keys()) == {1, 3}
+
+
+def test_platform_context_four_markets_and_telegram_relative_links():
+    """Verify ARTORO_PLATFORM_CONTEXT lists all 4 regional markets + metals and scheduled Telegram absolutizes /path links."""
+    from api.agentic_chat.prompts import ARTORO_PLATFORM_CONTEXT
+    from api.scheduled_automations_worker import _absolutize_telegram_md_links
+
+    for expected in ("EGX", "TASI", "QSE", "DFM", "ADX", "XAUUSD", "XAGUSD"):
+        assert expected in ARTORO_PLATFORM_CONTEXT
+
+    sample = "سجّل في [محفظتي](/portfolio) أو [الرئيسية](/) أو [رادار التجميع](/scanner/technical) أو [الموقع](https://egxbots.com/pricing) أو [ext](//example.com/foo)."
+    converted = _absolutize_telegram_md_links(sample)
+    assert "[محفظتي](https://egxbots.com/portfolio)" in converted
+    assert "[الرئيسية](https://egxbots.com/)" in converted
+    assert "[رادار التجميع](https://egxbots.com/scanner/technical)" in converted
+    assert "[الموقع](https://egxbots.com/pricing)" in converted
+    assert "[ext](//example.com/foo)" in converted
+
+
+
 

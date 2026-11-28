@@ -30,10 +30,8 @@ try:
     from api.agentic_chat.market_registry import EGX_USD_SYMBOLS
 except Exception:
     EGX_USD_SYMBOLS = frozenset({
-        "ADPC", "ANFI", "APSW", "DAPH", "EGBE", "EGSA", "EGTS",
-        "EKHO", "FAITA", "GPPL", "GRCA", "GMCI", "MAFI", "MOIL",
-        "MOSC_USD", "NAHO", "NDRL", "NINH", "PHTV", "SAIB", "SCTS",
-        "SMFR", "TRTO", "UNIP_USD", "VERT",
+        "CFGH", "EGBE", "EGSA", "EKHO", "FAITA", "GPPL", "MOIL", "MOSC_USD",
+        "NAHO", "NDRL", "SAIB", "SEIGA", "SPHT", "TRTO", "UNIP_USD", "VLMR",
     })
 
 GENERIC_PLACEHOLDER_SECTORS = frozenset({

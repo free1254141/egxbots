@@ -25,7 +25,7 @@ from api.stock_aliases import (
     _normalize_arabic_text,
     resolve_stock_symbol,
 )
-from api.sharia_stocks import is_sharia_compliant
+from api.sharia_stocks import SHARIA_SET, is_sharia_compliant
 from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
 from api.agentic_chat.intraday_volume import get_exchange_session_state, resolve_intraday_r_vol
 
@@ -3090,13 +3090,24 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                             pass
 
                     if c0 is not None:
+                        is_ew_idx = idx_source == "equal_weight"
                         tasi_entry: Dict[str, Any] = {
                             "symbol": cfg.index_name,
                             "market": cfg.ui_code,
                             "exchange": exch_code,
                             "currency": "نقطة",
-                            "name_ar": f"مؤشر {cfg.name_ar} ({cfg.index_name})",
-                            "name": f"{cfg.name_en} Index ({cfg.index_name})",
+                            "index_unit": "نقطة",
+                            "is_official_benchmark": not is_ew_idx,
+                            "name_ar": (
+                                f"مؤشر {cfg.name_ar} المركب متساوي الأوزان (أساس 1000)"
+                                if is_ew_idx
+                                else f"مؤشر {cfg.name_ar} ({cfg.index_name})"
+                            ),
+                            "name": (
+                                f"{cfg.name_en} Equal-Weight Composite Index (Base 1000)"
+                                if is_ew_idx
+                                else f"{cfg.name_en} Index ({cfg.index_name})"
+                            ),
                             "is_sharia_compliant": None,
                             "sharia_index": None,
                             "date": m_idx_date,
@@ -3105,9 +3116,13 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                             "index_source": idx_source,
                             "verdict": f"🟡 مؤشر السوق العام — استخدم get_market('{cfg.ui_code}') لمزيد من التفاصيل",
                         }
-                        if idx_source == "equal_weight":
+                        if is_ew_idx:
                             tasi_entry["index_type"] = "equal_weight_composite"
-                            tasi_entry["index_note"] = f"مؤشر {cfg.name_ar} المركب متساوي الأوزان (سنة الأساس = 1000)"
+                            tasi_entry["official_benchmark_available"] = False
+                            tasi_entry["index_note"] = (
+                                f"مؤشر داخلي مركب متساوي الأوزان (سنة الأساس = 1000) وليس مؤشر {cfg.index_name} الرسمي — "
+                                "اعرضه صراحةً بوصفه المؤشر المركب متساوي الأوزان بوحدة «نقطة» وليس عملة."
+                            )
                         stocks_data.append(tasi_entry)
                 except Exception:
                     pass
@@ -3968,17 +3983,29 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
             top_gainers = _format_sa_movers(g_raw, names_map)
             top_losers = _format_sa_movers(l_raw, names_map)
 
+        is_equal_weight = idx_source == "equal_weight"
         res: Dict[str, Any] = {
             "status": "success",
             "market": cfg.ui_code,
             "market_display": f"{cfg.ui_code} ({cfg.name_ar})",
             "market_code": eff_mkt,
             "exchange": eff_mkt,
-            "index_name": cfg.index_name,
+            "index_name": (
+                f"مؤشر {cfg.name_ar} المركب متساوي الأوزان (أساس 1000)"
+                if is_equal_weight
+                else cfg.index_name
+            ),
+            "official_index_symbol": cfg.index_name,
+            "index_unit": "نقطة",
+            "is_official_benchmark": not is_equal_weight,
             "currency": cfg.currency_ar or cfg.currency_code,
             "index_close": tasi_close,
             "index_change_pct": tasi_change_pct,
-            **({"tasi_close": tasi_close, "tasi_change_pct": tasi_change_pct} if eff_mkt == "TADAWUL" else {}),
+            **(
+                {"tasi_close": tasi_close, "tasi_change_pct": tasi_change_pct}
+                if (eff_mkt == "TADAWUL" and not is_equal_weight)
+                else {}
+            ),
             "index_source": idx_source,
             "date": m_date,
             "breadth": breadth or None,
@@ -3986,9 +4013,14 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
             "top_gainers": top_gainers,
             "top_losers": top_losers,
         }
-        if idx_source == "equal_weight":
+        if is_equal_weight:
             res["index_type"] = "equal_weight_composite"
-            res["index_note"] = f"مؤشر {cfg.name_ar} المركب متساوي الأوزان (سنة الأساس = 1000)"
+            res["official_benchmark_available"] = False
+            res["composite_index_close"] = tasi_close
+            res["index_note"] = (
+                f"مؤشر داخلي مركب متساوي الأوزان (سنة الأساس = 1000) وليس مؤشر {cfg.index_name} الرسمي — "
+                f"اذكر صراحةً أنه المؤشر المركب متساوي الأوزان بوحدة «نقطة» وليس عملة ({cfg.currency_ar or cfg.currency_code})."
+            )
         _set_tool_cached(cache_key, res)
         return res
 
@@ -4062,6 +4094,8 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
         "market": "EGX (البورصة المصرية)",
         "market_code": "EGX",
         "index_name": "EGX30",
+        "index_unit": "نقطة",
+        "is_official_benchmark": True,
         "currency": "ج.م",
         "egx30_close": egx30_close or payload.get("egx30_close"),
         "egx30_change_pct": egx30_change_pct or payload.get("egx30_change_pct"),
@@ -4315,6 +4349,7 @@ def _momentum_scan_intraday_fallback(
     latest_date: Optional[str],
     primary_rows: List[Dict[str, Any]],
     min_primary: int = 5,
+    allowed_symbols: Optional[List[str]] = None,
 ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """
     Time-paced intraday fallback for `momentum_and_volume` when raw `r_vol >= 1.2` returns too few rows
@@ -4336,9 +4371,10 @@ def _momentum_scan_intraday_fallback(
             .eq("exchange", exchange)
             .eq("date", latest_date)
             .gte("change_pct", 0)
-            .order("r_vol", desc=True)
-            .limit(40)
         )
+        if allowed_symbols:
+            q_gain = q_gain.in_("symbol", allowed_symbols)
+        q_gain = q_gain.order("r_vol", desc=True).limit(40)
         gainers = q_gain.execute().data or []
     except Exception:
         gainers = []
@@ -4395,9 +4431,10 @@ def _momentum_scan_intraday_fallback(
                 .eq("date", prev_date)
                 .gte("r_vol", 1.2)
                 .gte("change_pct", 0)
-                .order("r_vol", desc=True)
-                .limit(30)
             )
+            if allowed_symbols:
+                q_prev = q_prev.in_("symbol", allowed_symbols)
+            q_prev = q_prev.order("r_vol", desc=True).limit(30)
             prev_rows = q_prev.execute().data or []
             if prev_rows:
                 note = (
@@ -4624,6 +4661,8 @@ def _sync_get_technical_scan(
         query = sb.from_("stock_technical_indicators").select(egx_scan_select).eq("exchange", "EGX")
         if latest_date:
             query = query.eq("date", latest_date)
+        if sharia_only and SHARIA_SET:
+            query = query.in_("symbol", sorted(SHARIA_SET))
 
         if preset == "rsi_oversold":
             query = query.lte("rsi_14", 35).order("rsi_14", desc=False).limit(30)
@@ -4648,6 +4687,7 @@ def _sync_get_technical_scan(
                 latest_date=latest_date,
                 primary_rows=rows,
                 min_primary=5,
+                allowed_symbols=sorted(SHARIA_SET) if (sharia_only and SHARIA_SET) else None,
             )
     except Exception as e:
         return {"status": "error", "message": f"تعذر تنفيذ المسح الفني: {str(e)}"}
@@ -4979,6 +5019,8 @@ def _sync_get_accumulation_stocks(
         )
         if latest_scan_date:
             query = query.eq("scan_date", latest_scan_date)
+        if sharia_only and SHARIA_SET:
+            query = query.in_("symbol", sorted(SHARIA_SET))
         res = query.order("acc_score", desc=True).limit(30).execute()
         rows = res.data or []
     except Exception as e:
@@ -6380,8 +6422,9 @@ def _sync_get_disclosures(
                     q = q.eq("exchange", eff_mkt)
                 if clean_sym:
                     q = q.eq("symbol", clean_sym)
-                if disclosure_type:
-                    q = q.eq("disclosure_type", disclosure_type)
+                norm_disc_type_sa = str(disclosure_type or "").strip().lower()
+                if norm_disc_type_sa and norm_disc_type_sa != "all":
+                    q = q.eq("disclosure_type", norm_disc_type_sa)
                 res = q.order("disclosure_date", desc=True).execute()
                 items = res.data or []
             except Exception:
@@ -6415,8 +6458,9 @@ def _sync_get_disclosures(
         )
         if clean_sym:
             q = q.eq("symbol", clean_sym)
-        if disclosure_type:
-            q = q.eq("disclosure_type", disclosure_type)
+        norm_disc_type_egx = str(disclosure_type or "").strip().lower()
+        if norm_disc_type_egx and norm_disc_type_egx != "all":
+            q = q.eq("disclosure_type", norm_disc_type_egx)
         res = q.execute()
         rows = res.data or []
     except Exception as e:

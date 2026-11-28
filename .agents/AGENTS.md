@@ -14,6 +14,8 @@ graph TD
 - **Rule**: After completing every task, the Developer must invoke the QA Reviewer.
 - **Rule**: No task may be marked complete until the QA Reviewer returns PASS.
 - **Rule**: If FAIL is returned, the Developer must fix all issues and repeat the review.
+- **Strict Git Push Rule**: **NEVER** push to Git (`git push`) automatically under any circumstances. Always wait for explicit user authorization.
+- **Once-Per-Day Web / Vercel Deploy Rule (Vercel Hobby Quota Guard)**: **NEVER** push frontend / `web/` updates to Git (triggering Vercel builds & cache invalidation) more than **ONCE per day** (Cairo date), because repeated Vercel deploys burn through the free Vercel Hobby cache quota. Batch `web/` edits locally into at most one daily Git push; push Python-only updates directly to Hugging Face Space (`scripts/sync_to_hf_space.py`). Before pushing `web/`, check `git log --since="00:00" --name-only -- web/` and warn the user if a web deploy already happened today.
 
 ## 🛑 Strict Resource Guard & Supabase Log Waste Prevention
 All agents (Planners, Developers, QA Reviewers, Subagents, and AI tools) must strictly adhere to these rules:

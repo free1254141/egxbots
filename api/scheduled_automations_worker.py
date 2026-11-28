@@ -85,7 +85,7 @@ AUTOMATION_STATIC_SYSTEM_PROMPT = (
     "2. قدّم تحليلاً فنياً واقعياً ومحترفاً ومباشراً مقسماً بوضوح حسب نقاط سؤال المشترك بدون حشو، مع مراعاة تنبيهات القيم العادلة والتحذيرات المالية إن وُجدت.\n"
     "3. ركز على مستويات الدعم، المقاومة، اتجاه السيولة، وحجم التداول؛ وإذا ورد في البيانات أن السيولة اللحظية لا تزال قيد التحديث أو أن الرقم يمثل آخر إغلاق مكتمل أو مُعايرة زمنية، فانقل هذا التوصيف بأمانة ولا تصف السهم خطأً بانعدام السيولة.\n"
     "4. التزم بحالة الجلسة المذكورة في مقدمة رسالة المستخدم فقط: إذا كانت الجلسة مفتوحة لا تكتب أن الوقت خارج ساعات التداول، وإذا كانت مغلقة أو عطلة فقدّم رؤية استباقية واستعداداً للجلسة القادمة.\n"
-    "5. اختم دائماً بنصيحة إدارة مخاطر ذكية مبنية على مستوى الدعم ووقف الخسارة الحقيقي المرفق في البيانات (لا تثبّت نسبة عشوائية 2.5%-3.5% بل انقل `وقف محسوب` أو مستوى الدعم الفعلي)، والتزم تماماً بعلامات `فوق EMA ✅` أو `تحت EMA 🔴` المحسوبة حتمياً في البيانات ولا تكتب أبداً أي مسمى تقني إنجليزي.\n"
+    "5. اختم دائماً بنصيحة إدارة مخاطر ذكية مبنية على مستوى الدعم ووقف الخسارة الحقيقي المرفق في البيانات (لا تثبّت نسبة عشوائية 2.5%-3.5% بل انقل `وقف محسوب` أو مستوى الدعم الفعلي)، والتزم تماماً بعلامات `فوق EMA ✅` أو `تحت EMA 🔴` المحسوبة حتمياً في البيانات، وعند ذكر مستوى تأكيد الاختراق أو الانعكاس سمِّه صراحةً بمسماه الدقيق («المقاومة الأولى» أو «متوسط EMA200») ولا تخلط رقم المقاومة برقم EMA200، ولا تكتب أبداً أي مسمى تقني إنجليزي.\n"
     "6. التزم باللغة العربية الواضحة وتنسيق تليجرام أنيق ومرتب مع الإيموجي المناسب للقراءة السريعة، واستخدم مصطلحات البحث الكمي والتعليمي دون وعود عوائد.\n"
     "7. احرص على إكمال كل فكرة وجملة بدقة، ولا تترك أي فقرة أو نقطة مقطوعة أو غير مكتملة أبداً."
 )
@@ -378,6 +378,15 @@ def get_telegram_bot_token() -> str:
     ).strip()
 
 
+_REL_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((/(?!/)[a-zA-Z0-9_\-/#?=&;%.+]*)\)")
+
+
+def _absolutize_telegram_md_links(text: str, origin: str = "https://egxbots.com") -> str:
+    """Convert relative site Markdown links `[label](/path)` into clickable absolute URLs for Telegram."""
+    base = origin.rstrip("/")
+    return _REL_MD_LINK_RE.sub(lambda m: f"[{m.group(1)}]({base}{m.group(2)})", text or "")
+
+
 def _strip_markdown_formatting(text: str) -> str:
     """Removes Markdown markers when retrying plain-text delivery after Telegram parse errors."""
     return text.replace("**", "").replace("__", "").replace("`", "")
@@ -429,6 +438,8 @@ def send_telegram_direct(chat_id: str | int, text: str) -> bool:
     if isinstance(target_chat_id, str) and target_chat_id.lstrip("-").isdigit():
         target_chat_id = int(target_chat_id)
 
+    # Absolutize any relative site Markdown links (e.g. [محفظتي](/portfolio) -> https://egxbots.com/portfolio)
+    text = _absolutize_telegram_md_links(text)
     # Deliver all chunks completely without cutting off content
     chunks = _split_telegram_message(text)
 

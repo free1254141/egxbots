@@ -36,6 +36,7 @@ from zoneinfo import ZoneInfo
 from api.stock_aliases import resolve_stock_symbol, ARABIC_STOCK_MAPPINGS, _KNOWN_SYMBOLS
 from api.egx_trading_calendar import is_egx_session
 from api.agentic_chat.market_registry import (
+    EGX_USD_SYMBOLS,
     currency_for_market,
     detect_exchange_from_suffix,
     get_last_completed_session_ready_ts_for_market,
@@ -49,6 +50,7 @@ from api.agentic_chat.market_registry import (
 _VALID_LATIN_TICKERS = frozenset(
     _KNOWN_SYMBOLS
     | set(ARABIC_STOCK_MAPPINGS.values())
+    | set(EGX_USD_SYMBOLS)
     | {
         "COMI", "FWRY", "TMGH", "SWDY", "PHDC", "SKPC", "ATQA",
         "CRST", "COSG", "INEG", "ACTF", "EPPK", "VALU", "BIOC",
@@ -837,10 +839,26 @@ _MARKET_CONSTRAINT_PHRASES = tuple(
     _normalize_ar_for_cache(p)
     for p in (
         " خارج المقصور", " المقصور", " otc ", " سعود", " السعود", " تاسي", " سوق تداول", " في تداول", " tadawul ",
-        " شرعي", " شريعه", " حلال", " egx33", " قطاع ", " اقل من ",
+        " شرعي", " الشرعي", " شريعه", " الشريعه", " حلال", " اسلامي", " الاسلامي", " sharia ", " egx33",
+        " قطاع ", " لقطاع ", " بقطاع ", " اقل من ", " الاقل من ", " لاقل من ",
         " تحت سعر", " فوق سعر", " مضاربه لحظ", " غير ", " ماعدا ", " بدون ",
     )
 )
+
+_INTRADAY_CANONICAL_ALLOWED_WORDS = frozenset(
+    _normalize_ar_for_cache(w)
+    for w in (
+        "اشارات", "اشاره", "توصيات", "توصيه", "المضاربه", "مضاربه", "اللحظيه", "اللحظي", "لحظيه", "لحظي",
+        "اليوم", "النهارده", "النهاردة", "الان", "حاليا", "دلوقتي", "هات", "اعطني", "وريني", "قولي", "عايز", "عاوز",
+        "اقوي", "افضل", "اهم", "احسن", "السوق", "البورصه", "المصريه", "المصري", "مصر", "في", "فى", "علي", "على", "من", "ل",
+    )
+)
+_INTRADAY_EXCH_WORDS: Dict[str, frozenset] = {
+    "TADAWUL": frozenset(_normalize_ar_for_cache(w) for w in ("السعودي", "السعوديه", "تاسي", "تداول")),
+    "QSE": frozenset(_normalize_ar_for_cache(w) for w in ("قطر", "القطري", "القطريه")),
+    "DFM": frozenset(_normalize_ar_for_cache(w) for w in ("دبي", "الامارات", "الاماراتي")),
+    "ADX": frozenset(_normalize_ar_for_cache(w) for w in ("ابوظبي", "الامارات", "الاماراتي")),
+}
 
 
 _PURE_STOCK_QUERY_WORDS = {
@@ -910,6 +928,12 @@ def _is_pure_single_stock_query(
     return all(_in_allowlist(t) for t in extra_tokens)
 
 
+_OFFICIAL_MARKET_SUMMARY_PROMPTS: Dict[str, str] = {
+    "اشرح لي وضع السوق المصري ككل اليوم بالتفصيل: حالة المؤشر العام EGX30 واتجاه السوق، قوة واتساع السوق، السيولة الإجمالية وأهم القطاعات، وإيه الخلاصة للمستثمر حالياً؟": "EGX",
+    "اشرح لي وضع السوق السعودي (تاسي TASI) ككل اليوم بالتفصيل: حالة المؤشر العام واتجاه السوق، قوة واتساع السوق، السيولة الإجمالية وأهم القطاعات، وإيه الخلاصة للمستثمر حالياً؟": "TADAWUL",
+}
+
+
 def build_analysis_cache_key(
     query: str,
     images: Optional[List[str]] = None,
@@ -923,6 +947,11 @@ def build_analysis_cache_key(
         return None
     if query.strip().startswith("/"):
         return None
+    # Official Web MarketClient "افهم وضع السوق ككل" quick-action prompts (bound to their exchange)
+    compact_raw = " ".join(query.strip().split())
+    expected_mkt = _OFFICIAL_MARKET_SUMMARY_PROMPTS.get(compact_raw)
+    if expected_mkt is not None:
+        return "vip_market_summary" if normalize_exchange_code(market) == expected_mkt else None
 
     cleaned = _normalize_ar_for_cache(query)
     norm = " " + re.sub(r"[^\w\s]", " ", cleaned).strip() + " "
@@ -1001,6 +1030,30 @@ def build_analysis_cache_key(
         )
     ):
         return "vip_top_sectors"
+
+    # Pure canonical Intraday Speculation Signals button / query
+    # Guarded by a strict token allowlist + zero numbers so Sharia/sector/price/stock/foreign-market
+    # filtered prompts NEVER collide with unfiltered `vip_intraday_signals` cache.
+    non_intraday_constraints = tuple(p for p in active_constraints if p != " مضاربه لحظ")
+    intraday_allowed = _INTRADAY_CANONICAL_ALLOWED_WORDS | _INTRADAY_EXCH_WORDS.get(exch, frozenset())
+    if (
+        not has_number
+        and not any(phrase in norm for phrase in non_intraday_constraints)
+        and not re.search(r"\b[A-Za-z]{2,8}\b", query)
+        and tokens
+        and tokens.issubset(intraday_allowed)
+        and any(
+            k in norm
+            for k in (
+                " اشارات المضاربه اللحظيه ",
+                " توصيات المضاربه اللحظيه ",
+                " توصيات اللحظي ",
+                " هات توصيات اللحظي ",
+                " اشارات اللحظي ",
+            )
+        )
+    ):
+        return "vip_intraday_signals"
 
     # Canonical Market-Wide Buttons & Direct Queries (only when NOT narrowed by OTC/Sharia/Saudi/sector/price filters)
     if not has_scope_constraint:

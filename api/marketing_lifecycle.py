@@ -15,6 +15,7 @@ Features:
 """
 
 import os
+import html as _html
 import json
 import time
 import hmac
@@ -32,6 +33,10 @@ try:
     from api.perf_utils import ALL_PAID_PLAN_IDS
 except Exception:  # pragma: no cover - standalone fallback
     ALL_PAID_PLAN_IDS = frozenset({"pro", "pro_6m", "pro_1y", "lifetime", "pro_lifetime", "chat_only", "vip_only"})
+
+# Strict capability isolation: Vision AI screenshot upload, 15-stock portfolio & 5 daily automations
+# belong ONLY to AI Chat / Full Bundle plans (NEVER `vip_only`).
+CHAT_PRO_ONBOARDING_PLAN_IDS = frozenset({"pro", "pro_6m", "pro_1y", "lifetime", "pro_lifetime", "chat_only"})
 
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
 MARKETING_EMAIL_FROM = (
@@ -128,7 +133,7 @@ def send_resend_email(to_email: str, subject: str, html_body: str, out: Optional
 
 
 def get_daily_sent_count() -> int:
-    """Returns number of emails sent today to guard against exceeding the daily cap."""
+    """Returns number of emails sent today to guard against exceeding the daily Resend cap."""
     if not supabase:
         return 0
     try:
@@ -136,6 +141,7 @@ def get_daily_sent_count() -> int:
         res = (
             supabase.table("marketing_message_log")
             .select("id", count="exact")
+            .eq("channel", "email")
             .gte("sent_at", today_start)
             .execute()
         )
@@ -145,18 +151,18 @@ def get_daily_sent_count() -> int:
         return 0
 
 
-def is_user_unsubscribed(user_id: str, email: str) -> bool:
-    """Checks if the user has opted out of marketing emails."""
+def is_user_unsubscribed(user_id: str, email: Optional[str] = None) -> bool:
+    """Checks if the user has opted out of marketing notifications (safe even when email is None)."""
     if not supabase:
         return False
     try:
-        res = (
-            supabase.table("marketing_preferences")
-            .select("unsubscribed_all")
-            .or_(f"user_id.eq.{user_id},email.eq.{email}")
-            .limit(1)
-            .execute()
-        )
+        q = supabase.table("marketing_preferences").select("unsubscribed_all")
+        clean_email = (email or "").strip()
+        if clean_email and "@" in clean_email:
+            q = q.or_(f"user_id.eq.{user_id},email.eq.{clean_email}")
+        else:
+            q = q.eq("user_id", user_id)
+        res = q.limit(1).execute()
         if res.data and len(res.data) > 0:
             return bool(res.data[0].get("unsubscribed_all"))
         return False
@@ -213,7 +219,15 @@ def get_user_email(uid: str) -> Optional[str]:
     return None
 
 
-def record_marketing_message(user_id: str, email: str, message_type: str, metadata: dict = None, message_id: str = None, provider_message_id: str = None):
+def record_marketing_message(
+    user_id: str,
+    email: str,
+    message_type: str,
+    metadata: dict = None,
+    message_id: str = None,
+    provider_message_id: str = None,
+    channel: str = "email",
+):
     """Logs sent message for cooldown and tracking."""
     if not supabase:
         return
@@ -222,7 +236,7 @@ def record_marketing_message(user_id: str, email: str, message_type: str, metada
             "user_id": user_id,
             "email": email,
             "message_type": message_type,
-            "channel": "email",
+            "channel": channel or "email",
             "status": "sent",
             "metadata": metadata or {},
         }
@@ -244,6 +258,8 @@ def _build_email_html(headline: str, greeting: str, content_paragraphs: List[str
     unsub_token = generate_unsub_token(user_id, email)
     unsub_url = f"{APP_URL}/api/marketing/unsubscribe?uid={user_id}&email={urllib.request.quote(email)}&token={unsub_token}"
 
+    safe_headline = _html.escape(str(headline or ""))
+    safe_greeting = _html.escape(str(greeting or ""))
     paragraphs_html = "".join([f"<p style='margin: 0 0 16px 0; font-size: 15px; line-height: 1.8; color: #374151;'>{p}</p>" for p in content_paragraphs])
 
     return f"""<!DOCTYPE html>
@@ -251,7 +267,7 @@ def _build_email_html(headline: str, greeting: str, content_paragraphs: List[str
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{headline}</title>
+  <title>{safe_headline}</title>
 </head>
 <body style="margin: 0; padding: 0; background-color: #f3f4f6; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; direction: rtl; text-align: right;">
   <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
@@ -269,7 +285,7 @@ def _build_email_html(headline: str, greeting: str, content_paragraphs: List[str
           <!-- Body -->
           <tr>
             <td style="padding: 32px 24px;">
-              <h2 style="margin: 0 0 16px 0; font-size: 20px; font-weight: 900; color: #111827;">{greeting}</h2>
+              <h2 style="margin: 0 0 16px 0; font-size: 20px; font-weight: 900; color: #111827;">{safe_greeting}</h2>
               {paragraphs_html}
 
               <!-- CTA Button -->
@@ -941,6 +957,221 @@ def process_signup_telegram_nudge() -> int:
     return sent_count
 
 
+def _send_telegram_onboarding_nudge(chat_id: Any, html_text: str) -> bool:
+    """Send a short non-blocking onboarding nudge via @egxbots_bot (`ARTORO_AI_BOT`). Safe no-op if unconfigured."""
+    token = (os.getenv("ARTORO_AI_BOT") or "").strip()
+    if not token or not chat_id:
+        return False
+    relay = (os.getenv("TELEGRAM_RELAY_URL") or "https://api.telegram.org").rstrip("/")
+    bases = [relay, "https://api.telegram.org"] if relay != "https://api.telegram.org" else ["https://api.telegram.org"]
+    payload = json.dumps({
+        "chat_id": chat_id,
+        "text": html_text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }).encode("utf-8")
+    for base in bases:
+        try:
+            req = urllib.request.Request(
+                f"{base}/bot{token}/sendMessage",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if data.get("ok"):
+                    return True
+        except Exception as exc:
+            print(f"[MARKETING] Telegram onboarding send via {base} failed for {chat_id}: {exc}")
+    return False
+
+
+def process_pro_48h_onboarding() -> int:
+    """
+    48-hour onboarding nudge for newly activated paid AI Chat / Pro subscribers
+    (`pro`, `pro_6m`, `pro_1y`, `chat_only`, `lifetime`) whose portfolio is still empty
+    (0 open positions) and who have 0 active scheduled automations.
+    Guides them to upload a portfolio screenshot via Vision AI, run portfolio rotation,
+    and schedule their first daily Telegram report (FRA-compliant analytical SaaS copy).
+    """
+    if not supabase:
+        return 0
+
+    sent_count = 0
+    emails_sent = 0
+    now = datetime.now(timezone.utc)
+    window_start = (now - timedelta(days=14)).isoformat()
+    window_end = (now - timedelta(hours=48)).isoformat()
+
+    try:
+        res = (
+            supabase.table("subscriptions")
+            .select("user_id, plan_id, status, created_at")
+            .eq("status", "active")
+            .in_("plan_id", sorted(CHAT_PRO_ONBOARDING_PLAN_IDS))
+            .gte("created_at", window_start)
+            .lte("created_at", window_end)
+            .order("created_at", desc=True)
+            .limit(25)
+            .execute()
+        )
+        subs = res.data or []
+        if not subs:
+            return 0
+
+        daily_sent = get_daily_sent_count()
+        seen_uids: set = set()
+
+        for sub in subs:
+            try:
+                uid = sub.get("user_id")
+                if not uid or uid in seen_uids:
+                    continue
+                seen_uids.add(uid)
+
+                plan_id = str(sub.get("plan_id") or "").strip().lower()
+                if plan_id not in CHAT_PRO_ONBOARDING_PLAN_IDS:
+                    continue
+
+                # Idempotency: never repeat within 30 days, and skip users who already got personal concierge outreach
+                if has_recent_message(uid, "pro_48h_onboarding", cooldown_days=30):
+                    continue
+                if has_recent_message(uid, "pro_portfolio_rotation_concierge", cooldown_days=30):
+                    continue
+
+                # Skip users who already added at least 1 open portfolio position
+                pos_res = (
+                    supabase.table("positions")
+                    .select("id")
+                    .eq("user_id", uid)
+                    .eq("status", "open")
+                    .limit(1)
+                    .execute()
+                )
+                if pos_res.data:
+                    continue
+
+                # Skip users who already created at least 1 active daily automation
+                auto_res = (
+                    supabase.table("scheduled_chat_automations")
+                    .select("id")
+                    .eq("user_id", uid)
+                    .eq("is_active", True)
+                    .limit(1)
+                    .execute()
+                )
+                if auto_res.data:
+                    continue
+
+                # Fetch profile (name + linked telegram_chat_id)
+                profile: Dict[str, Any] = {}
+                try:
+                    prof_res = (
+                        supabase.table("profiles")
+                        .select("display_name, username, telegram_chat_id")
+                        .eq("id", uid)
+                        .maybe_single()
+                        .execute()
+                    )
+                    if prof_res and isinstance(prof_res.data, dict):
+                        profile = prof_res.data
+                except Exception:
+                    profile = {}
+
+                display_name = profile.get("display_name") or profile.get("username") or "صديقنا العزيز"
+                tg_chat_id = profile.get("telegram_chat_id")
+                if not tg_chat_id:
+                    try:
+                        tg_res = (
+                            supabase.table("telegram_vip_chat_state")
+                            .select("telegram_user_id")
+                            .eq("linked_user_id", uid)
+                            .limit(1)
+                            .execute()
+                        )
+                        if tg_res.data and tg_res.data[0].get("telegram_user_id"):
+                            tg_chat_id = tg_res.data[0]["telegram_user_id"]
+                    except Exception:
+                        pass
+
+                user_email = get_user_email(uid)
+                has_email = bool(user_email and "@" in user_email)
+                # Always enforce opt-out across BOTH email and Telegram (even when email is None)
+                if is_user_unsubscribed(uid, user_email):
+                    continue
+                if not has_email and not tg_chat_id:
+                    continue
+
+                subject = "⚡ 10 ثوانٍ للاستفادة الكاملة من باقتك: سجّل محفظتك وفعّل أول تقرير يومي | EGX BOTS"
+                greeting = f"أهلاً {display_name} 🚀"
+                paragraphs = [
+                    "مضى 48 ساعة على تفعيل باقتك في <strong>EGX BOTS</strong>، ولاحظنا أن <strong>محفظتك على المنصة لا تزال فارغة</strong> ولم تفعّل بعد أي تقرير أتمتة يومي — لذلك قد لا ترى حتى الآن إلا جزءاً بسيطاً من قوة الأدوات المتاحة في حسابك!",
+                    "<strong>3 خطوات سريعة (أقل من دقيقة) تفتح لك أقصى استفادة عملية:</strong><br>"
+                    "1️⃣ <strong>ارفع سكرين شوت لمحفظتك (Vision AI):</strong> افتح بوت <strong>@egxbots_bot</strong> على تليجرام (أو الشات بالموقع) وارفع صورة لمحفظتك — سيقرأ المساعد الأسهم ومتوسطات التكلفة ويسجلها لك تلقائياً (حتى 15 سهماً).<br>"
+                    "2️⃣ <strong>شغّل محرك تدوير المخاطر الرياضي:</strong> بعد التسجيل اكتب لـ ARTORO: <em>«راجع محفظتي واعملي خطة إدارة مخاطر وتدوير»</em> ليحسب لك تركز القطاعات ومستويات الدعم ووقف الخسارة بالأرقام.<br>"
+                    "3️⃣ <strong>فعّل أول أتمتة يومية (لك حتى 5 مهام يومياً):</strong> اكتب للبوت: <em>«جدول لي كل يوم الساعة 10:30 مراجعة لأسهم محفظتي مع أقوى أسهم التجميع»</em> ليصلك التقرير تلقائياً على تليجرام دون الحاجة للجلوس أمام الشاشة.",
+                ]
+
+                message_id = str(uuid.uuid4())
+                email_sent = False
+                send_info: dict = {}
+                can_send_email = has_email and (daily_sent + emails_sent < MARKETING_DAILY_EMAIL_CAP)
+                if can_send_email:
+                    html = _build_email_html(
+                        subject,
+                        greeting,
+                        paragraphs,
+                        "افتح @egxbots_bot وارفع سكرين شوت محفظتك 📷",
+                        "https://t.me/egxbots_bot",
+                        uid,
+                        user_email,
+                        "pro_48h_onboarding",
+                        message_id,
+                    )
+                    email_sent = send_resend_email(user_email, subject, html, send_info)
+                    if email_sent:
+                        emails_sent += 1
+
+                tg_sent = False
+                if tg_chat_id and (email_sent or not has_email):
+                    safe_tg_name = _html.escape(str(display_name))
+                    tg_html = (
+                        f"👋 <b>أهلاً {safe_tg_name} — نصيحة سريعة للاستفادة الكاملة من باقتك!</b>\n\n"
+                        "لاحظنا إن <b>محفظتك لسه فاضية</b> وما فعّلتش أي تقرير أتمتة يومي حتى الآن. جرّب الخطوات دي في 10 ثوانٍ:\n\n"
+                        "1️⃣ <b>ابعت سكرين شوت لمحفظتك هنا الآن</b> — ميزة <b>Vision AI</b> هتسجل أسهمك ومتوسطاتها تلقائياً.\n"
+                        "2️⃣ بعدها اكتب: <code>راجع محفظتي واعملي خطة إدارة مخاطر وتدوير</code>.\n"
+                        "3️⃣ وفعّل تقرير يومي أوتوماتيك (لك حتى 5 مهام يومياً): <code>جدول لي كل يوم 10:30 مراجعة محفظتي وأقوى أسهم التجميع</code>.\n\n"
+                        f"🔗 <a href=\"{APP_URL}/portfolio\">افتح صفحة محفظتي</a> • <a href=\"{APP_URL}/scanner/technical\">رادار التجميع</a>\n"
+                        "<i>⚠️ أدوات تحليلية برمجية لأغراض البحث والتعليم فقط وليست توصية استثمارية.</i>"
+                    )
+                    tg_sent = _send_telegram_onboarding_nudge(tg_chat_id, tg_html)
+
+                if email_sent or tg_sent:
+                    record_marketing_message(
+                        uid,
+                        user_email or f"tg:{tg_chat_id}",
+                        "pro_48h_onboarding",
+                        {
+                            "plan_id": plan_id,
+                            "sub_created_at": sub.get("created_at"),
+                            "email_sent": email_sent,
+                            "telegram_sent": tg_sent,
+                        },
+                        message_id,
+                        send_info.get("provider_message_id"),
+                        channel="email" if email_sent else "telegram",
+                    )
+                    sent_count += 1
+            except Exception as item_err:
+                print(f"[MARKETING] Error in process_pro_48h_onboarding for {sub.get('user_id')}: {item_err}")
+                continue
+    except Exception as e:
+        print(f"[MARKETING] Error in process_pro_48h_onboarding: {e}")
+
+    return sent_count
+
+
 def run_marketing_lifecycle() -> Dict[str, Any]:
     """
     Main entry point for automated marketing lifecycle runs.
@@ -953,6 +1184,7 @@ def run_marketing_lifecycle() -> Dict[str, Any]:
 
     print(f"[MARKETING] Starting marketing lifecycle run. (Sent today: {daily_count}/{MARKETING_DAILY_EMAIL_CAP})")
     signup_nudge = process_signup_telegram_nudge()
+    pro_48h_onboarding = process_pro_48h_onboarding()
     abandoned = process_abandoned_checkouts()
     welcome = process_trial_welcome()
     nudges_enabled = os.getenv("MARKETING_TRIAL_NUDGES_ENABLED", "").strip().lower() in ("1", "true", "yes")
@@ -961,13 +1193,14 @@ def run_marketing_lifecycle() -> Dict[str, Any]:
     trials = process_trial_expiring()
     final_48h_sent = 0
 
-    total_sent = signup_nudge + abandoned + welcome + day1 + day2 + trials
+    total_sent = signup_nudge + pro_48h_onboarding + abandoned + welcome + day1 + day2 + trials
     print(f"[MARKETING] Lifecycle run finished. Sent: {total_sent} "
-          f"(Signup TG nudge: {signup_nudge}, Abandoned: {abandoned}, Trial welcome: {welcome}, Trial day1: {day1}, Day2: {day2}, "
+          f"(Signup TG nudge: {signup_nudge}, Pro 48h onboarding: {pro_48h_onboarding}, Abandoned: {abandoned}, Trial welcome: {welcome}, Trial day1: {day1}, Day2: {day2}, "
           f"Trials expiring: {trials})")
     return {
         "status": "ok",
         "signup_tg_nudge_sent": signup_nudge,
+        "pro_48h_onboarding_sent": pro_48h_onboarding,
         "abandoned_sent": abandoned,
         "trial_welcome_sent": welcome,
         "trial_day1_sent": day1,
@@ -984,6 +1217,7 @@ class MarketingLifecycleEngine:
     run = staticmethod(run_marketing_lifecycle)
     send_email = staticmethod(send_resend_email)
     process_signup_telegram_nudge = staticmethod(process_signup_telegram_nudge)
+    process_pro_48h_onboarding = staticmethod(process_pro_48h_onboarding)
     process_abandoned = staticmethod(process_abandoned_checkouts)
     process_trial_welcome = staticmethod(process_trial_welcome)
     process_trial_day1 = staticmethod(process_trial_day1)

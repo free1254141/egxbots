@@ -57,6 +57,15 @@ These instructions apply to the entire repository, including AI assistants, revi
 - You must ALWAYS wait for the user to explicitly request or approve pushing to Git (e.g., "ارفع", "ادفع لجيت", "git push").
 - All local edits, commits, and builds remain strictly local until explicit user authorization to push.
 
+## 🧱 Strict Once-Per-Day Web / Vercel Deploy Rule (Vercel Hobby Cache Quota Guard)
+
+- **NEVER push frontend / `web/` updates to Git (triggering a Vercel production deploy) more than ONCE per day (Cairo date)!**
+- Every Vercel production deployment rebuilds and invalidates Vercel's ISR & Data Cache, rapidly exhausting the free Vercel Hobby quota (ISR Writes, Fast Origin Transfer, and Fluid Active CPU).
+- **Mandatory workflow:**
+  1. Keep all `web/` changes local during the day and **batch them into AT MOST ONE consolidated Git push per day** (ideally end-of-day after all web & backend edits are tested and QA-verified).
+  2. For **Python backend-only updates** (`api/`, `jobs/`, `scripts/`), deploy directly to Hugging Face Space (`python scripts/sync_to_hf_space.py`) without pushing to Git/Vercel repeatedly.
+  3. Before running `git push` on changes touching `web/` (or triggering a Vercel deploy), ALWAYS check `git log --since="00:00" --name-only -- web/` first: if a `web/` push already happened today, **STOP and warn the user** about the once-per-day Vercel free-quota guard, recommending holding the web push until tomorrow's single daily batch (and only proceed if the user explicitly overrides).
+
 ## 🚀 Hugging Face Deployment Rule (Python Backend Only)
 
 - When deploying or syncing updates to the Hugging Face Space (`weeasdwee/AI_BOT`), **ONLY push updated Python files (`.py`)** and backend configuration files (e.g. `api/`, `jobs/`, `scripts/`, `requirements*.txt`, `daily_job_config.json`, `Dockerfile`).

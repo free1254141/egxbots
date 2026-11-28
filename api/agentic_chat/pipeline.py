@@ -636,6 +636,117 @@ def _dedupe_redundant_levels_calls(
     return active_calls, short_circuits
 
 
+def _dedupe_redundant_disclosure_calls(
+    prepared_calls: List[Tuple[int, str, Dict[str, Any]]],
+    already_covered_disc_syms: Optional[set] = None,
+    *,
+    default_market: str = "EGX",
+) -> Tuple[List[Tuple[int, str, Dict[str, Any]]], Dict[int, Dict[str, Any]]]:
+    """
+    Collapse repeated `get_disclosures` calls targeting the same (market, symbol):
+    - If a prior round in this turn ALREADY ran an unfiltered (`all`) `get_disclosures` for `(mkt, sym)`,
+      short-circuit redundant repeat calls in Round 2+.
+    - If the current round emits >=2 `get_disclosures` calls for the same `(mkt, sym)` (e.g.
+      `insider_trading` + `major_shareholders` + `all`), merge them into ONE unified `disclosure_type="all"`
+      call on the first index and short-circuit the duplicates so DeepSeek tool_call_id protocol holds.
+    """
+    def _disc_key(fn_args: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+        raw_sym = fn_args.get("symbol")
+        if not isinstance(raw_sym, str) or not raw_sym.strip():
+            return None
+        norm = _normalize_sym_for_dedupe(raw_sym)
+        if not norm:
+            return None
+        mkt = normalize_exchange_code(fn_args.get("market") or default_market)
+        return (mkt, norm)
+
+    covered = set(already_covered_disc_syms or ())
+    round_counts: Dict[Tuple[str, str], int] = {}
+    max_limit_by_key: Dict[Tuple[str, str], int] = {}
+    for _, fn_name, fn_args in prepared_calls:
+        if fn_name == "get_disclosures" and isinstance(fn_args, dict):
+            k = _disc_key(fn_args)
+            if k:
+                round_counts[k] = round_counts.get(k, 0) + 1
+                try:
+                    raw_lim = int(fn_args.get("limit") or 0)
+                except (TypeError, ValueError):
+                    raw_lim = 0
+                if raw_lim > max_limit_by_key.get(k, 0):
+                    max_limit_by_key[k] = raw_lim
+
+    active_calls: List[Tuple[int, str, Dict[str, Any]]] = []
+    short_circuits: Dict[int, Dict[str, Any]] = {}
+    seen_in_round: set = set()
+    merged_note = {
+        "status": "already_included_in_get_disclosures",
+        "note": "All disclosure types (insider_trading, major_shareholders, board_resolution, material_event) for this symbol are already returned by the unified get_disclosures(disclosure_type='all') call in this turn.",
+    }
+
+    for idx, fn_name, fn_args in prepared_calls:
+        if fn_name != "get_disclosures" or not isinstance(fn_args, dict):
+            active_calls.append((idx, fn_name, fn_args))
+            continue
+        k = _disc_key(fn_args)
+        if not k:
+            active_calls.append((idx, fn_name, fn_args))
+            continue
+        if k in covered or k in seen_in_round:
+            short_circuits[idx] = merged_note
+            continue
+        seen_in_round.add(k)
+        if round_counts.get(k, 0) >= 2:
+            merged_lim = min(20, max(10, max_limit_by_key.get(k, 10)))
+            merged_args = {**fn_args, "disclosure_type": "all", "limit": merged_lim}
+            active_calls.append((idx, fn_name, merged_args))
+        else:
+            active_calls.append((idx, fn_name, fn_args))
+
+    return active_calls, short_circuits
+
+
+def _dedupe_redundant_search_calls(
+    prepared_calls: List[Tuple[int, str, Dict[str, Any]]],
+    already_searched_keys: Optional[set] = None,
+    already_searched_terms: Optional[Dict[str, int]] = None,
+    *,
+    default_market: str = "EGX",
+    max_per_term: int = 2,
+) -> Tuple[List[Tuple[int, str, Dict[str, Any]]], Dict[int, Dict[str, Any]]]:
+    """
+    Prevent repeated `search_stocks` calls for the same (market, query) or excessive cross-market
+    re-searches of the same unlisted term (>2 calls per normalized term in a single turn).
+    """
+    seen_keys = set(already_searched_keys or ())
+    term_counts = dict(already_searched_terms or {})
+    active_calls: List[Tuple[int, str, Dict[str, Any]]] = []
+    short_circuits: Dict[int, Dict[str, Any]] = {}
+    dup_note = {
+        "status": "already_searched_in_turn",
+        "note": "search_stocks was already executed for this term in this turn. Do not repeat search_stocks; answer concisely based on the earlier search result.",
+    }
+
+    for idx, fn_name, fn_args in prepared_calls:
+        if fn_name != "search_stocks" or not isinstance(fn_args, dict):
+            active_calls.append((idx, fn_name, fn_args))
+            continue
+        raw_q = str(fn_args.get("query") or "").strip()
+        norm_q = " ".join(_norm_ar_hint(raw_q).split())
+        if not norm_q:
+            active_calls.append((idx, fn_name, fn_args))
+            continue
+        mkt = normalize_exchange_code(fn_args.get("market") or default_market)
+        key = (mkt, norm_q)
+        if key in seen_keys or term_counts.get(norm_q, 0) >= max_per_term:
+            short_circuits[idx] = dup_note
+            continue
+        seen_keys.add(key)
+        term_counts[norm_q] = term_counts.get(norm_q, 0) + 1
+        active_calls.append((idx, fn_name, fn_args))
+
+    return active_calls, short_circuits
+
+
 def _append_tool_results(
     tool_calls: List[Dict[str, Any]],
     tool_results: List[Any],
@@ -761,50 +872,67 @@ def known_symbol_hints(message: str) -> List[Dict[str, Any]]:
 
     hints: List[Dict[str, Any]] = []
     seen_symbols = set()
+    consumed_latin_tokens: set = set()
 
-    # 1a. Match Egyptian Arabic full names and aliases, sorted longest first (masking matched spans)
-    scan_egx = norm_msg
-    sorted_egx = sorted(ARABIC_STOCK_MAPPINGS.items(), key=lambda x: len(x[0]), reverse=True)
-    for ar_name, sym in sorted_egx:
-        norm_key = _norm_ar_hint(ar_name)
-        if len(norm_key) < 2:
-            continue
+    # Unified global longest-first alias scan across EGX + Saudi using ONE shared masked buffer:
+    # - Specificity is measured without leading generic 'سهم'/'شركه' so e.g. 'تعليم ريت' (TASI 4333)
+    #   beats 'سهم تعليم' (EGX TALM), and 'اعمار المدينة الاقتصادية' (TASI 4220) beats 'اعمار' (EGX EMFD),
+    #   while 'اعمار مصر' (EGX EMFD) beats bare 'إعمار' (TASI 4220) so single-market queries stay single-market.
+    # - Equal-length collisions tie-break in favor of Saudi when the prompt explicitly targets TADAWUL.
+    scan_text = norm_msg
+    txt_mkt_hint = detect_market_from_text(message)
+    has_explicit_egx_hint = any(k in norm_msg for k in ("مصر", "المصري", "المصريه", "egx"))
+    saudi_first = (txt_mkt_hint == "TADAWUL") and not has_explicit_egx_hint
 
-        escaped = re.escape(norm_key)
-        if norm_key.startswith("ال"):
-            without_al = re.escape(norm_key[2:])
-            pattern = rf"(?:^|[^\w\u0621-\u064a])(?:(?:و|ف|ب|ل|ك|ال)?{escaped}|لل{without_al})(?:$|[^\w\u0621-\u064a])"
-        else:
-            pattern = rf"(?:^|[^\w\u0621-\u064a])(?:و|ف|ب|ل|ك|ال)?{escaped}(?:$|[^\w\u0621-\u064a])"
-
-        m_egx = re.search(pattern, scan_egx, re.IGNORECASE)
-        if m_egx:
-            scan_egx = scan_egx[: m_egx.start()] + (" " * (m_egx.end() - m_egx.start())) + scan_egx[m_egx.end() :]
-            s_upper = sym.upper()
-            if s_upper not in seen_symbols:
-                seen_symbols.add(s_upper)
-                hints.append({"name": ar_name, "symbols": [s_upper], "market": "EGX"})
-
-    # 1b. Match Saudi Arabic & English company aliases, sorted longest first
     merged_saudi: Dict[str, str] = {}
     merged_saudi.update(_BUILTIN_SAUDI_ALIASES)
     merged_saudi.update(_EXT_SAUDI_MAPPINGS or {})
-    sorted_saudi = sorted(merged_saudi.items(), key=lambda x: len(str(x[0])), reverse=True)
-    for sa_name, sym in sorted_saudi:
-        norm_key = _norm_ar_hint(str(sa_name))
-        if len(norm_key) < 3:
+
+    _generic_prefix_re = re.compile(r"^(?:سهم|شركه|شركة)\s+")
+    _saudi_follower_re = re.compile(r"^\s*(?:السعودي|السعوديه|تاسي|تداول)\b")
+    _shared_ambiguous_egx_keys = frozenset({
+        "اعمار", "الخزف", "الكابلات", "سيرا", "شمس", "المشروعات السياحيه",
+    })
+
+    # Candidate tuple: (eff_len, preferred_mkt_rank, raw_len, mkt, raw_name, norm_key, sym)
+    unified_candidates: List[Tuple[int, int, int, str, str, str, str]] = []
+    for ar_name, sym in ARABIC_STOCK_MAPPINGS.items():
+        norm_key = _norm_ar_hint(ar_name)
+        if len(norm_key) < 2:
             continue
+        eff_key = _generic_prefix_re.sub("", norm_key).strip()
+        pref = 0 if saudi_first else 1
+        unified_candidates.append((len(eff_key), pref, len(norm_key), "EGX", ar_name, norm_key, str(sym).upper().strip()))
+
+    for sa_name, sym in merged_saudi.items():
+        norm_key = _norm_ar_hint(str(sa_name))
+        if len(norm_key) < 3 or norm_key.isdigit() or re.fullmatch(r"\d{4}\.(?:sr|sa|tadawul)", norm_key):
+            continue
+        eff_key = _generic_prefix_re.sub("", norm_key).strip()
+        pref = 1 if saudi_first else 0
+        unified_candidates.append((len(eff_key), pref, len(norm_key), "TASI", str(sa_name), norm_key, str(sym).upper().strip()))
+
+    unified_candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+
+    for _eff_len, _pref, _raw_len, mkt, raw_name, norm_key, s_upper in unified_candidates:
         escaped = re.escape(norm_key)
         if norm_key.startswith("ال"):
             without_al = re.escape(norm_key[2:])
             pattern = rf"(?:^|[^\w\u0621-\u064a])(?:(?:و|ف|ب|ل|ك|ال)?{escaped}|لل{without_al})(?:$|[^\w\u0621-\u064a])"
         else:
             pattern = rf"(?:^|[^\w\u0621-\u064a])(?:و|ف|ب|ل|ك|ال)?{escaped}(?:$|[^\w\u0621-\u064a])"
-        if re.search(pattern, norm_msg, re.IGNORECASE):
-            s_upper = str(sym).upper().strip()
-            if s_upper not in seen_symbols:
-                seen_symbols.add(s_upper)
-                hints.append({"name": sa_name, "symbols": [s_upper], "market": "TASI"})
+
+        m_hit = re.search(pattern, scan_text, re.IGNORECASE)
+        if not m_hit:
+            continue
+        if mkt == "EGX" and norm_key in _shared_ambiguous_egx_keys and _saudi_follower_re.match(scan_text[m_hit.end():]):
+            continue
+        scan_text = scan_text[: m_hit.start()] + (" " * (m_hit.end() - m_hit.start())) + scan_text[m_hit.end() :]
+        for l_tok in re.findall(r"[A-Za-z]{2,12}", norm_key):
+            consumed_latin_tokens.add(l_tok.upper())
+        if s_upper not in seen_symbols:
+            seen_symbols.add(s_upper)
+            hints.append({"name": raw_name, "symbols": [s_upper], "market": mkt})
 
     # 2. Match known EGX Latin tickers (ignore slash commands, suffixes like .AD/.QA/.DU, and suffixed tickers like ADIB.AD)
     latin_scan_msg = re.sub(r"\.(?:CA|EGX)\b", "", message, flags=re.IGNORECASE)
@@ -817,7 +945,7 @@ def known_symbol_hints(message: str) -> List[Dict[str, Any]]:
     }
     for tok in latin_matches:
         u = tok.upper()
-        if u in stopwords:
+        if u in stopwords or u in consumed_latin_tokens:
             continue
         if u not in _KNOWN_SYMBOLS and u not in ARABIC_STOCK_MAPPINGS:
             continue
@@ -991,6 +1119,8 @@ def _is_saudi_related_query(
 _CANONICAL_BUTTON_INPUTS = frozenset({
     "📈 أفضل أسهم السوق اليوم",
     "أفضل أسهم السوق اليوم",
+    "⚡ إشارات المضاربة اللحظية",
+    "إشارات المضاربة اللحظية",
     "أقوى الأسهم النهارده وملخص السوق",
     "أقوى أسهم التجميع والسيولة الذكية اليوم",
     "📈 ترشيح فرص بديلة",
@@ -1012,6 +1142,11 @@ _CANONICAL_BUTTON_INPUTS = frozenset({
     "أهم أخبار وإفصاحات البورصة المصرية اليوم",
     "أفضل الأسهم فنياً اليوم حسب المسح الفني والمؤشرات",
 })
+
+_CANONICAL_EXCHANGE_BUTTON_INPUTS: Dict[str, str] = {
+    "اشرح لي وضع السوق المصري ككل اليوم بالتفصيل: حالة المؤشر العام EGX30 واتجاه السوق، قوة واتساع السوق، السيولة الإجمالية وأهم القطاعات، وإيه الخلاصة للمستثمر حالياً؟": "EGX",
+    "اشرح لي وضع السوق السعودي (تاسي TASI) ككل اليوم بالتفصيل: حالة المؤشر العام واتجاه السوق، قوة واتساع السوق، السيولة الإجمالية وأهم القطاعات، وإيه الخلاصة للمستثمر حالياً؟": "TADAWUL",
+}
 
 _CHART_SINGLE_STOCK_RE = re.compile(
     r"^حلل\s+سهم\s+([A-Za-z0-9]{2,12}(?:\.[A-Za-z]{2,8})?)\s+في\s+الشارت\s+panel-",
@@ -1066,24 +1201,47 @@ def _is_unambiguous_standalone_input(msg: Optional[str], market: str = "EGX") ->
         return False
     if clean in _CANONICAL_BUTTON_INPUTS:
         return True
+    expected_btn_mkt = _CANONICAL_EXCHANGE_BUTTON_INPUTS.get(clean)
+    if expected_btn_mkt is not None:
+        return normalize_exchange_code(market) == expected_btn_mkt
     if re.fullmatch(r"[A-Za-z0-9]{2,12}(?:\.[A-Za-z]{2,8})?", clean):
         cand_key = build_analysis_cache_key(clean, market=market)
         if cand_key and cand_key.startswith("vip_stock_"):
             return True
-    # Bare Arabic company name with zero extra conversational words (unlocks 0-token Early Cache even in multi-turn sessions)
-    if 2 <= len(clean) <= 45 and len(clean.split()) <= 4 and re.search(r"[\u0600-\u06FF]", clean):
+    # 2-word explicit ticker analysis command (e.g. 'ELKA تحليل', 'تحليل ELKA', 'حلل COMI')
+    # Strictly 2 tokens so 3-word phrases like 'حلل سهم PHDC' remain False (preserving contextual-followup tests).
+    if re.fullmatch(
+        r"(?:(?:تحليل|حلل)\s+[A-Za-z0-9]{2,12}(?:\.[A-Za-z]{2,8})?|[A-Za-z0-9]{2,12}(?:\.[A-Za-z]{2,8})?\s+(?:تحليل|حلل))",
+        clean,
+    ):
+        cand_key = build_analysis_cache_key(clean, market=market)
+        if cand_key and cand_key.startswith("vip_stock_"):
+            return True
+    # Bare Arabic company name (or direct 1-verb 'حلل/تحليل <EXACT_ALIAS>' without 'سهم')
+    # Unlocks 0-token Early Cache & Fast-Track even in multi-turn sessions while keeping
+    # 'حلل سهم PHDC' / 'حلل سهم بلم هيلز' False to preserve contextual-followup semantics.
+    if 2 <= len(clean) <= 55 and len(clean.split()) <= 5 and re.search(r"[\u0600-\u06FF]", clean):
         try:
             from api.stock_aliases import _normalize_arabic_text, fuzzy_resolve_arabic_alias_match
             norm_clean = _normalize_arabic_text(re.sub(r"[^\w\s]", " ", clean)).strip()
             norm_clean = " ".join(norm_clean.split())
             if norm_clean:
-                is_bare_exact = norm_clean in _get_exact_bare_arabic_aliases()
-                is_bare_fuzzy = False
+                exact_aliases = _get_exact_bare_arabic_aliases()
+                is_bare_exact = norm_clean in exact_aliases
+                is_verb_exact = False
                 if not is_bare_exact:
+                    parts_ar = norm_clean.split()
+                    if len(parts_ar) >= 2:
+                        if parts_ar[0] in ("حلل", "تحليل") and " ".join(parts_ar[1:]) in exact_aliases:
+                            is_verb_exact = True
+                        elif parts_ar[-1] in ("حلل", "تحليل") and " ".join(parts_ar[:-1]) in exact_aliases:
+                            is_verb_exact = True
+                is_bare_fuzzy = False
+                if not is_bare_exact and not is_verb_exact and len(norm_clean.split()) <= 4:
                     f_hit = fuzzy_resolve_arabic_alias_match(norm_clean)
                     if f_hit and f_hit[0] == norm_clean:
                         is_bare_fuzzy = True
-                if is_bare_exact or is_bare_fuzzy:
+                if is_bare_exact or is_verb_exact or is_bare_fuzzy:
                     cand_key = build_analysis_cache_key(clean, market=market)
                     if cand_key and cand_key.startswith("vip_stock_"):
                         return True
@@ -1660,7 +1818,7 @@ async def _run_agentic_chat_stream_impl(
     # Canonical Market / Accumulation Preset Fast-Track (eliminates Round-1 LLM tool-selection overhead)
     elif (
         (
-            candidate_cache_key in ("vip_accumulation", "vip_market_summary", "vip_top_stocks")
+            candidate_cache_key in ("vip_accumulation", "vip_market_summary", "vip_top_stocks", "vip_intraday_signals")
             or (
                 candidate_cache_key
                 in ("vip_market_pulse_and_recs", "vip_open_recommendations", "vip_open_recommendations_sharia")
@@ -1681,6 +1839,12 @@ async def _run_agentic_chat_stream_impl(
                 ("get_accumulation_stocks", {"market": preset_mkt_ui}),
                 ("get_technical_scan", {"preset": "momentum_and_volume", "market": preset_mkt_ui}),
             ]
+        elif candidate_cache_key == "vip_intraday_signals":
+            preset_tool_specs = [
+                ("get_technical_scan", {"preset": "momentum_and_volume", "market": preset_mkt_ui}),
+            ]
+            if allow_recommendations:
+                preset_tool_specs.insert(0, ("get_recommendations", {"status": "open", "market": preset_mkt_ui}))
         elif candidate_cache_key == "vip_top_stocks":
             preset_tool_specs = [
                 ("get_market", {"market": preset_mkt_ui}),
@@ -1711,6 +1875,7 @@ async def _run_agentic_chat_stream_impl(
             preset_tool_specs = [
                 ("get_market", {"market": preset_mkt_ui}),
                 ("get_technical_scan", {"preset": "top_gainers", "market": preset_mkt_ui}),
+                ("get_news", {"market": preset_mkt_ui}),
             ]
         preset_tool_names = [t_name for t_name, _ in preset_tool_specs]
         yield f"data: {json.dumps({'type': 'status', 'status': 'executing_tools', 'step_id': 'fetch_data', 'message': _build_tools_stage_label(preset_tool_names)}, ensure_ascii=False)}\n\n"
@@ -1766,6 +1931,9 @@ async def _run_agentic_chat_stream_impl(
     )
 
     fetched_stock_syms_turn: set = set()
+    fetched_disc_syms_turn: set = set()
+    searched_keys_turn: set = set()
+    searched_term_counts_turn: Dict[str, int] = {}
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
             while round_count < max_rounds:
@@ -2041,6 +2209,19 @@ async def _run_agentic_chat_stream_impl(
                     already_covered_syms=fetched_stock_syms_turn,
                     default_market=tool_default_mkt,
                 )
+                active_prepared_calls, disc_short_circuits = _dedupe_redundant_disclosure_calls(
+                    active_prepared_calls,
+                    already_covered_disc_syms=fetched_disc_syms_turn,
+                    default_market=tool_default_mkt,
+                )
+                results_by_idx.update(disc_short_circuits)
+                active_prepared_calls, search_short_circuits = _dedupe_redundant_search_calls(
+                    active_prepared_calls,
+                    already_searched_keys=searched_keys_turn,
+                    already_searched_terms=searched_term_counts_turn,
+                    default_market=tool_default_mkt,
+                )
+                results_by_idx.update(search_short_circuits)
                 pf_calls = [c for c in active_prepared_calls if c[1] == "manage_portfolio"]
                 if len(pf_calls) > 1:
                     # Run mutating manage_portfolio ops sequentially first, then read-only/view ops
@@ -2105,23 +2286,40 @@ async def _run_agentic_chat_stream_impl(
                 t_tools = time.time() - t_tools_start
                 logger.info(f"[agentic_chat] Phase timing: Turn{round_count}={t_turn1:.2f}s, Tools({len(tool_calls)})={t_tools:.2f}s")
 
-                for (_, fn_name, fn_args), r in zip(prepared_calls, tool_results):
+                active_args_by_idx = {c_idx: c_args for c_idx, _, c_args in active_prepared_calls}
+                for (call_idx, fn_name, fn_args), r in zip(prepared_calls, tool_results):
+                    eff_args = active_args_by_idx.get(call_idx, fn_args)
                     if isinstance(r, dict):
                         turn_tool_payloads.append(r)
                     if fn_name == "get_stock":
                         if _tool_result_has_missing_stock(r):
                             has_missing_stock_data = True
                         elif isinstance(r, dict) and r.get("status") != "error":
-                            ok_mkt = normalize_exchange_code((fn_args or {}).get("market") or tool_default_mkt)
-                            if isinstance((fn_args or {}).get("symbol"), str):
-                                n_ok = _normalize_sym_for_dedupe(fn_args["symbol"])
+                            ok_mkt = normalize_exchange_code((eff_args or {}).get("market") or tool_default_mkt)
+                            if isinstance((eff_args or {}).get("symbol"), str):
+                                n_ok = _normalize_sym_for_dedupe(eff_args["symbol"])
                                 if n_ok:
                                     fetched_stock_syms_turn.add((ok_mkt, n_ok))
-                            if isinstance((fn_args or {}).get("symbols"), list):
-                                for raw_s in fn_args["symbols"]:
+                            if isinstance((eff_args or {}).get("symbols"), list):
+                                for raw_s in eff_args["symbols"]:
                                     n_ok = _normalize_sym_for_dedupe(raw_s)
                                     if n_ok:
                                         fetched_stock_syms_turn.add((ok_mkt, n_ok))
+                    if fn_name == "get_disclosures" and isinstance(r, dict) and r.get("status") == "success":
+                        d_sym = (eff_args or {}).get("symbol")
+                        d_type = str((eff_args or {}).get("disclosure_type") or "all").strip().lower()
+                        if isinstance(d_sym, str) and d_sym.strip() and d_type == "all":
+                            d_ok = _normalize_sym_for_dedupe(d_sym)
+                            if d_ok:
+                                d_mkt = normalize_exchange_code((eff_args or {}).get("market") or tool_default_mkt)
+                                fetched_disc_syms_turn.add((d_mkt, d_ok))
+                    if fn_name == "search_stocks" and isinstance(eff_args, dict):
+                        s_raw_q = str(eff_args.get("query") or "").strip()
+                        s_norm_q = " ".join(_norm_ar_hint(s_raw_q).split())
+                        if s_norm_q and not (isinstance(r, dict) and r.get("status") == "already_searched_in_turn"):
+                            s_mkt = normalize_exchange_code(eff_args.get("market") or tool_default_mkt)
+                            searched_keys_turn.add((s_mkt, s_norm_q))
+                            searched_term_counts_turn[s_norm_q] = searched_term_counts_turn.get(s_norm_q, 0) + 1
                     if _tool_result_is_degraded_scan(fn_name, r):
                         has_degraded_scan_data = True
 

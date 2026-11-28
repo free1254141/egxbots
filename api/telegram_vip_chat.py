@@ -1130,7 +1130,7 @@ def _convert_md_links_to_telegram_html(escaped_text: str, origin: str) -> str:
         escaped_text,
     )
     return re.sub(
-        r"\[([^\]]+)\]\((/[a-zA-Z0-9_\-/#?=&;%.+]*)\)",
+        r"\[([^\]]+)\]\((/(?!/)[a-zA-Z0-9_\-/#?=&;%.+]*)\)",
         lambda m: f'<a href="{origin}{m.group(2)}">{m.group(1)}</a>',
         out,
     )
