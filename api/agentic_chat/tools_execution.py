@@ -1598,46 +1598,8 @@ def _detect_and_adjust_price_split(
     close: Optional[float],
 ) -> Tuple[Optional[float], Optional[float], Optional[float], bool]:
     """Detect unadjusted overnight corporate splits (<0.45x) and recompute split-adjusted EMAs."""
-    if not close or close <= 0 or not desc_rows:
-        return ema_50, ema_200, None, False
-    asc_closes = [
-        float(r["close"])
-        for r in reversed(list(desc_rows))
-        if isinstance(r, dict) and r.get("close") and float(r["close"]) > 0
-    ]
-    if len(asc_closes) < 5:
-        return ema_50, ema_200, None, False
-
-    split_factor = 1.0
-    had_split_jump = False
-    for idx_c in range(1, len(asc_closes)):
-        prev_v = asc_closes[idx_c - 1]
-        cur_v = asc_closes[idx_c]
-        if prev_v > 0 and cur_v / prev_v < 0.45:
-            sp_ratio = cur_v / prev_v
-            asc_closes[:idx_c] = [c * sp_ratio for c in asc_closes[:idx_c]]
-            split_factor *= sp_ratio
-            had_split_jump = True
-
-    out_split_factor: Optional[float] = round(split_factor, 4) if (had_split_jump and split_factor < 0.45) else None
-    recent_25 = asc_closes[-25:]
-    max_25 = max(recent_25) if recent_25 else close
-    # Only treat DB EMAs as split-stale when >= 1.85x above the 25-session high (i.e. >= 2:1 unadjusted split).
-    # Normal bear-market drawdowns (e.g. -25% to -45% like KORA) MUST keep their true 200-session DB EMA!
-    stale_ema = bool(
-        (ema_50 and max_25 > 0 and ema_50 > max_25 * 1.85)
-        or (ema_200 and max_25 > 0 and ema_200 > max_25 * 1.85)
-    )
-    if (had_split_jump or stale_ema) and len(asc_closes) >= 20:
-        def _ewm_span(vals: List[float], span: int) -> float:
-            alpha = 2.0 / (span + 1.0)
-            cur = vals[0]
-            for v_c in vals[1:]:
-                cur = alpha * v_c + (1.0 - alpha) * cur
-            return round(cur, 4)
-
-        return _ewm_span(asc_closes, 50), _ewm_span(asc_closes, 200), out_split_factor, True
-    return ema_50, ema_200, out_split_factor, False
+    from api.agentic_chat.domain_facts import resolve_effective_emas
+    return resolve_effective_emas(desc_rows, ema_50, ema_200, close)
 
 
 _WYCKOFF_PHASE_AR_MAP: Dict[str, str] = {
@@ -1689,10 +1651,14 @@ def _compute_stock_context_metrics(
     support_1: Optional[float],
     resistance_1: Optional[float],
     stop_loss: Optional[float],
+    *,
+    support_2: Optional[float] = None,
+    resistance_2: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Pre-compute exact percentage distances, EMA position tags, tactical near-term support/stop, and risk/reward."""
     if not close or close <= 0:
         return {}
+    from api.agentic_chat.domain_facts import format_ordered_levels_ar
     metrics: Dict[str, Any] = {}
     if ema_50:
         metrics["above_ema50"] = close >= ema_50
@@ -1764,6 +1730,21 @@ def _compute_stock_context_metrics(
         dist_parts.append(f"المقاومة الأولى ({resistance_1}): {dist_r1_pct:+.2f}%")
     if dist_parts:
         metrics["levels_distance_ar"] = " | ".join(dist_parts)
+
+    metrics.update(
+        format_ordered_levels_ar(
+            close,
+            support_1=support_1,
+            stop_loss=stop_loss,
+            support_2=support_2,
+            resistance_1=resistance_1,
+            resistance_2=resistance_2,
+            ema_50=ema_50,
+            ema_200=ema_200,
+            tactical_support=metrics.get("tactical_support"),
+            tactical_stop_loss=metrics.get("tactical_stop_loss"),
+        )
+    )
 
     return metrics
 
@@ -2822,7 +2803,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 )
 
             change_pct = _safe_float(latest_tech.get("change_pct"))
-            sharia = is_sharia_compliant(sym)
+            sharia = is_sharia_compliant(sym, market="EGX")
 
             king_score = _normalize_king_ai_score(latest_tech.get("king_ai_score"))
             acc_score = _safe_float(wyckoff_info.get("acc_score"))
@@ -2864,6 +2845,8 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 support_1=support_1,
                 resistance_1=resistance_1,
                 stop_loss=stop_loss,
+                support_2=support_2,
+                resistance_2=resistance_2,
             )
 
             sym_prices_egx = by_sym.get(sym, []) if "by_sym" in locals() else []
@@ -4264,7 +4247,7 @@ def _sync_get_recommendations(
     recs = []
     for r in rows:
         sym = r.get("symbol")
-        if sharia_only and not is_sharia_compliant(sym):
+        if sharia_only and not is_sharia_compliant(sym, market="EGX"):
             continue
 
         stock_name_ar = _alias_name_for_symbol(sym, market="EGX")
@@ -4285,7 +4268,7 @@ def _sync_get_recommendations(
             "timeframe": "سوينغ يومي 🎯",
             "strategy": r.get("model_name") or "خوارزمية الذكاء الاصطناعي",
             "date": str(r.get("created_at") or "")[:10],
-            "is_sharia_compliant": is_sharia_compliant(sym),
+            "is_sharia_compliant": is_sharia_compliant(sym, market="EGX"),
         })
 
     if recs:
@@ -4700,7 +4683,7 @@ def _sync_get_technical_scan(
             continue
         seen.add(sym)
 
-        if sharia_only and not is_sharia_compliant(sym):
+        if sharia_only and not is_sharia_compliant(sym, market="EGX"):
             continue
 
         close = _safe_price(r.get("close"))
@@ -4756,7 +4739,7 @@ def _sync_get_technical_scan(
             "stop_loss": _safe_price(s1 * 0.98) if s1 else None,
             "verdict": verdict,
             "date": r.get("date"),
-            "is_sharia_compliant": is_sharia_compliant(sym),
+            "is_sharia_compliant": is_sharia_compliant(sym, market="EGX"),
         })
         if len(results) >= 10:
             break
@@ -5039,7 +5022,7 @@ def _sync_get_accumulation_stocks(
             continue
         seen.add(sym)
 
-        if sharia_only and not is_sharia_compliant(sym):
+        if sharia_only and not is_sharia_compliant(sym, market="EGX"):
             continue
 
         stocks.append({
@@ -5052,7 +5035,7 @@ def _sync_get_accumulation_stocks(
             "wyckoff_phase": r.get("wyckoff_phase") or "تجميع مؤسسي (Accumulation)",
             "consecutive_acc_days": r.get("consecutive_acc_days") or 1,
             "date": r.get("scan_date"),
-            "is_sharia_compliant": is_sharia_compliant(sym),
+            "is_sharia_compliant": is_sharia_compliant(sym, market="EGX"),
         })
         if len(stocks) >= 10:
             break
@@ -5575,7 +5558,7 @@ def _sync_get_fair_value(
             continue
         seen.add(sym)
 
-        if sharia_only and not is_sharia_compliant(sym):
+        if sharia_only and not is_sharia_compliant(sym, market="EGX"):
             continue
 
         close = _safe_price(r.get("close"))
@@ -5628,7 +5611,7 @@ def _sync_get_fair_value(
             "status": st_code_egx,
             "status_ar": st_ar_egx,
             "model": fv_model,
-            "is_sharia_compliant": is_sharia_compliant(sym),
+            "is_sharia_compliant": is_sharia_compliant(sym, market="EGX"),
             **fv_extra,
             "graham_gap_ar": _build_graham_gap_ar(close, fv_extra.get("graham_value")),
         })
@@ -5949,7 +5932,7 @@ def _sync_get_sharia_cleanser(
             out_sharia["zakat_amount_sar"] = zakat_amount
         return out_sharia
 
-    sharia = is_sharia_compliant(clean_sym)
+    sharia = is_sharia_compliant(clean_sym, market="EGX")
     out_egx: Dict[str, Any] = {
         "status": "success",
         "market": "EGX",
@@ -7030,7 +7013,8 @@ def _build_portfolio_view_payload(
     hold_watch_syms: List[str] = []
     do_not_buy_syms: List[str] = []
     conc_warnings: List[str] = []
-    est_cash_freed = 0.0
+    exit_cash_freed = 0.0
+    trim_cash_freed = 0.0
 
     for item in enriched:
         val_i = item.get("market_value") if item.get("market_value") is not None else (item.get("cost_basis") or 0.0)
@@ -7065,7 +7049,7 @@ def _build_portfolio_view_payload(
                 reasons.append("حقوق ملكية سالبة")
             if loss_mk:
                 reasons.append("شركة خاسرة وتقييم مالي ضعيف")
-            est_cash_freed += float(val_i or 0.0)
+            exit_cash_freed += float(val_i or 0.0)
             exit_priority_syms.append(sym_u)
         elif heavy_trim or over_and_weak:
             rot_act = "TRIM_EXCESS"
@@ -7076,7 +7060,7 @@ def _build_portfolio_view_payload(
                 reasons.append(f"مكرر ربحية متضخم (P/E={pe_v:.1f}x)")
             if below_both:
                 reasons.append("اتجاه هابط تحت EMA50 و EMA200")
-            est_cash_freed += float(val_i or 0.0) * 0.33
+            trim_cash_freed += float(val_i or 0.0) * 0.33
             trim_excess_syms.append(sym_u)
         elif (not loss_mk) and (fs_v is not None and fs_v >= 65.0) and (pe_v is None or pe_v <= 22.0):
             rot_act = "HOLD_CORE"
@@ -7159,13 +7143,24 @@ def _build_portfolio_view_payload(
     if totals_by_market:
         res_payload["totals_by_market"] = totals_by_market
     if enriched:
+        exit_cash_r = round(exit_cash_freed, 2)
+        trim_cash_r = round(trim_cash_freed, 2)
+        total_freed_r = round(exit_cash_freed + trim_cash_freed, 2)
         res_payload["portfolio_rotation_matrix"] = {
             "exit_priority_symbols": exit_priority_syms,
             "trim_excess_symbols": trim_excess_syms,
             "hold_core_symbols": hold_core_syms,
             "hold_watch_symbols": hold_watch_syms,
             "do_not_buy_symbols": do_not_buy_syms,
-            "estimated_cash_freed_from_exits": round(est_cash_freed, 2),
+            "exit_priority_cash_freed": exit_cash_r,
+            "trim_excess_cash_freed": trim_cash_r,
+            "estimated_cash_freed_from_exits": exit_cash_r,
+            "estimated_total_cash_freed": total_freed_r,
+            "cash_freed_breakdown_ar": (
+                f"تصفية أسهم أولوية الخروج فقط تحرّر {exit_cash_r:,.2f} "
+                f"+ تخفيف التركّز (33%) يحرّر {trim_cash_r:,.2f} "
+                f"= إجمالي {total_freed_r:,.2f} (لا تنسب الإجمالي الكلي لقائمة أولوية الخروج وحدها!)"
+            ),
             "current_cash_pct": round((cash / equity) * 100.0, 1) if equity and equity > 0 else 0.0,
             "concentration_warnings": conc_warnings,
             "note_ar": (

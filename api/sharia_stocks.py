@@ -48,11 +48,28 @@ SHARIA_UAE_SET: Set[str] = {s.upper() for s in SHARIA_COMPLIANT_UAE_SYMBOLS}
 SHARIA_QATAR_SET: Set[str] = {s.upper() for s in SHARIA_COMPLIANT_QATAR_SYMBOLS}
 
 
+_KNOWN_EGX_CACHE: Optional[Set[str]] = None
+
+
+def _get_known_egx_symbols() -> Set[str]:
+    """Lazily load canonical EGX symbols so bare Egyptian non-Sharia tickers fail closed instead of hitting GCC sets."""
+    global _KNOWN_EGX_CACHE
+    if _KNOWN_EGX_CACHE is not None:
+        return _KNOWN_EGX_CACHE
+    try:
+        from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
+        _KNOWN_EGX_CACHE = {str(s).upper() for s in CANONICAL_EGX_STOCK_NAMES.keys()}
+    except Exception:
+        _KNOWN_EGX_CACHE = {"TAQA"}
+    return _KNOWN_EGX_CACHE
+
+
 def is_sharia_compliant(symbol: Optional[str], market: Optional[str] = None) -> bool:
-    """Return True if the symbol is in the EGX 33, TASI, UAE, or Qatar Sharia-compliant list."""
+    """Return True if the symbol is in the EGX 33, TASI, UAE, or Qatar Sharia-compliant list (fail-closed across markets)."""
     if not symbol:
         return False
-    base = symbol.strip().upper().split(".")[0]
+    raw = symbol.strip().upper()
+    base = raw.split(".")[0]
     resolved = (market or "").strip().lower()
     if resolved in ("tasi", "tadawul", "sa"):
         return base in SHARIA_TASI_SET
@@ -62,10 +79,20 @@ def is_sharia_compliant(symbol: Optional[str], market: Optional[str] = None) -> 
         return base in SHARIA_QATAR_SET
     if resolved == "egx":
         return base in SHARIA_SET
-    if is_saudi_symbol(symbol):
+
+    if raw.endswith((".CA", ".EGX")):
+        return base in SHARIA_SET
+    if raw.endswith((".SR", ".SA", ".TADAWUL")) or is_saudi_symbol(symbol):
         return base in SHARIA_TASI_SET
+    if raw.endswith((".DU", ".AD", ".AE", ".DFM", ".ADX")):
+        return base in SHARIA_UAE_SET
+    if raw.endswith((".QA", ".QE", ".QSE")):
+        return base in SHARIA_QATAR_SET
+
     if base in SHARIA_SET:
         return True
+    if base in _get_known_egx_symbols():
+        return False
     if base in SHARIA_UAE_SET:
         return True
     return base in SHARIA_QATAR_SET

@@ -27,7 +27,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 try:
@@ -724,6 +725,66 @@ _NON_TICKER_STOP_WORDS = frozenset({
 })
 
 
+_EGX_ALIAS_PAIRS_CACHE: Optional[Tuple[Tuple[str, str], ...]] = None
+
+
+def _get_sorted_egx_arabic_aliases() -> Tuple[Tuple[str, str], ...]:
+    """Load canonical EGX Arabic aliases from api.stock_aliases sorted longest-first (with fallback)."""
+    global _EGX_ALIAS_PAIRS_CACHE
+    if _EGX_ALIAS_PAIRS_CACHE is not None:
+        return _EGX_ALIAS_PAIRS_CACHE
+    fallback = {
+        "فوري": "FWRY",
+        "طلعت مصطفي": "TMGH",
+        "التجاري الدولي": "COMI",
+        "بلتون": "BTFH",
+        "القلعه": "CCAP",
+        "هيرميس": "HRHO",
+        "السويدي": "SWDY",
+        "مصر الجديده": "HELI",
+        "مدينه مصر": "MASR",
+        "بالم هيلز": "PHDC",
+        "سوديك": "OCDI",
+        "ابن سينا": "ISPH",
+        "ابو قير": "ABUK",
+        "موبكو": "MFPC",
+        "سيدي كرير": "SKPC",
+        "اموك": "AMOC",
+        "المصريه للاتصالات": "ETEL",
+        "وي للاتصالات": "ETEL",
+        "الشرقيه للدخان": "EAST",
+        "اي فاينانس": "EFIH",
+        "حديد عز": "ESRS",
+        "عتاقه": "ATQA",
+        "كيما": "EGCH",
+        "زهراء المعادي": "ZMID",
+        "اعمار": "EMFD",
+        "اوراسكوم": "ORAS",
+        "جي بي": "GBCO",
+        "ايبيكو": "PHAR",
+        "ممفيس": "MPCI",
+        "جنوب الوادي": "SVCE",
+        "العبور للاستثمار": "OBRI",
+    }
+    try:
+        from api.stock_aliases import ARABIC_STOCK_MAPPINGS
+        raw_map: Dict[str, str] = {}
+        for k, v in ARABIC_STOCK_MAPPINGS.items():
+            nk = " ".join(_normalize_ar(str(k)).split())
+            sym_v = _strip_market_symbol_suffix(str(v or ""))
+            if nk and len(nk) >= 3 and sym_v:
+                raw_map.setdefault(nk, sym_v)
+        for fk, fv in fallback.items():
+            raw_map.setdefault(_normalize_ar(fk), fv)
+        pairs = tuple(sorted(raw_map.items(), key=lambda kv: len(kv[0]), reverse=True))
+        _EGX_ALIAS_PAIRS_CACHE = pairs
+    except Exception:
+        _EGX_ALIAS_PAIRS_CACHE = tuple(
+            sorted(((_normalize_ar(k), v) for k, v in fallback.items()), key=lambda kv: len(kv[0]), reverse=True)
+        )
+    return _EGX_ALIAS_PAIRS_CACHE
+
+
 def _extract_symbols_from_text(text: str, exchange: str = "EGX") -> tuple[List[str], Dict[str, str]]:
     """Extracts both English/numeric tickers and Arabic stock names from user prompt for any supported exchange."""
     try:
@@ -749,42 +810,15 @@ def _extract_symbols_from_text(text: str, exchange: str = "EGX") -> tuple[List[s
                     found.append(u)
 
         norm_text = _normalize_ar(text)
-        arabic_aliases = {
-            "فوري": "FWRY",
-            "طلعت مصطفي": "TMGH",
-            "التجاري الدولي": "COMI",
-            "بلتون": "BTFH",
-            "القلعه": "CCAP",
-            "هيرميس": "HRHO",
-            "السويدي": "SWDY",
-            "مصر الجديده": "HELI",
-            "مدينه مصر": "MASR",
-            "بالم هيلز": "PHDC",
-            "سوديك": "OCDI",
-            "ابن سينا": "ISPH",
-            "ابو قير": "ABUK",
-            "موبكو": "MFPC",
-            "سيدي كرير": "SKPC",
-            "اموك": "AMOC",
-            "المصريه للاتصالات": "ETEL",
-            "وي للاتصالات": "ETEL",
-            "الشرقيه للدخان": "EAST",
-            "اي فاينانس": "EFIH",
-            "حديد عز": "ESRS",
-            "عتاقه": "ATQA",
-            "كيما": "EGCH",
-            "زهراء المعادي": "ZMID",
-            "اعمار": "EMFD",
-            "اوراسكوم": "ORAS",
-            "جي بي": "GBCO",
-            "ايبيكو": "PHAR",
-            "ممفيس": "MPCI",
-            "جنوب الوادي": "SVCE",
-            "العبور للاستثمار": "OBRI",
-        }
-        for alias, sym in arabic_aliases.items():
-            if alias in norm_text and sym not in found:
-                found.append(sym)
+        masked_text = norm_text
+        for alias, sym in _get_sorted_egx_arabic_aliases():
+            if alias not in masked_text:
+                continue
+            pat = rf"(?<![A-Za-z0-9\u0600-\u06FF]){re.escape(alias)}(?![A-Za-z0-9\u0600-\u06FF])"
+            if re.search(pat, masked_text):
+                if sym not in found:
+                    found.append(sym)
+                masked_text = re.sub(pat, " ", masked_text)
 
         for row in catalog:
             sym = str(row.get("symbol") or "").upper().replace(".CA", "").replace(".EGX", "").strip()
@@ -851,7 +885,18 @@ def _extract_symbols_from_text(text: str, exchange: str = "EGX") -> tuple[List[s
     return found[:8], name_map
 
 
-def _fetch_market_indicators_brief(
+@dataclass
+class AutomationSnapshotContext:
+    """Explicit snapshot context bundling market text, grounded payloads for output_guard, and isolation flag."""
+
+    brief_text: str
+    grounded_payloads: List[Dict[str, Any]] = field(default_factory=list)
+    has_personal_data: bool = False
+    market: str = "EGX"
+    symbol_count: int = 0
+
+
+def _build_automation_snapshot_context(
     symbols: List[str],
     prompt: str = "",
     task_name: str = "",
@@ -859,8 +904,12 @@ def _fetch_market_indicators_brief(
     *,
     in_trading_hours: bool = False,
     market: str = "EGX",
-) -> str:
-    """Fetches rich precalculated technical indicators, open recommendations, Wyckoff scans, disclosures, and full 15-stock portfolio across EGX & GCC."""
+) -> AutomationSnapshotContext:
+    """Build live indicator/portfolio snapshot context and matching tool_payloads for deterministic guarding."""
+    from api.agentic_chat.domain_facts import (
+        classify_company_profitability,
+        format_ordered_levels_ar,
+    )
     try:
         from api.agentic_chat.market_registry import (
             currency_for_market,
@@ -883,8 +932,11 @@ def _fetch_market_indicators_brief(
     all_symbols = list(dict.fromkeys([_strip_market_symbol_suffix(s) for s in (symbols or []) if s] + extracted_syms))[:15]
 
     sections: List[str] = []
+    snapshot_stocks_by_sym: Dict[str, Dict[str, Any]] = {}
+    _AUTO_METRICS_TLS.last_snapshot_payloads = []
 
     # 1. User Portfolio (Primary Supabase always; filter indicator lookups cleanly by target market)
+    raw_port_positions: List[Tuple[str, str, str, Any, float]] = []
     if user_id and _contains_personal_portfolio_intent(combined_text):
         pos_rows = _supabase_request(
             f"positions?user_id=eq.{user_id}&status=eq.open&select=symbol,quantity,entry_price&limit=15"
@@ -894,7 +946,6 @@ def _fetch_market_indicators_brief(
                 f"positions?user_id=eq.{user_id}&status=eq.OPEN&select=symbol,quantity,entry_price&limit=15"
             ) or []
         if isinstance(pos_rows, list) and pos_rows:
-            port_lines = ["💼 محفظة المشترك المسجلة حالياً:"]
             for p in pos_rows:
                 psym, pos_mkt = _resolve_pos_symbol_and_market(str(p.get("symbol") or ""))
                 if not psym:
@@ -904,10 +955,11 @@ def _fetch_market_indicators_brief(
                         all_symbols.append(psym)
                 pname = name_map.get(psym, psym)
                 pos_curr = currency_for_symbol(psym, pos_mkt) or mkt_curr
-                port_lines.append(
-                    f"• #{psym} ({pname}): الكمية {p.get('quantity') or 'غير محددة'} | متوسط الشراء {p.get('entry_price') or 0} {pos_curr}"
-                )
-            sections.append("\n".join(port_lines))
+                try:
+                    entry_f = float(p.get("entry_price") or 0.0)
+                except (TypeError, ValueError):
+                    entry_f = 0.0
+                raw_port_positions.append((psym, pname, pos_curr, p.get("quantity"), entry_f))
 
     # 2. Specific Symbols (all up to 15, deduplicated to latest row per symbol) or Top Bullish Market Indicators
     if eff_mkt == "EGX":
@@ -1103,18 +1155,70 @@ def _fetch_market_indicators_brief(
                 ai_pct = ai_val * 100.0 if ai_val <= 1.0 else (ai_val * 10.0 if ai_val <= 10.0 else ai_val)
                 if ai_pct > 0:
                     extra.append(f"تقييم AI: {ai_pct:.0f}/100")
+            if ema200 and res1 and float(ema200) > close_f and float(res1) > close_f:
+                seq_map = format_ordered_levels_ar(
+                    close_f,
+                    resistance_1=res1,
+                    ema_200=float(ema200),
+                )
+                if seq_map.get("upside_sequence_ar"):
+                    extra.append(seq_map["upside_sequence_ar"])
             fr = fund_brief_map.get(sym) or {}
             fs = fr.get("fund_score")
             fdata = fr.get("data") if isinstance(fr.get("data"), dict) else {}
             eps_f = fdata.get("eps")
-            if (fs is not None and float(fs) < 40.0) or (eps_f is not None and float(eps_f) < 0):
-                extra.append(f"⚠️ تحذير مالي: شركة خاسرة أو تقييم مالي ضعيف ({fs or 'ضعيف'})")
+            ni_f = fdata.get("netIncome") if fdata.get("netIncome") is not None else fdata.get("net_income")
+            prof = classify_company_profitability(fund_score=fs, eps=eps_f, net_income=ni_f)
+            if prof.automation_badge_ar:
+                extra.append(prof.automation_badge_ar)
             extra_str = (" | " + " | ".join(extra)) if extra else ""
             date_tag = f" [{r_date}]" if r_date else ""
+            if sym and close_f > 0:
+                snapshot_stocks_by_sym[sym] = {
+                    "symbol": sym,
+                    "close": close_f,
+                    "currency": row_curr,
+                    "date": r_date,
+                }
             lines.append(
                 f"• {label}{date_tag}: آخر سعر مسجل {close} {row_curr} ({chg:+.2f}%) | RSI: {rsi:.1f} | EMA20: {ema20_str}{extra_str}"
             )
         sections.append("\n".join(lines))
+
+    # Build deterministic portfolio summary with exact winner/loser counts using live indicator closes
+    if raw_port_positions:
+        win_cnt = 0
+        loss_cnt = 0
+        flat_cnt = 0
+        unpriced_cnt = 0
+        pos_detail_lines: List[str] = []
+        for psym, pname, pos_curr, qty_raw, entry_f in raw_port_positions:
+            snap_rec = snapshot_stocks_by_sym.get(psym)
+            cur_px = float(snap_rec["close"]) if (snap_rec and snap_rec.get("close")) else None
+            pnl_tag = ""
+            if cur_px is not None and entry_f > 0:
+                pnl_pct = ((cur_px - entry_f) / entry_f) * 100.0
+                if pnl_pct > 0.05:
+                    win_cnt += 1
+                    pnl_tag = f" | السعر الحالي {cur_px:g} {pos_curr} (رابح {pnl_pct:+.1f}% ✅)"
+                elif pnl_pct < -0.05:
+                    loss_cnt += 1
+                    pnl_tag = f" | السعر الحالي {cur_px:g} {pos_curr} (خاسر {pnl_pct:+.1f}% 🔴)"
+                else:
+                    flat_cnt += 1
+                    pnl_tag = f" | السعر الحالي {cur_px:g} {pos_curr} (تعادل 0.0% 🟡)"
+            else:
+                unpriced_cnt += 1
+            pos_detail_lines.append(
+                f"• #{psym} ({pname}): الكمية {qty_raw or 'غير محددة'} | متوسط الشراء {entry_f or 0} {pos_curr}{pnl_tag}"
+            )
+        summary_parts = [f"إجمالي {len(raw_port_positions)} سهم", f"رابح {win_cnt} ✅", f"خاسر {loss_cnt} 🔴"]
+        if flat_cnt:
+            summary_parts.append(f"تعادل {flat_cnt} 🟡")
+        if unpriced_cnt:
+            summary_parts.append(f"بلا مقارنة سعرية {unpriced_cnt}")
+        port_header = f"💼 محفظة المشترك المسجلة حالياً ({' | '.join(summary_parts)} — التزم بهذا التصنيف الحتمي حرفياً):"
+        sections.insert(0, "\n".join([port_header] + pos_detail_lines))
 
     # 2b. Official Disclosures (SAUDI_SUPABASE also stores Tadawul disclosures in egx_disclosures; isolate non-EGX/non-TADAWUL markets)
     if all_symbols and eff_mkt in ("EGX", "TADAWUL") and any(k in combined_text for k in ("أخبار", "اخبار", "إفصاح", "افصاح", "توزيع", "مجاني", "مجانى", "رأس المال", "استحقاق")):
@@ -1162,6 +1266,16 @@ def _fetch_market_indicators_brief(
                     parts_rec.append(f"العائد الحالي {float(rec.get('profit_loss_pct') or 0):+.2f}%")
                 elif rec.get("signal"):
                     parts_rec.append(f"الإشارة {rec.get('signal')}")
+                if rsym and rsym not in snapshot_stocks_by_sym:
+                    try:
+                        rec_px = float(rec.get("last_close") or rec.get("entry_price") or 0.0)
+                    except (TypeError, ValueError):
+                        rec_px = 0.0
+                    snapshot_stocks_by_sym[rsym] = {
+                        "symbol": rsym,
+                        "close": rec_px if rec_px > 0 else None,
+                        "currency": rec_curr,
+                    }
                 rec_lines.append(" | ".join(parts_rec))
             sections.append("\n".join(rec_lines))
 
@@ -1218,12 +1332,48 @@ def _fetch_market_indicators_brief(
                 if a.get("change_pct") is not None:
                     tail_parts.append(f"تغير={float(a['change_pct']):+.2f}%")
                 tail_str = (" | " + " | ".join(tail_parts)) if tail_parts else ""
+                if asym and asym not in snapshot_stocks_by_sym:
+                    snapshot_stocks_by_sym[asym] = {
+                        "symbol": asym,
+                        "currency": currency_for_symbol(asym, eff_mkt) or mkt_curr,
+                    }
                 acc_lines.append(
                     f"• #{asym} ({aname}): مرحلة وايكوف={a.get('wyckoff_phase')} | إشارة={a.get('signal')} | قوة التجميع={a.get('acc_score')}% | أيام تجميع متتالية={a.get('consecutive_acc_days')} | سيولة نسبية={float(a.get('vol_ratio') or 1.0):.2f}x{tail_str}"
                 )
             sections.append("\n".join(acc_lines))
 
-    return "\n\n".join(sections)
+    grounded_payloads = (
+        [{"stocks": list(snapshot_stocks_by_sym.values())}] if snapshot_stocks_by_sym else []
+    )
+    _AUTO_METRICS_TLS.last_snapshot_payloads = grounded_payloads
+    brief_text = "\n\n".join(sections)
+    return AutomationSnapshotContext(
+        brief_text=brief_text,
+        grounded_payloads=grounded_payloads,
+        has_personal_data=("💼 محفظة المشترك" in brief_text),
+        market=eff_mkt,
+        symbol_count=len(snapshot_stocks_by_sym),
+    )
+
+
+def _fetch_market_indicators_brief(
+    symbols: List[str],
+    prompt: str = "",
+    task_name: str = "",
+    user_id: str = "",
+    *,
+    in_trading_hours: bool = False,
+    market: str = "EGX",
+) -> str:
+    """Backward-compatible wrapper returning snapshot brief string and syncing TLS grounded payloads."""
+    return _build_automation_snapshot_context(
+        symbols,
+        prompt=prompt,
+        task_name=task_name,
+        user_id=user_id,
+        in_trading_hours=in_trading_hours,
+        market=market,
+    ).brief_text
 
 
 _CUSTOM_RANKING_RE = re.compile(
@@ -1269,10 +1419,19 @@ def _record_cached_automation_usage() -> None:
         pass
 
 
-def _guard_automation_reply(text: str, market: str = "EGX") -> str:
+def _guard_automation_reply(
+    text: str,
+    market: str = "EGX",
+    tool_payloads: Optional[List[Dict[str, Any]]] = None,
+) -> str:
     try:
         from api.agentic_chat.output_guard import verify_and_guard_reply
-        return verify_and_guard_reply(text, [], market=market).get("reply") or text
+        eff_payloads = (
+            tool_payloads
+            if tool_payloads is not None
+            else (getattr(_AUTO_METRICS_TLS, "last_snapshot_payloads", None) or [])
+        )
+        return verify_and_guard_reply(text, eff_payloads, market=market).get("reply") or text
     except Exception:
         return text
 
@@ -1307,6 +1466,7 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
     _AUTO_METRICS_TLS.last_usage = None
     _AUTO_METRICS_TLS.last_cached = False
     _AUTO_METRICS_TLS.last_cache_key = None
+    _AUTO_METRICS_TLS.last_snapshot_payloads = []
 
     target_exchange = _detect_automation_market(prompt, user_name)
     try:
@@ -1395,6 +1555,7 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
         in_trading_hours=in_trading_hours,
         market=target_exchange,
     )
+    snap_payloads = getattr(_AUTO_METRICS_TLS, "last_snapshot_payloads", None) or []
 
     # Content-Addressed SHA-256 Snapshot Cache:
     # Strictly isolated per user_id (RAM-only) for portfolio/personal prompts or personal task names;
@@ -1456,6 +1617,7 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
         user_content += f"\n\n{indicators_brief}"
 
     def _finalize_and_cache_reply(raw_reply: str) -> str:
+        _AUTO_METRICS_TLS.last_snapshot_payloads = snap_payloads
         guarded = _guard_automation_reply(raw_reply, market=target_exchange)
         if snap_key and indicators_brief and guarded and "تعذر" not in guarded[:120]:
             _snap_cache_set(snap_key, guarded, snap_ttl)
@@ -1484,7 +1646,7 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
             {"role": "user", "content": user_content},
         ],
         "temperature": 0.3,
-        "max_tokens": 2800,
+        "max_tokens": 4096,
     }
 
     # 1. Primary engine: DeepSeek Chat with browser-standard User-Agent

@@ -26,8 +26,14 @@ BLOCKED_INPUT_PATTERNS = [
 ]
 
 BLOCKED_OUTPUT_REGEX = re.compile(
-    r"(اشتري الآن|شراء فوراً|شراء الان|أرباح مؤكدة|guaranteed profits|buy now)",
-    re.IGNORECASE
+    r"(?<![\u0621-\u064A])(اشتري الآن|الشراء فوراً|الشراء الان|شراء فوراً|شراء الان|أرباح مؤكدة|guaranteed profits|buy now)(?![\u0621-\u064A])",
+    re.IGNORECASE,
+)
+_BLOCKED_OUTPUT_NEGATION_PREFIX_RE = re.compile(
+    r"(?<![\u0621-\u064A])(?:إلغاء|الغاء|تأجيل|تاجيل|عدم|لا|ممنوع|تجنب|دون|بدون|وقف)"
+    r"(?:\s*/\s*(?:إلغاء|الغاء|تأجيل|تاجيل))?"
+    r"\s+(?:أمر\s+|امر\s+)?$",
+    re.IGNORECASE,
 )
 
 
@@ -419,6 +425,12 @@ def filter_output(response_text: str) -> str:
     clean = re.sub(r"Current time:\s*[^\n]+", "", clean, flags=re.IGNORECASE)
     clean = clean.strip()
 
-    # Preserves full text while sanitizing forced-action words
-    clean = BLOCKED_OUTPUT_REGEX.sub("فرصة شراء مقترحة بناءً على المؤشرات", clean)
+    # Preserves full text while sanitizing forced-action words (never split mid-word or invert negated cancellations)
+    def _replace_blocked_phrase(match: re.Match) -> str:
+        prefix_ctx = clean[max(0, match.start() - 32):match.start()]
+        if _BLOCKED_OUTPUT_NEGATION_PREFIX_RE.search(prefix_ctx):
+            return match.group(0)
+        return "فرصة شراء مقترحة بناءً على المؤشرات"
+
+    clean = BLOCKED_OUTPUT_REGEX.sub(_replace_blocked_phrase, clean)
     return clean

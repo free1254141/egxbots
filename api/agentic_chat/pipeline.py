@@ -712,36 +712,49 @@ def _dedupe_redundant_search_calls(
     *,
     default_market: str = "EGX",
     max_per_term: int = 2,
+    max_same_market_per_turn: int = 2,
 ) -> Tuple[List[Tuple[int, str, Dict[str, Any]]], Dict[int, Dict[str, Any]]]:
     """
-    Prevent repeated `search_stocks` calls for the same (market, query) or excessive cross-market
-    re-searches of the same unlisted term (>2 calls per normalized term in a single turn).
+    Prevent repeated `search_stocks` calls for the same (market, query), excessive cross-market
+    re-searches of the same unlisted term (>2 calls per normalized term), or >2 searches in the
+    same market within a single turn (stopping 3-call token spirals on unlisted companies like 'مصر للتأمين').
     """
     seen_keys = set(already_searched_keys or ())
     term_counts = dict(already_searched_terms or {})
+    mkt_counts: Dict[str, int] = {}
+    for prev_mkt, _ in seen_keys:
+        mkt_counts[prev_mkt] = mkt_counts.get(prev_mkt, 0) + 1
     active_calls: List[Tuple[int, str, Dict[str, Any]]] = []
     short_circuits: Dict[int, Dict[str, Any]] = {}
     dup_note = {
         "status": "already_searched_in_turn",
-        "note": "search_stocks was already executed for this term in this turn. Do not repeat search_stocks; answer concisely based on the earlier search result.",
+        "note": "search_stocks was already executed for this term or market cap reached in this turn. Do not repeat search_stocks; answer concisely based on the earlier search result.",
     }
 
     for idx, fn_name, fn_args in prepared_calls:
         if fn_name != "search_stocks" or not isinstance(fn_args, dict):
             active_calls.append((idx, fn_name, fn_args))
             continue
-        raw_q = str(fn_args.get("query") or "").strip()
+        raw_q = str(
+            fn_args.get("query")
+            or ("|".join(str(x) for x in fn_args["queries"]) if isinstance(fn_args.get("queries"), list) else "")
+        ).strip()
         norm_q = " ".join(_norm_ar_hint(raw_q).split())
         if not norm_q:
             active_calls.append((idx, fn_name, fn_args))
             continue
         mkt = normalize_exchange_code(fn_args.get("market") or default_market)
         key = (mkt, norm_q)
-        if key in seen_keys or term_counts.get(norm_q, 0) >= max_per_term:
+        if (
+            key in seen_keys
+            or term_counts.get(norm_q, 0) >= max_per_term
+            or mkt_counts.get(mkt, 0) >= max_same_market_per_turn
+        ):
             short_circuits[idx] = dup_note
             continue
         seen_keys.add(key)
         term_counts[norm_q] = term_counts.get(norm_q, 0) + 1
+        mkt_counts[mkt] = mkt_counts.get(mkt, 0) + 1
         active_calls.append((idx, fn_name, fn_args))
 
     return active_calls, short_circuits
@@ -1209,9 +1222,10 @@ def _is_unambiguous_standalone_input(msg: Optional[str], market: str = "EGX") ->
         if cand_key and cand_key.startswith("vip_stock_"):
             return True
     # 2-word explicit ticker analysis command (e.g. 'ELKA تحليل', 'تحليل ELKA', 'حلل COMI')
-    # Strictly 2 tokens so 3-word phrases like 'حلل سهم PHDC' remain False (preserving contextual-followup tests).
+    # plus noun form 'تحليل سهم <EXPLICIT_TICKER>' (e.g. 'تحليل سهم ELKA' in long threads),
+    # while keeping imperative 'حلل سهم PHDC' False (preserving contextual-followup contract tests).
     if re.fullmatch(
-        r"(?:(?:تحليل|حلل)\s+[A-Za-z0-9]{2,12}(?:\.[A-Za-z]{2,8})?|[A-Za-z0-9]{2,12}(?:\.[A-Za-z]{2,8})?\s+(?:تحليل|حلل))",
+        r"(?:(?:تحليل(?:\s+سهم)?|حلل)\s+[A-Za-z0-9]{2,12}(?:\.[A-Za-z]{2,8})?|[A-Za-z0-9]{2,12}(?:\.[A-Za-z]{2,8})?\s+(?:تحليل|حلل))",
         clean,
     ):
         cand_key = build_analysis_cache_key(clean, market=market)
@@ -2314,7 +2328,10 @@ async def _run_agentic_chat_stream_impl(
                                 d_mkt = normalize_exchange_code((eff_args or {}).get("market") or tool_default_mkt)
                                 fetched_disc_syms_turn.add((d_mkt, d_ok))
                     if fn_name == "search_stocks" and isinstance(eff_args, dict):
-                        s_raw_q = str(eff_args.get("query") or "").strip()
+                        s_raw_q = str(
+                            eff_args.get("query")
+                            or ("|".join(str(x) for x in eff_args["queries"]) if isinstance(eff_args.get("queries"), list) else "")
+                        ).strip()
                         s_norm_q = " ".join(_norm_ar_hint(s_raw_q).split())
                         if s_norm_q and not (isinstance(r, dict) and r.get("status") == "already_searched_in_turn"):
                             s_mkt = normalize_exchange_code(eff_args.get("market") or tool_default_mkt)

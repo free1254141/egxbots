@@ -17,6 +17,7 @@ FILES_TO_SYNC = [
     "api/agentic_chat/__init__.py",
     "api/agentic_chat/analysis_cache.py",
     "api/agentic_chat/auth_guard.py",
+    "api/agentic_chat/domain_facts.py",
     "api/agentic_chat/intraday_volume.py",
     "api/agentic_chat/market_registry.py",
     "api/agentic_chat/output_guard.py",

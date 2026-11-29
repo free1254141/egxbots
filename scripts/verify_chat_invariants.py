@@ -37,6 +37,7 @@ CRITICAL_MODULES = [
 CRITICAL_MODULES = [m for m in CRITICAL_MODULES if m]
 
 OFFLINE_TEST_SUITES = [
+    "api/tests/test_sunday_audit_fixes_2026_11_29.py",
     "api/tests/test_structural_chat_hardening_2026_11_28.py",
     "api/tests/test_structural_chat_hardening_2026_11_27.py",
     "api/tests/test_chat_audit_2026_11_26_fixes.py",
@@ -108,6 +109,78 @@ def _check_hf_manifest_imports() -> None:
     print(f"[OK] HF sync manifest covers all {len(CRITICAL_MODULES)} modules and their local api.* imports.")
 
 
+def _check_architectural_contracts() -> None:
+    """Enforce static architectural contracts across backend & frontend so recurring bugs cannot re-enter."""
+    import re
+
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    violations: list[str] = []
+
+    # 1. Sharia Market-Scoping Contract: every is_sharia_compliant() call in agentic_chat/ & fair_value_engine.py MUST pass market=
+    sharia_scope_targets = sorted((ROOT / "api" / "agentic_chat").glob("*.py")) + [ROOT / "api" / "fair_value_engine.py"]
+    for p in sharia_scope_targets:
+        if not p.exists():
+            continue
+        tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                fn_name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                if fn_name == "is_sharia_compliant":
+                    has_market_kw = any(kw.arg == "market" for kw in node.keywords)
+                    if len(node.args) < 2 and not has_market_kw:
+                        violations.append(
+                            f"SHARIA_UNSCOPED: {p.relative_to(ROOT).as_posix()}:{node.lineno} calls is_sharia_compliant without market="
+                        )
+
+    # 2. EGX_USD_SYMBOLS 3-Way Parity Contract (market_registry == fair_value_engine == web fair-value.ts)
+    from api.agentic_chat.market_registry import EGX_USD_SYMBOLS as REG_USD
+    fv_py_src = (ROOT / "api" / "fair_value_engine.py").read_text(encoding="utf-8")
+    m_py_fb = re.search(r"EGX_USD_SYMBOLS\s*=\s*frozenset\(\{([\s\S]*?)\}\)", fv_py_src)
+    fv_py_set = set(re.findall(r'"([A-Z0-9_]+)"', m_py_fb.group(1))) if m_py_fb else set()
+    ts_src = (ROOT / "web" / "src" / "lib" / "market" / "fair-value.ts").read_text(encoding="utf-8")
+    m_ts_usd = re.search(r"const\s+EGX_USD_SYMBOLS\s*=\s*new\s+Set\(\[([\s\S]*?)\]\)", ts_src)
+    ts_usd_set = set(re.findall(r'"([A-Z0-9_]+)"', m_ts_usd.group(1))) if m_ts_usd else set()
+    if set(REG_USD) != fv_py_set or set(REG_USD) != ts_usd_set:
+        violations.append(
+            f"EGX_USD_PARITY_DRIFT: registry={sorted(REG_USD)} py_fallback={sorted(fv_py_set)} ts={sorted(ts_usd_set)}"
+        )
+
+    # 3. Canonical Stock Names Integrity Contract (Python + TypeScript parity for 6 previously corrupted EGX names)
+    from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
+    ts_names_src = (ROOT / "web" / "src" / "lib" / "ai" / "stock-names.ts").read_text(encoding="utf-8")
+    canonical_guards = {
+        "AIH": ("العربية للاستثمارات القابضة", "العروبة للسمسرة"),
+        "ALEX": ("الإسكندرية للأسمنت", "الغزل والنسيج"),
+        "DEIN": ("الدلتا للتأمين", "دايس"),
+        "GMCI": ("جي إم سي", "شيني"),
+        "MATD": ("مرسى مرسى علم", "مرسيليا"),
+        "MEPA": ("ميديكال باكجينج", "صناعة الزجاج"),
+    }
+    for sym, (must_have, must_not) in canonical_guards.items():
+        py_ar = (CANONICAL_EGX_STOCK_NAMES.get(sym) or {}).get("name_ar", "")
+        if must_have not in py_ar or must_not in py_ar:
+            violations.append(f"CANONICAL_NAME_PY_{sym}: invalid name_ar={py_ar!r}")
+        m_ts_entry = re.search(rf"^\s*{sym}:\s*\{{([^\n]+)\}}", ts_names_src, re.MULTILINE)
+        ts_line = m_ts_entry.group(1) if m_ts_entry else ""
+        if must_have not in ts_line or must_not in ts_line:
+            violations.append(f"CANONICAL_NAME_TS_{sym}: invalid ts_line={ts_line!r}")
+
+    # 4. Automation Grounding & Synthesis Ceiling Contract
+    worker_src = (ROOT / "api" / "scheduled_automations_worker.py").read_text(encoding="utf-8")
+    if '"max_tokens": 2800' in worker_src or '"max_tokens": 4096' not in worker_src:
+        violations.append("AUTOMATION_MAX_TOKENS: expected '\"max_tokens\": 4096' (no 2800 ceiling)")
+    if "domain_facts" not in worker_src:
+        violations.append("AUTOMATION_DOMAIN_FACTS: scheduled_automations_worker.py must use domain_facts")
+    if re.search(r"verify_and_guard_reply\(\s*[^,]+,\s*\[\s*\]", worker_src):
+        violations.append("AUTOMATION_EMPTY_GUARD_PAYLOADS: verify_and_guard_reply called with literal []")
+
+    if violations:
+        raise RuntimeError("Architectural contract violations detected:\n  - " + "\n  - ".join(violations))
+    print("[OK] Architectural contracts passed (Sharia scoping, EGX_USD parity, canonical names, automation grounding).")
+
+
 def _run_offline_pytest() -> int:
     suites = [t for t in OFFLINE_TEST_SUITES if (ROOT / t).exists()]
     cmd = [sys.executable, "-m", "pytest", *suites, "-q"]
@@ -119,6 +192,7 @@ def _run_offline_pytest() -> int:
 def main() -> int:
     _compile_all()
     _check_hf_manifest_imports()
+    _check_architectural_contracts()
     rc = _run_offline_pytest()
     if rc == 0:
         print("[PASS] All chat/quant/optimizer/automation offline invariants passed.")

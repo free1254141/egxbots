@@ -80,9 +80,9 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "استثمار وسياحة"
     },
     "AIH": {
-        "name_ar": "العروبة للسمسرة",
+        "name_ar": "العربية للاستثمارات القابضة",
         "name_en": "Arabia Investments Holding SAE",
-        "sector": "سوق الأسهم المصرية"
+        "sector": "خدمات مالية غير مصرفية"
     },
     "AIND": {
         "name_ar": "العربية للاستثمارات والتنمية القابضة",
@@ -105,9 +105,9 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "نقل ولوجستيات"
     },
     "ALEX": {
-        "name_ar": "الإسكندرية للغزل والنسيج",
+        "name_ar": "الإسكندرية للأسمنت بورتلاند",
         "name_en": "Alexandria Cement Co.",
-        "sector": "سوق الأسهم المصرية"
+        "sector": "مواد بناء وأسمنت"
     },
     "ALRA": {
         "name_ar": "أطلس لاستصلاح الأراضي والتصنيع الزراعي",
@@ -370,9 +370,9 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "سوق الأسهم المصرية"
     },
     "DEIN": {
-        "name_ar": "دايس للملابس الجاهزة",
-        "name_en": "Dice Sport & Casual Wear",
-        "sector": "ملابس ومنسوجات"
+        "name_ar": "الدلتا للتأمين",
+        "name_en": "Delta Insurance",
+        "sector": "تأمين"
     },
     "DGTZ": {
         "name_ar": "ديجيتايز للاستثمار والتقنية",
@@ -640,9 +640,9 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "سوق الأسهم المصرية"
     },
     "GMCI": {
-        "name_ar": "العامة لمنتجات الخزف والصيني شيني",
+        "name_ar": "جي إم سي للاستثمارات الصناعية والتجارية المالية",
         "name_en": "GMC Group for Industrial Commercial & Financial Investments",
-        "sector": "سوق الأسهم المصرية"
+        "sector": "تجارة وتوزيع"
     },
     "GOUR": {
         "name_ar": "جورميه للأغذية",
@@ -830,9 +830,9 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "عقارات"
     },
     "MATD": {
-        "name_ar": "مرسيليا المصرية الخليجية للاستثمار العقاري",
-        "name_en": "Marseilia Almasreia Alkhalegeya",
-        "sector": "عقارات"
+        "name_ar": "مرسى مرسى علم للتنمية السياحية",
+        "name_en": "Marsa Marsa Alam For Tourism Development",
+        "sector": "سياحة وفنادق"
     },
     "MBEG": {
         "name_ar": "إم بي للهندسة والمقاولات",
@@ -870,9 +870,9 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "سوق الأسهم المصرية"
     },
     "MEPA": {
-        "name_ar": "الشرق الأوسط لصناعة الزجاج",
+        "name_ar": "ميديكال باكجينج (العبوات الطبية)",
         "name_en": "Medical Packaging Company",
-        "sector": "سوق الأسهم المصرية"
+        "sector": "رعاية صحية وأدوية"
     },
     "MFPC": {
         "name_ar": "مصر لإنتاج الأسمدة - موبكو",

@@ -64,10 +64,8 @@ export interface FairValueReport {
 }
 
 const EGX_USD_SYMBOLS = new Set([
-  "ADPC", "ANFI", "APSW", "CERA", "DAPH", "EGBE", "EGSA", "EGTS",
-  "EKHO", "FAITA", "GPPL", "GRCA", "GMCI", "MAFI", "MENA", "MOIL",
-  "MOSC_USD", "NAHO", "NDRL", "NINH", "PHTV", "SAIB", "SCTS",
-  "SMFR", "TRTO", "UNIP_USD", "VERT",
+  "CFGH", "EGBE", "EGSA", "EKHO", "FAITA", "GPPL", "MOIL", "MOSC_USD",
+  "NAHO", "NDRL", "SAIB", "SEIGA", "SPHT", "TRTO", "UNIP_USD", "VLMR",
 ]);
 
 const GENERIC_PLACEHOLDER_SECTORS = new Set([

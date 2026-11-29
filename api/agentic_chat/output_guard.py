@@ -170,17 +170,82 @@ def _norm_ar_guard(text: str) -> str:
 _BUY_INCREASE_CUES_RE = re.compile(
     r"(?:زيادة|تعزيز|شراء|زود|تزود|اضف|اضافة|التعزيز|الزيادة|ادخل|دخول|شراء\s+اضافي)"
 )
+_LOCAL_NEGATION_SCOPE_RE = re.compile(
+    r"(?:^|[\s(«\"'،؛:\-/])(?:لا|لم|لن|ليس|ليست|مش|غير|عدم|بدون|دون|بلا|ممنوع|منع|يمنع|تمنع|امنع|"
+    r"تجنب|ابتعد|توقف|ايقاف|وقف(?!\s+(?:ال)?خسارة)|الغاء|تاجيل|مستبعد|مستبعدة|فلا|ولا)"
+    r"(?:\s+(?:اي|ادني|تماما|حاليا|جديد|جديدة|اضافي|فكرة|قرار|امر|محاولة|ينصح|انصح|توجد|يوجد|"
+    r"مبرر|مسموح|مناسب|تسرع|اندفاع|وقت|بـ|في|عن|علي|لـ|ل|\S{1,12})){0,4}\s*(?:ال)?$"
+)
+_CLAUSE_HOLD_OR_NEGATION_RE = re.compile(
+    r"(?:(?:دون|بدون|بلا)\s+(?:\S+\s+){0,2}(?:زيادة|تعزيز|اضافة|شراء|توسع)|"
+    r"مراقبة\s+(?:دون|بدون|بلا)\s+(?:\S+\s+){0,2}(?:تعزيز|شراء|زيادة)|"
+    r"احتفظ\s+ب[^\n]{0,160}(?:(?:دون|بدون|بلا)\s+(?:\S+\s+){0,2}(?:تعزيز|شراء|زيادة|اضافة)|فقط|ولا\s+تعزز|ولا\s+تزود))"
+)
+_STRONG_CLAUSE_DELIM_RE = re.compile(r"\s*(?:[|؛;—–→]|->|\bبينما\b|\bاما\b|\bلكن\b)\s*")
+_SELL_THEN_CONTRAST_BUY_RE = re.compile(
+    r"((?:بيع|تصفية|تخارج|خروج)[^\n]{1,45}?)\s+(و(?:شراء|تعزيز|زيادة|اضافة)(?![\u0621-\u064A]))"
+)
+_SAFE_SNAKE_TOKENS = frozenset({
+    "egx_30", "egx_70", "egx_100", "egx_33",
+    "mosc_usd", "unip_usd",
+    "ema_20", "ema_50", "ema_200", "sma_20", "sma_50", "sma_200",
+    "rsi_14", "atr_14", "vwap_20", "adx_14", "cmf_20",
+})
+_GENERIC_SNAKE_LITERAL_RE = re.compile(
+    r"(?<![A-Za-z0-9_/@#])(?:\(\s*)?`?([a-z][a-z0-9]{1,20}(?:_[a-z0-9]{1,20}){1,4})`?\s*[:=]\s*"
+    r"(?:(?i:true|false|null|none)|-?\d+(?:\.\d+)?)\s*`?(?:\s*\))?",
+)
 _EXIT_OR_NEGATION_CUES_RE = re.compile(
     r"(?:لا\s+تزيد|لا\s+ينصح|لا\s+انصح|تجنب|ممنوع|مستبعد|مستبعدة|بيع|تصفية|تخارج|الغاء|خروج|"
     r"قبل\s+بيع|عوضا\s+عن|بدلا\s+من|عدم\s+الشراء|عدم\s+الزيادة|لا\s+تشتري|غير\s+مناسب|"
-    r"دون\s+زيادة|بدون\s+زيادة|بلا\s+زيادة|دون\s+تعزيز|بدون\s+تعزيز|بلا\s+تعزيز|"
-    r"دون\s+اضافة|بدون\s+اضافة|لا\s+اضافة|لا\s+مضاعفة|فلا\s+مضاعفة|"
+    r"(?:دون|بدون|بلا)\s+(?:اي\s+)?(?:زيادة|تعزيز|اضافة|شراء|توسع)|"
+    r"لا\s+اضافة|لا\s+مضاعفة|فلا\s+مضاعفة|"
     r"سيخرج|ستخرج|يخرج|تخرج|يبقي\s+دون|لا\s+تشتر|لا\s+تعزز|لا\s+تزود|"
     r"ولا\s+تعزز|ولا\s+تزود|ولا\s+تشتر|ولا\s+تشتري|ولا\s+تضف|ولا\s+تضيف|"
     r"منع\s+التعزيز|منع\s+الشراء|يمنع\s+التعزيز|يمنع\s+الشراء|امنع|غير\s+مسموح|مش\s+للشراء|"
-    r"مراقبة\s+(?:دون|بدون|بلا)\s+(?:تعزيز|شراء|زيادة)|مراقبة\s+فقط|"
-    r"احتفظ\s+ب[^\n]{0,25}(?:دون|بدون|فقط|ولا\s+تعزز|ولا\s+تزود))"
+    r"مراقبة\s+(?:دون|بدون|بلا)\s+(?:اي\s+)?(?:تعزيز|شراء|زيادة)|مراقبة\s+فقط|"
+    r"احتفظ\s+ب[^\n]{0,140}(?:(?:دون|بدون|بلا)\s+(?:اي\s+)?(?:تعزيز|شراء|زيادة|اضافة)|فقط|ولا\s+تعزز|ولا\s+تزود))"
 )
+
+
+def _is_buy_cue_negated_in_clause(clause_norm: str, match_start: int, match_end: int) -> bool:
+    """Determine structurally whether a buy/increase cue match is negated within its local clause."""
+    local_prefix = clause_norm[max(0, match_start - 56):match_start]
+    if _LOCAL_NEGATION_SCOPE_RE.search(local_prefix):
+        return True
+    local_suffix = clause_norm[match_end:match_end + 28]
+    if re.search(r"^\s+(?:ممنوع|غير\s+مسموح|غير\s+مبرر|غير\s+مناسب|مش\s+مطلوب)", local_suffix):
+        return True
+    if _CLAUSE_HOLD_OR_NEGATION_RE.search(clause_norm) or _EXIT_OR_NEGATION_CUES_RE.search(clause_norm):
+        return True
+    return False
+
+
+def _find_affirmative_buy_symbols_on_line(raw_line: str, symbols: Any) -> List[str]:
+    """Split a line into polarity-coherent clauses and return symbols governed by an affirmative buy cue."""
+    if not symbols:
+        return []
+    clean_line = _norm_ar_guard(raw_line.replace("*", "").replace("`", ""))
+    if not _BUY_INCREASE_CUES_RE.search(clean_line):
+        return []
+    prepared = _SELL_THEN_CONTRAST_BUY_RE.sub(r"\1 | \2", clean_line)
+    clauses = [c.strip() for c in _STRONG_CLAUSE_DELIM_RE.split(prepared) if c and c.strip()]
+    matched_syms: List[str] = []
+    for clause in clauses:
+        buy_matches = list(_BUY_INCREASE_CUES_RE.finditer(clause))
+        if not buy_matches:
+            continue
+        has_affirmative_buy = any(
+            not _is_buy_cue_negated_in_clause(clause, m.start(), m.end())
+            for m in buy_matches
+        )
+        if not has_affirmative_buy:
+            continue
+        for sym in symbols:
+            if re.search(rf"(?<![A-Z0-9]){re.escape(sym)}(?![A-Z0-9])", clause):
+                if sym not in matched_syms:
+                    matched_syms.append(sym)
+    return matched_syms
 _FUNDAMENTAL_EXCLUSION_RE = re.compile(
     r"(?:خسائر|خسار|خاسر|سالبة|سالب|منعدم|صفري|تصفية|خروج|ضعيف|متضخم|loss|negative|illiquid|zero|exit|ميتة|متعثر)",
     re.IGNORECASE,
@@ -822,6 +887,77 @@ _PHANTOM_DIV_RE = re.compile(r"🎁\s*كوبون\s+قادم\s*:")
 _MC_PROB_INVERSION_RE = re.compile(
     r"احتمال\s+(?:الصعود|بلوغ\s+الهدف)[^\n]{0,40}(?:أعلى|أكبر)\s+من\s+(?:كسر\s+الوقف|الهبوط)"
 )
+_INVERTED_BREAKDOWN_STOP_RE = re.compile(
+    r"كسر\s+(?:الدعم\s+)?(?P<bold_wrap>\**)(?P<a_s>\d[\d,]*(?:\.\d+)?)(?P=bold_wrap)\s+يفتح(?:\s+الطريق)?\s+(?:لـ\s*|نحو\s+|إلى\s+)?(?P<b_mid>\**)(?P<b_s>\d[\d,]*(?:\.\d+)?)(?P=b_mid)(?:\s*،)?\s*(?:ثم|وكسر|مع\s+كسر)\s+(?:مستوى\s+)?وقف(?:\s+الخسارة)?(?:\s+الصارم|\s+العملي)?(?:\s+عند)?\s+(?P<b_end>\**)(?P<c_s>\d[\d,]*(?:\.\d+)?)(?P=b_end)"
+)
+_STOP_TO_HIGHER_SUPPORT_RE = re.compile(
+    r"(?P<prefix>(?:الوقف|وقف\s+الخسارة)(?:\s+الحقيقي|\s+المحسوب|\s+الصارم)?[^\n\d*]{0,14}\**(?<![\d.])(?P<stop_s>\d[\d,]*(?:\.\d+)?)(?!\s*%)\**[^\n]{0,40}?كسره[^\n]{0,30}?)"
+    r"(?<![\u0621-\u064A])(?:الهبوط|هبوط)\s+نحو\s+الدعم\s+(?P<b_sup>\**)(?<![\d.])(?P<sup_s>\d[\d,]*(?:\.\d+)?)(?!\s*%)(?P=b_sup)"
+)
+_RES_TO_LOWER_EMA_RE = re.compile(
+    r"(\**المقاومة(?:\s+الأولى)?\s+(\d[\d,]*(?:\.\d+)?)\**[^\n]{0,95}اختراق[^\n]{0,45})لاختبار\s+\**(?:متوسط\s+)?(EMA\s*(?:200|50))\**\s+عند\s+\**(\d[\d,]*(?:\.\d+)?)\**\s*كعتبة\s+تأكيد\s+أعلى"
+)
+
+
+def _fix_inverted_level_ordering(text: str) -> Tuple[str, bool]:
+    """Deterministically fix mathematically inverted downside/upside level prose (e.g. 'كسر 1.19 يفتح 1.14 ثم وقف 1.1662')."""
+    changed = False
+
+    def _repl_breakdown(m: re.Match) -> str:
+        nonlocal changed
+        bold_wrap = m.group("bold_wrap")
+        a_s = m.group("a_s")
+        b_mid = m.group("b_mid")
+        b_s = m.group("b_s")
+        b_end = m.group("b_end")
+        c_s = m.group("c_s")
+        try:
+            a_v = float(a_s.replace(",", ""))
+            b_v = float(b_s.replace(",", ""))
+            c_v = float(c_s.replace(",", ""))
+        except (TypeError, ValueError):
+            return m.group(0)
+        if a_v > c_v > b_v:
+            changed = True
+            return (
+                f"كسر {bold_wrap}{a_s}{bold_wrap} يفعّل وقف الخسارة الصارم عند {b_end}{c_s}{b_end} "
+                f"ثم يفتح الطريق نحو {b_mid}{b_s}{b_mid}"
+            )
+        return m.group(0)
+
+    def _repl_stop_sup(m: re.Match) -> str:
+        nonlocal changed
+        prefix = m.group("prefix")
+        stop_s = m.group("stop_s")
+        b_sup = m.group("b_sup")
+        sup_s = m.group("sup_s")
+        try:
+            stop_v = float(stop_s.replace(",", ""))
+            sup_v = float(sup_s.replace(",", ""))
+        except (TypeError, ValueError):
+            return m.group(0)
+        if stop_v < sup_v:
+            changed = True
+            return f"{prefix}الهبوط أسفل الدعم {b_sup}{sup_s}{b_sup}"
+        return m.group(0)
+
+    def _repl_res_ema(m: re.Match) -> str:
+        nonlocal changed
+        prefix, res_s, ema_lbl, ema_s = m.group(1), m.group(2), m.group(3), m.group(4)
+        try:
+            res_v = float(res_s.replace(",", ""))
+            ema_v = float(ema_s.replace(",", ""))
+        except (TypeError, ValueError):
+            return m.group(0)
+        if ema_v < res_v:
+            changed = True
+            return f"{prefix}للتأكيد بعد تجاوز **{ema_lbl} عند {ema_s}** الذي يسبق المقاومة {res_s}"
+        return m.group(0)
+
+    out = _INVERTED_BREAKDOWN_STOP_RE.sub(_repl_breakdown, text)
+    out = _STOP_TO_HIGHER_SUPPORT_RE.sub(_repl_stop_sup, out)
+    out = _RES_TO_LOWER_EMA_RE.sub(_repl_res_ema, out)
+    return out, changed
 
 
 def verify_and_guard_reply(
@@ -896,6 +1032,21 @@ def verify_and_guard_reply(
         if fpat.search(guarded):
             guarded = fpat.sub(flabel, guarded)
             warnings.append(f"internal_field_leaked:{fname}")
+
+    def _strip_generic_snake_leak(m: re.Match) -> str:
+        raw_tok = m.group(1)
+        if raw_tok.lower() in _SAFE_SNAKE_TOKENS:
+            return m.group(0)
+        url_ctx = guarded[max(0, m.start() - 60):m.start()]
+        if re.search(r"(?:https?://|@)[^\s)]*$", url_ctx, re.IGNORECASE):
+            return m.group(0)
+        warn_tag = f"internal_field_leaked:{raw_tok}"
+        if warn_tag not in warnings:
+            warnings.append(warn_tag)
+        return ""
+
+    if _GENERIC_SNAKE_LITERAL_RE.search(guarded):
+        guarded = _GENERIC_SNAKE_LITERAL_RE.sub(_strip_generic_snake_leak, guarded)
 
     if _DUP_LIQUIDITY_RE.search(guarded):
         guarded = _DUP_LIQUIDITY_RE.sub(r"\1", guarded)
@@ -1001,19 +1152,12 @@ def verify_and_guard_reply(
         fund_conflicts: List[str] = []
         tech_conflicts: List[str] = []
         for raw_line in guarded.splitlines():
-            clean_line = _norm_ar_guard(raw_line.replace("*", "").replace("`", ""))
-            if not _BUY_INCREASE_CUES_RE.search(clean_line):
-                continue
-            if _EXIT_OR_NEGATION_CUES_RE.search(clean_line):
-                continue
-            for sym in fundamental_excl:
-                if re.search(rf"(?<![A-Z0-9]){re.escape(sym)}(?![A-Z0-9])", clean_line):
-                    if sym not in fund_conflicts:
-                        fund_conflicts.append(sym)
-            for sym in technical_hold_only:
-                if re.search(rf"(?<![A-Z0-9]){re.escape(sym)}(?![A-Z0-9])", clean_line):
-                    if sym not in tech_conflicts and sym not in fund_conflicts:
-                        tech_conflicts.append(sym)
+            for sym in _find_affirmative_buy_symbols_on_line(raw_line, fundamental_excl):
+                if sym not in fund_conflicts:
+                    fund_conflicts.append(sym)
+            for sym in _find_affirmative_buy_symbols_on_line(raw_line, technical_hold_only):
+                if sym not in tech_conflicts and sym not in fund_conflicts:
+                    tech_conflicts.append(sym)
         if fund_conflicts:
             for sym in fund_conflicts:
                 warnings.append(f"excluded_stock_buy_conflict:{sym}")
@@ -1190,6 +1334,11 @@ def verify_and_guard_reply(
                 if _EMA_ABOVE_PRICE_INVERTED_RE.search(guarded):
                     guarded = _EMA_ABOVE_PRICE_INVERTED_RE.sub(r"\1تحت السعر (أي السعر أعلاها)", guarded)
                     warnings.append(f"ema_direction_prose_fixed:{sym_f}")
+
+    # Check F3: Deterministic Price-Level Ordering Sanitizer (S1 > Stop > S2 and EMA200 < R1 prose inversions)
+    guarded, level_order_fixed = _fix_inverted_level_ordering(guarded)
+    if level_order_fixed:
+        warnings.append("level_order_inverted_fixed")
 
     if checked_dividends and not has_any_upcoming_dividend and _PHANTOM_DIV_RE.search(guarded):
         warnings.append("phantom_upcoming_dividend")
