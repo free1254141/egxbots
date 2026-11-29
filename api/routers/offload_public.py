@@ -905,7 +905,9 @@ async def api_public_stock_page_data(
         resolved = "qatar"
     elif ex_hint in ("DFM", "ADX", "COMMODITIES") or m_hint in ("uae", "dfm", "adx", "ae"):
         resolved = "uae"
-    elif m_hint == "tasi" or is_saudi_symbol(clean) or bool(re.match(r"^\d{4}$", stripped)):
+    elif ex_hint == "EGX" or m_hint in ("egx", "egypt"):
+        resolved = "egx"
+    elif ex_hint == "TADAWUL" or m_hint in ("tasi", "tadawul", "sa", "saudi") or is_saudi_symbol(clean) or bool(re.match(r"^\d{4}$", stripped)):
         resolved = "tasi"
     else:
         resolved = "egx"

@@ -378,9 +378,12 @@ def compute_unified_fair_value(
 ) -> Dict[str, Any]:
     sym = str(symbol or "").strip().upper()
     mkt_raw = str(market or "egx").strip().lower()
-    is_saudi = mkt_raw in ("tasi", "tadawul", "sa", "saudi") or is_saudi_symbol(sym)
     is_uae = mkt_raw in ("uae", "dfm", "adx", "ae")
     is_qatar = mkt_raw in ("qatar", "qse", "qe", "qa")
+    is_explicit_egx = mkt_raw in ("egx", "egypt")
+    is_saudi = (mkt_raw in ("tasi", "tadawul", "sa", "saudi")) or (
+        not is_uae and not is_qatar and (not is_explicit_egx or bool(re.match(r"^\d{4}(\.(SR|SA|TADAWUL))?$", sym))) and is_saudi_symbol(sym)
+    )
     resolved_market = "uae" if is_uae else ("qatar" if is_qatar else ("tasi" if is_saudi else "egx"))
     is_usd_egx = is_egx_usd_symbol(sym, resolved_market)
 

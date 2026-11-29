@@ -943,8 +943,13 @@ _NORMALIZED_LOOKUP: Dict[str, str] = {
 }
 
 
-def is_saudi_symbol(sym: str) -> bool:
-    """Return True if `sym` is a Tadawul 4-digit ticker (optionally .SR/.SA/.TADAWUL) or known Saudi alias."""
+def is_saudi_symbol(sym: str, *, include_aliases: bool = False) -> bool:
+    """Return True if `sym` is a Tadawul 4-digit ticker (optionally .SR/.SA/.TADAWUL).
+
+    Text/ticker aliases (like 'SAIB' which collides with Egypt's Societe Arabe Internationale
+    de Banque) are excluded by default so cross-market EGX symbols are never misclassified as TASI.
+    Pass `include_aliases=True` only when intentionally matching known Saudi aliases.
+    """
     if not sym:
         return False
     s = sym.strip()
@@ -952,8 +957,13 @@ def is_saudi_symbol(sym: str) -> bool:
         return False
     if _SAUDI_CODE_RE.match(s):
         return True
+    base = s.upper().split(".", 1)[0]
+    if base in SAUDI_STOCK_NAMES_AR:
+        return True
+    if not include_aliases:
+        return False
     upper = s.upper()
-    if upper in _UPPER_ALIAS_LOOKUP or s in SAUDI_STOCK_NAMES_AR:
+    if upper in _UPPER_ALIAS_LOOKUP:
         return True
     norm_upper = _normalize_arabic_text(s).upper()
     return norm_upper in _NORMALIZED_LOOKUP

@@ -437,3 +437,33 @@ def test_architectural_pillars_domain_facts_sharia_aliases_and_generic_leak_guar
     assert "XAU_USD = 2650.5" in g_leak["reply"]
     assert "SMA_200 = 15.20" in g_leak["reply"]
 
+
+def test_saib_cross_market_collision_is_egx_usd_not_tasi():
+    """SAIB (EGX USD bank) must never be hijacked into TASI ('ر.س') by Saudi text aliases."""
+    from api.agentic_chat.market_registry import EGX_USD_SYMBOLS
+    from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
+    from api.fair_value_engine import compute_unified_fair_value
+    from api.saudi_stock_aliases import is_saudi_symbol, resolve_saudi_symbol
+
+    # 1. is_saudi_symbol defaults to 4-digit Tadawul tickers only; alias opt-in + natural resolver stay intact
+    assert is_saudi_symbol("SAIB") is False
+    assert is_saudi_symbol("1030") is True
+    assert is_saudi_symbol("1030.SR") is True
+    assert is_saudi_symbol("SAIB", include_aliases=True) is True
+    assert resolve_saudi_symbol("SAIB") == "1030"
+
+    # 2. Zero EGX symbols collide with is_saudi_symbol
+    collisions = [s for s in (set(CANONICAL_EGX_STOCK_NAMES) | set(EGX_USD_SYMBOLS)) if is_saudi_symbol(s)]
+    assert collisions == []
+
+    # 3. compute_unified_fair_value resolves EGX SAIB in USD ('$'), never TASI ('ر.س')
+    fv = compute_unified_fair_value(
+        symbol="SAIB",
+        close=2.53,
+        fund_data={"eps": 12.0, "bookValuePerShare": 60.0, "currency": "EGP"},
+        market="egx",
+    )
+    assert fv["currencySymbol"] == "$"
+    assert "بنك الشركة المصرفية" in fv["nameAr"]
+    assert fv["fairValue"] > 0
+

@@ -176,9 +176,15 @@ def _check_architectural_contracts() -> None:
     if re.search(r"verify_and_guard_reply\(\s*[^,]+,\s*\[\s*\]", worker_src):
         violations.append("AUTOMATION_EMPTY_GUARD_PAYLOADS: verify_and_guard_reply called with literal []")
 
+    # 5. Cross-Market EGX vs TASI Symbol Collision Contract (e.g. SAIB must never trigger is_saudi_symbol)
+    from api.saudi_stock_aliases import is_saudi_symbol
+    egx_collisions = sorted(s for s in (set(CANONICAL_EGX_STOCK_NAMES) | set(REG_USD)) if is_saudi_symbol(s))
+    if egx_collisions:
+        violations.append(f"EGX_SAUDI_SYMBOL_COLLISION: {egx_collisions}")
+
     if violations:
         raise RuntimeError("Architectural contract violations detected:\n  - " + "\n  - ".join(violations))
-    print("[OK] Architectural contracts passed (Sharia scoping, EGX_USD parity, canonical names, automation grounding).")
+    print("[OK] Architectural contracts passed (Sharia scoping, EGX_USD parity, canonical names, automation grounding, cross-market separation).")
 
 
 def _run_offline_pytest() -> int:
