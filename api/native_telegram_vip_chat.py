@@ -62,6 +62,7 @@ def _is_greeting_or_start_query(query: str) -> bool:
 # Short-lived in-memory cache for _resolve_telegram_user (reduces 5 Supabase calls per message to 0 on repeat turns)
 _USER_RESOLVE_CACHE: Dict[int, Dict[str, Any]] = {}
 _USER_RESOLVE_LOCK = threading.Lock()
+_TG_STATE_WRITE_LOCK = threading.Lock()
 _USER_CACHE_TTL_SECONDS = 10.0
 
 
@@ -84,34 +85,64 @@ def _get_supabase_config():
     return url, key
 
 
+_TRANSIENT_HTTP_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+
 def _supabase_request(endpoint: str, method: str = "GET", payload: Optional[Dict[str, Any]] = None, timeout: int = 10) -> Optional[Any]:
     url, key = _get_supabase_config()
     if not url or not key:
         return None
     full_url = f"{url}/rest/v1/{endpoint}"
-    headers = {
+    base_headers = {
         "apikey": key,
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
     }
     if method == "POST":
-        headers["Prefer"] = "resolution=merge-duplicates"
+        base_headers["Prefer"] = "resolution=merge-duplicates"
 
-    try:
-        resp = _SUPABASE_HTTP_SESSION.request(
-            method=method,
-            url=full_url,
-            json=payload if payload is not None else None,
-            headers=headers,
-            timeout=timeout,
-        )
-        if resp.status_code >= 400:
-            logger.warning(f"[NATIVE_VIP_CHAT] {method} {endpoint} HTTP {resp.status_code}: {resp.text[:200]}")
+    max_attempts = 3
+    backoffs = (0.0, 0.0) if _is_pytest() else (0.25, 0.6)
+    for attempt in range(max_attempts):
+        headers = dict(base_headers)
+        if attempt > 0:
+            # Force a fresh TCP/TLS connection if an idle keep-alive socket went stale.
+            headers["Connection"] = "close"
+        try:
+            resp = _SUPABASE_HTTP_SESSION.request(
+                method=method,
+                url=full_url,
+                json=payload if payload is not None else None,
+                headers=headers,
+                timeout=timeout,
+            )
+            if resp.status_code in _TRANSIENT_HTTP_STATUSES and attempt + 1 < max_attempts:
+                logger.warning(
+                    f"[NATIVE_VIP_CHAT] {method} {endpoint} transient HTTP {resp.status_code} (attempt {attempt + 1}/{max_attempts}), retrying"
+                )
+                delay = backoffs[attempt]
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            if resp.status_code >= 400:
+                logger.warning(f"[NATIVE_VIP_CHAT] {method} {endpoint} HTTP {resp.status_code}: {resp.text[:200]}")
+                return None
+            return resp.json() if resp.text and resp.text.strip() else {}
+        except requests.RequestException as e:
+            if attempt + 1 < max_attempts:
+                logger.warning(
+                    f"[NATIVE_VIP_CHAT] {method} {endpoint} transient error (attempt {attempt + 1}/{max_attempts}): {e}"
+                )
+                delay = backoffs[attempt]
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            logger.warning(f"[NATIVE_VIP_CHAT] {method} {endpoint} failed after {max_attempts} attempts: {e}")
             return None
-        return resp.json() if resp.text and resp.text.strip() else {}
-    except Exception as e:
-        logger.warning(f"[NATIVE_VIP_CHAT] {method} {endpoint} failed: {e}")
-        return None
+        except Exception as e:
+            logger.warning(f"[NATIVE_VIP_CHAT] {method} {endpoint} failed: {e}")
+            return None
+    return None
 
 
 def _resolve_telegram_user(telegram_user_id: int, telegram_username: str) -> Dict[str, Any]:
@@ -236,10 +267,11 @@ def _resolve_telegram_user(telegram_user_id: int, telegram_username: str) -> Dic
         "remaining": remaining,
         "period": period,
         "state_row": state_row,
+        "state_fetch_failed": bool(state_fetch_failed),
         "quota_fetch_failed": bool(state_fetch_failed and not linked_user_id),
     }
 
-    if not _is_pytest():
+    if not _is_pytest() and not resolved.get("quota_fetch_failed") and not resolved.get("state_fetch_failed"):
         with _USER_RESOLVE_LOCK:
             if len(_USER_RESOLVE_CACHE) > 1000:
                 _USER_RESOLVE_CACHE.clear()
@@ -248,6 +280,52 @@ def _resolve_telegram_user(telegram_user_id: int, telegram_username: str) -> Dic
             _USER_RESOLVE_CACHE[int(telegram_user_id)] = cache_entry
 
     return resolved
+
+
+def _load_recent_session_history_from_db(session_id: str, limit: int = 10) -> List[Dict[str, Any]]:
+    """Hydrate recent chronological turns from ai_chat_messages if telegram_vip_chat_state lacks history."""
+    clean_sid = str(session_id or "").strip()
+    if not clean_sid:
+        return []
+    safe_limit = max(2, min(int(limit or 10), 20))
+    rows = _supabase_request(
+        f"ai_chat_messages?session_id=eq.{clean_sid}&select=role,content,created_at&order=created_at.desc&limit={safe_limit}"
+    )
+    if not isinstance(rows, list) or not rows:
+        return []
+
+    chron = [
+        r for r in reversed(rows)
+        if isinstance(r, dict)
+        and r.get("role") in ("user", "assistant")
+        and str(r.get("content") or "").strip()
+    ]
+    if not chron:
+        return []
+
+    try:
+        from api.agentic_chat.pipeline import _compact_history_content
+    except Exception:
+        _compact_history_content = None
+
+    last_idx = len(chron) - 1
+    out: List[Dict[str, Any]] = []
+    for idx, r in enumerate(chron):
+        role = r["role"]
+        txt = str(r.get("content") or "").strip()
+        if role == "assistant":
+            if _compact_history_content is not None:
+                try:
+                    txt = _compact_history_content(txt, is_recent=True, is_latest_turn=(idx == last_idx))
+                except Exception:
+                    txt = txt[:4600]
+            else:
+                txt = txt[:4600]
+        entry: Dict[str, Any] = {"role": role, "content": txt}
+        if r.get("created_at"):
+            entry["created_at"] = r["created_at"]
+        out.append(entry)
+    return out
 
 
 def _extract_stock_symbol(text: str) -> Optional[str]:
@@ -315,21 +393,35 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
     if action == "set_pending_prompt":
         prompt_mode = payload.get("prompt_mode")
         pending_payload = {"mode": prompt_mode, "expires_at": int(datetime.now().timestamp() * 1000) + 300000} if prompt_mode else None
-        state_row = user_info["state_row"] or {}
-        
-        _supabase_request(
-            "telegram_vip_chat_state?on_conflict=telegram_user_id",
-            method="POST",
-            payload={
-                "telegram_user_id": tg_user_id,
-                "telegram_username": user_name,
-                "linked_user_id": user_info["linked_user_id"],
-                "quota_date": today,
-                "daily_count": state_row.get("daily_count", 0),
-                "pending_prompt": pending_payload,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }
-        )
+        state_row = user_info.get("state_row")
+        now_pending_iso = datetime.now(timezone.utc).isoformat()
+
+        if not user_info.get("state_fetch_failed"):
+            if state_row is not None:
+                # Never overwrite daily_count or quota_date from a UI prompt button write.
+                _supabase_request(
+                    f"telegram_vip_chat_state?telegram_user_id=eq.{tg_user_id}",
+                    method="PATCH",
+                    payload={
+                        "telegram_username": user_name,
+                        "pending_prompt": pending_payload,
+                        "updated_at": now_pending_iso,
+                    },
+                )
+            else:
+                _supabase_request(
+                    "telegram_vip_chat_state?on_conflict=telegram_user_id",
+                    method="POST",
+                    payload={
+                        "telegram_user_id": tg_user_id,
+                        "telegram_username": user_name,
+                        "linked_user_id": user_info["linked_user_id"],
+                        "quota_date": today,
+                        "daily_count": 0,
+                        "pending_prompt": pending_payload,
+                        "updated_at": now_pending_iso,
+                    },
+                )
         with _USER_RESOLVE_LOCK:
             _USER_RESOLVE_CACHE.pop(int(tg_user_id), None)
         return {
@@ -376,6 +468,19 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     if not bypass_quota:
         if not user_info["is_admin"] and not user_info["is_pro"] and user_info.get("quota_fetch_failed"):
+            if not _is_pytest():
+                try:
+                    from api.user_satisfaction import record_quota_failure_alert
+                    _VIP_CHAT_EXECUTOR.submit(
+                        record_quota_failure_alert,
+                        user_info.get("linked_user_id"),
+                        tg_user_id,
+                        user_info.get("display_name") or user_name,
+                        query,
+                        chat_source,
+                    )
+                except Exception:
+                    pass
             return {
                 "ok": False,
                 "error_code": "QUOTA_CHECK_FAILED",
@@ -430,6 +535,19 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
             except Exception as e:
                 logger.warning(f"[NATIVE_VIP_CHAT] Quota check warning: {e}")
                 if not user_info["is_admin"] and not user_info["is_pro"]:
+                    if not _is_pytest():
+                        try:
+                            from api.user_satisfaction import record_quota_failure_alert
+                            _VIP_CHAT_EXECUTOR.submit(
+                                record_quota_failure_alert,
+                                user_info.get("linked_user_id"),
+                                tg_user_id,
+                                user_info.get("display_name") or user_name,
+                                query,
+                                chat_source,
+                            )
+                        except Exception:
+                            pass
                     return {
                         "ok": False,
                         "error_code": "QUOTA_CHECK_FAILED",
@@ -474,6 +592,19 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                 },
             )
             if write_res is None and not user_info["is_admin"] and not user_info["is_pro"]:
+                if not _is_pytest():
+                    try:
+                        from api.user_satisfaction import record_quota_failure_alert
+                        _VIP_CHAT_EXECUTOR.submit(
+                            record_quota_failure_alert,
+                            None,
+                            tg_user_id,
+                            user_info.get("display_name") or user_name,
+                            query,
+                            chat_source,
+                        )
+                    except Exception:
+                        pass
                 return {
                     "ok": False,
                     "error_code": "QUOTA_CHECK_FAILED",
@@ -572,6 +703,7 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     # Run the full Agentic Chat Pipeline with all tools (DeepSeek-V3) if not already served by fast-path cache
     stream_error: Optional[str] = None
+    hydrated_chat_history: List[Dict[str, Any]] = []
     if not reply_text:
         acquired_inflight = False
         try:
@@ -598,7 +730,15 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
             if not reply_text:
                 from api.agentic_chat.pipeline import run_agentic_chat_stream
 
-                chat_history = (user_info.get("state_row") or {}).get("chat_history") or []
+                chat_history = list((user_info.get("state_row") or {}).get("chat_history") or [])
+                if (
+                    not chat_history
+                    and early_cache_key is None
+                    and session_id
+                    and (user_info.get("state_fetch_failed") or user_info.get("linked_user_id"))
+                ):
+                    hydrated_chat_history = _load_recent_session_history_from_db(session_id, limit=10)
+                    chat_history = list(hydrated_chat_history)
                 # Standalone canonical Telegram prompts/buttons don't carry old conversation history into Fast-Track
                 formatted_history = (
                     []
@@ -716,12 +856,14 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
     user_now_iso = user_created_dt.isoformat()
     assistant_now_iso = assistant_created_dt.isoformat()
     now_iso = assistant_now_iso
+    feedback_ref = deterministic_session_uuid(f"{tg_user_id}:{assistant_now_iso}")[:10]
     common_meta: Dict[str, Any] = {
         "chat_source": chat_source,
         "telegram_user_id": tg_user_id,
         "telegram_username": user_name,
         "display_name": user_info["display_name"],
         "linked_user_id": user_info["linked_user_id"],
+        "feedback_ref": feedback_ref,
         "tables": tables,
         "cached": bool(was_cached),
         "latency_ms": latency_ms,
@@ -742,12 +884,28 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     logged_user_query = query if (query and query.strip()) else ("📷 صورة مرفقة للتحليل" if (images or image_storage_url) else "")
 
+    def _is_test_double_supabase(client: Any) -> bool:
+        if client is None:
+            return False
+        mod = str(getattr(type(client), "__module__", "") or "").lower()
+        cls_name = str(type(client).__name__ or "").lower()
+        return (
+            mod.startswith("unittest")
+            or any(tag in cls_name for tag in ("mock", "fake", "stub", "dummy"))
+            or not hasattr(client, "supabase_url")
+        )
+
     # Record session & messages in Supabase for Admin Control Panel visibility (Support & AI tab)
     def _persist_admin_audit():
         try:
-            from api.stock_ai import _init_supabase, supabase
-            _init_supabase()
-            supabase.from_("ai_chat_sessions").upsert({
+            import api.stock_ai as _stock_ai
+            if _is_pytest() and not _is_test_double_supabase(getattr(_stock_ai, "supabase", None)):
+                return
+            _stock_ai._init_supabase()
+            sb_client = getattr(_stock_ai, "supabase", None)
+            if not sb_client or (_is_pytest() and not _is_test_double_supabase(sb_client)):
+                return
+            sb_client.from_("ai_chat_sessions").upsert({
                 "id": session_id,
                 "user_id": audit_user_id,
                 "title": session_title,
@@ -755,7 +913,7 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "updated_at": assistant_now_iso,
             }, on_conflict="id").execute()
 
-            supabase.from_("ai_chat_messages").insert([
+            sb_client.from_("ai_chat_messages").insert([
                 {
                     "session_id": session_id,
                     "user_id": audit_user_id,
@@ -788,30 +946,58 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
         state_row = user_info["state_row"] or {}
         new_daily_count = new_used
 
-        chat_history = list(state_row.get("chat_history") or [])
-        chat_history.append({"role": "user", "content": logged_user_query, "created_at": user_now_iso})
         try:
             from api.agentic_chat.pipeline import _compact_history_content
             stored_assistant_hist = _compact_history_content(reply_text, is_recent=True, is_latest_turn=True)
         except Exception:
             stored_assistant_hist = reply_text[:4600]
-        chat_history.append({"role": "assistant", "content": stored_assistant_hist, "created_at": now_iso})
+        new_turn_entries = [
+            {"role": "user", "content": logged_user_query, "created_at": user_now_iso},
+            {"role": "assistant", "content": stored_assistant_hist, "created_at": now_iso},
+        ]
+        initial_history = list(state_row.get("chat_history") or []) or list(hydrated_chat_history)
 
         def _persist_tg_state():
-            _supabase_request(
-                "telegram_vip_chat_state?on_conflict=telegram_user_id",
-                method="POST",
-                payload={
+            with _TG_STATE_WRITE_LOCK:
+                fresh_rows = _supabase_request(
+                    f"telegram_vip_chat_state?telegram_user_id=eq.{tg_user_id}&select=chat_history,daily_count&limit=1"
+                )
+                refetch_failed = fresh_rows is None
+                fresh_hist: List[Dict[str, Any]] = []
+                fresh_daily_count = 0
+                if isinstance(fresh_rows, list) and fresh_rows and isinstance(fresh_rows[0], dict):
+                    raw_fh = fresh_rows[0].get("chat_history")
+                    if isinstance(raw_fh, list):
+                        fresh_hist = list(raw_fh)
+                    fresh_daily_count = int(fresh_rows[0].get("daily_count") or 0)
+
+                eff_daily_count = new_daily_count
+                if not user_info.get("linked_user_id") and not user_info.get("is_pro"):
+                    # Lifetime free Telegram counter must be strictly monotonic even under concurrency.
+                    eff_daily_count = max(fresh_daily_count, int(new_daily_count))
+
+                upsert_payload: Dict[str, Any] = {
                     "telegram_user_id": tg_user_id,
                     "telegram_username": user_name,
                     "linked_user_id": user_info["linked_user_id"],
                     "quota_date": today,
-                    "daily_count": new_daily_count,
-                    "chat_history": chat_history[-14:],
+                    "daily_count": eff_daily_count,
                     "pending_prompt": None,
                     "updated_at": now_iso,
                 }
-            )
+                if refetch_failed and user_info.get("state_fetch_failed") and not initial_history:
+                    logger.warning(
+                        f"[NATIVE_VIP_CHAT] Omitting chat_history upsert for tg_user={tg_user_id} due to transient state read failure"
+                    )
+                else:
+                    base_history = fresh_hist if fresh_hist else initial_history
+                    upsert_payload["chat_history"] = (list(base_history) + new_turn_entries)[-14:]
+
+                _supabase_request(
+                    "telegram_vip_chat_state?on_conflict=telegram_user_id",
+                    method="POST",
+                    payload=upsert_payload,
+                )
             with _USER_RESOLVE_LOCK:
                 _USER_RESOLVE_CACHE.pop(int(tg_user_id), None)
 
@@ -820,10 +1006,41 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
         else:
             _VIP_CHAT_EXECUTOR.submit(_persist_tg_state)
 
+    try:
+        from api.user_satisfaction import remember_reply_context, detect_and_alert_implicit_frustration
+        remember_reply_context(
+            feedback_ref,
+            {
+                "user_id": user_info.get("linked_user_id"),
+                "telegram_user_id": tg_user_id,
+                "user_name": user_info.get("display_name") or user_name,
+                "session_id": session_id,
+                "channel": chat_source,
+                "user_message": logged_user_query,
+                "assistant_snippet": reply_text[:600],
+            },
+        )
+        if not _is_pytest():
+            _hist_for_det = list(hydrated_chat_history or (user_info.get("state_row") or {}).get("chat_history") or [])
+            _VIP_CHAT_EXECUTOR.submit(
+                detect_and_alert_implicit_frustration,
+                logged_user_query,
+                reply_text,
+                _hist_for_det,
+                user_info.get("linked_user_id"),
+                tg_user_id,
+                user_info.get("display_name") or user_name,
+                session_id,
+                chat_source,
+            )
+    except Exception:
+        pass
+
     return {
         "ok": True,
         "reply": reply_text,
         "tables": tables,
+        "feedback_ref": feedback_ref,
         "display_name": user_info["display_name"],
         "is_pro": user_info["is_pro"],
         "used": new_used,

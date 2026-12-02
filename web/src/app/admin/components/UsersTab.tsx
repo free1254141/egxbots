@@ -33,6 +33,7 @@ import {
     Target,
     Zap,
     Smartphone,
+    Star,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -47,6 +48,7 @@ import {
     buildMonthlySubscribersAndRenewals,
     filterByTimeRange,
     type ChartLayerKey,
+    type DailySatisfactionPoint,
 } from "./user-chart-data";
 import type { DailyActiveUsage, DailyChatUsage } from "@/lib/admin/user-analytics";
 
@@ -131,6 +133,26 @@ interface UserStats {
     }[];
     dailyActiveUsage: DailyActiveUsage[];
     dailyChatUsage?: DailyChatUsage[];
+    dailySatisfaction?: DailySatisfactionPoint[];
+    satisfactionSummary?: {
+        satisfactionPct: number | null;
+        npsAvg: number | null;
+        npsCount: number;
+        positiveCount: number;
+        negativeCount: number;
+        implicitFrustrationCount: number;
+        totalResponses: number;
+        recentComments?: {
+            id: string;
+            user_label: string;
+            feedback_type: string;
+            rating: number | null;
+            reason: string | null;
+            comment: string | null;
+            channel: string | null;
+            created_at: string;
+        }[];
+    };
     totalRecommendations?: number;
     currentEgx30?: number | null;
     activeProUsers: number;
@@ -437,6 +459,7 @@ export default function UsersTab() {
         usage: stats?.dailyActiveUsage || [],
         chatUsage: stats?.dailyChatUsage || [],
         orders: stats?.approvedOrders || [],
+        satisfaction: stats?.dailySatisfaction || [],
     });
     const timeFilter = { days: chartDays, startDate: customStartDate, endDate: customEndDate };
     const filteredDailyData = filterByTimeRange(combinedDailyData, timeFilter);
@@ -459,6 +482,8 @@ export default function UsersTab() {
     const peakChatUsers = activeChartData.reduce((max, item) => Math.max(max, "chatUsers" in item ? Number(item.chatUsers || 0) : 0), 0);
     const totalMonthlyNewSubs = activeChartData.reduce((sum, item) => sum + ("newSubscribers" in item ? Number(item.newSubscribers || 0) : 0), 0);
     const totalMonthlyRenewals = activeChartData.reduce((sum, item) => sum + ("renewals" in item ? Number(item.renewals || 0) : 0), 0);
+    const totalPositiveFeedback = activeChartData.reduce((sum, item) => sum + ("positiveFeedback" in item ? Number((item as any).positiveFeedback || 0) : 0), 0);
+    const totalNegativeFeedback = activeChartData.reduce((sum, item) => sum + ("negativeFeedback" in item ? Number((item as any).negativeFeedback || 0) : 0), 0);
 
 
 
@@ -630,6 +655,8 @@ export default function UsersTab() {
                                     ? (isAr ? "تفصيل شهري لعدد المشتركين المدفوعين لأول مرة مقابل عمليات التجديد وإجمالي اشتراكات الشهر." : "Monthly breakdown of first-time paid subscribers vs renewals and total monthly orders.")
                                     : hasTab("chat")
                                     ? (isAr ? "الأعمدة: إجمالي أسئلة المستخدمين يومياً • الخط: عدد مستخدمي الشات الفريدين كل يوم (بتوقيت القاهرة، مع استبعاد الأدمن)." : "Bars: daily user questions • Line: unique daily chat users (Cairo time, admin accounts excluded).")
+                                    : hasTab("satisfaction")
+                                    ? (isAr ? "الأعمدة الخضراء والحمراء: التقييمات الإيجابية (👍 / ⭐4-5) مقابل السلبية والإحباط (👎 / ⭐1-3 / 🚨) • الخط الذهبي: متوسط النجوم اليومي من 5." : "Green/Red Bars: positive vs negative/frustration feedback • Gold Line: daily star rating average (out of 5).")
                                     : (isAr ? "حجم التوصيات اليومية مقارنة بأداء مؤشر البورصة المصرية EGX 30." : "Daily issued recommendations compared against EGX 30 closing index.")}
                             </p>
                         </div>
@@ -718,6 +745,23 @@ export default function UsersTab() {
                                 >
                                     <MessageSquare className="w-3.5 h-3.5" />
                                     <span>{isAr ? "مستخدمو الشات والأسئلة" : "Chat & Questions"}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-pressed={hasTab("satisfaction")}
+                                    onClick={() => toggleChartTab("satisfaction")}
+                                    className={`px-2.5 py-1 text-xs font-black transition-colors cursor-pointer flex items-center gap-1 ${
+                                        hasTab("satisfaction")
+                                            ? "bg-rose-600 text-white"
+                                            : "text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                                    }`}
+                                >
+                                    <Star className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
+                                    <span>
+                                        {isAr
+                                            ? `الرضا والتقييمات${stats?.satisfactionSummary?.npsAvg != null ? ` (⭐${stats.satisfactionSummary.npsAvg})` : ""}`
+                                            : `Satisfaction${stats?.satisfactionSummary?.npsAvg != null ? ` (⭐${stats.satisfactionSummary.npsAvg})` : ""}`}
+                                    </span>
                                 </button>
                             </div>
 
@@ -876,6 +920,28 @@ export default function UsersTab() {
                                 )}
                             </>
                         )}
+                        {hasTab("satisfaction") && (
+                            <>
+                                <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                                    <span className="w-3 h-3 bg-emerald-500 inline-block" />
+                                    {isAr
+                                        ? `تقييمات إيجابية 👍 / ⭐4-5 (${totalPositiveFeedback})`
+                                        : `Positive 👍 / ⭐4-5 (${totalPositiveFeedback})`}
+                                </span>
+                                <span className="flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
+                                    <span className="w-3 h-3 bg-rose-500 inline-block" />
+                                    {isAr
+                                        ? `سلبي وإحباط 👎 / ⭐1-3 (${totalNegativeFeedback})`
+                                        : `Negative & Frustration (${totalNegativeFeedback})`}
+                                </span>
+                                <span className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
+                                    <span className="w-4 h-0.5 bg-amber-400 inline-block" />
+                                    {isAr
+                                        ? `متوسط النجوم ⭐ (${stats?.satisfactionSummary?.npsAvg != null ? `${stats.satisfactionSummary.npsAvg}/5` : "—"})`
+                                        : `Avg Stars ⭐ (${stats?.satisfactionSummary?.npsAvg != null ? `${stats.satisfactionSummary.npsAvg}/5` : "—"})`}
+                                </span>
+                            </>
+                        )}
                     </div>
 
                     {statsLoading ? (
@@ -923,6 +989,19 @@ export default function UsersTab() {
                                             tick={{ fontSize: 10, fill: '#8b5cf6' }}
                                         />
                                     )}
+                                    {hasTab("satisfaction") && (
+                                        <YAxis
+                                            yAxisId="npsRight"
+                                            orientation="right"
+                                            width={28}
+                                            axisLine={false}
+                                            tickLine={false}
+                                            domain={[0, 5]}
+                                            ticks={[1, 2, 3, 4, 5]}
+                                            tick={{ fontSize: 10, fill: '#eab308' }}
+                                            tickFormatter={(v) => `${v}★`}
+                                        />
+                                    )}
                                     <RechartsTooltip
                                         contentStyle={{ backgroundColor: '#000', border: '2px solid #fff', borderRadius: '4px', fontSize: '11px', fontWeight: 'bold' }}
                                         itemStyle={{ color: '#fff' }}
@@ -939,6 +1018,9 @@ export default function UsersTab() {
                                             if (name === "egx30") return [value != null ? `${Number(value).toLocaleString("en-US")} ${isAr ? "نقطة" : "pts"}` : "—", isAr ? "مؤشر EGX 30" : "EGX 30 Index"];
                                             if (name === "questions") return [chatComplete ? value : `≥ ${value}`, isAr ? "عدد الأسئلة" : "Questions"];
                                             if (name === "chatUsers") return [chatComplete ? value : `≥ ${value}`, isAr ? "مستخدمو الشات" : "Chat users"];
+                                            if (name === "positiveFeedback") return [value, isAr ? "تقييمات إيجابية (👍 / ⭐4-5)" : "Positive Feedback"];
+                                            if (name === "negativeFeedback") return [value, isAr ? "تقييمات سلبية / إحباط (👎 / ⭐1-3)" : "Negative / Frustration"];
+                                            if (name === "npsAvg") return [value != null ? `⭐ ${value} / 5` : "—", isAr ? "متوسط تقييم النجوم" : "Avg Star Rating"];
                                             return [value, isAr ? "المسجلون الجدد" : "New Signups"];
                                         }}
                                     />
@@ -975,8 +1057,74 @@ export default function UsersTab() {
                                     {hasTab("chat") && (
                                         <Line yAxisId="chatRight" type="linear" dataKey="chatUsers" name="chatUsers" stroke="#8b5cf6" strokeWidth={2.5} dot={false} activeDot={{ r: 4 }} isAnimationActive={false} />
                                     )}
+                                    {hasTab("satisfaction") && (
+                                        <Bar yAxisId="left" stackId="satisfaction" dataKey="positiveFeedback" name="positiveFeedback" fill="#10b981" radius={[0, 0, 0, 0]} maxBarSize={24} isAnimationActive={false} />
+                                    )}
+                                    {hasTab("satisfaction") && (
+                                        <Bar yAxisId="left" stackId="satisfaction" dataKey="negativeFeedback" name="negativeFeedback" fill="#f43f5e" radius={[3, 3, 0, 0]} maxBarSize={24} isAnimationActive={false} />
+                                    )}
+                                    {hasTab("satisfaction") && (
+                                        <Line yAxisId="npsRight" type="monotone" dataKey="npsAvg" name="npsAvg" stroke="#eab308" strokeWidth={2.5} dot={{ r: 3, fill: '#eab308' }} connectNulls={true} activeDot={{ r: 5 }} isAnimationActive={false} />
+                                    )}
                                 </ComposedChart>
                             </ResponsiveContainer>
+                        </div>
+                    )}
+
+                    {/* General User Satisfaction Summary Strip */}
+                    {stats?.satisfactionSummary && (
+                        <div className="mt-4 pt-3 border-t-2 border-black/15 dark:border-white/15 space-y-2.5" data-testid="users-satisfaction-strip">
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                                <div className="border-2 border-black dark:border-white bg-white dark:bg-zinc-950 p-2.5">
+                                    <div className="text-[10px] font-black text-zinc-500 uppercase">
+                                        {isAr ? "نسبة الرضا العام (CSAT)" : "Overall Satisfaction"}
+                                    </div>
+                                    <div className="text-lg font-black font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
+                                        {stats.satisfactionSummary.satisfactionPct != null ? `${stats.satisfactionSummary.satisfactionPct}%` : "—"}
+                                    </div>
+                                    <div className="text-[10px] font-bold text-zinc-500">
+                                        👍 {stats.satisfactionSummary.positiveCount} · 👎 {stats.satisfactionSummary.negativeCount}
+                                    </div>
+                                </div>
+                                <div className="border-2 border-black dark:border-white bg-white dark:bg-zinc-950 p-2.5">
+                                    <div className="text-[10px] font-black text-zinc-500 uppercase">
+                                        {isAr ? "متوسط تقييم النجوم (NPS)" : "Avg Star Rating"}
+                                    </div>
+                                    <div className="text-lg font-black font-mono text-amber-600 dark:text-amber-400 mt-0.5">
+                                        {stats.satisfactionSummary.npsAvg != null ? `⭐ ${stats.satisfactionSummary.npsAvg} / 5` : "—"}
+                                    </div>
+                                    <div className="text-[10px] font-bold text-zinc-500">
+                                        {isAr ? `من ${stats.satisfactionSummary.npsCount} تقييم` : `${stats.satisfactionSummary.npsCount} ratings`}
+                                    </div>
+                                </div>
+                                <div className="border-2 border-black dark:border-white bg-white dark:bg-zinc-950 p-2.5">
+                                    <div className="text-[10px] font-black text-zinc-500 uppercase">
+                                        {isAr ? "تنبيهات الإحباط المرصودة" : "Implicit Frustration"}
+                                    </div>
+                                    <div className="text-lg font-black font-mono text-rose-600 dark:text-rose-400 mt-0.5">
+                                        {stats.satisfactionSummary.implicitFrustrationCount}
+                                    </div>
+                                    <div className="text-[10px] font-bold text-zinc-500">
+                                        {isAr ? `إجمالي التفاعلات: ${stats.satisfactionSummary.totalResponses}` : `Total feedback: ${stats.satisfactionSummary.totalResponses}`}
+                                    </div>
+                                </div>
+                                <div className="border-2 border-black dark:border-white bg-white dark:bg-zinc-950 p-2.5 flex flex-col justify-between">
+                                    <div className="text-[10px] font-black text-zinc-500 uppercase">
+                                        {isAr ? "عرض على الشارت المجمع" : "Overlay on Chart"}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            if (!hasTab("satisfaction")) toggleChartTab("satisfaction");
+                                        }}
+                                        className="mt-1 px-2.5 py-1 border-2 border-black dark:border-white bg-amber-300 hover:bg-amber-400 text-black font-black text-[11px] cursor-pointer transition-colors"
+                                    >
+                                        {hasTab("satisfaction")
+                                            ? (isAr ? "✅ مفعل على الشارت" : "✅ Active on Chart")
+                                            : (isAr ? "⭐ إظهار منحنى الرضا" : "⭐ Plot Satisfaction")}
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     )}
                 </div>

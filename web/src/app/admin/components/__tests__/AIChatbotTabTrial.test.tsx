@@ -46,6 +46,23 @@ describe("AIChatbotTab Trial User Badge & Filter", () => {
                 created_at: "2026-11-07T11:00:00Z",
                 is_pro: true,
                 is_trial: false,
+                feedback: [
+                    {
+                        id: "fb-1",
+                        feedback_type: "nps",
+                        rating: 2,
+                        reason: "بيانات متأخرة",
+                        comment: "التوصية متأخرة",
+                        created_at: "2026-11-07T11:05:00Z",
+                    },
+                ],
+                user_nps: {
+                    id: "fb-1",
+                    feedback_type: "nps",
+                    rating: 2,
+                    comment: "التوصية متأخرة",
+                    created_at: "2026-11-07T11:05:00Z",
+                },
             },
             {
                 id: "msg-3",
@@ -72,7 +89,21 @@ describe("AIChatbotTab Trial User Badge & Filter", () => {
             if (u.includes("/api/admin/ai-chatbot/usage")) {
                 return Promise.resolve({
                     ok: true,
-                    json: () => Promise.resolve({ users: {}, complete: true }),
+                    json: () => Promise.resolve({
+                        users: {},
+                        complete: true,
+                        satisfaction: {
+                            satisfactionPct: 66.7,
+                            positiveTotal: 2,
+                            negativeTotal: 1,
+                            npsAvg: 3.5,
+                            npsCount: 2,
+                            implicitFrustrationCount: 0,
+                            totalResponses: 3,
+                            starDistribution: { "1": 0, "2": 1, "3": 0, "4": 0, "5": 1 },
+                            recentItems: [],
+                        },
+                    }),
                 } as any);
             }
             return Promise.resolve({ ok: true, json: () => Promise.resolve({}) } as any);
@@ -119,5 +150,10 @@ describe("AIChatbotTab Trial User Badge & Filter", () => {
         expect(screen.getAllByText("محمد كمال").length).toBeGreaterThan(0);
         expect(screen.queryByText("تامر عز الدين")).toBeNull();
         expect(screen.queryByText("علي محمود")).toBeNull();
+
+        // Satisfaction KPI strip & per-user/message ratings should be visible
+        expect(screen.getByTestId("chat-satisfaction-summary")).toBeTruthy();
+        expect(screen.getByText("66.7%")).toBeTruthy();
+        expect(screen.getAllByText(/⭐ 2\/5/).length).toBeGreaterThanOrEqual(2);
     });
 });

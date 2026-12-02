@@ -1527,11 +1527,17 @@ def _compute_stock_verdict(
             score -= 1.0
 
         if score >= 1.5 and (rsi is None or rsi <= 72):
+            if change_pct is not None and change_pct <= -5.0:
+                return "🟡 حذر / هبوط يومي حاد رغم الاتجاه العام"
+            if change_pct is not None and change_pct <= -3.0:
+                return "🟡 إيجابي مشروط / جني أرباح يومي"
             return "🟢 إيجابي / اتجاه صاعد"
-        if score <= -1.0 or (rsi is not None and rsi > 78):
-            return "🔴 سلبي / مخاطرة مرتفعة"
+        if score <= -1.0 or (rsi is not None and rsi > 78) or (change_pct is not None and change_pct <= -5.0):
+            return "🔴 سلبي / ضغط بيعي حاد" if (change_pct is not None and change_pct <= -5.0) else "🔴 سلبي / مخاطرة مرتفعة"
         return "🟡 حيادي للمراقبة"
 
+    if change_pct is not None and change_pct <= -5.0:
+        return "🔴 سلبي / ضغط بيعي حاد"
     if change_pct is not None and change_pct > 0 and rsi is not None and 45 <= rsi <= 68:
         return "🟢 إيجابي / فرصة جيدة"
     if (change_pct is not None and change_pct < -2) or (rsi is not None and rsi > 75):
@@ -2483,7 +2489,7 @@ def _resolve_symbol_display_names(symbol: str, exchange: str = "EGX") -> Tuple[s
     if alias_ar.upper() == sym:
         alias_ar = ""
 
-    name_ar = db_ar or canon_ar or alias_ar
+    name_ar = canon_ar if (sym == "MCQE" and (not db_ar or "مكادي" in db_ar)) else (db_ar or canon_ar or alias_ar)
     name_en = db_en or canon_en
     return (name_ar, name_en)
 
@@ -2769,8 +2775,13 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
 
         for sym in egx_syms:
             meta_row = stocks_meta_map.get(sym, {})
-            stock_name_ar = meta_row.get("name_ar") or _alias_name_for_symbol(sym, market="EGX")
-            stock_name_en = meta_row.get("name") or sym
+            canon_row = CANONICAL_EGX_STOCK_NAMES.get(sym) or {}
+            raw_db_ar = meta_row.get("name_ar")
+            if sym == "MCQE" and (not raw_db_ar or "مكادي" in str(raw_db_ar)):
+                stock_name_ar = canon_row.get("name_ar") or _alias_name_for_symbol(sym, market="EGX")
+            else:
+                stock_name_ar = raw_db_ar or canon_row.get("name_ar") or _alias_name_for_symbol(sym, market="EGX")
+            stock_name_en = meta_row.get("name") or canon_row.get("name_en") or sym
 
             if stock_name_ar:
                 stock_name_ar = stock_name_ar.split(",")[0].strip()
@@ -2803,7 +2814,8 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 )
 
             change_pct = _safe_float(latest_tech.get("change_pct"))
-            sharia = is_sharia_compliant(sym, market="EGX")
+            is_unlisted_egx = bool(not meta_row and close_price is None and not fundamentals and not canon_row)
+            sharia = None if is_unlisted_egx else is_sharia_compliant(sym, market="EGX")
 
             king_score = _normalize_king_ai_score(latest_tech.get("king_ai_score"))
             acc_score = _safe_float(wyckoff_info.get("acc_score"))
@@ -2921,16 +2933,31 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 **ctx_metrics,
                 **fundamentals,
             }
+            if is_unlisted_egx:
+                egx_item["data_status"] = "not_found_in_egx"
+                egx_item["unlisted_note_ar"] = (
+                    "الرمز غير مدرج في قاعدة بيانات الأسهم المقيدة بالبورصة المصرية على المنصة "
+                    "(قد يكون صندوق استثمار مفتوحاً أو منتج عائد سيولة مثل صناديق أزيموت/ثاندر غير المدرجة في EGX)؛ "
+                    "لذا لا يمكن الجزم بحالته الشرعية أو سعره — يُمنع القول إنه غير متوافق شرعياً أو اقتراح أسهم/صناديق بديلة كشرعية بدون تحقق من الأداة."
+                )
             if split_adjusted_ema:
                 egx_item["split_adjusted_ema"] = True
             up_div = _lookup_upcoming_dividend(sym, "EGX")
             if up_div:
                 egx_item["upcoming_dividend"] = up_div
-            # Flag stale / suspended stock quotes (> 10 days old) so ARTORO warns transparently
+            # Flag stale / suspended stock quotes (> 10 days old) and post-close pre-EOD sync window (14:30-17:15 Cairo)
+            _now_cairo = datetime.now(CAIRO_TZ)
+            _cairo_min = _now_cairo.hour * 60 + _now_cairo.minute
+            if _now_cairo.weekday() in (6, 0, 1, 2, 3) and (14 * 60 + 30) <= _cairo_min < (17 * 60 + 15):
+                egx_item["pre_eod_sync_pending"] = True
+                egx_item["price_sync_note_ar"] = (
+                    "⚠️ تنبيه مزامنة ما بعد الإغلاق (14:30–17:15 القاهرة): قد يكون السعر المعروض آخر قراءة "
+                    "قبل اكتمال مزامنة الإغلاق الرسمي الساعة 17:15؛ إذا ظهرت شاشة تداول أحدث فلا تجادلها ووضّح أن الإغلاق قيد المزامنة."
+                )
             _raw_dt = str(latest_tech.get("date") or "")[:10]
             if len(_raw_dt) == 10:
                 try:
-                    _age_days = (datetime.now(CAIRO_TZ).date() - datetime.strptime(_raw_dt, "%Y-%m-%d").date()).days
+                    _age_days = (_now_cairo.date() - datetime.strptime(_raw_dt, "%Y-%m-%d").date()).days
                     if _age_days > 10:
                         egx_item["data_is_stale"] = True
                         egx_item["data_age_days"] = _age_days
@@ -5931,6 +5958,51 @@ def _sync_get_sharia_cleanser(
             out_sharia["purification_amount_sar"] = purification_amount
             out_sharia["zakat_amount_sar"] = zakat_amount
         return out_sharia
+
+    if close_px is None and clean_sym and clean_sym not in CANONICAL_EGX_STOCK_NAMES and clean_sym not in SHARIA_SET:
+        listed_in_stocks = False
+        try:
+            sb_chk = _get_sb()
+            if sb_chk:
+                chk_res = (
+                    sb_chk.from_("stocks")
+                    .select("symbol")
+                    .eq("exchange", "EGX")
+                    .eq("symbol", clean_sym)
+                    .limit(1)
+                    .execute()
+                )
+                listed_in_stocks = bool(chk_res.data)
+        except Exception:
+            listed_in_stocks = False
+        if not listed_in_stocks:
+            return {
+                "status": "not_found",
+                "market": "EGX",
+                "exchange": "EGX",
+                "currency": "ج.م",
+                "symbol": clean_sym,
+                "is_sharia_compliant": None,
+                "sharia_index": "غير مدرج في قاعدة بيانات الأسهم المقيدة",
+                "shares_count": shares,
+                "close_price": None,
+                "market_value": None,
+                "coupon_per_share": coupon,
+                "coupon_source": coupon_source,
+                "total_dividends": total_coupon,
+                "purification_rate_pct": None,
+                "purification_amount": 0.0,
+                "purification_amount_egp": 0.0,
+                "zakat_amount": None,
+                "zakat_amount_egp": None,
+                "zakat_basis_ar": zakat_basis_ar,
+                "verdict_ar": (
+                    f"الرمز {clean_sym} غير مدرج ضمن الأسهم المقيدة بالبورصة المصرية (EGX) في قاعدة بيانات المنصة "
+                    "(وقد يكون صندوق استثمار مفتوحاً مثل صناديق أزيموت/ثاندر أو منتج عائد سيولة خارج البورصة)، "
+                    "لذا لا يمكن إصدار حكم شرعي عليه هنا ولا يجوز وصفه بأنه غير متوافق مع الشريعة؛ "
+                    "يُنصح بمراجعة نشرة اكتتاب الصندوق أو هيئته الشرعية الرسمية."
+                ),
+            }
 
     sharia = is_sharia_compliant(clean_sym, market="EGX")
     out_egx: Dict[str, Any] = {

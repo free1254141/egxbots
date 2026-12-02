@@ -285,7 +285,7 @@ def is_user_eligible_for_100_egp_renewal(user_id: str | None) -> bool:
                     .select("id,discount_amount_egp")
                     .eq("user_id", user_id)
                     .eq("plan_id", "pro_6m")
-                    .lte("amount_egp", 500.0)
+                    .lte("amount_egp", 600.0)
                     .eq("status", "approved")
                     .limit(5)
                     .execute()
@@ -296,7 +296,7 @@ def is_user_eligible_for_100_egp_renewal(user_id: str | None) -> bool:
                     .select("id,discount_amount_egp")
                     .eq("user_id", user_id)
                     .eq("plan_id", "pro_1y")
-                    .lte("amount_egp", 1000.0)
+                    .lte("amount_egp", 1200.0)
                     .eq("status", "approved")
                     .limit(5)
                     .execute()
@@ -384,6 +384,17 @@ def duration_pricing_schedule() -> list[dict[str, float | int]]:
     ]
 
 
+def _is_founders_pro_rate(user_id: str | None) -> bool:
+    """Return True when the user receives a Founders 50 or 100 EGP Full Bundle rate."""
+    if user_id and (
+        is_user_eligible_for_50_egp_renewal(user_id)
+        or is_user_eligible_for_100_egp_renewal(user_id)
+    ):
+        return True
+    settings = billing_settings()
+    return bool(settings.get("founders_offer_enabled") and founders_offer_is_open())
+
+
 def plan_amount_egp(plan_id: str, user_id: str | None = None, duration_months: int | None = None) -> float:
     plan = (plan_id or "").strip().lower()
     if duration_months is not None:
@@ -401,8 +412,11 @@ def plan_amount_egp(plan_id: str, user_id: str | None = None, duration_months: i
             raise ValueError("Unsupported duration pricing for this plan")
         base_plan = "pro" if plan == "pro_renewal" else plan
         base_monthly = Decimal(str(plan_amount_egp(base_plan, user_id=user_id, duration_months=None)))
-        _, billed_months, _ = DURATION_SLIDER_SCHEDULE[months_int]
-        total = (base_monthly * billed_months).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        if base_plan == "pro" and _is_founders_pro_rate(user_id):
+            total = (base_monthly * Decimal(months_int)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        else:
+            _, billed_months, _ = DURATION_SLIDER_SCHEDULE[months_int]
+            total = (base_monthly * billed_months).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
         return float(total)
     if plan == "b2b_starter":
         return 1000.0

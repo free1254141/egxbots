@@ -1,8 +1,17 @@
 import type { DailyActiveUsage, DailyChatUsage } from "@/lib/admin/user-analytics";
 
-export type ChartLayerKey = "growth" | "paid" | "monthly" | "market" | "chat";
+export type ChartLayerKey = "growth" | "paid" | "monthly" | "market" | "chat" | "satisfaction";
 
-export const ALL_CHART_LAYERS: ChartLayerKey[] = ["growth", "paid", "monthly", "market", "chat"];
+export const ALL_CHART_LAYERS: ChartLayerKey[] = ["growth", "paid", "monthly", "market", "chat", "satisfaction"];
+
+export interface DailySatisfactionPoint {
+    date?: string;
+    fullDate: string;
+    positiveFeedback: number;
+    negativeFeedback: number;
+    npsAvg: number | null;
+    totalFeedback?: number;
+}
 
 export interface ChartTimeFilter {
     days: number;
@@ -176,11 +185,24 @@ export function buildCombinedDailyDataset<T extends { date: string; fullDate?: s
     usage: DailyActiveUsage[];
     chatUsage: Pick<DailyChatUsage, "fullDate" | "chatUsers" | "questions">[];
     orders: ApprovedOrderInput[];
+    satisfaction?: DailySatisfactionPoint[];
 }) {
     const usageByDate = new Map(params.usage.map((day) => [day.fullDate, day.activeUsers]));
     const chatByDate = new Map(
         params.chatUsage.map((day) => [day.fullDate, { chatUsers: day.chatUsers, questions: day.questions }])
     );
+    const satByDate = params.satisfaction
+        ? new Map(
+              params.satisfaction.map((day) => [
+                  day.fullDate,
+                  {
+                      positiveFeedback: day.positiveFeedback,
+                      negativeFeedback: day.negativeFeedback,
+                      npsAvg: day.npsAvg,
+                  },
+              ])
+          )
+        : null;
     const ordersByDate = new Map<string, { newSubscribers: number; renewals: number }>();
     for (const order of classifyOrdersChronologically(params.orders)) {
         const bucket = ordersByDate.get(order.cairoDate) ?? { newSubscribers: 0, renewals: 0 };
@@ -193,6 +215,7 @@ export function buildCombinedDailyDataset<T extends { date: string; fullDate?: s
         const key = day.fullDate || "";
         const chat = key ? chatByDate.get(key) : undefined;
         const subs = key ? ordersByDate.get(key) : undefined;
+        const sat = satByDate && key ? satByDate.get(key) : undefined;
         const newSubscribers = subs?.newSubscribers ?? 0;
         const renewals = subs?.renewals ?? 0;
         return {
@@ -203,6 +226,13 @@ export function buildCombinedDailyDataset<T extends { date: string; fullDate?: s
             newSubscribers,
             renewals,
             totalSubscribers: newSubscribers + renewals,
+            ...(satByDate
+                ? {
+                      positiveFeedback: sat?.positiveFeedback ?? 0,
+                      negativeFeedback: sat?.negativeFeedback ?? 0,
+                      npsAvg: sat?.npsAvg ?? null,
+                  }
+                : {}),
         };
     });
 }

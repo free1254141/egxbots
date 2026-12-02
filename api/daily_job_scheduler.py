@@ -750,6 +750,11 @@ def _scheduler_worker():
                     run_subscription_reminders()
                 except Exception as reminder_err:
                     print(f"[DAILY-JOB-SCHEDULER] Subscription reminders check failed: {reminder_err}")
+                try:
+                    from api.jobs.monthly_journey_admin_reminder import run_monthly_journey_admin_reminder
+                    run_monthly_journey_admin_reminder()
+                except Exception as monthly_rem_err:
+                    print(f"[DAILY-JOB-SCHEDULER] Monthly journey admin reminder failed: {monthly_rem_err}")
                 _last_subscription_reminders_at = now_monotonic
 
             if now_monotonic - _last_marketing_lifecycle_at >= marketing_lifecycle_interval:

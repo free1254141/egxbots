@@ -555,3 +555,50 @@ def test_scanner_lifecycle_rebases_when_confirmed_and_freezes_when_unconfirmed()
     assert active_exp == [] and hits_exp == [] and stops_exp == []
     assert len(closed_exp) == 1
     assert closed_exp[0]["status"] == "expired"
+
+
+def test_scanner_holds_stale_prior_day_entries_and_filters_runaway_live_gap(monkeypatch):
+    import api.scanner_alerts_engine as eng
+
+    # 1. Stale prior-day EOD table during open market hours -> must NOT fire fresh buy alerts
+    monkeypatch.setattr(eng, "get_cairo_now", lambda: {
+        "day": 1, "hour": 10, "minute": 15, "is_trading_day": True, "is_trading_hours": True,
+        "time_str": "10:15", "date_str": "2026-12-01",
+    })
+    sent_texts = []
+    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt: sent_texts.append(txt) or True)
+    monkeypatch.setattr(eng, "acquire_dispatch_slot", lambda **_kw: (True, "lock-1"))
+    monkeypatch.setattr(eng, "confirm_dispatch_slot", lambda *_a: None)
+    monkeypatch.setattr(eng, "supabase_upsert", lambda *_a, **_kw: True)
+    monkeypatch.setattr(eng, "_is_egx_market_downtrend", lambda: False)
+    monkeypatch.setattr(eng, "_load_egx_cross_system_open_symbols", lambda: set())
+
+    def _fake_get(endpoint, timeout=15):
+        if "order=date.desc" in endpoint:
+            return [{"date": "2026-11-30"}]
+        if "stock_technical_indicators" in endpoint:
+            return [{"symbol": "KZPC", "close": 10.97, "change_pct": 3.5, "volume": 500000, "vol_sma20": 100000, "r_vol": 5.0, "rsi_14": 55.0, "ema_20": 10.0, "ema_50": 9.5, "bb_upper": 10.9}]
+        if "stock_prices" in endpoint:
+            return [{"symbol": "KZPC", "open": 10.7, "high": 11.0, "low": 10.6, "close": 10.97, "volume": 500000}]
+        if "bot_states" in endpoint:
+            return [{"state": {"is_active": True, "market_hours_only": True, "active_signals": [], "closed_signals": []}}]
+        return []
+
+    monkeypatch.setattr(eng, "supabase_get", _fake_get)
+    res = eng.execute_scanner_alerts_native(force=False, force_dispatch=False)
+    assert res["ok"] is True
+    assert res["alerts_dispatched"] == 0
+    assert sent_texts == []
+
+    # 2. Direct runaway live gap filter (> +3.0% above signal close) drops KZPC 10.97 when live=11.70
+    kept = eng._filter_runaway_live_gap_candidates(
+        [
+            {"symbol": "KZPC", "close": 10.97, "change_pct": 3.0, "r_vol": 3.5},
+            {"symbol": "SKPC", "close": 15.20, "change_pct": 2.5, "r_vol": 3.1},
+        ],
+        {"KZPC": 11.70, "SKPC": 15.35},
+        {"KZPC": {"open": 10.90}, "SKPC": {"open": 14.95}},
+        max_gap_pct=3.0,
+    )
+    assert [c["symbol"] for c in kept] == ["SKPC"]
+

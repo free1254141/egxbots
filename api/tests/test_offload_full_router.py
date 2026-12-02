@@ -669,8 +669,8 @@ def test_backtests_rejects_admin_spoof_and_payments_founders():
             assert cfg.status_code == 200
             plans = {p["id"]: p for p in cfg.json()["plans"]}
             assert plans["pro"]["amount_egp"] == 100
-            assert plans["pro_6m"]["amount_egp"] == 500
-            assert plans["pro_1y"]["amount_egp"] == 900
+            assert plans["pro_6m"]["amount_egp"] == 600
+            assert plans["pro_1y"]["amount_egp"] == 1200
 
         # Direct wallet auto-activation is permanently retired (EasyKash-only)
         dw_cfg = client.get("/api/payment/direct-wallet/config")

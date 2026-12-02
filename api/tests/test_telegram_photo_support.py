@@ -64,3 +64,39 @@ def test_handle_vip_chat_update_routes_photo_to_worker(mock_worker):
     call_kwargs = mock_worker.call_args[1]
     assert call_kwargs["file_id"] == "high_999"
     assert call_kwargs["query_text"] == ""
+
+
+def test_handle_vip_chat_update_batches_media_group_album():
+    """Verify consecutive Telegram album photos with the same media_group_id debounce into a single worker call."""
+    import time
+    import api.telegram_vip_chat as tvc
+
+    calls = []
+
+    def _fake_worker(**kwargs):
+        calls.append(kwargs)
+
+    with patch.object(tvc, "_MEDIA_GROUP_DEBOUNCE_SEC", 0.05), \
+         patch.object(tvc, "_execute_and_reply_vip_chat", side_effect=_fake_worker):
+        for i in range(3):
+            upd = {
+                "update_id": 99000 + i,
+                "message": {
+                    "message_id": 500 + i,
+                    "media_group_id": "album_xyz_77",
+                    "chat": {"id": 8914747813, "type": "private"},
+                    "from": {"id": 8914747813, "is_bot": False, "first_name": "Hazem"},
+                    "photo": [
+                        {"file_id": f"small_{i}", "width": 100, "height": 100},
+                        {"file_id": f"hd_{i}", "width": 1080, "height": 1920},
+                    ],
+                    **({"caption": "حلل محفظتي من الصور"} if i == 0 else {}),
+                },
+            }
+            assert tvc.handle_vip_chat_update(upd, "fake_token") is True
+        time.sleep(0.22)
+
+    assert len(calls) == 1
+    assert calls[0]["file_ids"] == ["hd_0", "hd_1", "hd_2"]
+    assert calls[0]["query_text"] == "حلل محفظتي من الصور"
+    assert calls[0]["reply_to_message_id"] == 500

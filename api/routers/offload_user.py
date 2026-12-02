@@ -3930,7 +3930,7 @@ def _apply_founders_offer(config: Dict[str, Any], offer: Optional[Dict[str, Any]
             )
         elif pid == "pro_6m":
             b6 = int(p["amount_egp"]) if p.get("amount_egp") is not None else 750
-            p6_amt = eff_price * 5
+            p6_amt = eff_price * 6
             orig6 = int((p.get("discount") or {}).get("original_amount_egp") or (b6 if b6 > p6_amt else 750))
             new_plans.append(
                 {
@@ -3953,7 +3953,7 @@ def _apply_founders_offer(config: Dict[str, Any], offer: Optional[Dict[str, Any]
             )
         elif pid == "pro_1y":
             b1y = int(p["amount_egp"]) if p.get("amount_egp") is not None else 1350
-            p1y_amt = eff_price * 9
+            p1y_amt = eff_price * 12
             orig1y = int((p.get("discount") or {}).get("original_amount_egp") or (b1y if b1y > p1y_amt else 1350))
             new_plans.append(
                 {

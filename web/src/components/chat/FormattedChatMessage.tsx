@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { parseMarkdownTable, exportTableToExcel } from "@/lib/excelExport";
-import { FileSpreadsheet, Download, Check, Sparkles, Copy, Share2, Clock, Zap, Briefcase, Loader2, Crown, Lock, AlertCircle, Volume2, VolumeX, FileText } from "lucide-react";
+import { FileSpreadsheet, Download, Check, Sparkles, Copy, Share2, Clock, Zap, Briefcase, Loader2, Crown, Lock, AlertCircle, Volume2, VolumeX, FileText, Star, Send } from "lucide-react";
 import { toast } from "sonner";
 import StockCard, { StockData } from "./StockCard";
 import StockLogo from "@/components/StockLogo";
@@ -46,6 +46,8 @@ interface FormattedChatMessageProps {
     sharing?: boolean;
     latencyMs?: number;
     userQuery?: string;
+    sessionId?: string | null;
+    enableFeedback?: boolean;
 }
 
 interface RawPipeStock {
@@ -114,7 +116,7 @@ export const EGX_STOCKS_METADATA: Record<string, { name: string; sector: string;
     MBSC: { name: "مصر بني سويف للأسمنت", sector: "مواد بناء وأسمنت", isShariah: true },
     MPCI: { name: "ممفيس للأدوية والصناعات الكيماوية", sector: "رعاية صحية وأدوية", isShariah: true },
     MCQE: { name: "مصر للأسمنت - قنا", sector: "مواد بناء وأسمنت", isShariah: true },
-    DEIN: { name: "دايس للملابس الجاهزة", sector: "ملابس ومنسوجات", isShariah: true },
+    DEIN: { name: "الدلتا للتأمين", sector: "تأمين وخدمات مالية", isShariah: false },
     CEFM: { name: "مطاحن مصر الوسطى", sector: "أغذية ومطاحن", isShariah: true },
     SCFM: { name: "مطاحن ومخابز جنوب القاهرة والجيزة", sector: "أغذية ومطاحن", isShariah: true },
     PHAR: { name: "المصرية الدولية للأدوية - إيبيكو", sector: "رعاية صحية وأدوية", isShariah: true },
@@ -1326,7 +1328,9 @@ function FormattedChatMessageInner({
     onShare,
     sharing = false,
     latencyMs,
-    userQuery
+    userQuery,
+    sessionId,
+    enableFeedback = true,
 }: FormattedChatMessageProps) {
     content = stripEnvironmentLeak(sanitizeUiLabel(content));
     suggestedButtons = suggestedButtons?.map(button => stripEnvironmentLeak(sanitizeUiLabel(button))).filter(Boolean);
@@ -1337,17 +1341,99 @@ function FormattedChatMessageInner({
     const [isPlayingAudio, setIsPlayingAudio] = useState(false);
     const [loadingAudio, setLoadingAudio] = useState(false);
     const [isHydrated, setIsHydrated] = useState(false);
+    const [hoverStar, setHoverStar] = useState<number>(0);
+    const [selectedRating, setSelectedRating] = useState<number | null>(null);
+    const [selectedReason, setSelectedReason] = useState<string>("");
+    const [feedbackComment, setFeedbackComment] = useState<string>("");
+    const [feedbackSubmitted, setFeedbackSubmitted] = useState<boolean>(false);
+    const [submittingFeedback, setSubmittingFeedback] = useState<boolean>(false);
+    const [showLowRatingBox, setShowLowRatingBox] = useState<boolean>(false);
     const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+
+    const feedbackRef = React.useMemo(() => {
+        const seed = `${sessionId || "anon"}:${String(userQuery || "").trim().slice(0, 100)}:${String(content || "").trim().slice(0, 100)}`;
+        let h = 2166136261;
+        for (let i = 0; i < seed.length; i += 1) {
+            h ^= seed.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return `web_${(h >>> 0).toString(16)}`;
+    }, [sessionId, userQuery, content]);
 
     useEffect(() => {
         setIsHydrated(true);
+        try {
+            if (typeof window !== "undefined" && enableFeedback) {
+                const saved = window.localStorage.getItem(`artoro_fb_${feedbackRef}`);
+                if (saved) {
+                    const parsed = JSON.parse(saved);
+                    if (typeof parsed.rating === "number") {
+                        setSelectedRating(parsed.rating);
+                        setFeedbackSubmitted(true);
+                        if (parsed.reason) setSelectedReason(String(parsed.reason));
+                        if (parsed.comment) setFeedbackComment(String(parsed.comment));
+                    }
+                }
+            }
+        } catch {
+            // Ignore localStorage failures
+        }
         return () => {
             if (audioPlayerRef.current) {
                 audioPlayerRef.current.pause();
                 audioPlayerRef.current = null;
             }
         };
-    }, []);
+    }, [feedbackRef, enableFeedback]);
+
+    const submitWebFeedback = async (ratingVal: number, reasonVal?: string, commentVal?: string) => {
+        if (!enableFeedback || submittingFeedback) return;
+        setSubmittingFeedback(true);
+        try {
+            const payload = {
+                feedback_type: "nps",
+                rating: ratingVal,
+                reason: reasonVal ? reasonVal.trim() : undefined,
+                comment: commentVal ? commentVal.trim() : undefined,
+                session_id: sessionId || undefined,
+                feedback_ref: feedbackRef,
+                user_message: userQuery ? String(userQuery).slice(0, 450) : undefined,
+                assistant_snippet: content ? String(content).slice(0, 650) : undefined,
+            };
+            const res = await hfAuthFetch("/api/ai-chat/feedback", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            setSelectedRating(ratingVal);
+            if (reasonVal !== undefined) setSelectedReason(reasonVal);
+            setFeedbackSubmitted(true);
+            try {
+                window.localStorage.setItem(
+                    `artoro_fb_${feedbackRef}`,
+                    JSON.stringify({
+                        rating: ratingVal,
+                        reason: reasonVal || selectedReason || undefined,
+                        comment: commentVal || feedbackComment || undefined,
+                    })
+                );
+            } catch {
+                // Ignore storage quota errors
+            }
+            if (ratingVal >= 4) {
+                setShowLowRatingBox(false);
+                toast.success("شكراً لتقييمك الإيجابي ⭐");
+            } else if (reasonVal || commentVal) {
+                setShowLowRatingBox(false);
+                toast.success("تم إرسال ملاحظتك للمراجعة — شكراً لك");
+            }
+        } catch {
+            toast.error("تعذر حفظ التقييم، حاول مرة أخرى");
+        } finally {
+            setSubmittingFeedback(false);
+        }
+    };
 
     const handleToggleSpeech = async () => {
         if (isPlayingAudio && audioPlayerRef.current) {
@@ -2155,6 +2241,99 @@ function FormattedChatMessageInner({
                             <Zap className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                             <span>{(latencyMs / 1000).toFixed(2)}s</span>
                         </span>
+                    )}
+
+                    {enableFeedback && (
+                        <div
+                            className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-50/70 dark:bg-zinc-900 border border-amber-400/40 dark:border-amber-500/30 shadow-xs"
+                            aria-label="تقييم الرد بالنجوم"
+                        >
+                            <span className="text-[11px] font-bold text-amber-900 dark:text-amber-300 ml-0.5">
+                                {feedbackSubmitted && selectedRating ? `تقييمك (${selectedRating}/5):` : "قيّم الرد:"}
+                            </span>
+                            {[1, 2, 3, 4, 5].map((star) => {
+                                const active = (hoverStar || selectedRating || 0) >= star;
+                                return (
+                                    <button
+                                        key={star}
+                                        type="button"
+                                        disabled={submittingFeedback}
+                                        aria-label={`تقييم ${star} من 5`}
+                                        onMouseEnter={() => setHoverStar(star)}
+                                        onMouseLeave={() => setHoverStar(0)}
+                                        onClick={() => {
+                                            setSelectedRating(star);
+                                            if (star <= 3) {
+                                                setShowLowRatingBox(true);
+                                            }
+                                            void submitWebFeedback(star);
+                                        }}
+                                        className="p-0.5 rounded hover:scale-110 transition-transform cursor-pointer disabled:opacity-60"
+                                        title={`تقييم ${star} من 5 نجوم`}
+                                    >
+                                        <Star
+                                            className={`w-3.5 h-3.5 transition-colors ${
+                                                active
+                                                    ? "fill-amber-400 text-amber-500"
+                                                    : "text-zinc-400 dark:text-zinc-600 hover:text-amber-400"
+                                            }`}
+                                        />
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+
+                    {enableFeedback && showLowRatingBox && (
+                        <div className="w-full mt-2 p-2.5 rounded-xl bg-amber-50/80 dark:bg-zinc-900/90 border border-amber-400/50 text-xs space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-bold text-amber-950 dark:text-amber-200">
+                                    ما سبب التقييم؟ (اختياري — يصل مباشرة لفريق التحسين)
+                                </span>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {[
+                                        "سعر أو رقم غير دقيق",
+                                        "بيانات أو توصيات متأخرة",
+                                        "لم يجب على سؤالي بدقة",
+                                    ].map((reasonLabel) => (
+                                        <button
+                                            key={reasonLabel}
+                                            type="button"
+                                            disabled={submittingFeedback}
+                                            onClick={() => {
+                                                setSelectedReason(reasonLabel);
+                                                void submitWebFeedback(selectedRating || 2, reasonLabel, feedbackComment);
+                                            }}
+                                            className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                                                selectedReason === reasonLabel
+                                                    ? "bg-amber-500 text-black border-black"
+                                                    : "bg-white dark:bg-zinc-950 text-zinc-700 dark:text-zinc-200 border-amber-400/50 hover:bg-amber-100 dark:hover:bg-zinc-800"
+                                            }`}
+                                        >
+                                            {reasonLabel}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                                <input
+                                    type="text"
+                                    value={feedbackComment}
+                                    onChange={(e) => setFeedbackComment(e.target.value)}
+                                    placeholder="اكتب ملاحظتك لتحسين الرد..."
+                                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-black border border-amber-300 dark:border-zinc-700 text-xs text-black dark:text-white focus:outline-none focus:border-amber-500"
+                                />
+                                <button
+                                    type="button"
+                                    disabled={submittingFeedback || (!feedbackComment.trim() && !selectedReason)}
+                                    onClick={() => void submitWebFeedback(selectedRating || 2, selectedReason || undefined, feedbackComment)}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs border border-black cursor-pointer disabled:opacity-50"
+                                >
+                                    <Send className="w-3 h-3" />
+                                    <span>إرسال</span>
+                                </button>
+                            </div>
+                        </div>
                     )}
 
                     {showShareButton && onShare && (

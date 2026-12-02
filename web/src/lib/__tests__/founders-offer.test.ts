@@ -23,18 +23,18 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-it("applies 50% founders offer to pro, pro_6m, and pro_1y while keeping lifetime at 2250", () => {
+it("applies 50% founders offer to pro, pro_6m, and pro_1y without stacking slider discount while keeping lifetime at 2250", () => {
   const result = applyFoundersOffer(config, offer);
   expect(result.plans[0]).toMatchObject({
     amount_egp: 100,
     discount: { active: true, ends_at: "2026-11-14T01:00:00Z", original_amount_egp: 200 },
   });
   expect(result.plans[1]).toMatchObject({
-    amount_egp: 500,
+    amount_egp: 600,
     discount: { active: true, ends_at: "2026-11-14T01:00:00Z", original_amount_egp: 1000 },
   });
   expect(result.plans[2]).toMatchObject({
-    amount_egp: 900,
+    amount_egp: 1200,
     discount: { active: true, ends_at: "2026-11-14T01:00:00Z", original_amount_egp: 1850 },
   });
   expect(result.plans[3]).toEqual(config.plans[3]);
@@ -60,7 +60,7 @@ it("reverts to regular 200 / 1000 / 1850 EGP when time is expired in the past", 
   expect(result.founders.is_open).toBe(false);
 });
 
-it("preserves 100 EGP (and 500/900 on 6m/1y) for grandfathered-100 users even after offer expires", () => {
+it("preserves 100 EGP (and flat 600/1200 on 6m/1y) for grandfathered-100 users even after offer expires", () => {
   const expiredOffer = { ...offer, is_open: false, ends_at: "2026-11-01T00:00:00Z" };
   const grandfatheredConfig = {
     ...config,
@@ -77,19 +77,19 @@ it("preserves 100 EGP (and 500/900 on 6m/1y) for grandfathered-100 users even af
     discount: { active: true, ends_at: null, original_amount_egp: 200 },
   });
   expect(result.plans[1]).toMatchObject({
-    amount_egp: 500,
+    amount_egp: 600,
     founders_lock_rate: 100,
     discount: { active: true, ends_at: null, original_amount_egp: 1000 },
   });
   expect(result.plans[2]).toMatchObject({
-    amount_egp: 900,
+    amount_egp: 1200,
     founders_lock_rate: 100,
     discount: { active: true, ends_at: null, original_amount_egp: 1850 },
   });
   expect(result.founders.is_grandfathered_100).toBe(true);
 });
 
-it("preserves 50 EGP (and 250/450 on 6m/1y) for grandfathered-50 users even after offer expires", () => {
+it("preserves 50 EGP (and flat 300/600 on 6m/1y) for grandfathered-50 users even after offer expires", () => {
   const expiredOffer = { ...offer, is_open: false, ends_at: "2026-11-01T00:00:00Z" };
   const grandfatheredConfig = {
     ...config,
@@ -106,12 +106,12 @@ it("preserves 50 EGP (and 250/450 on 6m/1y) for grandfathered-50 users even afte
     discount: { active: true, ends_at: null, original_amount_egp: 200 },
   });
   expect(result.plans[1]).toMatchObject({
-    amount_egp: 250,
+    amount_egp: 300,
     founders_lock_rate: 50,
     discount: { active: true, ends_at: null, original_amount_egp: 1000 },
   });
   expect(result.plans[2]).toMatchObject({
-    amount_egp: 450,
+    amount_egp: 600,
     founders_lock_rate: 50,
     discount: { active: true, ends_at: null, original_amount_egp: 1850 },
   });

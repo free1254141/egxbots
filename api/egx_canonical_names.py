@@ -55,9 +55,9 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "سوق الأسهم المصرية"
     },
     "ADRI": {
-        "name_ar": "العربية لمنتجات الألبان - آراب ديري باندا",
-        "name_en": "Arab Dairy Products Co. - Panda",
-        "sector": "أغذية ومشروبات"
+        "name_ar": "العربية للتنمية والاستثمار العقاري",
+        "name_en": "Arab Development & Real Estate Investment",
+        "sector": "عقارات واستثمار"
     },
     "AFDI": {
         "name_ar": "الاهلي للاستثمار",
@@ -360,9 +360,9 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "سوق الأسهم المصرية"
     },
     "DAPH": {
-        "name_ar": "مصر للأسمنت قنا",
-        "name_en": "DAPH",
-        "sector": "سوق الأسهم المصرية"
+        "name_ar": "التعمير والاستشارات الهندسية - تعمير",
+        "name_en": "Development & Engineering Consultants",
+        "sector": "عقارات ومقاولات"
     },
     "DCRC": {
         "name_ar": "الدلتا للإنشاء",
@@ -600,9 +600,9 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "عقارات"
     },
     "FNAR": {
-        "name_ar": "الفنار للمقاولات والعمومية",
+        "name_ar": "الفنار للمقاولات العمومية والإنشاءات",
         "name_en": "El Fanar Contracting Construction Trade & Land Reclamation",
-        "sector": "سوق الأسهم المصرية"
+        "sector": "مقاولات وتشييد"
     },
     "FTNS": {
         "name_ar": "فتنس برايم للأندية الصحية",
@@ -685,9 +685,9 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "غزل ونسيج"
     },
     "HBCO": {
-        "name_ar": "هيرميس للوساطة في الأوراق المالية",
-        "name_en": "Hermes Securities Brokerage",
-        "sector": "خدمات مالية"
+        "name_ar": "هيبكو للاستثمارات التجارية والتنمية العقارية",
+        "name_en": "Heibco for Commercial Investments & Real Estate Development",
+        "sector": "عقارات واستثمار"
     },
     "HDBK": {
         "name_ar": "بنك التعمير والإسكان",
@@ -1080,9 +1080,9 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "عقارات"
     },
     "PHGC": {
-        "name_ar": "بيراميزا للفنادق والقرى السياحية",
-        "name_en": "Pyramisa Hotels & Resorts",
-        "sector": "سياحة وفنادق"
+        "name_ar": "بريميم هيلث كير جروب",
+        "name_en": "Premium HealthCare Group",
+        "sector": "رعاية صحية وأدوية"
     },
     "PHTV": {
         "name_ar": "بيراميزا للفنادق",
@@ -1105,9 +1105,9 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "سوق الأسهم المصرية"
     },
     "PRDC": {
-        "name_ar": "الرواد للسياحة",
-        "name_en": "PRDC",
-        "sector": "سوق الأسهم المصرية"
+        "name_ar": "بايونيرز بروبرتيز للتنمية العمرانية",
+        "name_en": "Pioneers Properties for Urban Development",
+        "sector": "عقارات"
     },
     "PRMH": {
         "name_ar": "برايم القابضة للاستثمارات المالية",

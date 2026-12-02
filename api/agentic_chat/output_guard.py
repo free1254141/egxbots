@@ -632,7 +632,8 @@ _TABLE_PRICE_HDR_RE = re.compile(
 )
 _TABLE_NON_MARKET_PRICE_HDR_RE = re.compile(
     r"(?:شراء|متوسط|تكلف|هدف|وقف|مبلغ|قيم|عادل|ربح|خسار|عائد|توزيع|كوبون|دخول|"
-    r"entry|target|stop|fair|avg|average|buy|cost|purchase|dividend|coupon|yield|amount|value|profit|loss)",
+    r"r\s*[:/]\s*r|مخاطر|من\s+(?:الإ|ا)غلاق|سيول[ةه]\s+نسبي[ةه]|r_vol|"
+    r"entry|target|stop|fair|avg|average|buy|cost|purchase|dividend|coupon|yield|amount|value|profit|loss|risk\s*/?\s*reward)",
     re.IGNORECASE,
 )
 _TABLE_MARKET_DATA_HDR_RE = re.compile(

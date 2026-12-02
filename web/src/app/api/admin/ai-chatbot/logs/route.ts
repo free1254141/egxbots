@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
         const limit = Math.min(5000, Math.max(100, Number.isFinite(requestedLimit) ? Math.floor(requestedLimit) : 1000));
 
         // Run data fetching in parallel for maximum speed
-        const [authRes, profilesRes, legacyLogsRes, chatMsgsRes, subscriptionsRes, sessionsRes, tgStateRes] = await Promise.allSettled([
+        const [authRes, profilesRes, legacyLogsRes, chatMsgsRes, subscriptionsRes, sessionsRes, tgStateRes, feedbackRes] = await Promise.allSettled([
             // 1. Fetch user emails from auth.admin API
             supabase.auth.admin.listUsers({ page: 1, perPage: 1000 }).catch((e: any) => {
                 console.warn("Could not list auth users:", e);
@@ -56,6 +56,11 @@ export async function GET(req: NextRequest) {
             // 7. Fetch Telegram VIP & Private bot state to resolve Telegram usernames and IDs
             supabase.from("telegram_vip_chat_state")
                 .select("telegram_user_id, telegram_username, linked_user_id")
+                .limit(2000),
+            // 8. Fetch user satisfaction ratings, dislikes, NPS comments, and implicit frustration alerts
+            supabase.from("chat_feedback")
+                .select("id, feedback_type, rating, reason, comment, user_id, telegram_user_id, session_id, feedback_ref, channel, user_message, created_at")
+                .order("created_at", { ascending: false })
                 .limit(2000)
         ]);
 
@@ -289,6 +294,7 @@ export async function GET(req: NextRequest) {
                             data_date: dataDate,
                             tables,
                             usage: meta?.usage || null,
+                            feedback_ref: meta?.feedback_ref || userMeta?.feedback_ref || null,
                             diagnostic_trace: meta?.diagnostic_trace ? { version: meta.diagnostic_trace.version, complete: meta.diagnostic_trace.complete, deployment_sha: meta.diagnostic_trace.deployment_sha, environment: meta.diagnostic_trace.environment } : null,
                             assistant_message_id: assistantMsg?.id || null,
                             response_origin: meta?.response_origin || null,
@@ -353,6 +359,7 @@ export async function GET(req: NextRequest) {
                             data_date: meta?.data_date || null,
                             tables: Array.isArray(meta?.tables) ? meta.tables : [],
                             usage: meta?.usage || null,
+                            feedback_ref: meta?.feedback_ref || null,
                             diagnostic_trace: meta?.diagnostic_trace ? { version: meta.diagnostic_trace.version, complete: meta.diagnostic_trace.complete, deployment_sha: meta.diagnostic_trace.deployment_sha, environment: meta.diagnostic_trace.environment } : null,
                             assistant_message_id: msg.id,
                             response_origin: meta?.response_origin || null,
@@ -373,9 +380,82 @@ export async function GET(req: NextRequest) {
             });
         }
 
-        const formattedLogs = Array.from(logsMap.values()).sort(
-            (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-        );
+        const feedbackRows: any[] =
+            feedbackRes.status === "fulfilled" && Array.isArray((feedbackRes.value as any)?.data)
+                ? (feedbackRes.value as any).data
+                : [];
+
+        const feedbackByRef = new Map<string, any[]>();
+        const feedbackBySession = new Map<string, any[]>();
+        const standaloneNpsByUserKey = new Map<string, any>();
+
+        for (const fb of feedbackRows) {
+            if (fb.feedback_ref) {
+                const refKey = String(fb.feedback_ref);
+                if (!feedbackByRef.has(refKey)) feedbackByRef.set(refKey, []);
+                feedbackByRef.get(refKey)!.push(fb);
+            }
+            if (fb.session_id) {
+                const sKey = String(fb.session_id);
+                if (!feedbackBySession.has(sKey)) feedbackBySession.set(sKey, []);
+                feedbackBySession.get(sKey)!.push(fb);
+            }
+            if (fb.feedback_type === "nps" && !fb.session_id && !fb.feedback_ref) {
+                const candidateKeys: string[] = [];
+                if (fb.user_id) candidateKeys.push(String(fb.user_id));
+                if (fb.telegram_user_id != null) {
+                    candidateKeys.push(String(fb.telegram_user_id));
+                    candidateKeys.push(deterministicSessionUuid(`tg-user-${fb.telegram_user_id}`));
+                }
+                for (const key of candidateKeys) {
+                    if (!standaloneNpsByUserKey.has(key)) {
+                        standaloneNpsByUserKey.set(key, fb);
+                    }
+                }
+            }
+        }
+
+        const normSnippet = (val?: string | null) =>
+            String(val || "").replace(/\s+/g, " ").trim().slice(0, 48).toLowerCase();
+
+        const formattedLogs = Array.from(logsMap.values())
+            .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+            .map((logItem) => {
+                const matchedMap = new Map<string, any>();
+                if (logItem.feedback_ref && feedbackByRef.has(String(logItem.feedback_ref))) {
+                    for (const fb of feedbackByRef.get(String(logItem.feedback_ref))!) {
+                        matchedMap.set(String(fb.id), fb);
+                    }
+                }
+                if (logItem.session_id && feedbackBySession.has(String(logItem.session_id))) {
+                    const logMsgNorm = normSnippet(logItem.message);
+                    const logTs = new Date(logItem.created_at).getTime();
+                    for (const fb of feedbackBySession.get(String(logItem.session_id))!) {
+                        if (matchedMap.has(String(fb.id))) continue;
+                        const fbMsgNorm = normSnippet(fb.user_message);
+                        if (logMsgNorm && fbMsgNorm && (logMsgNorm.startsWith(fbMsgNorm.slice(0, 24)) || fbMsgNorm.startsWith(logMsgNorm.slice(0, 24)))) {
+                            matchedMap.set(String(fb.id), fb);
+                            continue;
+                        }
+                        if (!fb.feedback_ref && Number.isFinite(logTs)) {
+                            const fbTs = new Date(fb.created_at).getTime();
+                            if (Math.abs(fbTs - logTs) <= 15 * 60 * 1000 && fbTs >= logTs - 60 * 1000) {
+                                matchedMap.set(String(fb.id), fb);
+                            }
+                        }
+                    }
+                }
+                const userNps =
+                    standaloneNpsByUserKey.get(String(logItem.user_id || "")) ||
+                    (logItem.telegram_chat_id ? standaloneNpsByUserKey.get(String(logItem.telegram_chat_id)) : null) ||
+                    null;
+
+                return {
+                    ...logItem,
+                    feedback: Array.from(matchedMap.values()),
+                    user_nps: userNps,
+                };
+            });
 
         return NextResponse.json(formattedLogs, {
             headers: { "Cache-Control": "private, no-store" },

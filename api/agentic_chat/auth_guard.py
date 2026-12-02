@@ -7,6 +7,8 @@ import base64
 import json
 import os
 import re
+import sys
+import time
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any, Tuple
 
@@ -225,6 +227,76 @@ def _invalidate_quota_cache(user_id: str) -> None:
         pass
 
 
+_TRANSIENT_DB_ERR_RE = re.compile(
+    r"(?:timeout|timed out|connection|remoteprotocol|remotedisconnected|reset by peer|broken pipe|eof|502|503|504|temporarily unavailable)",
+    re.IGNORECASE,
+)
+
+
+def _is_transient_db_err(exc: Exception) -> bool:
+    return bool(_TRANSIENT_DB_ERR_RE.search(f"{type(exc).__name__}: {exc}"))
+
+
+def _quota_retry_sleep(attempt: int) -> None:
+    if "pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    time.sleep(0.2 * (attempt + 1))
+
+
+def _check_and_consume_quota_inner(sb, user_id: str, quota_limit: int, today: str, month_start: str) -> Tuple[bool, int]:
+    """Read prior month usage and consume today's quota with transient network retries."""
+    prior_res = None
+    for attempt in range(3):
+        try:
+            prior_res = (
+                sb.from_("ai_chatbot_limits")
+                .select("date, chat_count")
+                .eq("user_id", user_id)
+                .gte("date", month_start)
+                .lt("date", today)
+                .execute()
+            )
+            break
+        except Exception as exc:
+            if _is_transient_db_err(exc) and attempt < 2:
+                _quota_retry_sleep(attempt)
+                continue
+            raise
+
+    prior_used = sum(int(r.get("chat_count") or 0) for r in ((prior_res.data if prior_res else None) or []))
+    today_cap = max(0, quota_limit - prior_used)
+
+    allowed = False
+    total_used = prior_used
+
+    if today_cap > 0:
+        res = None
+        for attempt in range(2):
+            try:
+                res = sb.rpc(
+                    "consume_ai_chat_quota",
+                    {
+                        "p_user_id": user_id,
+                        "p_date": today,
+                        "p_limit": today_cap,
+                    }
+                ).execute()
+                break
+            except Exception as exc:
+                if _is_transient_db_err(exc) and attempt == 0:
+                    _quota_retry_sleep(attempt)
+                    continue
+                raise
+        quota_data = res.data if res else None
+        if isinstance(quota_data, list) and quota_data:
+            quota_data = quota_data[0]
+        allowed = bool(quota_data.get("allowed", False)) if isinstance(quota_data, dict) else False
+        today_count = int(quota_data.get("chat_count", 0)) if isinstance(quota_data, dict) else today_cap
+        total_used = prior_used + today_count
+
+    return allowed, total_used
+
+
 def check_and_consume_quota(
     user_id: Optional[str],
     is_pro: bool,
@@ -256,35 +328,7 @@ def check_and_consume_quota(
     month_start = _monthly_quota_start(user_id, is_pro, today)
 
     try:
-        prior_res = (
-            sb.from_("ai_chatbot_limits")
-            .select("date, chat_count")
-            .eq("user_id", user_id)
-            .gte("date", month_start)
-            .lt("date", today)
-            .execute()
-        )
-        prior_used = sum(int(r.get("chat_count") or 0) for r in (prior_res.data or []))
-        today_cap = max(0, quota_limit - prior_used)
-
-        allowed = False
-        total_used = prior_used
-
-        if today_cap > 0:
-            res = sb.rpc(
-                "consume_ai_chat_quota",
-                {
-                    "p_user_id": user_id,
-                    "p_date": today,
-                    "p_limit": today_cap,
-                }
-            ).execute()
-            quota_data = res.data
-            if isinstance(quota_data, list) and quota_data:
-                quota_data = quota_data[0]
-            allowed = bool(quota_data.get("allowed", False)) if isinstance(quota_data, dict) else False
-            today_count = int(quota_data.get("chat_count", 0)) if isinstance(quota_data, dict) else today_cap
-            total_used = prior_used + today_count
+        allowed, total_used = _check_and_consume_quota_inner(sb, user_id, quota_limit, today, month_start)
 
         if not allowed and not is_pro:
             try:

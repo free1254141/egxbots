@@ -10,7 +10,8 @@ import {
 
     Search, Clock, Trash2, Maximize, Minimize, Database, 
 
-    Zap, Crown, ArrowDown, ArrowUp, Folder, Archive, CheckCircle2, Volume2 
+    Zap, Crown, ArrowDown, ArrowUp, Folder, Archive, CheckCircle2, Volume2,
+    Star, ThumbsUp, ThumbsDown, AlertTriangle
 
 } from "lucide-react";
 
@@ -33,7 +34,7 @@ const adminAudioBlobCache = new Map<string, string>();
 
 export default function AIChatbotTab() {
 
-    const [usageTotals, setUsageTotals] = useState<{ users: Record<string, any>; complete: boolean } | null>(null);
+    const [usageTotals, setUsageTotals] = useState<{ users: Record<string, any>; complete: boolean; satisfaction?: any } | null>(null);
 
     const [logsLoading, setLogsLoading] = useState(true);
 
@@ -63,6 +64,7 @@ export default function AIChatbotTab() {
 
     const [proOnly, setProOnly] = useState(false);
     const [trialOnly, setTrialOnly] = useState(false);
+    const [negativeOnly, setNegativeOnly] = useState(false);
 
 
 
@@ -379,6 +381,10 @@ export default function AIChatbotTab() {
 
             is_pro: boolean;
             is_trial: boolean;
+            user_nps: any | null;
+            positive_count: number;
+            negative_count: number;
+            has_frustration: boolean;
 
             sessionsMap: Record<string, {
 
@@ -426,6 +432,10 @@ export default function AIChatbotTab() {
 
                     is_pro: log.is_pro === true,
                     is_trial: log.is_trial === true,
+                    user_nps: log.user_nps || null,
+                    positive_count: 0,
+                    negative_count: 0,
+                    has_frustration: false,
 
                     sessionsMap: {},
 
@@ -435,6 +445,27 @@ export default function AIChatbotTab() {
 
             map[id].is_pro = map[id].is_pro || log.is_pro === true;
             map[id].is_trial = map[id].is_trial || log.is_trial === true;
+            if (!map[id].user_nps && log.user_nps) {
+                map[id].user_nps = log.user_nps;
+            }
+            if (Array.isArray(log.feedback)) {
+                for (const fb of log.feedback) {
+                    const ft = String(fb.feedback_type || "");
+                    const rt = fb.rating !== null && fb.rating !== undefined ? Number(fb.rating) : null;
+                    if (ft === "implicit_frustration") {
+                        map[id].has_frustration = true;
+                        map[id].negative_count += 1;
+                    } else if ((ft === "csat" && rt === -1) || (ft === "nps" && rt !== null && rt <= 3)) {
+                        map[id].negative_count += 1;
+                    } else if ((ft === "csat" && rt === 1) || (ft === "nps" && rt !== null && rt >= 4)) {
+                        map[id].positive_count += 1;
+                    }
+                }
+            }
+            if (log.user_nps && Number(log.user_nps.rating) <= 3) {
+                // Ensure low standalone Micro-NPS also shows under negative count if not already counted
+                map[id].negative_count = Math.max(map[id].negative_count, 1);
+            }
 
             map[id].logs.push(log);
 
@@ -474,7 +505,9 @@ export default function AIChatbotTab() {
 
 
 
-        return Object.values(map).map(g => {
+        return Object.values(map)
+            .filter(g => !negativeOnly || g.negative_count > 0 || g.has_frustration)
+            .map(g => {
 
             const sortedSessions = Object.values(g.sessionsMap).map(s => ({
 
@@ -500,7 +533,7 @@ export default function AIChatbotTab() {
 
         }).sort((a, b) => new Date(b.last_date).getTime() - new Date(a.last_date).getTime());
 
-    }, [logs, proOnly, trialOnly]);
+    }, [logs, proOnly, trialOnly, negativeOnly]);
 
 
 
@@ -840,7 +873,118 @@ export default function AIChatbotTab() {
 
             ) : (
 
-                <div className="w-full">
+                <div className="w-full space-y-4">
+
+                    {usageTotals?.satisfaction && (
+                        <div className="border-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-950 p-3 md:p-4 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] space-y-3" data-testid="chat-satisfaction-summary">
+                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                                <div className="border-2 border-black dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2.5">
+                                    <div className="text-[10px] font-black text-zinc-500 flex items-center justify-between">
+                                        <span>مؤشر رضا الشات العام (CSAT)</span>
+                                        <ThumbsUp className="w-3.5 h-3.5 text-emerald-500" />
+                                    </div>
+                                    <div className="text-xl font-black font-mono text-black dark:text-white mt-1">
+                                        {usageTotals.satisfaction.satisfactionPct !== null && usageTotals.satisfaction.satisfactionPct !== undefined
+                                            ? `${usageTotals.satisfaction.satisfactionPct}%`
+                                            : "—"}
+                                    </div>
+                                    <div className="text-[10px] font-bold text-zinc-500 mt-0.5">
+                                        👍 إيجابي: <span className="text-emerald-600 dark:text-emerald-400">{usageTotals.satisfaction.positiveTotal || 0}</span> · 👎 سلبي: <span className="text-rose-600 dark:text-rose-400">{usageTotals.satisfaction.negativeTotal || 0}</span>
+                                    </div>
+                                </div>
+
+                                <div className="border-2 border-black dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2.5">
+                                    <div className="text-[10px] font-black text-zinc-500 flex items-center justify-between">
+                                        <span>متوسط تقييم النجوم (Micro-NPS)</span>
+                                        <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />
+                                    </div>
+                                    <div className="text-xl font-black font-mono text-amber-600 dark:text-amber-400 mt-1">
+                                        {usageTotals.satisfaction.npsAvg !== null && usageTotals.satisfaction.npsAvg !== undefined
+                                            ? `${Number(usageTotals.satisfaction.npsAvg).toFixed(2)} / 5`
+                                            : "—"}
+                                    </div>
+                                    <div className="text-[10px] font-bold text-zinc-500 mt-0.5">
+                                        من إجمالي {usageTotals.satisfaction.npsCount || 0} تقييم بالنجوم
+                                    </div>
+                                </div>
+
+                                <div className="border-2 border-black dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2.5">
+                                    <div className="text-[10px] font-black text-zinc-500 flex items-center justify-between">
+                                        <span>إحباط / شكاوى مرصودة تلقائياً</span>
+                                        <AlertTriangle className="w-3.5 h-3.5 text-rose-500" />
+                                    </div>
+                                    <div className="text-xl font-black font-mono text-rose-600 dark:text-rose-400 mt-1">
+                                        {usageTotals.satisfaction.implicitFrustrationCount || 0}
+                                    </div>
+                                    <div className="text-[10px] font-bold text-zinc-500 mt-0.5">
+                                        إجمالي التفاعلات التقييمية: {usageTotals.satisfaction.totalResponses || 0}
+                                    </div>
+                                </div>
+
+                                <div className="border-2 border-black dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2.5">
+                                    <div className="text-[10px] font-black text-zinc-500">توزيع النجوم (1 إلى 5)</div>
+                                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5 font-mono text-[10px] font-bold">
+                                        {["5", "4", "3", "2", "1"].map((starKey) => (
+                                            <span key={starKey} className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700">
+                                                ⭐{starKey}: {usageTotals.satisfaction.starDistribution?.[starKey] || 0}
+                                            </span>
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {Array.isArray(usageTotals.satisfaction.recentItems) && usageTotals.satisfaction.recentItems.length > 0 && (
+                                <details className="text-xs border-t border-zinc-200 dark:border-zinc-800 pt-2">
+                                    <summary className="cursor-pointer font-black text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
+                                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                                        <span>أحدث التقييمات وملاحظات العملاء ({usageTotals.satisfaction.recentItems.length}) — اضغط للعرض والانتقال لمحادثة العميل</span>
+                                    </summary>
+                                    <div className="mt-2 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-52 overflow-y-auto">
+                                        {usageTotals.satisfaction.recentItems.map((fb: any) => {
+                                            const isNeg = fb.feedback_type === "implicit_frustration" || (fb.rating !== null && Number(fb.rating) <= 3);
+                                            return (
+                                                <button
+                                                    key={fb.id}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        const matchGroup = userGroups.find((g) =>
+                                                            (fb.user_id && g.user_id === fb.user_id) ||
+                                                            (fb.telegram_user_id != null && String(g.telegram_chat_id) === String(fb.telegram_user_id))
+                                                        );
+                                                        if (matchGroup) {
+                                                            setSelectedUserId(matchGroup.user_id);
+                                                            setSelectedSessionId(null);
+                                                            setMobilePane("conversation");
+                                                        }
+                                                    }}
+                                                    className={`text-right p-2 rounded-lg border text-[11px] transition-colors cursor-pointer ${
+                                                        isNeg
+                                                            ? "bg-rose-50 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-950/50"
+                                                            : "bg-emerald-50 dark:bg-emerald-950/20 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-950/40"
+                                                    }`}
+                                                >
+                                                    <div className="flex items-center justify-between gap-2 font-bold mb-1">
+                                                        <span className="truncate">{fb.user_label}</span>
+                                                        <span className="shrink-0 font-mono">
+                                                            {fb.feedback_type === "nps" ? `⭐ ${fb.rating}/5` : fb.feedback_type === "implicit_frustration" ? "🚨 إحباط" : fb.rating === 1 ? "👍 مفيد" : "👎 سلبي"}
+                                                        </span>
+                                                    </div>
+                                                    {(fb.reason || fb.comment) && (
+                                                        <p className="text-[10px] text-zinc-700 dark:text-zinc-300 line-clamp-2 whitespace-pre-wrap">
+                                                            {fb.reason ? `[${fb.reason}] ` : ""}{fb.comment || ""}
+                                                        </p>
+                                                    )}
+                                                    <div className="text-[9px] text-zinc-400 font-mono mt-1">
+                                                        {fb.channel || "chat"} · {new Date(fb.created_at).toLocaleString()}
+                                                    </div>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </details>
+                            )}
+                        </div>
+                    )}
 
                     <div className={isFullscreen 
 
@@ -917,6 +1061,22 @@ export default function AIChatbotTab() {
                                     <Sparkles className="w-3.5 h-3.5" />
 
                                     {trialOnly ? "تجريبي فقط" : "تجريبي"}
+
+                                </button>
+
+                                <button
+
+                                    onClick={() => setNegativeOnly((value) => !value)}
+
+                                    className={`flex items-center gap-1.5 min-h-10 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-colors ${negativeOnly ? "border-rose-500 bg-rose-600 text-white shadow-sm" : "border-zinc-300 text-zinc-500 hover:bg-zinc-200 dark:border-zinc-700 dark:hover:bg-zinc-800"}`}
+
+                                    title="تصفية المستخدمين أصحاب التقييم السلبي أو الإحباط"
+
+                                >
+
+                                    <ThumbsDown className="w-3.5 h-3.5" />
+
+                                    {negativeOnly ? "سلبي / إحباط فقط" : "سلبي / إحباط"}
 
                                 </button>
 
@@ -1149,6 +1309,31 @@ export default function AIChatbotTab() {
                                                                     </span>
                                                                 )}
 
+                                                                {group.user_nps && (
+                                                                    <span
+                                                                        title={group.user_nps.comment ? `تقييم NPS: ${group.user_nps.rating}/5 — ${group.user_nps.comment}` : `تقييم NPS: ${group.user_nps.rating}/5`}
+                                                                        className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[9px] font-bold shrink-0 ${
+                                                                            Number(group.user_nps.rating) <= 3
+                                                                                ? "border-rose-500/40 bg-rose-500/15 text-rose-600 dark:text-rose-300"
+                                                                                : "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                                                        }`}
+                                                                    >
+                                                                        ⭐ {group.user_nps.rating}/5
+                                                                    </span>
+                                                                )}
+
+                                                                {(group.negative_count > 0 && !group.user_nps) && (
+                                                                    <span className="inline-flex items-center gap-0.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-bold text-rose-600 dark:text-rose-300 shrink-0">
+                                                                        👎 {group.negative_count}
+                                                                    </span>
+                                                                )}
+
+                                                                {group.positive_count > 0 && (
+                                                                    <span className="inline-flex items-center gap-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold text-emerald-600 dark:text-emerald-300 shrink-0">
+                                                                        👍 {group.positive_count}
+                                                                    </span>
+                                                                )}
+
                                                                 {isUnread && (
 
                                                                     <span className="shrink-0 text-[9px] bg-blue-500 text-white px-1.5 py-0.2 rounded-full font-bold">
@@ -1304,6 +1489,25 @@ export default function AIChatbotTab() {
 
 
                                             {/* Rooms / Sessions Bar */}
+                                            {selectedGroup.user_nps && (
+                                                <div className={`px-3.5 py-2 border-b text-xs flex flex-wrap items-center justify-between gap-2 ${
+                                                    Number(selectedGroup.user_nps.rating) <= 3
+                                                        ? "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900 text-rose-900 dark:text-rose-200"
+                                                        : "bg-amber-50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200"
+                                                }`}>
+                                                    <div className="flex flex-wrap items-center gap-2 font-bold">
+                                                        <span>⭐ أحدث تقييم عام للعميل (Micro-NPS): {selectedGroup.user_nps.rating} / 5</span>
+                                                        {selectedGroup.user_nps.comment && (
+                                                            <span className="font-normal bg-white/80 dark:bg-black/40 px-2 py-0.5 rounded border border-current/20">
+                                                                💬 &ldquo;{selectedGroup.user_nps.comment}&rdquo;
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <span className="text-[10px] font-mono opacity-75">
+                                                        {new Date(selectedGroup.user_nps.created_at).toLocaleString()}
+                                                    </span>
+                                                </div>
+                                            )}
 
                                             <div className="border-b-2 border-zinc-200 dark:border-zinc-800 bg-zinc-100/70 dark:bg-zinc-950 px-3 py-2 flex items-center gap-2 min-w-0 max-w-full overflow-x-auto shrink-0">
 
@@ -1763,9 +1967,54 @@ export default function AIChatbotTab() {
 
                                                                             )}
 
+                                                                            {Array.isArray(log.feedback) && log.feedback.map((fb: any) => {
+                                                                                const ft = String(fb.feedback_type || "");
+                                                                                const rt = fb.rating !== null && fb.rating !== undefined ? Number(fb.rating) : null;
+                                                                                const isNeg = ft === "implicit_frustration" || (rt !== null && rt <= 3);
+                                                                                return (
+                                                                                    <span
+                                                                                        key={fb.id || `${ft}_${fb.created_at}`}
+                                                                                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md border flex items-center gap-1 ${
+                                                                                            isNeg
+                                                                                                ? "bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/30"
+                                                                                                : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                                                                                        }`}
+                                                                                        title={fb.reason || fb.comment || "تقييم المستخدم للرسالة"}
+                                                                                    >
+                                                                                        {ft === "nps"
+                                                                                            ? `⭐ ${rt}/5`
+                                                                                            : ft === "implicit_frustration"
+                                                                                                ? "🚨 إحباط تلقائي"
+                                                                                                : rt === 1
+                                                                                                    ? "👍 مفيد"
+                                                                                                    : "👎 غير دقيق"}
+                                                                                    </span>
+                                                                                );
+                                                                            })}
+
                                                                         </div>
 
                                                                     </span>
+
+                                                                    {Array.isArray(log.feedback) && log.feedback.some((fb: any) => fb.reason || fb.comment || fb.feedback_type === "implicit_frustration" || (fb.rating !== null && Number(fb.rating) <= 3)) && (
+                                                                        <div className="mb-2 p-2 rounded-lg border border-rose-300 dark:border-rose-800/70 bg-rose-50/80 dark:bg-rose-950/30 text-[11px] space-y-1">
+                                                                            {log.feedback.map((fb: any) => (
+                                                                                <div key={`detail_${fb.id || fb.created_at}`} className="flex flex-wrap items-center gap-2 text-rose-900 dark:text-rose-200">
+                                                                                    <span className="font-black">
+                                                                                        {fb.feedback_type === "nps"
+                                                                                            ? `⭐ تقييم الرسالة: ${fb.rating}/5`
+                                                                                            : fb.feedback_type === "implicit_frustration"
+                                                                                                ? "🚨 إحباط/شكوى مرصودة تلقائياً"
+                                                                                                : fb.rating === 1
+                                                                                                    ? "👍 تقييم إيجابي"
+                                                                                                    : "👎 تقييم سلبي للرسالة"}
+                                                                                    </span>
+                                                                                    {fb.reason && <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-400/40 font-bold">السبب: {fb.reason}</span>}
+                                                                                    {fb.comment && <span className="bg-white/80 dark:bg-black/40 px-2 py-0.5 rounded border border-rose-300/60">💬 {fb.comment}</span>}
+                                                                                </div>
+                                                                            ))}
+                                                                        </div>
+                                                                    )}
 
                                                                     <ChatUsageDetails log={log} />
 
@@ -1852,6 +2101,8 @@ export default function AIChatbotTab() {
                                                                                 tables={Array.isArray(log.tables) ? log.tables : []}
 
                                                                                 userQuery={log.message}
+
+                                                                                enableFeedback={false}
 
                                                                             />
 

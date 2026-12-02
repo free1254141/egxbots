@@ -108,6 +108,7 @@ LIVE_SESSION_TTL_SECONDS = 15 * 60  # 15 minutes during live trading
 LIVE_EOD_SCAN_TTL_SECONDS = 60 * 60  # 60 minutes intraday for EOD-driven scans (Wyckoff accumulation / open recs / traps)
 _EOD_SCAN_CACHE_KEYS = frozenset({
     "vip_accumulation",
+    "vip_tech_screener",
     "vip_open_recommendations",
     "vip_open_recommendations_sharia",
     "vip_disclosures",

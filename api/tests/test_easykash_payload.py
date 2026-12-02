@@ -503,16 +503,16 @@ class SplitPlanCheckoutAndEntitlementTests(unittest.TestCase):
             ("tasi", "pro", False, False, 191.0, "15 SAR"),
             ("tasi", "pro_6m", False, False, 956.0, "75 SAR"),
             ("tasi", "pro_1y", False, False, 1721.0, "135 SAR"),
-            # Founders 50 & 100 keep Full Bundle pricing even when offer is closed
+            # Founders 50 & 100 keep Full Bundle flat monthly rate (no extra multi-month slider discount)
             ("egx", "pro", True, False, 50.0, None),
-            ("egx", "pro_6m", True, False, 250.0, None),
-            ("egx", "pro_1y", True, False, 450.0, None),
+            ("egx", "pro_6m", True, False, 300.0, None),
+            ("egx", "pro_1y", True, False, 600.0, None),
             ("egx", "pro", False, True, 100.0, None),
-            ("egx", "pro_6m", False, True, 500.0, None),
-            ("egx", "pro_1y", False, True, 900.0, None),
+            ("egx", "pro_6m", False, True, 600.0, None),
+            ("egx", "pro_1y", False, True, 1200.0, None),
             ("tasi", "pro", True, False, 64.0, "5 SAR"),
             ("tasi", "pro", False, True, 128.0, "10 SAR"),
-            ("tasi", "pro_6m", False, True, 638.0, "50 SAR"),
+            ("tasi", "pro_6m", False, True, 765.0, "60 SAR"),
         ]
 
         for market, plan_id, gf50, gf100, expected_egp, note_substr in cases:
@@ -845,10 +845,8 @@ class SplitPlanCheckoutAndEntitlementTests(unittest.TestCase):
             1: 100.0, 2: 190.0, 3: 270.0, 4: 350.0, 5: 430.0, 6: 500.0,
             7: 570.0, 8: 640.0, 9: 710.0, 10: 780.0, 11: 840.0, 12: 900.0,
         }
-        expected_50 = {
-            1: 50.0, 2: 95.0, 3: 135.0, 4: 175.0, 5: 215.0, 6: 250.0,
-            7: 285.0, 8: 320.0, 9: 355.0, 10: 390.0, 11: 420.0, 12: 450.0,
-        }
+        expected_f50 = {m: float(50 * m) for m in range(1, 13)}
+        expected_f100 = {m: float(100 * m) for m in range(1, 13)}
 
         with (
             patch("api.payment_common.billing_settings", return_value={}),
@@ -870,7 +868,7 @@ class SplitPlanCheckoutAndEntitlementTests(unittest.TestCase):
             patch("api.payment_common.is_user_eligible_for_50_egp_renewal", return_value=True),
             patch("api.payment_common.is_user_eligible_for_100_egp_renewal", return_value=False),
         ):
-            for months, f50_egp in expected_50.items():
+            for months, f50_egp in expected_f50.items():
                 self.assertEqual(plan_amount_egp("pro", user_id="u-f50", duration_months=months), f50_egp)
 
         with (
@@ -879,7 +877,7 @@ class SplitPlanCheckoutAndEntitlementTests(unittest.TestCase):
             patch("api.payment_common.is_user_eligible_for_50_egp_renewal", return_value=False),
             patch("api.payment_common.is_user_eligible_for_100_egp_renewal", return_value=True),
         ):
-            for months, f100_egp in expected_100.items():
+            for months, f100_egp in expected_f100.items():
                 self.assertEqual(plan_amount_egp("pro", user_id="u-f100", duration_months=months), f100_egp)
 
         for bad_months in (0, 13, -1, True):
@@ -928,7 +926,7 @@ class SplitPlanCheckoutAndEntitlementTests(unittest.TestCase):
             ("egx", "chat_only", 3, False, 90, 270.0, None),
             ("egx", "vip_only", 6, False, 180, 500.0, None),
             ("egx", "pro", 4, False, 120, 525.0, None),
-            ("egx", "pro", 6, True, 180, 250.0, None),
+            ("egx", "pro", 6, True, 180, 300.0, None),
             ("tasi", "chat_only", 3, False, 90, 344.0, 27),
             ("tasi", "pro", 2, False, 60, 370.0, 29),
         ]
@@ -1578,9 +1576,9 @@ class SplitPlanCheckoutAndEntitlementTests(unittest.TestCase):
         ):
             cfg50 = ek_payment_config(user_id="founder-50-user")
         p50 = {p["id"]: p for p in cfg50["plans"]}
-        self.assertEqual(p50["pro_6m"]["amount_egp"], 250)
+        self.assertEqual(p50["pro_6m"]["amount_egp"], 300)
         self.assertEqual(p50["pro_6m"]["founders_lock_rate"], 50)
-        self.assertEqual(p50["pro_1y"]["amount_egp"], 450)
+        self.assertEqual(p50["pro_1y"]["amount_egp"], 600)
         self.assertEqual(p50["pro_1y"]["founders_lock_rate"], 50)
 
 

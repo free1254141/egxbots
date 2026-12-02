@@ -114,3 +114,31 @@ it("joins all overlay chart series by fullDate on the combined daily timeline", 
         },
     ]);
 });
+
+it("attaches daily satisfaction series when satisfaction input is provided", () => {
+    const growth = [
+        { date: "12-01", fullDate: "2026-12-01", count: 5, gatewayPaidCount: 1, cashPaidCount: 0, recommendationsCount: 2, egx30: 51439 },
+        { date: "12-02", fullDate: "2026-12-02", count: 3, gatewayPaidCount: 0, cashPaidCount: 0, recommendationsCount: 1, egx30: 51587 },
+    ];
+    const combined = buildCombinedDailyDataset({
+        growth,
+        usage: [],
+        chatUsage: [],
+        orders: [],
+        satisfaction: [
+            { fullDate: "2026-12-01", positiveFeedback: 3, negativeFeedback: 2, npsAvg: 3.25 },
+        ],
+    });
+    expect(combined[0]).toMatchObject({
+        fullDate: "2026-12-01",
+        positiveFeedback: 3,
+        negativeFeedback: 2,
+        npsAvg: 3.25,
+    });
+    expect(combined[1]).toMatchObject({
+        fullDate: "2026-12-02",
+        positiveFeedback: 0,
+        negativeFeedback: 0,
+        npsAvg: null,
+    });
+});

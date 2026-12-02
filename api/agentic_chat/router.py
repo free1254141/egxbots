@@ -7,9 +7,11 @@ session persistence, and non-blocking async execution.
 
 import asyncio
 from datetime import datetime, timezone, timedelta
+import hashlib
 import json
 import logging
 import os
+import sys
 import time
 from typing import List, Dict, Any, Optional
 
@@ -256,12 +258,17 @@ def _persist_message_background(
         supabase.from_("ai_chat_sessions").upsert(session_payload, on_conflict="id").execute()
 
         # 2. NOW INSERT MESSAGES INTO ai_chat_messages
+        fb_hash = hashlib.sha256(
+            f"web:{session_id}:{(user_msg or '').strip()[:120]}:{(reply or '').strip()[:120]}".encode("utf-8")
+        ).hexdigest()[:12]
+        feedback_ref = f"web_{fb_hash}"
         meta: Dict[str, Any] = {
             "latency_ms": safe_latency,
             "engine": "deepseek-v3",
             "chat_source": "web_chat",
             "market": market,
             "cached": bool(cached),
+            "feedback_ref": feedback_ref,
         }
         if cache_key:
             meta["cache_key"] = cache_key
@@ -279,6 +286,7 @@ def _persist_message_background(
             "user_id": user_id,
             "role": "user",
             "content": user_msg,
+            "metadata": {"chat_source": "web_chat", "feedback_ref": feedback_ref},
             "created_at": user_created_at_iso,
         }
         if image_url:
@@ -297,6 +305,21 @@ def _persist_message_background(
             },
         ]
         supabase.from_("ai_chat_messages").insert(rows).execute()
+        if not ("pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST")):
+            try:
+                from api.user_satisfaction import detect_and_alert_implicit_frustration
+                detect_and_alert_implicit_frustration(
+                    user_msg,
+                    reply,
+                    None,
+                    user_id,
+                    None,
+                    None,
+                    session_id,
+                    "web_chat",
+                )
+            except Exception:
+                pass
         logger.info(f"[agentic_chat] Successfully persisted session {session_id} and messages with latency_ms={safe_latency}.")
     except Exception as e:
         logger.warning(f"[agentic_chat] Message persistence warning: {e}")
@@ -829,3 +852,77 @@ async def chat_stream_endpoint(
             "cache_key": used_cache_key,
             "usage": usage_stats,
         })
+
+
+class ChatFeedbackBody(BaseModel):
+    rating: int
+    feedback_type: Optional[str] = "nps"
+    reason: Optional[str] = Field(default=None, max_length=200)
+    comment: Optional[str] = Field(default=None, max_length=1000)
+    session_id: Optional[str] = Field(default=None, max_length=120)
+    feedback_ref: Optional[str] = Field(default=None, max_length=120)
+    user_message: Optional[str] = Field(default=None, max_length=500)
+    assistant_snippet: Optional[str] = Field(default=None, max_length=700)
+
+
+@router.post("/feedback")
+async def post_web_chat_feedback(body: ChatFeedbackBody, request: Request):
+    """Persist Web Chat rating (1-5 stars / csat thumbs) to public.chat_feedback."""
+    try:
+        _init_supabase()
+    except Exception:
+        pass
+
+    auth_user = get_authenticated_user(request)
+    verified_user_id = auth_user.get("id") if auth_user else None
+    user_name = (
+        (auth_user.get("user_metadata") or {}).get("full_name")
+        or (auth_user.get("user_metadata") or {}).get("name")
+        or auth_user.get("email")
+        if auth_user
+        else None
+    )
+
+    ftype = str(body.feedback_type or "nps").strip().lower()
+    if ftype not in {"nps", "csat"}:
+        ftype = "nps"
+    rating = int(body.rating)
+    if ftype == "nps" and not (1 <= rating <= 5):
+        return JSONResponse(
+            {"detail": "NPS rating must be between 1 and 5"},
+            status_code=400,
+            headers={"Cache-Control": "private, no-store, max-age=0"},
+        )
+    if ftype == "csat" and rating not in {-1, 1}:
+        return JSONResponse(
+            {"detail": "CSAT rating must be -1 or 1"},
+            status_code=400,
+            headers={"Cache-Control": "private, no-store, max-age=0"},
+        )
+
+    clean_sess = (body.session_id or "").strip() or None
+    clean_ref = (body.feedback_ref or "").strip() or None
+    if not clean_ref and clean_sess:
+        h = hashlib.sha256(
+            f"web:{clean_sess}:{(body.user_message or '').strip()[:120]}:{(body.assistant_snippet or '').strip()[:120]}".encode("utf-8")
+        ).hexdigest()[:12]
+        clean_ref = f"web_{h}"
+
+    from api.user_satisfaction import record_chat_feedback
+    row_id = record_chat_feedback(
+        feedback_type=ftype,
+        rating=rating,
+        reason=(body.reason or "").strip() or None,
+        comment=(body.comment or "").strip() or None,
+        user_id=verified_user_id,
+        user_name=user_name,
+        session_id=clean_sess,
+        feedback_ref=clean_ref,
+        channel="web_chat",
+        user_message=body.user_message,
+        assistant_snippet=body.assistant_snippet,
+    )
+    return JSONResponse(
+        {"ok": True, "id": row_id, "feedback_ref": clean_ref},
+        headers={"Cache-Control": "private, no-store, max-age=0"},
+    )

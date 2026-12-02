@@ -31,6 +31,17 @@ describe("1-12 month progressive duration pricing schedule", () => {
       expect(p50.totalEgp).toBe(expected50[idx]);
       expect(p50.totalEgp % 5).toBe(0);
       expect(p150.days).toBe(expectedDays[idx]);
+
+      const flat50 = computeDurationPlanPricing(50, m, true);
+      const flat100 = computeDurationPlanPricing(100, m, true);
+      expect(flat50.totalEgp).toBe(50 * m);
+      expect(flat50.discountPct).toBe(0);
+      expect(flat50.savingsEgp).toBe(0);
+      expect(flat50.effectiveMonthlyEgp).toBe(50);
+      expect(flat100.totalEgp).toBe(100 * m);
+      expect(flat100.discountPct).toBe(0);
+      expect(flat100.savingsEgp).toBe(0);
+      expect(flat100.effectiveMonthlyEgp).toBe(100);
     });
   });
 

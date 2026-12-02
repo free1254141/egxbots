@@ -363,14 +363,13 @@ def _build_tiers_summary_html(pro_price: int, founder_tier: Optional[int] = None
         "(بطاقات بنكية محلية ودولية مع 3D Secure، محافظ إلكترونية، أو فوري).</em>"
     )
     if founder_tier in (50, 100):
-        six_m = 250 if founder_tier == 50 else 500
-        one_y = 450 if founder_tier == 50 else 900
+        six_m = 300 if founder_tier == 50 else 600
+        one_y = 600 if founder_tier == 50 else 1200
         return (
             f"<strong>🔒 سعرك محفوظ كمؤسس في الباقة الشاملة ({founder_tier} ج.م/شهر بدلاً من 150 ج.م):</strong><br>"
-            f"• <strong>الباقة الشاملة Pro:</strong> {founder_tier} ج.م/شهر — أو باقة 6 شهور بـ <strong>{six_m:,} ج.م</strong> / السنوية بـ <strong>{one_y:,} ج.م</strong>.<br>"
+            f"• <strong>الباقة الشاملة Pro:</strong> {founder_tier} ج.م/شهر — أو باقة 6 شهور بـ <strong>{six_m:,} ج.م</strong> / السنوية بـ <strong>{one_y:,} ج.م</strong> (سعر ثابت بدون خصم مدة إضافي).<br>"
             "• <strong>تشمل كل شيء معاً:</strong> 350 رسالة تحليلية شهرياً مع ARTORO + تحليل صور الشارت والمحفظة (Vision AI) + محفظة 15 سهماً + 5 مهام مجدولة يومياً + قنوات تليجرام VIP (EGX + TASI).<br>"
-            "• كما يمكنك اختيار <strong>باقة الشات الذكي فقط (100 ج.م/شهر)</strong> أو <strong>باقة تليجرام VIP فقط (100 ج.م/شهر)</strong>.<br>"
-            f"{duration_line}"
+            "• كما يمكنك اختيار <strong>باقة الشات الذكي فقط (100 ج.م/شهر)</strong> أو <strong>باقة تليجرام VIP فقط (100 ج.م/شهر)</strong> مع خصم مدة تصاعدي حتى 25%.<br>"
             f"{payment_line}"
         )
 
@@ -1108,7 +1107,7 @@ def process_pro_48h_onboarding() -> int:
                 paragraphs = [
                     "مضى 48 ساعة على تفعيل باقتك في <strong>EGX BOTS</strong>، ولاحظنا أن <strong>محفظتك على المنصة لا تزال فارغة</strong> ولم تفعّل بعد أي تقرير أتمتة يومي — لذلك قد لا ترى حتى الآن إلا جزءاً بسيطاً من قوة الأدوات المتاحة في حسابك!",
                     "<strong>3 خطوات سريعة (أقل من دقيقة) تفتح لك أقصى استفادة عملية:</strong><br>"
-                    "1️⃣ <strong>ارفع سكرين شوت لمحفظتك (Vision AI):</strong> افتح بوت <strong>@egxbots_bot</strong> على تليجرام (أو الشات بالموقع) وارفع صورة لمحفظتك — سيقرأ المساعد الأسهم ومتوسطات التكلفة ويسجلها لك تلقائياً (حتى 15 سهماً).<br>"
+                    "1️⃣ <strong>ارفع سكرين شوت لمحفظتك (Vision AI):</strong> افتح بوت <strong>@egxbots_bot</strong> على تليجرام (أو الشات بالموقع) وارفع صورة لمحفظتك (توضح الكميات ومتوسط التكلفة) واكتب <em>«سجّل محفظتي»</em> — سيقرأ المساعد الأسهم ويسجلها لك (حتى 15 سهماً).<br>"
                     "2️⃣ <strong>شغّل محرك تدوير المخاطر الرياضي:</strong> بعد التسجيل اكتب لـ ARTORO: <em>«راجع محفظتي واعملي خطة إدارة مخاطر وتدوير»</em> ليحسب لك تركز القطاعات ومستويات الدعم ووقف الخسارة بالأرقام.<br>"
                     "3️⃣ <strong>فعّل أول أتمتة يومية (لك حتى 5 مهام يومياً):</strong> اكتب للبوت: <em>«جدول لي كل يوم الساعة 10:30 مراجعة لأسهم محفظتي مع أقوى أسهم التجميع»</em> ليصلك التقرير تلقائياً على تليجرام دون الحاجة للجلوس أمام الشاشة.",
                 ]
@@ -1192,11 +1191,17 @@ def run_marketing_lifecycle() -> Dict[str, Any]:
     day2 = process_trial_day2() if nudges_enabled else 0
     trials = process_trial_expiring()
     final_48h_sent = 0
+    pro_micro_nps_sent = 0
+    try:
+        from api.user_satisfaction import process_pro_micro_nps
+        pro_micro_nps_sent = process_pro_micro_nps()
+    except Exception as nps_err:
+        print(f"[MARKETING] Micro-NPS warning: {nps_err}")
 
     total_sent = signup_nudge + pro_48h_onboarding + abandoned + welcome + day1 + day2 + trials
     print(f"[MARKETING] Lifecycle run finished. Sent: {total_sent} "
           f"(Signup TG nudge: {signup_nudge}, Pro 48h onboarding: {pro_48h_onboarding}, Abandoned: {abandoned}, Trial welcome: {welcome}, Trial day1: {day1}, Day2: {day2}, "
-          f"Trials expiring: {trials})")
+          f"Trials expiring: {trials}, Micro-NPS: {pro_micro_nps_sent})")
     return {
         "status": "ok",
         "signup_tg_nudge_sent": signup_nudge,
@@ -1207,6 +1212,7 @@ def run_marketing_lifecycle() -> Dict[str, Any]:
         "trial_day2_sent": day2,
         "trials_sent": trials,
         "final_48h_sent": final_48h_sent,
+        "pro_micro_nps_sent": pro_micro_nps_sent,
         "total_sent": total_sent,
         "sent_today": daily_count + total_sent,
     }

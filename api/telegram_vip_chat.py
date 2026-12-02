@@ -283,7 +283,7 @@ def _topic_url() -> str:
     return "https://t.me/egxbots/1680"
 
 
-def build_vip_chat_keyboard(is_private: bool = False) -> Dict[str, Any]:
+def build_vip_chat_keyboard(is_private: bool = False, feedback_ref: Optional[str] = None) -> Dict[str, Any]:
     """Sleek interactive Inline Keyboard for summoning ARTORO and running quick tools."""
     if is_private:
         rows: List[List[Dict[str, Any]]] = [
@@ -345,6 +345,15 @@ def build_vip_chat_keyboard(is_private: bool = False) -> Dict[str, Any]:
                 }
             ],
         ]
+    clean_ref = re.sub(r"[^a-zA-Z0-9_-]", "", str(feedback_ref or ""))[:10]
+    if clean_ref:
+        rows.insert(
+            0,
+            [
+                {"text": "👍 مفيد", "callback_data": f"vip_fb_up:{clean_ref}"},
+                {"text": "👎 غير دقيق", "callback_data": f"vip_fb_dn:{clean_ref}"},
+            ],
+        )
     return {"inline_keyboard": rows}
 
 
@@ -1534,6 +1543,87 @@ def _upload_telegram_image_to_storage(raw_bytes: bytes, file_path: str) -> Optio
         return None
 
 
+_MEDIA_GROUP_DEBOUNCE_SEC = float(os.getenv("TELEGRAM_MEDIA_GROUP_DEBOUNCE_SEC", "1.5") or 1.5)
+_MEDIA_GROUP_LOCK = threading.Lock()
+_MEDIA_GROUP_BUFFERS: Dict[str, Dict[str, Any]] = {}
+
+
+def _flush_media_group_buffer(group_key: str) -> None:
+    """Flush a buffered Telegram album (media_group_id) into a single combined VIP chat worker run."""
+    with _MEDIA_GROUP_LOCK:
+        entry = _MEDIA_GROUP_BUFFERS.pop(group_key, None)
+    if not entry:
+        return
+    file_ids: List[str] = []
+    seen_fids: Set[str] = set()
+    for fid in entry.get("file_ids") or []:
+        if fid and fid not in seen_fids:
+            seen_fids.add(fid)
+            file_ids.append(fid)
+    captions = [c for c in (entry.get("captions") or []) if c]
+    merged_query = captions[0] if captions else ""
+    threading.Thread(
+        target=_execute_and_reply_vip_chat,
+        kwargs={
+            "bot_token": entry["bot_token"],
+            "chat_id": entry["chat_id"],
+            "thread_id": entry.get("thread_id"),
+            "tg_user_id": entry["tg_user_id"],
+            "user_name": entry["user_name"],
+            "query_text": merged_query,
+            "reply_to_message_id": entry.get("first_msg_id"),
+            "callback_query_id": None,
+            "file_id": file_ids[0] if file_ids else None,
+            "file_ids": file_ids,
+        },
+        daemon=True,
+    ).start()
+
+
+def _enqueue_media_group_photo(
+    *,
+    group_key: str,
+    bot_token: str,
+    chat_id: Any,
+    thread_id: Optional[int],
+    tg_user_id: int,
+    user_name: str,
+    file_id: str,
+    query_text: str,
+    msg_id: Optional[int],
+) -> None:
+    """Buffer consecutive Telegram album updates sharing media_group_id and flush once after short debounce."""
+    with _MEDIA_GROUP_LOCK:
+        entry = _MEDIA_GROUP_BUFFERS.get(group_key)
+        if entry is None:
+            entry = {
+                "bot_token": bot_token,
+                "chat_id": chat_id,
+                "thread_id": thread_id,
+                "tg_user_id": tg_user_id,
+                "user_name": user_name,
+                "first_msg_id": msg_id,
+                "file_ids": [],
+                "captions": [],
+                "timer": None,
+            }
+            _MEDIA_GROUP_BUFFERS[group_key] = entry
+        if file_id:
+            entry["file_ids"].append(file_id)
+        if query_text:
+            entry["captions"].append(query_text)
+        old_timer = entry.get("timer")
+        if old_timer is not None:
+            try:
+                old_timer.cancel()
+            except Exception:
+                pass
+        timer = threading.Timer(max(0.01, _MEDIA_GROUP_DEBOUNCE_SEC), _flush_media_group_buffer, args=(group_key,))
+        timer.daemon = True
+        entry["timer"] = timer
+        timer.start()
+
+
 def _execute_and_reply_vip_chat(
     bot_token: str,
     chat_id: Any,
@@ -1544,6 +1634,7 @@ def _execute_and_reply_vip_chat(
     reply_to_message_id: Optional[int] = None,
     callback_query_id: Optional[str] = None,
     file_id: Optional[str] = None,
+    file_ids: Optional[List[str]] = None,
     images: Optional[List[str]] = None,
 ) -> None:
     """Bounded-concurrency wrapper: bursts of simultaneous users queue briefly instead of overloading the backend."""
@@ -1551,7 +1642,7 @@ def _execute_and_reply_vip_chat(
     try:
         _execute_and_reply_vip_chat_inner(
             bot_token, chat_id, thread_id, tg_user_id, user_name, query_text,
-            reply_to_message_id, callback_query_id, file_id=file_id, images=images,
+            reply_to_message_id, callback_query_id, file_id=file_id, file_ids=file_ids, images=images,
         )
     finally:
         if acquired:
@@ -1568,25 +1659,35 @@ def _execute_and_reply_vip_chat_inner(
     reply_to_message_id: Optional[int] = None,
     callback_query_id: Optional[str] = None,
     file_id: Optional[str] = None,
+    file_ids: Optional[List[str]] = None,
     images: Optional[List[str]] = None,
 ) -> None:
     """Run the query through the website's Agentic Pipeline (/api/telegram/vip-chat) and post the formatted answer."""
     processed_images: List[str] = list(images or [])
     image_storage_url: Optional[str] = None
+    effective_file_ids: List[str] = [fid for fid in (file_ids or ([file_id] if file_id else [])) if fid][:5]
 
-    if file_id and not processed_images:
-        dl_res = _download_telegram_file(bot_token, file_id)
-        if dl_res:
-            data_uri, file_path, raw_bytes = dl_res
-            image_storage_url = _upload_telegram_image_to_storage(raw_bytes, file_path)
-            processed_images.append(data_uri)
+    if effective_file_ids and not processed_images:
+        for fid in effective_file_ids:
+            dl_res = _download_telegram_file(bot_token, fid)
+            if dl_res:
+                data_uri, file_path, raw_bytes = dl_res
+                if not image_storage_url:
+                    image_storage_url = _upload_telegram_image_to_storage(raw_bytes, file_path)
+                processed_images.append(data_uri)
 
     safe_user = html.escape(user_name or "المستثمر")
     safe_query = html.escape(query_text[:120])
-    if file_id or processed_images:
-        wait_text = (
-            f"⏳ <b>جاري قراءة ومعالجة الصورة المرفقة يا <a href=\"tg://user?id={tg_user_id}\">{safe_user}</a>...</b>"
-        )
+    img_count = len(processed_images) or len(effective_file_ids)
+    if effective_file_ids or processed_images:
+        if img_count > 1:
+            wait_text = (
+                f"⏳ <b>جاري قراءة ومعالجة {img_count} صور مرفقة يا <a href=\"tg://user?id={tg_user_id}\">{safe_user}</a>...</b>"
+            )
+        else:
+            wait_text = (
+                f"⏳ <b>جاري قراءة ومعالجة الصورة المرفقة يا <a href=\"tg://user?id={tg_user_id}\">{safe_user}</a>...</b>"
+            )
     else:
         wait_text = (
             f"⏳ <b>جاري تحليل طلبك يا <a href=\"tg://user?id={tg_user_id}\">{safe_user}</a>...</b>\n"
@@ -1713,7 +1814,7 @@ def _execute_and_reply_vip_chat_inner(
         text=formatted_html,
         message_thread_id=thread_id,
         reply_to_message_id=reply_to_message_id,
-        reply_markup=build_vip_chat_keyboard(is_private=is_priv),
+        reply_markup=build_vip_chat_keyboard(is_private=is_priv, feedback_ref=api_res.get("feedback_ref")),
     )
 
 
@@ -1747,6 +1848,115 @@ def handle_vip_chat_update(data: Dict[str, Any], bot_token: str) -> bool:
 
         if not chat_id or not tg_user_id:
             return True
+
+        # Satisfaction / CSAT & Micro-NPS inline button callbacks
+        if cb_data.startswith(("vip_fb_up:", "vip_fb_dn:", "vip_fbr:", "vip_nps:")):
+            try:
+                from api.user_satisfaction import (
+                    record_chat_feedback,
+                    update_feedback_reason,
+                )
+            except Exception:
+                record_chat_feedback = None
+                update_feedback_reason = None
+
+            ch_label = "telegram_private" if is_private else "telegram_topic"
+            if cb_data.startswith("vip_fb_up:"):
+                ref = cb_data.split(":", 1)[1].strip()
+                if record_chat_feedback:
+                    record_chat_feedback(
+                        "csat",
+                        rating=1,
+                        feedback_ref=ref,
+                        telegram_user_id=tg_user_id,
+                        user_name=user_name,
+                        channel=ch_label,
+                    )
+                answer_vip_callback(bot_token, cb_id, "✅ شكراً لتقييمك! يسعدنا إن الرد أفادك 🙏", show_alert=False)
+                return True
+
+            if cb_data.startswith("vip_fb_dn:"):
+                ref = cb_data.split(":", 1)[1].strip()
+                if record_chat_feedback:
+                    record_chat_feedback(
+                        "csat",
+                        rating=-1,
+                        feedback_ref=ref,
+                        telegram_user_id=tg_user_id,
+                        user_name=user_name,
+                        channel=ch_label,
+                    )
+                answer_vip_callback(bot_token, cb_id, "شكراً لصراحتك — ممكن توضّح السبب بضغطة زر؟", show_alert=False)
+                send_vip_message(
+                    bot_token=bot_token,
+                    chat_id=chat_id,
+                    text="🙏 <b>نقدّر صراحتك: ما السبب الرئيسي لعدم الرضا عن الرد؟</b>",
+                    message_thread_id=thread_id,
+                    reply_markup={
+                        "inline_keyboard": [
+                            [
+                                {"text": "📉 السعر أو البيانات غلط", "callback_data": f"vip_fbr:price:{ref}"},
+                                {"text": "🤔 لم يفهم سؤالي", "callback_data": f"vip_fbr:misread:{ref}"},
+                            ],
+                            [
+                                {"text": "📋 ناقص تفاصيل", "callback_data": f"vip_fbr:missing:{ref}"},
+                            ],
+                        ]
+                    },
+                )
+                return True
+
+            if cb_data.startswith("vip_fbr:"):
+                parts = cb_data.split(":", 2)
+                code = parts[1].strip() if len(parts) > 1 else "other"
+                ref = parts[2].strip() if len(parts) > 2 else ""
+                reason_map = {
+                    "price": "السعر أو البيانات غير دقيقة",
+                    "misread": "لم يفهم سؤالي",
+                    "missing": "ناقص تفاصيل",
+                }
+                reason_label = reason_map.get(code, code)
+                if update_feedback_reason:
+                    update_feedback_reason(
+                        feedback_ref=ref,
+                        reason=reason_label,
+                        telegram_user_id=tg_user_id,
+                        user_name=user_name,
+                    )
+                answer_vip_callback(bot_token, cb_id, "✅ وصلت ملاحظتك لفريق المتابعة فوراً، شكراً لك", show_alert=False)
+                return True
+
+            if cb_data.startswith("vip_nps:"):
+                try:
+                    score = int(cb_data.split(":", 1)[1].strip())
+                except ValueError:
+                    score = 5
+                score = max(1, min(5, score))
+                if record_chat_feedback:
+                    record_chat_feedback(
+                        "nps",
+                        rating=score,
+                        telegram_user_id=tg_user_id,
+                        user_name=user_name,
+                        channel=ch_label,
+                    )
+                if score <= 3:
+                    with _DEDUP_LOCK:
+                        _PENDING_PROMPTS[(str(chat_id), int(tg_user_id))] = {
+                            "mode": "nps_comment",
+                            "expires_at": time.time() + 600,
+                            "nps_score": score,
+                        }
+                    answer_vip_callback(bot_token, cb_id, "شكراً لصراحتك 🙏", show_alert=False)
+                    send_vip_message(
+                        bot_token=bot_token,
+                        chat_id=chat_id,
+                        text="🙏 <b>شكراً لتقييمك. ممكن تكتب لنا في سطر واحد إيه أكتر حاجة ضايقتك أو تحب نحسّنها؟</b>\n<i>(ملاحظتك هتوصل للإدارة فوراً بدون خصم من رصيدك)</i>",
+                        message_thread_id=thread_id,
+                    )
+                else:
+                    answer_vip_callback(bot_token, cb_id, f"⭐ شكراً على تقييمك ({score}/5)! نتمنى لك تداولات موفقة 🚀", show_alert=False)
+                return True
 
         # A) Pure Pricing Alert Popup Dialog
         if cb_data == "vip_pricing_alert":
@@ -1831,7 +2041,14 @@ def handle_vip_chat_update(data: Dict[str, Any], bot_token: str) -> bool:
                     timeout=15,
                 )
             else:
-                q_res = cached_q or {"ok": True, "remaining": 5, "used": 0, "limit": 5}
+                q_res = cached_q or call_web_vip_chat_api(
+                    {
+                        "action": "check_quota",
+                        "telegram_user_id": tg_user_id,
+                        "telegram_username": user_name,
+                    },
+                    timeout=10,
+                )
                 threading.Thread(
                     target=call_web_vip_chat_api,
                     args=(
@@ -2041,6 +2258,7 @@ def handle_vip_chat_update(data: Dict[str, Any], bot_token: str) -> bool:
     is_image_doc = bool(document and doc_mime.startswith("image/"))
     has_photo = bool(photos or is_image_doc)
     photo_file_id = photos[-1].get("file_id") if photos else (document.get("file_id") if is_image_doc else None)
+    media_group_id = str(msg.get("media_group_id") or "").strip()
 
     caption = str(msg.get("caption") or "").strip()
     text = str(msg.get("text") or caption).strip()
@@ -2160,7 +2378,13 @@ def handle_vip_chat_update(data: Dict[str, Any], bot_token: str) -> bool:
             )
         return True
 
-    # Check if user has an active pending prompt mode (from clicking 🔍 حلل سهم, ⚖️ قارن سهمين, or 🤖 اسأل أرتورو)
+    # Check if user has an active pending prompt mode (from clicking 🔍 حلل سهم, ⚖️ قارن سهمين, 🤖 اسأل أرتورو, or NPS follow-up)
+    _pending_nps_score: Optional[int] = None
+    with _DEDUP_LOCK:
+        _p_entry = _PENDING_PROMPTS.get((str(chat_id), int(tg_user_id)))
+        if _p_entry and _p_entry.get("mode") == "nps_comment" and time.time() <= _p_entry.get("expires_at", 0):
+            _pending_nps_score = _p_entry.get("nps_score")
+
     pending_mode = get_local_pending_prompt(chat_id, tg_user_id)
     reply_to = msg.get("reply_to_message") or {}
     reply_to_text = str(reply_to.get("text") or "")
@@ -2181,6 +2405,27 @@ def handle_vip_chat_update(data: Dict[str, Any], bot_token: str) -> bool:
     set_local_pending_prompt(chat_id, tg_user_id, None)
 
     cleaned_input = text.strip()
+    if pending_mode == "nps_comment" and cleaned_input and not cleaned_input.startswith("/"):
+        try:
+            from api.user_satisfaction import record_nps_comment
+            record_nps_comment(
+                comment_text=cleaned_input,
+                nps_score=_pending_nps_score,
+                telegram_user_id=tg_user_id,
+                user_name=user_name,
+            )
+        except Exception:
+            pass
+        send_vip_message(
+            bot_token=bot_token,
+            chat_id=chat_id,
+            text="🙏 <b>شكراً جداً لصراحتك!</b> تم إرسال ملاحظتك للإدارة مباشرة للعمل عليها فوراً (ولم يتم خصم أي رسالة من رصيدك).",
+            message_thread_id=thread_id,
+            reply_to_message_id=msg_id,
+            reply_markup=build_vip_chat_keyboard(is_private=is_private),
+        )
+        return True
+
     query_text = cleaned_input
 
     # In the public group topic (not is_private), open recommendations are restricted completely!
@@ -2241,6 +2486,20 @@ def handle_vip_chat_update(data: Dict[str, Any], bot_token: str) -> bool:
                     # Pure casual member-to-member banter in the group without any stock query -> ignore
                     return True
                 query_text = detected[1] if detected else text
+
+    if has_photo and photo_file_id and media_group_id:
+        _enqueue_media_group_photo(
+            group_key=f"{chat_id}:{tg_user_id}:{media_group_id}",
+            bot_token=bot_token,
+            chat_id=chat_id,
+            thread_id=thread_id,
+            tg_user_id=tg_user_id,
+            user_name=user_name,
+            file_id=photo_file_id,
+            query_text=query_text,
+            msg_id=msg_id,
+        )
+        return True
 
     threading.Thread(
         target=_execute_and_reply_vip_chat,

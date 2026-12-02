@@ -890,11 +890,11 @@ export default function PricingClient() {
         }
       } else if (plan.id === "pro_6m") {
         const hasFounder6m = foundersIsOpen || isGrandfathered || isGrandfathered100;
-        amount = isGrandfathered ? 250 : hasFounder6m ? 500 : 750;
+        amount = isGrandfathered ? 300 : hasFounder6m ? 600 : 750;
         originalAmount = hasFounder6m ? 750 : null;
       } else if (plan.id === "pro_1y") {
         const hasFounder1y = foundersIsOpen || isGrandfathered || isGrandfathered100;
-        amount = isGrandfathered ? 450 : hasFounder1y ? 900 : 1350;
+        amount = isGrandfathered ? 600 : hasFounder1y ? 1200 : 1350;
         originalAmount = hasFounder1y ? 1350 : null;
       }
     }
@@ -1046,9 +1046,10 @@ export default function PricingClient() {
   const regularProMonthly = monthlyPrice || 150;
   const proMonthlyBase = proMonthlyPlan?.amount_egp || regularProMonthly;
   const selectedEntry = getDurationScheduleEntry(selectedMonths);
+  const isFounderProTier = isGrandfathered || isGrandfathered100 || foundersIsOpen;
   const chatDurationPricing = computeDurationPlanPricing(chatOnlyPlan.amount_egp, selectedMonths);
   const vipDurationPricing = computeDurationPlanPricing(vipOnlyPlan.amount_egp, selectedMonths);
-  const proDurationPricing = computeDurationPlanPricing(proMonthlyBase, selectedMonths);
+  const proDurationPricing = computeDurationPlanPricing(proMonthlyBase, selectedMonths, isFounderProTier);
   const proRegularDurationPricing = computeDurationPlanPricing(regularProMonthly, selectedMonths);
   const isChatHeroForGcc = isGccChatOnly && !(isGrandfathered || isGrandfathered100 || foundersIsOpen);
   const isLifetimeActive = activePlanId === "lifetime" || activePlanId === "pro_lifetime";
@@ -2272,11 +2273,11 @@ export default function PricingClient() {
                   <p className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 leading-relaxed">
                     {isGccChatOnly
                       ? (isAr
-                          ? `بصفتك من المؤسسين الأوائل، تحصل على باقة الشات الذكي وأدوات المحفظة بسعر ${formatPrice(isGrandfathered ? 50 : 100)}/شهر (${formatPrice(isGrandfathered ? 250 : 500)} للـ 6 شهور / ${formatPrice(isGrandfathered ? 450 : 900)} للسنة) مع خصم تصاعدي حتى 25% عبر سلايدر المدة.`
-                          : `As an early founder, you keep AI Chat Pro & portfolio tools at ${formatPrice(isGrandfathered ? 50 : 100)}/mo (${formatPrice(isGrandfathered ? 250 : 500)}/6m, ${formatPrice(isGrandfathered ? 450 : 900)}/1y) plus up to 25% slider discounts.`)
+                          ? `بصفتك من المؤسسين الأوائل، تحصل على باقة الشات الذكي وأدوات المحفظة بسعر ${formatPrice(isGrandfathered ? 50 : 100)}/شهر (${formatPrice(isGrandfathered ? 300 : 600)} للـ 6 شهور / ${formatPrice(isGrandfathered ? 600 : 1200)} للسنة) بسعر ثابت بدون خصم مدة إضافي.`
+                          : `As an early founder, you keep AI Chat Pro & portfolio tools at a flat ${formatPrice(isGrandfathered ? 50 : 100)}/mo (${formatPrice(isGrandfathered ? 300 : 600)}/6m, ${formatPrice(isGrandfathered ? 600 : 1200)}/1y) without extra multi-month discount stacking.`)
                       : (isAr
-                          ? `بصفتك من المؤسسين الأوائل، تحصل على الشات بوت الذكي + قناة تليجرام VIP معاً بسعر ${formatPrice(isGrandfathered ? 50 : 100)}/شهر (${formatPrice(isGrandfathered ? 250 : 500)} للـ 6 شهور / ${formatPrice(isGrandfathered ? 450 : 900)} للسنة) — مع خصم تصاعدي على أي مدة حتى سنة.`
-                          : `As an early founder, you keep BOTH AI Chat Pro + VIP Telegram Radar together at ${formatPrice(isGrandfathered ? 50 : 100)}/mo (${formatPrice(isGrandfathered ? 250 : 500)}/6m, ${formatPrice(isGrandfathered ? 450 : 900)}/1y) — plus progressive duration discounts up to 12 months.`)}
+                          ? `بصفتك من المؤسسين الأوائل، تحصل على الشات بوت الذكي + قناة تليجرام VIP معاً بسعر ${formatPrice(isGrandfathered ? 50 : 100)}/شهر (${formatPrice(isGrandfathered ? 300 : 600)} للـ 6 شهور / ${formatPrice(isGrandfathered ? 600 : 1200)} للسنة) — سعر مؤسسين ثابت لكل المدد.`
+                          : `As an early founder, you keep BOTH AI Chat Pro + VIP Telegram Radar together at a flat ${formatPrice(isGrandfathered ? 50 : 100)}/mo (${formatPrice(isGrandfathered ? 300 : 600)}/6m, ${formatPrice(isGrandfathered ? 600 : 1200)}/1y) across all durations.`)}
                   </p>
                 </div>
                 <button

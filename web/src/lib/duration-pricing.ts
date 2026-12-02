@@ -49,14 +49,28 @@ export function getDurationScheduleEntry(months: number): DurationScheduleEntry 
 /**
  * Compute progressive duration pricing from a 1-month EGP base.
  * Uses integer tenths (`Math.round(billedMonths * 10)`) to avoid IEEE-754 drift.
+ * When `disableMultiMonthDiscount` is true (Founders 50/100 Pro tiers), keeps
+ * the monthly base flat (`months * monthlyBaseEgp`) without stacking slider discounts.
  */
 export function computeDurationPlanPricing(
   monthlyBaseEgp: number,
   months: number,
+  disableMultiMonthDiscount = false,
 ): ComputedDurationPricing {
   const entry = getDurationScheduleEntry(months);
   const safeBase = Math.max(0, Math.round(Number(monthlyBaseEgp) || 0));
   const undiscountedEgp = safeBase * entry.months;
+  if (disableMultiMonthDiscount) {
+    return {
+      months: entry.months,
+      days: entry.days,
+      discountPct: 0,
+      undiscountedEgp,
+      totalEgp: undiscountedEgp,
+      savingsEgp: 0,
+      effectiveMonthlyEgp: safeBase,
+    };
+  }
   const tenths = Math.round(entry.billedMonths * 10);
   const totalEgp = Math.round((safeBase * tenths) / 10);
   const savingsEgp = Math.max(0, undiscountedEgp - totalEgp);

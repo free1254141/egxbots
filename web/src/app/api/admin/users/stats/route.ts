@@ -29,6 +29,7 @@ export async function GET(req: NextRequest) {
       egx30Res,
       scanResultsRes,
       trialsRes,
+      chatFeedbackRes,
     ] = await Promise.all([
       supabase.from("profiles").select("id,language,telegram_chat_id,whatsapp_number,notification_channel,display_name,username,created_at", { count: "exact" }).range(0, 999),
       supabase.from("subscriptions").select("user_id,plan_id,status,current_period_end,created_at"),
@@ -42,6 +43,7 @@ export async function GET(req: NextRequest) {
       supabase.from("stock_prices").select("date,close").eq("symbol", "EGX30").order("date", { ascending: true }).limit(1000),
       supabase.from("scan_results").select("id,created_at").limit(50000),
       supabase.from("subscription_trials").select("user_id,started_at,expires_at").limit(5000),
+      supabase.from("chat_feedback").select("id,feedback_type,rating,reason,comment,user_id,telegram_user_id,channel,created_at").gte("created_at", oneEightyDaysAgo).order("created_at", { ascending: false }).limit(5000),
     ]);
 
     if (profilesRes.error) return NextResponse.json({ detail: profilesRes.error.message }, { status: 500 });
@@ -477,6 +479,97 @@ export async function GET(req: NextRequest) {
       (p: any) => String(p.status || "").toLowerCase() === "approved" && !adminUserIds.has(String(p.user_id || ""))
     ).length;
 
+    // Build daily & overall User Satisfaction analytics (excluding admin accounts)
+    const rawFeedbackRows = chatFeedbackRes && !chatFeedbackRes.error ? (chatFeedbackRes.data || []) : [];
+    const satByDay: Record<string, { pos: number; neg: number; npsSum: number; npsCnt: number }> = {};
+    for (const date of sortedTimelineDates) {
+      satByDay[date] = { pos: 0, neg: 0, npsSum: 0, npsCnt: 0 };
+    }
+    let satPosTotal = 0;
+    let satNegTotal = 0;
+    let satNpsSum = 0;
+    let satNpsCount = 0;
+    let satImplicitCount = 0;
+    let satTotalResponses = 0;
+    const recentComments: any[] = [];
+
+    for (const fb of rawFeedbackRows) {
+      if (fb.user_id && adminUserIds.has(String(fb.user_id))) continue;
+      if (fb.telegram_user_id != null && Number(fb.telegram_user_id) === 5149631436) continue;
+
+      const ftype = String(fb.feedback_type || "");
+      const rating = fb.rating !== null && fb.rating !== undefined ? Number(fb.rating) : null;
+      const dKey = fb.created_at ? toCairoDate(fb.created_at) : "";
+      const bucket = dKey && satByDay[dKey] ? satByDay[dKey] : null;
+      satTotalResponses += 1;
+
+      if (ftype === "csat") {
+        if (rating === 1) {
+          satPosTotal += 1;
+          if (bucket) bucket.pos += 1;
+        } else if (rating === -1) {
+          satNegTotal += 1;
+          if (bucket) bucket.neg += 1;
+        }
+      } else if (ftype === "nps" && rating !== null && rating >= 1 && rating <= 5) {
+        satNpsSum += rating;
+        satNpsCount += 1;
+        if (bucket) {
+          bucket.npsSum += rating;
+          bucket.npsCnt += 1;
+        }
+        if (rating >= 4) {
+          satPosTotal += 1;
+          if (bucket) bucket.pos += 1;
+        } else {
+          satNegTotal += 1;
+          if (bucket) bucket.neg += 1;
+        }
+      } else if (ftype === "implicit_frustration") {
+        satImplicitCount += 1;
+        satNegTotal += 1;
+        if (bucket) bucket.neg += 1;
+      }
+
+      if ((fb.comment || fb.reason) && recentComments.length < 8) {
+        const uid = fb.user_id ? String(fb.user_id) : "";
+        recentComments.push({
+          id: fb.id,
+          user_label: (uid && (userNameMap.get(uid) || userEmailMap.get(uid))) || (fb.telegram_user_id ? `TG #${fb.telegram_user_id}` : "مستخدم"),
+          feedback_type: ftype,
+          rating,
+          reason: fb.reason || null,
+          comment: fb.comment || null,
+          channel: fb.channel || null,
+          created_at: fb.created_at,
+        });
+      }
+    }
+
+    const dailySatisfaction = sortedTimelineDates.map((date) => {
+      const b = satByDay[date] || { pos: 0, neg: 0, npsSum: 0, npsCnt: 0 };
+      return {
+        date: date.slice(5),
+        fullDate: date,
+        positiveFeedback: b.pos,
+        negativeFeedback: b.neg,
+        npsAvg: b.npsCnt > 0 ? Math.round((b.npsSum / b.npsCnt) * 100) / 100 : null,
+        totalFeedback: b.pos + b.neg,
+      };
+    });
+
+    const satDecided = satPosTotal + satNegTotal;
+    const satisfactionSummary = {
+      satisfactionPct: satDecided > 0 ? Math.round((satPosTotal / satDecided) * 1000) / 10 : null,
+      npsAvg: satNpsCount > 0 ? Math.round((satNpsSum / satNpsCount) * 100) / 100 : null,
+      npsCount: satNpsCount,
+      positiveCount: satPosTotal,
+      negativeCount: satNegTotal,
+      implicitFrustrationCount: satImplicitCount,
+      totalResponses: satTotalResponses,
+      recentComments,
+    };
+
     const planMap = analytics.plans;
     return NextResponse.json({
       approvedOrders,
@@ -496,6 +589,8 @@ export async function GET(req: NextRequest) {
       signupGrowth: growthTimeline,
       dailyActiveUsage: analytics.dailyActiveUsage,
       dailyChatUsage: analytics.dailyChatUsage,
+      dailySatisfaction,
+      satisfactionSummary,
       activeProUsers: analytics.activeProUsers,
       activeTrialUsers,
       totalTrialUsers,

@@ -51,6 +51,7 @@ interface ChatMessageItemProps {
     onButtonClick: (btnText: string) => void;
     onShareAnswer: (messageIndex: number) => void;
     language: string;
+    sessionId?: string | null;
 }
 
 const ChatMessageItem = memo(function ChatMessageItem({
@@ -66,6 +67,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
     onButtonClick,
     onShareAnswer,
     language,
+    sessionId,
 }: ChatMessageItemProps) {
     const shareKey = msg.id || String(originalIdx);
     const handleShare = useCallback(() => {
@@ -146,6 +148,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                                     sharing={sharingMessageId === shareKey}
                                     latencyMs={msg.latencyMs}
                                     userQuery={precedingUserQuery}
+                                    sessionId={sessionId}
                                 />
                             </div>
                         )}
@@ -164,6 +167,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                         sharing={sharingMessageId === shareKey}
                         latencyMs={msg.latencyMs}
                         userQuery={precedingUserQuery}
+                        sessionId={sessionId}
                     />
                 ) : null}
             </div>
@@ -1467,6 +1471,7 @@ export default function ChatWidget() {
                                         onButtonClick={handleSuggestedButtonClick}
                                         onShareAnswer={shareAnswer}
                                         language={language}
+                                        sessionId={activeSessionId}
                                     />
                                 );
                             })}

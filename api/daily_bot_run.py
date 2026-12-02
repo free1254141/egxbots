@@ -4495,6 +4495,23 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
             except Exception as reminder_error:
                 _record_step("telegram_subscription_reminders", False, str(reminder_error)[:500], 0)
                 print(f"[SUBSCRIPTION_REMINDERS] Failed: {reminder_error}")
+        # End-of-month owner reminder on Support Telegram to review user chat journey results before any dispatch.
+        if trigger == "scheduled" and phase == "close" and not dry_run and _stage_needed('monthly_journey_admin_reminder'):
+            _start_step('monthly_journey_admin_reminder', 'Send end-of-month admin Telegram reminder for user journey recaps')
+            try:
+                from api.jobs.monthly_journey_admin_reminder import run_monthly_journey_admin_reminder
+                monthly_rem_res = await asyncio.to_thread(run_monthly_journey_admin_reminder)
+                rem_ok = monthly_rem_res.get("status") in ("sent", "skipped")
+                _record_step(
+                    "monthly_journey_admin_reminder",
+                    rem_ok,
+                    json.dumps(monthly_rem_res, ensure_ascii=False)[:500],
+                    1 if monthly_rem_res.get("status") == "sent" else 0,
+                )
+                print(f"[MONTHLY_JOURNEY_REMINDER] {monthly_rem_res}")
+            except Exception as monthly_rem_err:
+                _record_step("monthly_journey_admin_reminder", False, str(monthly_rem_err)[:500], 0)
+                print(f"[MONTHLY_JOURNEY_REMINDER] Failed: {monthly_rem_err}")
         # Automated VIP / free Telegram / active-free email report dispatch.
         # Isolated: a delivery failure never affects the market-data job result.
         if trigger == "scheduled" and phase == "close" and not dry_run and _stage_needed('daily_report_dispatch'):

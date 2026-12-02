@@ -467,3 +467,385 @@ def test_saib_cross_market_collision_is_egx_usd_not_tasi():
     assert "بنك الشركة المصرفية" in fv["nameAr"]
     assert fv["fairValue"] > 0
 
+
+def test_support_ai_pricing_and_vip_tech_screener_fast_track():
+    """Verify support AI quotes 100/150 EGP tiers (never stale 200 EGP) and vip_tech_screener hits 60m TTL."""
+    from api.agentic_chat.analysis_cache import _EOD_SCAN_CACHE_KEYS, build_analysis_cache_key
+    from api.support_ai_agent import SUPPORT_SYSTEM_PROMPT, tool_explain_founders_policy
+
+    policy = tool_explain_founders_policy()
+    assert "200 ج.م" not in SUPPORT_SYSTEM_PROMPT
+    assert "200 EGP" not in str(policy) and "200 ج.م" not in str(policy)
+    for token in ("100 ج.م", "150 ج.م", "750 ج.م", "1,350 ج.م", "2,250 ج.م", "https://egxbots.com/pricing"):
+        assert token in SUPPORT_SYSTEM_PROMPT
+    assert policy["current_pricing"]["chat_only"]["egp"].startswith("100")
+    assert policy["current_pricing"]["vip_only"]["egp"].startswith("100")
+    assert policy["current_pricing"]["pro_full_bundle_monthly"]["egp"].startswith("150")
+
+    assert "vip_tech_screener" in _EOD_SCAN_CACHE_KEYS
+    assert build_analysis_cache_key("أفضل الأسهم فنياً اليوم حسب المسح الفني والمؤشرات") == "vip_tech_screener"
+
+
+def test_post_close_sync_pending_flag_and_portfolio_attribution_prompts():
+    """Verify 14:30-17:15 Cairo pre_eod_sync_pending contract and no-false-attribution prompt rule."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from api.agentic_chat.prompts import AGENTIC_SYSTEM_PROMPT
+
+    assert "pre_eod_sync_pending" in AGENTIC_SYSTEM_PROMPT
+    assert "حسب المركز المسجل في محفظتك على المنصة" in AGENTIC_SYSTEM_PROMPT
+    assert "زي ما ذكرت قبل كده" in AGENTIC_SYSTEM_PROMPT
+
+    # Verify post-close window logic matches 14:30 <= t < 17:15 on Sun-Thu Cairo
+    cairo = ZoneInfo("Africa/Cairo")
+    mon_1540 = datetime(2026, 11, 30, 15, 40, tzinfo=cairo)
+    mon_1800 = datetime(2026, 11, 30, 18, 0, tzinfo=cairo)
+    assert mon_1540.weekday() in (6, 0, 1, 2, 3) and (14 * 60 + 30) <= (mon_1540.hour * 60 + mon_1540.minute) < (17 * 60 + 15)
+    assert not ((14 * 60 + 30) <= (mon_1800.hour * 60 + mon_1800.minute) < (17 * 60 + 15))
+
+
+def test_check_g_does_not_confuse_rr_from_close_column_with_price():
+    """Verify Check G ignores 'R:R من الإغلاق' ratio columns instead of mistaking them for current price."""
+    from api.agentic_chat.output_guard import _verify_markdown_stock_tables
+
+    payloads = [{"symbol": "ABUK", "close": 79.31, "currency": "ج.م"}]
+    ok_md = (
+        "| السهم | السعر (ج.م) | القيمة العادلة | الدعم | R:R من الإغلاق |\n"
+        "|---|---|---|---|---|\n"
+        "| **أبوقير للأسمدة** (`ABUK`) | 79.31 | 98.00 | 74.50 | 2.4 |\n"
+    )
+    out_ok, warns_ok, has_mismatch_ok, has_ungrounded_ok = _verify_markdown_stock_tables(ok_md, payloads, market="EGX")
+    assert warns_ok == []
+    assert has_mismatch_ok is False
+    assert has_ungrounded_ok is False
+    assert "79.31" in out_ok
+
+    # Even if 'R:R من الإغلاق' appears BEFORE 'السعر', Check G must still pick 'السعر' (not R:R)
+    reordered_ok_md = (
+        "| السهم | R:R من الإغلاق | السعر (ج.م) | القيمة العادلة | الدعم |\n"
+        "|---|---|---|---|---|\n"
+        "| **أبوقير للأسمدة** (`ABUK`) | 2.4 | 79.31 | 98.00 | 74.50 |\n"
+    )
+    _out_ro, warns_ro, has_mismatch_ro, _ = _verify_markdown_stock_tables(reordered_ok_md, payloads, market="EGX")
+    assert warns_ro == []
+    assert has_mismatch_ro is False
+
+    bad_md = (
+        "| السهم | السعر (ج.م) | القيمة العادلة | الدعم | R:R من الإغلاق |\n"
+        "|---|---|---|---|---|\n"
+        "| **أبوقير للأسمدة** (`ABUK`) | 95.00 | 98.00 | 74.50 | 2.4 |\n"
+    )
+    _out_bad, warns_bad, has_mismatch_bad, _ = _verify_markdown_stock_tables(bad_md, payloads, market="EGX")
+    assert has_mismatch_bad is True
+    assert any("multi_stock_price_mismatch" in w for w in warns_bad)
+
+
+def test_supabase_request_retries_on_transient_disconnect_and_mcqe_canonical_name(monkeypatch):
+    """Verify transient disconnects retry cleanly for quota checks, and MCQE resolves to مصر للأسمنت - قنا."""
+    from types import SimpleNamespace
+    import requests
+    import api.native_telegram_vip_chat as vip_chat
+    from api.agentic_chat import auth_guard, tools_execution
+    from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
+    from api.stock_aliases import resolve_stock_symbol
+
+    # 1. native_telegram_vip_chat._supabase_request retries transient ConnectionError + HTTP 502
+    calls = []
+
+    def fake_request(method, url, json=None, headers=None, timeout=10):
+        calls.append({"attempt": len(calls) + 1, "conn": (headers or {}).get("Connection")})
+        if len(calls) == 1:
+            raise requests.ConnectionError("RemoteDisconnected")
+        if len(calls) == 2:
+            return SimpleNamespace(status_code=502, text="Bad Gateway")
+        return SimpleNamespace(status_code=200, text='[{"used_today": 1}]', json=lambda: [{"used_today": 1}])
+
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-key")
+    monkeypatch.setattr(vip_chat._SUPABASE_HTTP_SESSION, "request", fake_request)
+
+    res = vip_chat._supabase_request("telegram_vip_chat_state?telegram_user_id=eq.1&select=*")
+    assert res == [{"used_today": 1}]
+    assert len(calls) == 3
+    assert calls[0]["conn"] is None
+    assert calls[1]["conn"] == "close"
+    assert calls[2]["conn"] == "close"
+
+    # 2. auth_guard.check_and_consume_quota retries transient ConnectionError once/twice cleanly
+    prior_attempts = {"n": 0}
+
+    class _QueryStub:
+        def select(self, *_a): return self
+        def eq(self, *_a): return self
+        def gte(self, *_a): return self
+        def lt(self, *_a): return self
+        def execute(self):
+            prior_attempts["n"] += 1
+            if prior_attempts["n"] == 1:
+                raise ConnectionError("RemoteDisconnected")
+            return SimpleNamespace(data=[{"date": "2026-12-01", "chat_count": 2}])
+
+    class _SbStub:
+        def from_(self, _t):
+            return _QueryStub()
+        def rpc(self, fn, _params=None):
+            if fn == "consume_ai_chat_quota":
+                return SimpleNamespace(execute=lambda: SimpleNamespace(data={"allowed": True, "chat_count": 1}))
+            return SimpleNamespace(execute=lambda: SimpleNamespace(data=0))
+
+    monkeypatch.setattr(auth_guard, "_get_sb", lambda: _SbStub())
+    monkeypatch.setattr(auth_guard, "is_payments_enabled", lambda: True)
+    monkeypatch.setattr(auth_guard, "_fetch_bonus_balance", lambda _u: 0)
+    monkeypatch.setattr(auth_guard, "_invalidate_quota_cache", lambda _u: None)
+
+    allowed, remaining, limit, err_msg = auth_guard.check_and_consume_quota("user-123", is_pro=False)
+    assert allowed is True
+    assert limit == 10
+    assert remaining == 7
+    assert err_msg == ""
+    assert prior_attempts["n"] == 2
+
+    # 3. MCQE canonical Arabic name & aliases
+    assert CANONICAL_EGX_STOCK_NAMES["MCQE"]["name_ar"] == "مصر للأسمنت - قنا"
+    assert resolve_stock_symbol("مصر للأسمنت") == "MCQE"
+    assert resolve_stock_symbol("مصر للاسمنت") == "MCQE"
+    assert resolve_stock_symbol("مكادي") is None
+    monkeypatch.setattr(
+        tools_execution,
+        "_get_market_stocks_catalog",
+        lambda _exch="EGX": [{"symbol": "MCQE", "name": "Misr Cement Co. (Qena)", "name_ar": "مكادي"}],
+    )
+    name_ar, _name_en = tools_execution._resolve_symbol_display_names("MCQE", "EGX")
+    assert name_ar == "مصر للأسمنت - قنا"
+
+
+def test_telegram_history_hydration_and_no_wipe_on_state_fetch_failure(monkeypatch):
+    """Verify Telegram chat hydrates history from ai_chat_messages and never overwrites history on transient read loss."""
+    import json
+    import api.native_telegram_vip_chat as vip_chat
+    import api.agentic_chat.auth_guard as auth_guard
+    import api.agentic_chat.pipeline as pipeline
+
+    # Case 1: _resolve_telegram_user flags state_fetch_failed=True when telegram_vip_chat_state fails,
+    # even for a linked user (profiles returns valid row).
+    def sb_req_state_fail(endpoint, method="GET", payload=None, timeout=10):
+        if endpoint.startswith("telegram_vip_chat_state?telegram_user_id=eq."):
+            return None
+        if endpoint.startswith("profiles?telegram_chat_id=eq."):
+            return [{"id": "user-linked-1", "display_name": "Sameh", "username": "sameh"}]
+        if endpoint.startswith("pro_telegram_invites?"):
+            return []
+        if endpoint.startswith("subscriptions?"):
+            return [{"plan_id": "pro", "status": "active", "current_period_end": "2099-01-01T00:00:00+00:00"}]
+        if endpoint.startswith("ai_chatbot_limits?"):
+            return [{"chat_count": 2}]
+        return []
+
+    monkeypatch.setattr(vip_chat, "_supabase_request", sb_req_state_fail)
+    resolved = vip_chat._resolve_telegram_user(1178583859, "Sameh")
+    assert resolved["linked_user_id"] == "user-linked-1"
+    assert resolved["state_fetch_failed"] is True
+
+    # Case 2: _load_recent_session_history_from_db reverses desc rows into chronological order
+    def sb_req_hist(endpoint, method="GET", payload=None, timeout=10):
+        if endpoint.startswith("ai_chat_messages?session_id=eq."):
+            return [
+                {"role": "assistant", "content": "تحليل المحفظة 11 سهماً", "created_at": "2026-11-30T08:27:20Z"},
+                {"role": "user", "content": "📷 صورة مرفقة للتحليل", "created_at": "2026-11-30T08:26:49Z"},
+            ]
+        return None
+
+    monkeypatch.setattr(vip_chat, "_supabase_request", sb_req_hist)
+    chron = vip_chat._load_recent_session_history_from_db("sess-1", limit=10)
+    assert [m["role"] for m in chron] == ["user", "assistant"]
+    assert "صورة مرفقة" in chron[0]["content"]
+    assert "تحليل المحفظة" in chron[1]["content"]
+
+    # Case 3a: handle_native_vip_chat hydrates history when state_row is None & ai_chat_messages succeeds
+    seen_histories = []
+    upserted_payloads = []
+
+    async def fake_stream(**kwargs):
+        seen_histories.append(kwargs.get("history"))
+        yield "data: " + json.dumps({"type": "done", "reply": "تم فحص صور محفظتك السابقة.", "tables": []}) + "\n\n"
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(pipeline, "run_agentic_chat_stream", fake_stream)
+    monkeypatch.setattr(auth_guard, "check_and_consume_quota", lambda uid, is_pro: (True, 349, 350, ""))
+
+    def sb_req_hydrate(endpoint, method="GET", payload=None, timeout=10):
+        if method == "POST" and endpoint.startswith("telegram_vip_chat_state"):
+            upserted_payloads.append(dict(payload or {}))
+            return {}
+        if endpoint.startswith("telegram_vip_chat_state?telegram_user_id=eq."):
+            return None
+        if endpoint.startswith("profiles?telegram_chat_id=eq."):
+            return [{"id": "user-linked-1", "display_name": "Sameh", "username": "sameh"}]
+        if endpoint.startswith("pro_telegram_invites?"):
+            return []
+        if endpoint.startswith("subscriptions?"):
+            return [{"plan_id": "pro", "status": "active", "current_period_end": "2099-01-01T00:00:00+00:00"}]
+        if endpoint.startswith("ai_chatbot_limits?"):
+            return [{"chat_count": 2}]
+        if endpoint.startswith("ai_chat_messages?session_id=eq."):
+            return [
+                {"role": "assistant", "content": "تحليل المحفظة المرفقة — 11 سهماً", "created_at": "2026-11-30T08:27:20Z"},
+                {"role": "user", "content": "📷 صورة مرفقة للتحليل", "created_at": "2026-11-30T08:26:49Z"},
+            ]
+        return []
+
+    monkeypatch.setattr(vip_chat, "_supabase_request", sb_req_hydrate)
+    out = vip_chat.handle_native_vip_chat({
+        "action": "chat",
+        "telegram_user_id": 1178583859,
+        "telegram_username": "Sameh",
+        "message": "سجل المحفظه .. وانصحني كل شويه",
+        "chat_source": "telegram_private",
+    })
+    assert out["ok"] is True
+    assert len(seen_histories) == 1
+    assert len(seen_histories[0]) == 2
+    assert "تحليل المحفظة المرفقة" in seen_histories[0][1]["content"]
+    assert len(upserted_payloads) == 1
+    assert len(upserted_payloads[0]["chat_history"]) == 4
+
+    # Case 3b: When BOTH state read/refetch AND ai_chat_messages fail, omit chat_history instead of wiping DB!
+    upserted_payloads.clear()
+    monkeypatch.setattr(
+        vip_chat,
+        "_supabase_request",
+        lambda endpoint, method="GET", payload=None, timeout=10: (
+            upserted_payloads.append(dict(payload or {})) or {}
+            if method == "POST" and endpoint.startswith("telegram_vip_chat_state")
+            else sb_req_state_fail(endpoint, method, payload, timeout)
+        ),
+    )
+    out2 = vip_chat.handle_native_vip_chat({
+        "action": "chat",
+        "telegram_user_id": 1178583859,
+        "telegram_username": "Sameh",
+        "message": "سجل المحفظه",
+        "chat_source": "telegram_private",
+    })
+    assert out2["ok"] is True
+    assert len(upserted_payloads) == 1
+    assert "chat_history" not in upserted_payloads[0]
+
+
+def test_portfolio_screenshot_registration_and_vision_post_close_guidance():
+    """Verify prompts, vision guidance, and onboarding copy align on portfolio screenshot follow-ups and post-close EOD sync."""
+    from pathlib import Path
+    from api.agentic_chat.prompts import AGENTIC_SYSTEM_PROMPT
+    from api.agentic_chat.vision import format_vision_context_for_prompt
+
+    assert "يُمنع منعاً باتاً الرد بـ «محفظتك فاضية حالياً — ارفع سكرين شوت»" in AGENTIC_SYSTEM_PROMPT
+    assert "الحد الأقصى 15 سهماً" in AGENTIC_SYSTEM_PROMPT
+
+    pf_ctx = format_vision_context_for_prompt({
+        "image_type": "portfolio",
+        "user_relevant_summary": "محفظة 18 سهماً",
+        "symbols": [{"symbol": f"S{i:02d}", "asset_type": "stock"} for i in range(18)],
+    })
+    assert "تسجيل المحفظة" in pf_ctx
+    assert "15 سهماً" in pf_ctx
+    assert "بالعمود الناقص" in pf_ctx
+
+    chart_ctx = format_vision_context_for_prompt({
+        "image_type": "chart",
+        "user_relevant_summary": "شارت فوري FWRY 18.00",
+        "symbols": [{"symbol": "FWRY", "asset_type": "stock", "price_in_image": 18.0}],
+    })
+    assert "pre_eod_sync_pending" in chart_ctx
+    assert "17:15" in chart_ctx
+
+    ml_src = Path("api/marketing_lifecycle.py").read_text(encoding="utf-8")
+    assert "«سجّل محفظتي»" in ml_src
+    assert "(توضح الكميات ومتوسط التكلفة)" in ml_src
+
+
+def test_set_pending_prompt_never_resets_unlinked_daily_count(monkeypatch):
+    """Verify set_pending_prompt never resets unlinked Free daily_count on read failures or button presses."""
+    import json
+    import api.native_telegram_vip_chat as vip_chat
+    import api.agentic_chat.pipeline as pipeline
+
+    # Case 1: Transient state_fetch_failed=True -> ZERO writes to telegram_vip_chat_state
+    writes = []
+
+    def sb_req_fail(endpoint, method="GET", payload=None, timeout=10):
+        if method in ("POST", "PATCH"):
+            writes.append((method, endpoint, dict(payload or {})))
+            return {}
+        if endpoint.startswith("telegram_vip_chat_state?telegram_user_id=eq."):
+            return None
+        return []
+
+    monkeypatch.setattr(vip_chat, "_supabase_request", sb_req_fail)
+    res_fail = vip_chat.handle_native_vip_chat({
+        "action": "set_pending_prompt",
+        "telegram_user_id": 8767316567,
+        "telegram_username": "Adham",
+        "prompt_mode": "stock",
+    })
+    assert res_fail["ok"] is True
+    assert writes == []
+
+    # Case 2: Existing state_row (daily_count=9) -> PATCH pending_prompt ONLY (never daily_count / quota_date)
+    writes.clear()
+
+    def sb_req_existing(endpoint, method="GET", payload=None, timeout=10):
+        if method in ("POST", "PATCH"):
+            writes.append((method, endpoint, dict(payload or {})))
+            return {}
+        if endpoint.startswith("telegram_vip_chat_state?telegram_user_id=eq."):
+            return [{"telegram_user_id": 8767316567, "daily_count": 9, "quota_date": "2026-12-01", "chat_history": []}]
+        return []
+
+    monkeypatch.setattr(vip_chat, "_supabase_request", sb_req_existing)
+    res_patch = vip_chat.handle_native_vip_chat({
+        "action": "set_pending_prompt",
+        "telegram_user_id": 8767316567,
+        "telegram_username": "Adham",
+        "prompt_mode": "stock",
+    })
+    assert res_patch["ok"] is True
+    assert len(writes) == 1
+    assert writes[0][0] == "PATCH"
+    assert "daily_count" not in writes[0][2]
+    assert "quota_date" not in writes[0][2]
+    assert writes[0][2]["pending_prompt"]["mode"] == "stock"
+
+    # Case 3: _persist_tg_state enforces monotonic max(fresh_daily_count, new_daily_count)
+    writes.clear()
+
+    async def fake_stream(**_kwargs):
+        yield "data: " + json.dumps({"type": "done", "reply": "تحليل السهم تمام.", "tables": []}) + "\n\n"
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(pipeline, "run_agentic_chat_stream", fake_stream)
+
+    state_reads = {"n": 0}
+
+    def sb_req_monotonic(endpoint, method="GET", payload=None, timeout=10):
+        if method == "POST" and endpoint.startswith("telegram_vip_chat_state"):
+            writes.append(("POST", endpoint, dict(payload or {})))
+            return {}
+        if endpoint.startswith("telegram_vip_chat_state?telegram_user_id=eq.") and "select=*" in endpoint:
+            return [{"telegram_user_id": 8767316567, "daily_count": 8, "quota_date": "2026-11-30", "chat_history": []}]
+        if endpoint.startswith("telegram_vip_chat_state?telegram_user_id=eq.") and "select=chat_history,daily_count" in endpoint:
+            state_reads["n"] += 1
+            return [{"daily_count": 10, "chat_history": []}]
+        return []
+
+    monkeypatch.setattr(vip_chat, "_supabase_request", sb_req_monotonic)
+    out = vip_chat.handle_native_vip_chat({
+        "action": "chat",
+        "telegram_user_id": 8767316567,
+        "telegram_username": "Adham",
+        "message": "حلل سهم COMI",
+        "chat_source": "telegram_topic",
+    })
+    assert out["ok"] is True
+    final_upsert = [w for w in writes if "pending_prompt" in w[2]][-1]
+    assert final_upsert[2]["daily_count"] == 10
+

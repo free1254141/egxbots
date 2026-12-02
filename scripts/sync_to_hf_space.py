@@ -177,6 +177,7 @@ FILES_TO_SYNC = [
     "api/telegram_b2b.py",
     "api/telegram_vip_chat.py",
     "api/native_telegram_vip_chat.py",
+    "api/user_satisfaction.py",
     "api/support_chat.py",
     "api/support_ai_agent.py",
     "api/routers/support.py",
@@ -186,6 +187,7 @@ FILES_TO_SYNC = [
     "api/web_origin.py",
     "api/jobs/__init__.py",
     "api/jobs/telegram_subscription_reminders.py",
+    "api/jobs/monthly_journey_admin_reminder.py",
     "api/social_scheduler.py",
     "requirements.txt",
 ]

@@ -90,7 +90,7 @@ export function applyFoundersOffer(config: any, offer: Offer | null) {
       }
       if (plan.id === "pro_6m") {
         const backend6m = plan.amount_egp != null ? Number(plan.amount_egp) : 750;
-        const p6Amt = effectivePrice * 5;
+        const p6Amt = effectivePrice * 6;
         const orig6m = Number(plan.discount?.original_amount_egp ?? (backend6m > p6Amt ? backend6m : 750));
         return {
           ...plan,
@@ -110,7 +110,7 @@ export function applyFoundersOffer(config: any, offer: Offer | null) {
       }
       if (plan.id === "pro_1y") {
         const backend1y = plan.amount_egp != null ? Number(plan.amount_egp) : 1350;
-        const p1yAmt = effectivePrice * 9;
+        const p1yAmt = effectivePrice * 12;
         const orig1y = Number(plan.discount?.original_amount_egp ?? (backend1y > p1yAmt ? backend1y : 1350));
         return {
           ...plan,

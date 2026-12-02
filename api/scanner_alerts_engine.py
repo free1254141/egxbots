@@ -1270,6 +1270,63 @@ def _load_egx_cross_system_open_symbols() -> Set[str]:
     return blocked
 
 
+def _fetch_live_egx_quotes_map(symbols: List[str]) -> Dict[str, float]:
+    """Fetch current EGX screen prices from TradingView screener for live runaway/gap checks."""
+    clean_syms = sorted({_norm_scanner_symbol(s) for s in (symbols or []) if _norm_scanner_symbol(s)})
+    if not clean_syms:
+        return {}
+    import sys as _sys
+    if "pytest" in _sys.modules or os.getenv("PYTEST_CURRENT_TEST"):
+        return {}
+    try:
+        from tradingview_screener import Query, Column
+        q = Query().set_markets("egypt").select("name", "close").where(Column("name").isin(clean_syms)).limit(len(clean_syms))
+        _, df = q.get_scanner_data()
+        if df is None or df.empty:
+            return {}
+        out: Dict[str, float] = {}
+        for _, row in df.iterrows():
+            sym = _norm_scanner_symbol(row.get("name"))
+            px = float(row.get("close") or 0.0)
+            if sym and px > 0:
+                out[sym] = px
+        return out
+    except Exception as exc:
+        logger.warning(f"[SCANNER_PY] Live quote lookup skipped: {exc}")
+        return {}
+
+
+def _filter_runaway_live_gap_candidates(
+    cands: List[Dict[str, Any]],
+    live_quotes: Dict[str, float],
+    latest_by_symbol: Optional[Dict[str, Dict[str, Any]]] = None,
+    max_gap_pct: float = 3.0,
+) -> List[Dict[str, Any]]:
+    """Drop fresh scanner buy candidates whose live price already gapped > max_gap_pct above signal close."""
+    if not cands:
+        return []
+    kept: List[Dict[str, Any]] = []
+    symbol_map = latest_by_symbol or {}
+    for cand in cands:
+        sym = _norm_scanner_symbol(cand.get("symbol"))
+        sig_close = float(cand.get("close") or 0.0)
+        if sig_close <= 0:
+            continue
+        live_px = float(live_quotes.get(sym) or 0.0)
+        if live_px > 0 and ((live_px - sig_close) / sig_close) * 100.0 > max_gap_pct:
+            logger.info(
+                f"[SCANNER_PY] Skipping runaway-gap signal #{sym}: signal={sig_close:.2f} vs live={live_px:.2f} (>+{max_gap_pct:.1f}%)"
+            )
+            continue
+        bar = symbol_map.get(sym) or {}
+        bar_open = float(bar.get("open") or 0.0)
+        if bar_open > 0 and sig_close > bar_open * 1.055:
+            # Avoid chasing late intraday vertical spikes (>+5.5% from open)
+            continue
+        kept.append(cand)
+    return kept
+
+
 def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = False) -> Dict[str, Any]:
     start_time = time.time()
     cairo = get_cairo_now()
@@ -1361,6 +1418,12 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
 
     # Evaluate Scanners via shared helper (exact EGX rules + unified regime & cross-system dedup)
     allow_new_entries = bool(force or cairo["time_str"] < "14:25")
+    if allow_new_entries and not force and as_of_date != cairo["date_str"]:
+        logger.info(
+            f"[SCANNER_PY] Holding new intraday entries until today's sync completes "
+            f"(indicators as_of_date={as_of_date} != cairo_today={cairo['date_str']})"
+        )
+        allow_new_entries = False
     eval_res = evaluate_scanner_candidates(
         latest_by_symbol,
         sent_keys=sent_keys,
@@ -1373,6 +1436,12 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
     final_vol = eval_res["final_vol"] if allow_new_entries else []
     final_bo = eval_res["final_bo"] if allow_new_entries else []
     final_os = eval_res["final_os"] if allow_new_entries else []
+    if allow_new_entries and not force and (final_vol or final_bo or final_os):
+        cand_syms = [c["symbol"] for c in (final_vol + final_bo + final_os) if c.get("symbol")]
+        live_quotes = _fetch_live_egx_quotes_map(cand_syms)
+        final_vol = _filter_runaway_live_gap_candidates(final_vol, live_quotes, latest_by_symbol)
+        final_bo = _filter_runaway_live_gap_candidates(final_bo, live_quotes, latest_by_symbol)
+        final_os = _filter_runaway_live_gap_candidates(final_os, live_quotes, latest_by_symbol)
     positive_stocks = eval_res["positive_stocks"]
     negative_stocks = eval_res["negative_stocks"]
     neutral_stocks = eval_res["neutral_stocks"]
@@ -1622,6 +1691,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             lines.append("")
 
         lines.append("━━━━━━━━━━━━━━━━━━━━")
+        lines.append("⚠️ <i>قاعدة تنفيذ: لا تطارد السهم إذا سبق سعر الشاشة سعر الرصد بأكثر من +2%.</i>")
         lines.append(f"🕒 <b>توقيت الرصد:</b> {cairo['time_str']} بتوقيت القاهرة")
         lines.append("📲 <a href=\"https://egxbots.com/scanner/backtests?tab=fast_scanner\">فتح شارت وإشارات الرصد اللحظي</a>")
 
