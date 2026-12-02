@@ -466,3 +466,48 @@ def test_unlisted_funds_frustration_patterns_and_prompt_guards(monkeypatch):
     assert "احسب تكلفة الصفقة" in AGENTIC_SYSTEM_PROMPT
 
 
+def test_portfolio_rotation_guardrails_sharia_leaks_and_prompt():
+    from api.agentic_chat.output_guard import verify_and_guard_reply
+    from api.agentic_chat.prompts import AGENTIC_SYSTEM_PROMPT
+
+    # 1. Catches COMI claimed as Sharia bank even when another stock on the same line says غير متوافقة
+    bad_reply = (
+        "HDBK وPOUL غير متوافقة — لو بتلتزم بالشريعة، استبدل HDBK بـ **COMI** أو **ADIB** (بنوك متوافقة).\n"
+        "الأداة رجعت `close: null` للصندوق، حدّث الرصيد عبر `set_cash`/`add_cash`، ومكسب محفظتك -X% حالياً."
+    )
+    res = verify_and_guard_reply(bad_reply, tool_payloads=[])
+    assert "false_sharia_bank_claim:COMI" in res["warnings"]
+    assert res["block_cache"] is True
+    assert "ADIB" in res["reply"] and "FAIT" in res["reply"] and "SAUD" in res["reply"]
+    assert "close: null" not in res["reply"]
+    assert "set_cash" not in res["reply"]
+    assert "add_cash" not in res["reply"]
+    assert "-X%" not in res["reply"]
+    assert "placeholder_token_leaked" in res["warnings"]
+    assert "tool_name_leaked:set_cash" in res["warnings"]
+    assert "tool_name_leaked:add_cash" in res["warnings"]
+    assert "internal_field_leaked" in res["warnings"]
+
+    # 2. Does NOT trigger false Sharia alarm when COMI is properly described as non-compliant
+    good_reply = "البنك التجاري الدولي (COMI) بنك تقليدي غير متوافق مع الشريعة؛ البديل المتوافق هو ADIB أو FAIT أو SAUD."
+    res_good = verify_and_guard_reply(good_reply, tool_payloads=[])
+    assert "false_sharia_bank_claim:COMI" not in res_good["warnings"]
+
+    # 2b. Fixes SAUD misnamed as البنك السعودي الفرنسي in EGX, NEVER touching Saudi 1050 in TASI
+    res_saud = verify_and_guard_reply("SAUD — البنك السعودي الفرنسي (مصر)", tool_payloads=[], market="EGX")
+    assert "بنك البركة مصر" in res_saud["reply"]
+    assert "السعودي الفرنسي" not in res_saud["reply"]
+    assert "canonical_bank_name_fixed:SAUD" in res_saud["warnings"]
+
+    res_tasi_1050 = verify_and_guard_reply("البنك السعودي الفرنسي (1050) — تداول السعودية", tool_payloads=[], market="TASI")
+    assert "البنك السعودي الفرنسي (1050)" in res_tasi_1050["reply"]
+    assert "canonical_bank_name_fixed:SAUD" not in res_tasi_1050["warnings"]
+
+    # 3. Prompt carries rotation header reconciliation, cash_after non-double-count, and EPPK liquidity rule
+    assert "cash_after" in AGENTIC_SYSTEM_PROMPT
+    assert "tradeSummary" in AGENTIC_SYSTEM_PROMPT
+    assert "EPPK" in AGENTIC_SYSTEM_PROMPT
+    assert "FAIT" in AGENTIC_SYSTEM_PROMPT and "SAUD" in AGENTIC_SYSTEM_PROMPT and "بنك البركة مصر" in AGENTIC_SYSTEM_PROMPT
+
+
+

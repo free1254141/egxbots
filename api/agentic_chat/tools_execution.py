@@ -7230,8 +7230,10 @@ def _build_portfolio_view_payload(
             "estimated_total_cash_freed": total_freed_r,
             "cash_freed_breakdown_ar": (
                 f"تصفية أسهم أولوية الخروج فقط تحرّر {exit_cash_r:,.2f} "
-                f"+ تخفيف التركّز (33%) يحرّر {trim_cash_r:,.2f} "
-                f"= إجمالي {total_freed_r:,.2f} (لا تنسب الإجمالي الكلي لقائمة أولوية الخروج وحدها!)"
+                f"+ تخفيف التركّز (تقدير افتراضي عند تخفيف 33% فقط) يحرّر {trim_cash_r:,.2f} "
+                f"= إجمالي {total_freed_r:,.2f} (تنبيه حاسم: لا تنسب الإجمالي الكلي لقائمة أولوية الخروج وحدها؛ "
+                "وإذا شغّلت محرك التحسين الرياضي optimize_portfolio وباع أسهم تخفيف التركّز بنسبة 100% أو نسبة مختلفة، "
+                "فاعتمد مجموع البيع الفعلي من tradeSummary في عنوان قسم تخفيف التركّز ليتطابق مع مجموع صفوف الجدول تماماً!)"
             ),
             "current_cash_pct": round((cash / equity) * 100.0, 1) if equity and equity > 0 else 0.0,
             "concentration_warnings": conc_warnings,
@@ -7506,17 +7508,37 @@ def _manage_tg_json_portfolio(
                 rem = round(held - sell_qty, 4)
                 positions[existing_idx]["quantity"] = rem
                 msg = f"تم تسجيل بيع {sell_qty} سهم من {clean_sym}، والمتبقي {rem} سهم."
-            if price and price > 0:
-                current_cash = _safe_float(state.get("cash_balance"), 2) or 0.0
-                state["cash_balance"] = round(current_cash + (sell_qty * price), 2)
+            cash_before_tg = _safe_float(state.get("cash_balance"), 2) or 0.0
+            proceeds_tg = round(sell_qty * price, 2) if (price and price > 0) else None
+            cash_after_tg = round(cash_before_tg + proceeds_tg, 2) if proceeds_tg is not None else None
+            if cash_after_tg is not None:
+                state["cash_balance"] = cash_after_tg
             _save_tg_portfolio_state(sb, telegram_user_id, state)
-            return {
+            sell_res_tg: Dict[str, Any] = {
                 "status": "success",
                 "operation": op,
                 "symbol": clean_sym,
                 "storage_mode": "telegram_private_only",
                 "message": msg,
+                "trade_summary": {
+                    "action": "sell",
+                    "symbol": clean_sym,
+                    "sold_quantity": sell_qty,
+                    "execution_price": price,
+                    "trade_value": proceeds_tg,
+                    "old_quantity": held,
+                    "remaining_quantity": 0.0 if sell_qty >= held else round(held - sell_qty, 4),
+                    "cash_before": round(cash_before_tg, 2),
+                    "cash_after": cash_after_tg,
+                    "cash_after_already_includes_proceeds": cash_after_tg is not None and proceeds_tg is not None,
+                },
             }
+            if cash_after_tg is not None and proceeds_tg is not None:
+                sell_res_tg["trade_summary"]["cash_note_ar"] = (
+                    f"تنبيه حسابي: رصيد الكاش بعد البيع ({cash_after_tg:,.2f}) يشمل بالفعل قيمة الصفقة "
+                    f"({proceeds_tg:,.2f}) — يُمنع جمع قيمة البيع عليه مرة أخرى!"
+                )
+            return sell_res_tg
 
         return {"status": "error", "message": f"العملية {op} غير مدعومة."}
 
@@ -7881,6 +7903,17 @@ def _sync_manage_portfolio(
                     "realized_pnl": realized_pnl,
                     "cash_before": cash_before,
                     "cash_after": cash_after,
+                    "cash_after_already_includes_proceeds": cash_after is not None and proceeds is not None,
+                    **(
+                        {
+                            "cash_note_ar": (
+                                f"تنبيه حسابي: رصيد الكاش بعد البيع ({cash_after:,.2f}) يشمل بالفعل قيمة الصفقة "
+                                f"({proceeds:,.2f}) — يُمنع جمع قيمة البيع عليه مرة أخرى!"
+                            )
+                        }
+                        if (cash_after is not None and proceeds is not None)
+                        else {}
+                    ),
                 },
                 "updated_portfolio_totals": _fetch_compact_portfolio_summary(sb, user_id),
             }

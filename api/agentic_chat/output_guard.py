@@ -32,6 +32,8 @@ _TOOL_NAME_LABELS: Dict[str, str] = {
     "manage_automations": "إدارة الاستشارات المجدولة",
     "search_stocks": "البحث في قاعدة البيانات",
     "get_stock": "بيانات السهم",
+    "set_cash": "تحديث رصيد الكاش",
+    "add_cash": "إضافة رصيد الكاش",
 }
 _ORDERED_TOOL_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
     (name, re.compile(rf"`?\b{re.escape(name)}\b`?"), label)
@@ -39,7 +41,19 @@ _ORDERED_TOOL_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
 ]
 
 _LEAKED_FIELD_EXPR_RE = re.compile(
-    r"\s*\(?`?(?:is_sharia_compliant|data_is_stale|support_1_is_distant|has_active_recommendation|distribution_score|dist_score|acc_score|consecutive)`?\s*[:=]\s*(?:true|false|null|\d+(?:\.\d+)?)\s*`?\)?",
+    r"\s*\(?`?(?:close|is_sharia_compliant|data_is_stale|support_1_is_distant|has_active_recommendation|distribution_score|dist_score|acc_score|consecutive)`?\s*[:=]\s*(?:true|false|null|none|\d+(?:\.\d+)?)\s*`?\)?",
+    re.IGNORECASE,
+)
+_PLACEHOLDER_PCT_RE = re.compile(r"(?:[-+−]\s*)?\bX\s*%", re.IGNORECASE)
+_COMI_SHARIA_CLAIM_RE = re.compile(
+    r"(?:"
+    r"استبدل[^\n|؛.]{0,45}\bCOMI\b[^\n|؛.]{0,45}(?:شرعي|الشريع|متوافق)"
+    r"|\bCOMI\b[^\n|؛.]{0,35}(?:بنك\s*متوافق|بنوك\s*متوافق[ةه]|بديل\s*شرعي|متوافق(?:[ةه])?\s*(?:مع\s*)?الشريع)"
+    r")",
+    re.IGNORECASE,
+)
+_SHARIA_CLAIM_NEGATION_RE = re.compile(
+    r"غير\s*متوافق|غير\s*شرعي|ليس\s*متوافق|ليست\s*متوافق",
     re.IGNORECASE,
 )
 _ZERO_DIV_PAREN_LEAK_RE = re.compile(
@@ -1361,6 +1375,49 @@ def verify_and_guard_reply(
         block_cache = True
     if tbl_prepended:
         prepended_warning = True
+
+    # Check H: Placeholder %-leak sanitizer ('-X%') and Traditional-Bank Sharia Claim Guard (COMI)
+    if _PLACEHOLDER_PCT_RE.search(guarded):
+        guarded = re.sub(
+            r"[-−]\s*\bX\s*%",
+            "نسبة الخسارة",
+            re.sub(r"\+\s*\bX\s*%", "نسبة التغير", guarded, flags=re.IGNORECASE),
+            flags=re.IGNORECASE,
+        )
+        guarded = _PLACEHOLDER_PCT_RE.sub("نسبة مئوية", guarded)
+        warnings.append("placeholder_token_leaked")
+
+    comi_sharia_bad = False
+    for raw_ln in guarded.splitlines():
+        cl_ln = raw_ln.replace("*", "").replace("`", "")
+        for m_comi in _COMI_SHARIA_CLAIM_RE.finditer(cl_ln):
+            if not _SHARIA_CLAIM_NEGATION_RE.search(m_comi.group(0)):
+                comi_sharia_bad = True
+                break
+        if comi_sharia_bad:
+            break
+    if comi_sharia_bad:
+        warnings.append("false_sharia_bank_claim:COMI")
+        block_cache = True
+        prepended_warning = True
+        sharia_bank_banner = (
+            "> ⚠️ **تدقيق التوافق الشرعي الحتمي:** البنك التجاري الدولي (**COMI**) بنك تقليدي "
+            "**غير متوافق مع الشريعة (EGX33)**؛ البدائل البنكية المتوافقة شرعياً في البورصة المصرية هي: "
+            "**مصرف أبوظبي الإسلامي - مصر (ADIB)** و**بنك فيصل الإسلامي المصري (FAIT)** و**بنك البركة مصر (SAUD)** فقط."
+        )
+        if "تدقيق التوافق الشرعي الحتمي" not in guarded:
+            guarded = f"{sharia_bank_banner}\n\n{guarded}"
+
+    mkt_upper_h = str(market or "EGX").strip().upper()
+    if (
+        mkt_upper_h in ("EGX", "NILEX", "")
+        and not re.search(r"\b1050\b", guarded)
+        and (re.search(r"\bSAUD\b", guarded) or re.search(r"السعودي\s+الفرنسي\s*\(\s*مصر\s*\)", guarded))
+        and re.search(r"السعودي\s+الفرنسي", guarded)
+    ):
+        guarded = re.sub(r"(?:البنك\s+)?السعودي\s+الفرنسي(?:\s*\(\s*مصر\s*\))?", "بنك البركة مصر", guarded)
+        warnings.append("canonical_bank_name_fixed:SAUD")
+        block_cache = True
 
     guarded = _dedupe_trailing_disclaimers(guarded)
 
