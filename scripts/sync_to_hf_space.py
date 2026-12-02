@@ -129,6 +129,7 @@ FILES_TO_SYNC = [
     "api/scanner_alerts_scheduler.py",
     "jobs/__init__.py",
     "jobs/daily_disclosures_sync.py",
+    "jobs/send_high_intent_winback_campaign.py",
     "jobs/send_vip_telegram_daily_report.py",
     "scripts/accumulation_scanner.py",
     "scripts/disclosures/sync_egx_disclosures.py",

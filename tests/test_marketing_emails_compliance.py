@@ -33,7 +33,8 @@ BANNED_COPY_TERMS = (
 
 
 def _assert_clean_copy(text: str) -> None:
-    lowered = text.lower()
+    # "1,200 ج.م" is the fixed 12-month Founders 100 rate and shares digits with banned "200 ج.م"
+    lowered = text.replace("1,200 ج.م", "1200 EGP").lower()
     for term in BANNED_COPY_TERMS:
         assert term.lower() not in lowered, f"Forbidden term {term!r} found in email copy"
 
@@ -59,6 +60,9 @@ class _FakeTableQuery:
         return self
 
     def lte(self, *_args, **_kwargs):
+        return self
+
+    def order(self, *_args, **_kwargs):
         return self
 
     def limit(self, *_args, **_kwargs):
@@ -112,12 +116,12 @@ def test_tiers_summary_html_regular_and_founders():
     _assert_clean_copy(regular)
 
     founder_50 = ml._build_tiers_summary_html(50, 50)
-    for snippet in ("50 ج.م/شهر", "250 ج.م", "450 ج.م", "150 ج.م", "25%", "EasyKash"):
+    for snippet in ("50 ج.م/شهر", "300 ج.م", "600 ج.م", "150 ج.م", "سعر ثابت بدون خصم مدة إضافي", "EasyKash"):
         assert snippet in founder_50
     _assert_clean_copy(founder_50)
 
     founder_100 = ml._build_tiers_summary_html(100, 100)
-    for snippet in ("100 ج.م/شهر", "500 ج.م", "900 ج.م", "150 ج.م", "25%", "EasyKash"):
+    for snippet in ("100 ج.م/شهر", "600 ج.م", "1,200 ج.م", "150 ج.م", "سعر ثابت بدون خصم مدة إضافي", "EasyKash"):
         assert snippet in founder_100
     _assert_clean_copy(founder_100)
 
@@ -172,7 +176,7 @@ def test_abandoned_checkout_tailored_and_skips_active_split_tiers():
 
     pro_subj, pro_html = sent_by_email["u-pro@example.com"]
     assert "50 ج.م" in pro_subj
-    assert "250 ج.م" in pro_html and "450 ج.م" in pro_html
+    assert "300 ج.م" in pro_html and "600 ج.م" in pro_html
     _assert_clean_copy(pro_subj + pro_html)
 
 
@@ -336,6 +340,7 @@ def test_static_campaign_dispatch_scripts_are_compliant():
     for rel_path in (
         "scripts/dispatch_winback_trial_campaign.py",
         "scripts/dispatch_filtered_founders_email.py",
+        "jobs/send_high_intent_winback_campaign.py",
     ):
         text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
         _assert_clean_copy(text)
@@ -343,3 +348,145 @@ def test_static_campaign_dispatch_scripts_are_compliant():
         assert "150 ج.م" in text
         assert "EasyKash" in text
         assert "FRA" in text
+
+
+def test_personalized_trial_expiring_fast_nudge_portfolio_teaser_and_winback():
+    import jobs.send_high_intent_winback_campaign as winback_job
+
+    fake_db = _FakeMarketingDB(
+        orders=[{"id": "ord-1", "user_id": "u-pending", "plan_id": "pro", "amount_egp": 150}],
+        trials=[{"user_id": "u-trial", "started_at": "2026-11-29T00:00:00Z", "expires_at": "2026-12-02T23:00:00Z"}],
+    )
+    sent_items = []
+
+    def fake_send(email, subject, html, out=None):
+        if out is not None:
+            out["provider_message_id"] = f"resend-{len(sent_items)}"
+        sent_items.append((email, subject, html))
+        return True
+
+    sample_hl = {
+        "chat_count": 12,
+        "image_count": 2,
+        "portfolio_positions": [{"symbol": "NIPH", "quantity": 100, "entry_price": 300.0, "status_price": 277.11}],
+        "total_value": 27711.0,
+        "top_pos_sym": "NIPH",
+        "top_pos_weight_pct": 100.0,
+        "top_symbols": ["NIPH", "COMI"],
+        "snapshots": [
+            {"symbol": "NIPH", "close": 277.11, "change_pct": -1.0, "rsi_14": 35.7, "above_ema50": False},
+            {"symbol": "COMI", "close": 105.0, "change_pct": 1.2, "rsi_14": 54.0, "above_ema50": True},
+        ],
+    }
+
+    with (
+        patch.object(ml, "supabase", fake_db),
+        patch.object(ml, "has_recent_message", return_value=False),
+        patch.object(ml, "is_user_unsubscribed", return_value=False),
+        patch.object(ml, "get_daily_sent_count", return_value=5),
+        patch.object(ml, "get_user_email", side_effect=lambda uid: f"{uid}@example.com"),
+        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None)),
+        patch.object(ml, "_fetch_user_journey_highlights", return_value=sample_hl),
+        patch.object(ml, "send_resend_email", side_effect=fake_send),
+        patch.object(ml, "record_marketing_message"),
+    ):
+        assert ml.process_trial_expiring() == 1
+        assert ml.process_fast_checkout_nudge_15m() == 1
+
+    # Portfolio teaser test with positions mock table
+    pos_db = _FakeMarketingDB(
+        orders=[],
+        active_subs=[],
+        trials=[],
+    )
+    orig_table = pos_db.table
+
+    def _pos_table(name: str):
+        if name == "positions":
+            return _FakeTableQuery(lambda _f, _in: [{"user_id": "u-pos", "symbol": "NIPH", "quantity": 100, "entry_price": 300.0, "status_price": 277.11}])
+        return orig_table(name)
+
+    pos_db.table = _pos_table
+    with (
+        patch.object(ml, "supabase", pos_db),
+        patch.object(ml, "has_recent_message", return_value=False),
+        patch.object(ml, "is_user_unsubscribed", return_value=False),
+        patch.object(ml, "get_daily_sent_count", return_value=5),
+        patch.object(ml, "get_user_email", return_value="u-pos@example.com"),
+        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None)),
+        patch.object(ml, "_fetch_user_journey_highlights", return_value=sample_hl),
+        patch.object(ml, "send_resend_email", side_effect=fake_send),
+        patch.object(ml, "record_marketing_message"),
+    ):
+        assert ml.process_portfolio_risk_teaser(max_users=5) == 1
+
+    assert len(sent_items) == 3
+    assert "NIPH" in sent_items[0][1] and "100 ج.م" in sent_items[0][1] and "150 ج.م" in sent_items[0][1]
+    assert "EasyKash" in sent_items[1][2] and "3D Secure" in sent_items[1][2]
+    assert "NIPH" in sent_items[2][1] and "100.0%" in sent_items[2][2]
+
+    for _e, s, h in sent_items:
+        _assert_clean_copy(s + h)
+
+    # All 3 high-intent winback campaign cohorts must pass compliance & Founder 50/100/150 checks
+    for cohort, p_price, f_tier in (
+        ("churned_pro", 50, 50),
+        ("churned_pro", 100, 100),
+        ("portfolio_or_vision", 150, None),
+        ("power_chat", 150, None),
+    ):
+        subj, body_html, tg_html = winback_job.build_winback_email_copy(
+            cohort=cohort,
+            uid="u-test",
+            user_email="u@example.com",
+            display_name="عميل تجريبي",
+            pro_price=p_price,
+            founder_tier=f_tier,
+            highlights=sample_hl,
+            message_id="00000000-0000-0000-0000-000000000001",
+        )
+        assert f"{p_price} ج.م" in (subj + body_html)
+        _assert_clean_copy(subj + body_html + tg_html)
+
+
+def test_highlights_filters_unverified_chat_words_and_fast_nudge_tg_idempotency():
+    # Unverified English words like WHAT/HELLO must be dropped when absent from stock_technical_indicators
+    hl_db = _FakeMarketingDB()
+    orig_table = hl_db.table
+
+    def _hl_table(name: str):
+        if name == "ai_chat_messages":
+            return _FakeTableQuery(lambda _f, _in: [{"content": "WHAT is COMI price HELLO", "image_url": None}])
+        if name == "stock_technical_indicators":
+            return _FakeTableQuery(lambda _f, _in: [{"symbol": "COMI", "close": 102.5, "change_pct": 1.1, "rsi_14": 53.0, "ema_50": 98.0, "date": "2026-12-02"}])
+        return orig_table(name)
+
+    hl_db.table = _hl_table
+    with patch.object(ml, "supabase", hl_db):
+        hl = ml._fetch_user_journey_highlights("u-words")
+
+    assert hl["top_symbols"] == ["COMI"]
+    assert "WHAT" not in hl["top_symbols"] and "HELLO" not in hl["top_symbols"]
+
+    # If Telegram nudge succeeds but Resend email returns False, telegram delivery must still be recorded
+    nudge_db = _FakeMarketingDB(
+        orders=[{"id": "ord-tg", "user_id": "u-tg", "plan_id": "pro", "amount_egp": 150}],
+        profile={"display_name": "Tester", "telegram_chat_id": "123456"},
+    )
+    recorded = []
+
+    with (
+        patch.object(ml, "supabase", nudge_db),
+        patch.object(ml, "has_recent_message", return_value=False),
+        patch.object(ml, "is_user_unsubscribed", return_value=False),
+        patch.object(ml, "get_daily_sent_count", return_value=0),
+        patch.object(ml, "get_user_email", return_value="u-tg@example.com"),
+        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None)),
+        patch.object(ml, "_send_telegram_onboarding_nudge", return_value=True),
+        patch.object(ml, "send_resend_email", return_value=False),
+        patch.object(ml, "record_marketing_message", side_effect=lambda *args, **kwargs: recorded.append((args, kwargs))),
+    ):
+        assert ml.process_fast_checkout_nudge_15m() == 1
+
+    assert len(recorded) == 1
+    assert recorded[0][1].get("channel") == "telegram"

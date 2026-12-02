@@ -15,6 +15,7 @@ Features:
 """
 
 import os
+import re
 import html as _html
 import json
 import time
@@ -504,10 +505,195 @@ def process_abandoned_checkouts() -> int:
     return sent_count
 
 
+_NON_TICKER_WORDS = frozenset({
+    "EGX", "TASI", "USD", "EGP", "SAR", "AED", "QAR", "PRO", "VIP", "ARTORO",
+    "RSI", "EMA", "SMA", "ATR", "MACD", "ADX", "CMF", "VWAP", "HRP", "PDF",
+    "HTTP", "HTTPS", "COM", "HTML", "JSON", "NONE", "NULL", "TRUE", "FALSE",
+    "BUY", "SELL", "HOLD", "FREE", "CHAT", "OPEN", "NEWS", "ONLY", "TEST",
+})
+_TICKER_TOKEN_RE = re.compile(r"\b([A-Z]{3,5}|\d{4})\b")
+
+
+def _extract_candidate_tickers(text: str) -> List[str]:
+    found: List[str] = []
+    for tok in _TICKER_TOKEN_RE.findall(str(text or "").upper()):
+        if tok in _NON_TICKER_WORDS or tok in found:
+            continue
+        if tok.isdigit() and (len(tok) != 4 or tok.startswith(("19", "20"))):
+            continue
+        found.append(tok)
+    return found
+
+
+def _fetch_user_journey_highlights(uid: str) -> Dict[str, Any]:
+    """Fetch bounded personal portfolio, chat activity, and latest technical snapshots for lifecycle personalization."""
+    out: Dict[str, Any] = {
+        "chat_count": 0,
+        "image_count": 0,
+        "portfolio_positions": [],
+        "total_value": 0.0,
+        "top_pos_sym": None,
+        "top_pos_weight_pct": 0.0,
+        "top_symbols": [],
+        "snapshots": [],
+    }
+    if not supabase or not uid:
+        return out
+
+    pos_rows: List[Dict[str, Any]] = []
+    try:
+        res = (
+            supabase.table("positions")
+            .select("symbol,quantity,entry_price,status_price")
+            .eq("user_id", uid)
+            .eq("status", "open")
+            .limit(15)
+            .execute()
+        )
+        pos_rows = list(res.data or [])
+    except Exception:
+        pos_rows = []
+
+    weighted: List[tuple[float, str]] = []
+    total_val = 0.0
+    for r in pos_rows:
+        sym = str(r.get("symbol") or "").upper().split(".")[0].strip()
+        if not sym:
+            continue
+        try:
+            qty = float(r.get("quantity") or 0.0)
+            px = float(r.get("status_price") or r.get("entry_price") or 0.0)
+        except Exception:
+            qty, px = 0.0, 0.0
+        val = max(0.0, qty * px)
+        total_val += val
+        weighted.append((val, sym))
+
+    if weighted:
+        weighted.sort(reverse=True)
+        out["portfolio_positions"] = pos_rows
+        out["total_value"] = round(total_val, 2)
+        out["top_pos_sym"] = weighted[0][1]
+        out["top_pos_weight_pct"] = round((weighted[0][0] / total_val) * 100.0, 1) if total_val > 0 else round(100.0 / len(weighted), 1)
+
+    chat_rows: List[Dict[str, Any]] = []
+    try:
+        c_res = (
+            supabase.table("ai_chat_messages")
+            .select("content,image_url")
+            .eq("user_id", uid)
+            .eq("role", "user")
+            .order("created_at", desc=True)
+            .limit(25)
+            .execute()
+        )
+        chat_rows = list(c_res.data or [])
+    except Exception:
+        chat_rows = []
+
+    out["chat_count"] = len(chat_rows)
+    out["image_count"] = sum(1 for c in chat_rows if c.get("image_url"))
+
+    pos_syms: List[str] = []
+    for _, sym in weighted:
+        if sym not in pos_syms:
+            pos_syms.append(sym)
+    chat_syms: List[str] = []
+    for c in chat_rows:
+        for sym in _extract_candidate_tickers(c.get("content") or ""):
+            if sym not in pos_syms and sym not in chat_syms:
+                chat_syms.append(sym)
+            if len(chat_syms) >= 8:
+                break
+        if len(chat_syms) >= 8:
+            break
+
+    query_syms = (pos_syms + chat_syms)[:10]
+    seen_ind: set[str] = set()
+    snaps_by_sym: Dict[str, Dict[str, Any]] = {}
+    if query_syms:
+        try:
+            ind_res = (
+                supabase.table("stock_technical_indicators")
+                .select("symbol,close,change_pct,rsi_14,ema_50,date")
+                .in_("symbol", query_syms)
+                .order("date", desc=True)
+                .limit(25)
+                .execute()
+            )
+            for row in ind_res.data or []:
+                s = str(row.get("symbol") or "").upper().split(".")[0].strip()
+                if not s or s in seen_ind:
+                    continue
+                seen_ind.add(s)
+                close_v = float(row.get("close") or 0.0)
+                ema50_v = float(row.get("ema_50") or 0.0)
+                snaps_by_sym[s] = {
+                    "symbol": s,
+                    "close": round(close_v, 2),
+                    "change_pct": round(float(row.get("change_pct") or 0.0), 2),
+                    "rsi_14": round(float(row.get("rsi_14") or 50.0), 1),
+                    "above_ema50": bool(ema50_v > 0 and close_v >= ema50_v),
+                }
+        except Exception:
+            seen_ind = set()
+            snaps_by_sym = {}
+
+    # Preserve verified portfolio holdings; only keep chat tokens confirmed in stock_technical_indicators
+    verified_top: List[str] = list(pos_syms)
+    for sym in chat_syms:
+        if sym in seen_ind and sym not in verified_top:
+            verified_top.append(sym)
+
+    out["top_symbols"] = verified_top[:3]
+    out["snapshots"] = [snaps_by_sym[s] for s in out["top_symbols"] if s in snaps_by_sym]
+
+    return out
+
+
+def _build_highlights_box_html(highlights: Dict[str, Any]) -> str:
+    """Render a compact personalized activity & quantitative indicator box for emails."""
+    snaps = highlights.get("snapshots") or []
+    chat_cnt = int(highlights.get("chat_count") or 0)
+    img_cnt = int(highlights.get("image_count") or 0)
+    pos_cnt = len(highlights.get("portfolio_positions") or [])
+    if not snaps and chat_cnt == 0 and pos_cnt == 0:
+        return ""
+
+    parts: List[str] = [
+        "<div style='background:#f9fafb;border:2px solid #111827;padding:12px 14px;margin:10px 0;'>",
+        "<div style='font-weight:900;font-size:14px;color:#111827;margin-bottom:6px;'>📊 ملخص نشاطك وآخر قراءات أسهمك:</div>",
+    ]
+    stat_bits: List[str] = []
+    if chat_cnt > 0:
+        stat_bits.append(f"💬 <strong>{chat_cnt}</strong> استفسارات تحليلية")
+    if img_cnt > 0:
+        stat_bits.append(f"📷 <strong>{img_cnt}</strong> تحليل صور (Vision AI)")
+    if pos_cnt > 0:
+        stat_bits.append(f"💼 <strong>{pos_cnt}</strong> أسهم مسجلة بالمحفظة")
+    if stat_bits:
+        parts.append(f"<div style='font-size:13px;color:#374151;margin-bottom:8px;'>{' &nbsp;|&nbsp; '.join(stat_bits)}</div>")
+
+    if snaps:
+        lines: List[str] = []
+        for s in snaps[:3]:
+            trend_txt = "فوق EMA50 🟢" if s.get("above_ema50") else "تحت EMA50 🟡"
+            chg = float(s.get("change_pct") or 0.0)
+            chg_str = f"{'+' if chg >= 0 else ''}{chg:.2f}%"
+            lines.append(
+                f"• <strong>{_html.escape(s['symbol'])}</strong>: إغلاق <strong>{s['close']:.2f}</strong> "
+                f"({chg_str}) &nbsp;|&nbsp; RSI: <strong>{s['rsi_14']:.1f}</strong> &nbsp;|&nbsp; {trend_txt}"
+            )
+        parts.append(f"<div style='font-size:13px;line-height:1.75;color:#111827;'>{'<br>'.join(lines)}</div>")
+
+    parts.append("</div>")
+    return "".join(parts)
+
+
 def process_trial_expiring() -> int:
     """
     Finds users whose 3-day Pro trial is expiring within 24 hours.
-    Sends them a clear 3-tier / Founders-aware renewal reminder.
+    Sends them a personalized stock/activity summary + 3-tier / Founders-aware renewal reminder.
     """
     if not supabase:
         return 0
@@ -552,13 +738,14 @@ def process_trial_expiring() -> int:
 
                 user_res = (
                     supabase.table("profiles")
-                    .select("display_name, username")
+                    .select("display_name, username, telegram_chat_id")
                     .eq("id", uid)
                     .maybe_single()
                     .execute()
                 )
                 profile = user_res.data or {}
                 display_name = profile.get("display_name") or profile.get("username") or "صديقنا العزيز"
+                tg_chat_id = profile.get("telegram_chat_id")
 
                 user_email = get_user_email(uid)
                 if not user_email or "@" not in user_email:
@@ -568,28 +755,62 @@ def process_trial_expiring() -> int:
                     continue
 
                 pro_price, founder_tier = _resolve_user_pro_offer(uid)
+                highlights = _fetch_user_journey_highlights(uid)
+                top_sym = (highlights.get("top_symbols") or [None])[0]
 
                 if founder_tier in (50, 100):
-                    subject = f"⏳ فترتك التجريبية تنتهي قريباً — سعرك كمؤسس محفوظ ({pro_price} ج.م/شهر) | EGX BOTS"
+                    if top_sym:
+                        subject = f"📊 تحديث سهم {top_sym} من رحلتك — تجربتك تنتهي قريباً وسعرك كمؤسس محفوظ ({pro_price} ج.م/شهر) | EGX BOTS"
+                    else:
+                        subject = f"⏳ فترتك التجريبية تنتهي قريباً — سعرك كمؤسس محفوظ ({pro_price} ج.م/شهر) | EGX BOTS"
                     cta_text = f"تفعيل الباقة الشاملة بسعر المؤسسين ({pro_price} ج.م/شهر)"
                 else:
-                    subject = f"⏳ فترتك التجريبية تنتهي قريباً — باقات تبدأ من 100 ج.م/شهر (والشاملة {pro_price} ج.م) | EGX BOTS"
+                    if top_sym:
+                        subject = f"📊 تحديث سهم {top_sym} من رحلتك — باقات تبدأ من 100 ج.م (والشاملة {pro_price} ج.م) | EGX BOTS"
+                    else:
+                        subject = f"⏳ فترتك التجريبية تنتهي قريباً — باقات تبدأ من 100 ج.م/شهر (والشاملة {pro_price} ج.م) | EGX BOTS"
                     cta_text = "استعراض الباقات وتفعيل الاشتراك الآن"
 
                 greeting = f"أهلاً {display_name} ⚡"
                 paragraphs = [
                     "نود إعلامك أن <strong>تجربتك المجانية لأدوات EGX BOTS ستنتهي خلال الساعات القادمة</strong>.",
-                    "نتمنى أن تكون قد استفدت من أدوات التحليل الفني ومساعد ARTORO ومؤشرات السيولة الفورية وكاشف المصائد خلال الأيام الماضية.",
-                    _build_tiers_summary_html(pro_price, founder_tier),
                 ]
-                cta_url = f"{APP_URL}/pricing"
+                highlights_html = _build_highlights_box_html(highlights)
+                if highlights_html:
+                    paragraphs.append(highlights_html)
+                else:
+                    paragraphs.append(
+                        "نتمنى أن تكون قد استفدت من أدوات التحليل الفني ومساعد ARTORO ومؤشرات السيولة الفورية وكاشف المصائد خلال الأيام الماضية."
+                    )
+                paragraphs.append(_build_tiers_summary_html(pro_price, founder_tier))
+                cta_url = f"{APP_URL}/pricing?from=trial_expiring"
 
                 message_id = str(uuid.uuid4())
                 html = _build_email_html(subject, greeting, paragraphs, cta_text, cta_url, uid, user_email, "trial_expiring", message_id)
                 send_info: dict = {}
                 if send_resend_email(user_email, subject, html, send_info):
-                    record_marketing_message(uid, user_email, "trial_expiring", {"expires_at": trial.get("expires_at")}, message_id, send_info.get("provider_message_id"))
+                    record_marketing_message(
+                        uid,
+                        user_email,
+                        "trial_expiring",
+                        {
+                            "expires_at": trial.get("expires_at"),
+                            "top_symbol": top_sym,
+                            "chat_count": highlights.get("chat_count", 0),
+                        },
+                        message_id,
+                        send_info.get("provider_message_id"),
+                    )
                     sent_count += 1
+                    if tg_chat_id:
+                        sym_note = f" وآخر قراءة لسهم <b>{_html.escape(top_sym)}</b>" if top_sym else ""
+                        tg_text = (
+                            f"⏳ <b>تذكير سريع:</b> تجربتك المجانية في EGX BOTS تنتهي خلال أقل من 24 ساعة.\n"
+                            f"أرسلنا لك على الإيميل ملخص رحلتك{sym_note} + تفاصيل الباقات (تبدأ من 100 ج.م والشاملة {pro_price} ج.م عبر EasyKash).\n"
+                            f"🔗 <a href=\"{APP_URL}/pricing?from=trial_expiring_tg\">تفعيل اشتراكك الآن</a>\n"
+                            "<i>⚠️ أدوات تحليلية للبحث الشخصي وليست نصيحة استثمارية.</i>"
+                        )
+                        _send_telegram_onboarding_nudge(tg_chat_id, tg_text)
             except Exception as trial_err:
                 print(f"[MARKETING] Error processing trial for user {trial.get('user_id')}: {trial_err}")
                 continue
@@ -917,6 +1138,7 @@ def process_signup_telegram_nudge() -> int:
                     "1️⃣ اضغط على الزر بالأسفل لفتح بوت <strong>@egxbots_bot</strong> على تليجرام.<br>"
                     "2️⃣ اضغط <strong>Start / ابدأ</strong> داخل المحادثة — وسيتم ربط حسابك وتفعيل <strong>3 أيام Pro مجاناً</strong> تلقائياً خلال ثانية!<br>"
                     "3️⃣ استمتع بمساعد التحليل الفني <strong>ARTORO AI</strong>، رادار السيولة، وتنبيهات قناة VIP.",
+                    f"💬 <strong>معلومة سريعة:</strong> لديك الآن <strong>10 أسئلة تحليلية مجانية فورية</strong> داخل <a href='{APP_URL}/chat' style='color:#2563eb;font-weight:bold;'>الشات الذكي بالموقع</a> يمكنك تجربتها فوراً حتى قبل ربط تليجرام — وعند ربط تليجرام تنفتح لك تجربة الـ 3 أيام الكاملة.",
                     f"<div style='background:#f9fafb;border:1px dashed #9ca3af;border-radius:8px;padding:12px;margin-top:8px;'>"
                     f"<div style='font-size:12px;color:#4b5563;margin-bottom:6px;'>💡 إذا لم يفتح الرابط مباشرة، افتح تليجرام وابحث عن <strong>@egxbots_bot</strong> وأرسل له هذا الكود:</div>"
                     f"<div dir='ltr' style='font-family:monospace;font-size:13px;background:#111827;color:#93c5fd;padding:8px 10px;border-radius:6px;text-align:left;word-break:break-all;'>{start_code}</div>"
@@ -1171,6 +1393,271 @@ def process_pro_48h_onboarding() -> int:
     return sent_count
 
 
+def process_fast_checkout_nudge_15m() -> int:
+    """Fast 15m–115m recovery nudge for users who hit friction on EasyKash checkout."""
+    if not supabase:
+        return 0
+
+    sent_count = 0
+    emails_sent = 0
+    now = datetime.now(timezone.utc)
+    window_start = (now - timedelta(minutes=115)).isoformat()
+    window_end = (now - timedelta(minutes=15)).isoformat()
+
+    try:
+        res = (
+            supabase.table("local_payment_orders")
+            .select("id, user_id, plan_id, amount_egp, created_at, status")
+            .in_("status", ["pending", "submitted"])
+            .gte("created_at", window_start)
+            .lte("created_at", window_end)
+            .order("created_at", desc=True)
+            .limit(20)
+            .execute()
+        )
+        orders = res.data or []
+        if not orders:
+            return 0
+
+        daily_sent = get_daily_sent_count()
+        seen_uids: set[str] = set()
+
+        for order in orders:
+            try:
+                uid = order.get("user_id")
+                if not uid or uid in seen_uids:
+                    continue
+                seen_uids.add(uid)
+
+                sub_res = (
+                    supabase.table("subscriptions")
+                    .select("id")
+                    .eq("user_id", uid)
+                    .eq("status", "active")
+                    .in_("plan_id", list(ALL_PAID_PLAN_IDS))
+                    .limit(1)
+                    .execute()
+                )
+                if sub_res.data:
+                    continue
+
+                if has_recent_message(uid, "fast_checkout_nudge_15m", cooldown_days=3):
+                    continue
+                if has_recent_message(uid, "abandoned_checkout", cooldown_days=3):
+                    continue
+
+                profile: Dict[str, Any] = {}
+                try:
+                    prof_res = (
+                        supabase.table("profiles")
+                        .select("display_name, username, telegram_chat_id")
+                        .eq("id", uid)
+                        .maybe_single()
+                        .execute()
+                    )
+                    if prof_res and isinstance(prof_res.data, dict):
+                        profile = prof_res.data
+                except Exception:
+                    profile = {}
+
+                display_name = profile.get("display_name") or profile.get("username") or "صديقنا العزيز"
+                tg_chat_id = profile.get("telegram_chat_id")
+                user_email = get_user_email(uid)
+                if is_user_unsubscribed(uid, user_email):
+                    continue
+
+                order_plan = str(order.get("plan_id") or "pro").strip().lower()
+                if order_plan not in ("chat_only", "vip_only", "pro", "pro_6m", "pro_1y"):
+                    order_plan = "pro"
+                pro_price, founder_tier = _resolve_user_pro_offer(uid)
+
+                tg_sent = False
+                if tg_chat_id:
+                    safe_name = _html.escape(str(display_name))
+                    tg_msg = (
+                        f"💳 <b>أهلاً {safe_name} — لاحظنا عدم اكتمال محاولة الدفع عبر EasyKash منذ دقائق</b>\n\n"
+                        "أحياناً يرفض البنك المحاولة الأولى إذا لم يكن <b>3D Secure</b> أو رمز الـ OTP مفعلاً. لإتمام التفعيل خلال دقيقة:\n"
+                        "• اختر <b>المحفظة الإلكترونية</b> أو <b>كود فوري</b> داخل صفحة EasyKash (نفس رابط الدفع الآمن).\n"
+                        "• أو أعد المحاولة بكارت مفعل عليه 3D Secure، وإذا احتجت أي مساعدة فنية راسلنا هنا مباشرة.\n\n"
+                        f"🔗 <a href=\"{APP_URL}/pricing?plan={order_plan}&from=fast_nudge_tg\">استكمال الدفع الآن عبر EasyKash</a>"
+                    )
+                    tg_sent = _send_telegram_onboarding_nudge(tg_chat_id, tg_msg)
+
+                email_sent = False
+                send_info: dict = {}
+                has_email = bool(user_email and "@" in user_email)
+                if has_email and (daily_sent + emails_sent < MARKETING_DAILY_EMAIL_CAP):
+                    subject = "💳 هل واجهت صعوبة في بوابة EasyKash؟ حل فوري في دقيقة | EGX BOTS"
+                    greeting = f"أهلاً {display_name} 👋"
+                    paragraphs = [
+                        "لاحظنا أنك بدأت محاولة اشتراك عبر بوابة <strong>EasyKash</strong> منذ قليل ولم تكتمل عملية التأكيد بعد.",
+                        "<strong>أسرع طرق إتمام الدفع عبر EasyKash بنجاح من أول مرة:</strong><br>"
+                        "1️⃣ تأكد من تفعيل <strong>3D Secure</strong> (رسالة تأكيد البنك OTP) عند الدفع بالبطاقة.<br>"
+                        "2️⃣ أو اختر من داخل نفس شاشة EasyKash الدفع عبر <strong>المحفظة الإلكترونية</strong> أو <strong>كود فوري (Fawry)</strong> — وبيتفعل حسابك فوراً بعد التأكيد.<br>"
+                        "3️⃣ لو احتجت مساعدة تقنية فورية، تواصل معنا على بوت الدعم <strong>@egxbots_bot</strong>.",
+                        _build_tiers_summary_html(pro_price, founder_tier),
+                    ]
+                    message_id = str(uuid.uuid4())
+                    html = _build_email_html(
+                        subject,
+                        greeting,
+                        paragraphs,
+                        "العودة لإتمام الدفع عبر EasyKash",
+                        f"{APP_URL}/pricing?plan={order_plan}&from=fast_nudge",
+                        uid,
+                        user_email,
+                        "fast_checkout_nudge_15m",
+                        message_id,
+                    )
+                    email_sent = send_resend_email(user_email, subject, html, send_info)
+                    if email_sent:
+                        emails_sent += 1
+                        record_marketing_message(
+                            uid,
+                            user_email,
+                            "fast_checkout_nudge_15m",
+                            {"order_id": order.get("id"), "plan_id": order_plan, "tg_sent": tg_sent},
+                            message_id,
+                            send_info.get("provider_message_id"),
+                            channel="email",
+                        )
+                if not email_sent and tg_sent:
+                    record_marketing_message(
+                        uid,
+                        user_email or f"tg:{tg_chat_id}",
+                        "fast_checkout_nudge_15m",
+                        {"order_id": order.get("id"), "plan_id": order_plan, "tg_sent": True},
+                        str(uuid.uuid4()),
+                        None,
+                        channel="telegram",
+                    )
+
+                if email_sent or tg_sent:
+                    sent_count += 1
+            except Exception as item_err:
+                print(f"[MARKETING] Error in process_fast_checkout_nudge_15m: {item_err}")
+                continue
+    except Exception as e:
+        print(f"[MARKETING] Error in process_fast_checkout_nudge_15m query: {e}")
+
+    return sent_count
+
+
+def process_portfolio_risk_teaser(max_users: int = 8) -> int:
+    """Send personalized portfolio concentration diagnostics + masked HRP diversification teaser to unpaid users with open positions."""
+    if not supabase:
+        return 0
+
+    sent_count = 0
+    emails_sent = 0
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+
+    try:
+        pos_res = (
+            supabase.table("positions")
+            .select("user_id,symbol,quantity,entry_price,status_price")
+            .eq("status", "open")
+            .limit(200)
+            .execute()
+        )
+        rows = list(pos_res.data or [])
+        if not rows:
+            return 0
+
+        by_uid: Dict[str, List[Dict[str, Any]]] = {}
+        for r in rows:
+            uid = r.get("user_id")
+            if uid:
+                by_uid.setdefault(uid, []).append(r)
+
+        daily_sent = get_daily_sent_count()
+        for uid, u_rows in by_uid.items():
+            if sent_count >= max_users or (daily_sent + emails_sent >= MARKETING_DAILY_EMAIL_CAP):
+                break
+            try:
+                if _trial_already_paid(uid):
+                    continue
+                t_res = (
+                    supabase.table("subscription_trials")
+                    .select("user_id,expires_at")
+                    .eq("user_id", uid)
+                    .gte("expires_at", now_iso)
+                    .limit(1)
+                    .execute()
+                )
+                if t_res.data:
+                    continue
+                if has_recent_message(uid, "portfolio_risk_teaser", cooldown_days=14):
+                    continue
+                if has_recent_message(uid, "high_intent_winback_2026_12", cooldown_days=3):
+                    continue
+
+                display_name, user_email = _trial_recipient(uid)
+                if not user_email or "@" not in user_email:
+                    continue
+                if is_user_unsubscribed(uid, user_email):
+                    continue
+
+                highlights = _fetch_user_journey_highlights(uid)
+                top_sym = highlights.get("top_pos_sym") or (highlights.get("top_symbols") or ["محفظتك"])[0]
+                top_w = float(highlights.get("top_pos_weight_pct") or 0.0)
+                total_val = float(highlights.get("total_value") or 0.0)
+                pos_cnt = len(u_rows)
+
+                pro_price, founder_tier = _resolve_user_pro_offer(uid)
+                subject = f"📊 فحص تركز محفظتك ({pos_cnt} أسهم — الأعلى وزن {top_sym}) ومحاكاة HRP | EGX BOTS"
+                greeting = f"أهلاً {display_name} 📊"
+
+                conc_line = (
+                    f"تركيز <strong>{_html.escape(str(top_sym))}</strong> يمثل حالياً <strong>{top_w:.1f}%</strong> من وزن محفظتك المسجلة"
+                    if top_w > 0
+                    else f"محفظتك المسجلة تضم حالياً <strong>{pos_cnt}</strong> مراكز مفتوحة (أبرزها <strong>{_html.escape(str(top_sym))}</strong>)"
+                )
+                val_line = f" (بقيمة مرصودة نحو <strong>{total_val:,.0f} ج.م</strong>)" if total_val > 0 else ""
+
+                paragraphs = [
+                    f"أجرينا فحصاً كمياً سريعاً لمحفظتك المسجلة على المنصة: {conc_line}{val_line}.",
+                    _build_highlights_box_html(highlights)
+                    or "<div style='background:#f9fafb;border:2px solid #111827;padding:12px;'>• تم رصد مستويات الدعم وEMA50 الحالية لأسهم محفظتك.</div>",
+                    "🔒 <strong>تقرير محاكاة تدوير المحفظة الكمي الكامل (HRP — Weighted Distribution):</strong><br>"
+                    "متاح لك فوراً مع جدول الأوزان والكميات المقترحة وتقليل التذبذب في <strong>باقة الشات الذكي (100 ج.م/شهر)</strong> "
+                    f"أو <strong>الباقة الشاملة Pro ({pro_price} ج.م/شهر)</strong>.",
+                    _build_tiers_summary_html(pro_price, founder_tier),
+                ]
+                message_id = str(uuid.uuid4())
+                html = _build_email_html(
+                    subject,
+                    greeting,
+                    paragraphs,
+                    "فتح محاكاة تدوير المحفظة الكاملة",
+                    f"{APP_URL}/pricing?from=portfolio_risk_teaser",
+                    uid,
+                    user_email,
+                    "portfolio_risk_teaser",
+                    message_id,
+                )
+                send_info: dict = {}
+                if send_resend_email(user_email, subject, html, send_info):
+                    emails_sent += 1
+                    sent_count += 1
+                    record_marketing_message(
+                        uid,
+                        user_email,
+                        "portfolio_risk_teaser",
+                        {"top_symbol": top_sym, "top_weight_pct": top_w, "positions_count": pos_cnt},
+                        message_id,
+                        send_info.get("provider_message_id"),
+                    )
+            except Exception as item_err:
+                print(f"[MARKETING] Error in process_portfolio_risk_teaser for {uid}: {item_err}")
+                continue
+    except Exception as e:
+        print(f"[MARKETING] Error in process_portfolio_risk_teaser: {e}")
+
+    return sent_count
+
+
 def run_marketing_lifecycle() -> Dict[str, Any]:
     """
     Main entry point for automated marketing lifecycle runs.
@@ -1184,12 +1671,14 @@ def run_marketing_lifecycle() -> Dict[str, Any]:
     print(f"[MARKETING] Starting marketing lifecycle run. (Sent today: {daily_count}/{MARKETING_DAILY_EMAIL_CAP})")
     signup_nudge = process_signup_telegram_nudge()
     pro_48h_onboarding = process_pro_48h_onboarding()
+    fast_checkout = process_fast_checkout_nudge_15m()
     abandoned = process_abandoned_checkouts()
     welcome = process_trial_welcome()
     nudges_enabled = os.getenv("MARKETING_TRIAL_NUDGES_ENABLED", "").strip().lower() in ("1", "true", "yes")
     day1 = process_trial_day1() if nudges_enabled else 0
     day2 = process_trial_day2() if nudges_enabled else 0
     trials = process_trial_expiring()
+    portfolio_teaser = process_portfolio_risk_teaser()
     final_48h_sent = 0
     pro_micro_nps_sent = 0
     try:
@@ -1198,19 +1687,24 @@ def run_marketing_lifecycle() -> Dict[str, Any]:
     except Exception as nps_err:
         print(f"[MARKETING] Micro-NPS warning: {nps_err}")
 
-    total_sent = signup_nudge + pro_48h_onboarding + abandoned + welcome + day1 + day2 + trials
+    total_sent = (
+        signup_nudge + pro_48h_onboarding + fast_checkout + abandoned + welcome + day1 + day2 + trials + portfolio_teaser
+    )
     print(f"[MARKETING] Lifecycle run finished. Sent: {total_sent} "
-          f"(Signup TG nudge: {signup_nudge}, Pro 48h onboarding: {pro_48h_onboarding}, Abandoned: {abandoned}, Trial welcome: {welcome}, Trial day1: {day1}, Day2: {day2}, "
-          f"Trials expiring: {trials}, Micro-NPS: {pro_micro_nps_sent})")
+          f"(Signup TG nudge: {signup_nudge}, Pro 48h onboarding: {pro_48h_onboarding}, Fast 15m checkout: {fast_checkout}, "
+          f"Abandoned: {abandoned}, Trial welcome: {welcome}, Trial day1: {day1}, Day2: {day2}, "
+          f"Trials expiring: {trials}, Portfolio teaser: {portfolio_teaser}, Micro-NPS: {pro_micro_nps_sent})")
     return {
         "status": "ok",
         "signup_tg_nudge_sent": signup_nudge,
         "pro_48h_onboarding_sent": pro_48h_onboarding,
+        "fast_checkout_nudge_sent": fast_checkout,
         "abandoned_sent": abandoned,
         "trial_welcome_sent": welcome,
         "trial_day1_sent": day1,
         "trial_day2_sent": day2,
         "trials_sent": trials,
+        "portfolio_teaser_sent": portfolio_teaser,
         "final_48h_sent": final_48h_sent,
         "pro_micro_nps_sent": pro_micro_nps_sent,
         "total_sent": total_sent,
@@ -1224,6 +1718,8 @@ class MarketingLifecycleEngine:
     send_email = staticmethod(send_resend_email)
     process_signup_telegram_nudge = staticmethod(process_signup_telegram_nudge)
     process_pro_48h_onboarding = staticmethod(process_pro_48h_onboarding)
+    process_fast_checkout_nudge_15m = staticmethod(process_fast_checkout_nudge_15m)
+    process_portfolio_risk_teaser = staticmethod(process_portfolio_risk_teaser)
     process_abandoned = staticmethod(process_abandoned_checkouts)
     process_trial_welcome = staticmethod(process_trial_welcome)
     process_trial_day1 = staticmethod(process_trial_day1)
