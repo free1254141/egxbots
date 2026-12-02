@@ -9,6 +9,7 @@
  */
 
 import React, { useEffect, useState, useCallback, useRef } from "react";
+import { useRouter } from "next/navigation";
 import {
   X,
   Send,
@@ -18,6 +19,7 @@ import {
   Sparkles,
   Loader2,
   RefreshCw,
+  MessageSquare,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -42,6 +44,7 @@ const DISMISS_KEY_PREFIX = "egxbots_tg_onboard_dismissed_v1:";
 const DISMISS_TTL_MS = 24 * 3600 * 1000; // 24 hours
 
 export default function TelegramOnboardingDialog() {
+  const router = useRouter();
   const { user } = useAuth();
   const { language } = useLanguage();
   const { hasChosenMarket } = useMarket();
@@ -285,6 +288,11 @@ export default function TelegramOnboardingDialog() {
     }
   }, [user?.id, isPreview, isAr, markDismissed]);
 
+  const handleTryFreeChat = useCallback(() => {
+    markDismissed();
+    router.push("/chat");
+  }, [markDismissed, router]);
+
   if (!mounted || !open || (!user?.id && !isPreview)) return null;
 
   const botLink = `https://t.me/egxbots_bot?start=${effectiveUserId}`;
@@ -458,6 +466,19 @@ export default function TelegramOnboardingDialog() {
                   )}
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={handleTryFreeChat}
+                className="flex items-center justify-center gap-1.5 w-full rounded-xl py-2 px-3 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-xs font-bold text-zinc-900 dark:text-zinc-100 transition-colors cursor-pointer"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>
+                  {isAr
+                    ? "أو ابدأ بـ 10 أسئلة مجانية في الشات الذكي أولاً"
+                    : "Or start with 10 free AI Chat questions first"}
+                </span>
+              </button>
 
               <button
                 type="button"
