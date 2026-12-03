@@ -474,8 +474,22 @@ def run_saudi_disclosures_sync(days_back: int = 30) -> Dict[str, Any]:
     saved = 0
     for i in range(0, len(new_rows), 25):
         chunk = new_rows[i:i + 25]
-        sb.table("egx_disclosures").insert(chunk).execute()
-        saved += len(chunk)
+        try:
+            sb.table("egx_disclosures").insert(chunk).execute()
+            saved += len(chunk)
+        except Exception as exc:
+            msg = str(exc)
+            # A single duplicate/oversized source_url must not discard the whole
+            # batch: retry the chunk row-by-row and skip only the failing rows.
+            if "23505" in msg or "54000" in msg or "duplicate key" in msg.lower():
+                for row in chunk:
+                    try:
+                        sb.table("egx_disclosures").insert([row]).execute()
+                        saved += 1
+                    except Exception:
+                        continue
+            else:
+                raise
 
     return {"ok": True, "fetched": len(rows), "saved": saved}
 
