@@ -407,18 +407,25 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "manage_portfolio",
-            "description": "عرض أو تسجيل أو تحديث مراكز محفظة المستخدم الاستثمارية في قاعدة البيانات (يدعم الأسهم المصرية والسعودية مثل COMI و 2222).",
+            "description": "عرض أو تسجيل أو تحديث مراكز محفظة المستخدم الاستثمارية والسيولة النقدية في قاعدة البيانات (يدعم الأسهم المصرية والسعودية مثل COMI و 2222).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "operation": {
                         "type": "string",
-                        "enum": ["view", "add", "update", "remove", "sell", "set_cash", "add_cash"],
-                        "description": "نوع العملية (استخدم view عند طلب عرض أو «تحديث المحفظة» لمتابعة الأسعار؛ ولا تكرر add/buy لأسهم مسجلة سابقاً بلا شراء جديد صريح؛ واستخدم set_cash لتحديد رصيد الكاش الكلي، و add_cash لإضافة سيولة)",
+                        "enum": ["view", "add", "buy", "update", "remove", "sell", "set_cash", "add_cash", "deduct_cash"],
+                        "description": (
+                            "نوع العملية: 'view' لعرض/تحديث تقييم المحفظة بالأسعار الحالية؛ "
+                            "'buy' أو 'add' لتسجيل شراء أو إضافة مركز (مرّر deduct_from_cash=true إذا تم الشراء من الكاش المتاح)؛ "
+                            "'sell' لتسجيل بيع كلي أو جزئي (يُضاف عائده للكاش تلقائياً بعملة السوق المطابقة)؛ "
+                            "'update' لتعديل كمية أو متوسط سعر مركز قائم (مرّر quantity وprice معاً عند التراجع عن شراء خاطئ)؛ "
+                            "'remove' لحذف مركز؛ 'set_cash' لضبط إجمالي رصيد الكاش؛ 'add_cash' لإيداع سيولة؛ "
+                            "'deduct_cash' لخصم/سحب مبلغ موجب مباشر من رصيد الكاش."
+                        ),
                     },
                     "symbol": {
                         "type": "string",
-                        "description": "كود السهم مثل COMI أو 2222 (غير مطلوب مع set_cash أو add_cash)",
+                        "description": "كود السهم مثل COMI أو 2222 (غير مطلوب مع set_cash أو add_cash أو deduct_cash)",
                     },
                     "quantity": {
                         "type": "number",
@@ -426,11 +433,19 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                     },
                     "price": {
                         "type": "number",
-                        "description": "سعر الشراء أو البيع بعملة السهم",
+                        "description": "سعر الشراء أو البيع أو متوسط التكلفة بعملة السهم",
                     },
                     "cash_amount": {
                         "type": "number",
-                        "description": "مبلغ السيولة النقدية (الكاش) بعملة المحفظة عند استخدام set_cash أو add_cash",
+                        "description": "مبلغ السيولة النقدية (الكاش) الموجب بعملة المحفظة عند استخدام set_cash أو add_cash أو deduct_cash",
+                    },
+                    "deduct_from_cash": {
+                        "type": "boolean",
+                        "description": (
+                            "مع operation='buy' أو 'add' فقط: اضبطه على true لخصم قيمة الصفقة (الكمية × السعر) تلقائياً "
+                            "من رصيد الكاش المتاح في نفس العملية عندما يشتري المستخدم من السيولة/الكاش المتاح في المحفظة؛ "
+                            "اضبطه على false (الافتراضي) عند تسجيل أسهم مملوكة مسبقاً دون سحب من رصيد الكاش الحالي."
+                        ),
                     },
                 },
                 "required": ["operation"],

@@ -1482,7 +1482,7 @@ def _distinct_secondary_levels(
     bb_low: Optional[float] = None,
     bb_up: Optional[float] = None,
 ) -> Tuple[Optional[float], Optional[float]]:
-    """Ensure S2 < S1 and R2 > R1 when the 20-day and 60-day extremes coincide."""
+    """Ensure S2 < S1 and R2 > R1 when extremes coincide, and clamp unadjusted outlier R2 spikes."""
     s2 = support_2
     if support_1 and (s2 is None or s2 >= support_1 * 0.995):
         if bb_low and bb_low < support_1 * 0.99:
@@ -1491,11 +1491,11 @@ def _distinct_secondary_levels(
             s2 = _safe_price(support_1 * 0.96)
 
     r2 = resistance_2
-    if resistance_1 and (r2 is None or r2 <= resistance_1 * 1.005):
-        if bb_up and bb_up > resistance_1 * 1.01:
+    if resistance_1 and (r2 is None or r2 <= resistance_1 * 1.005 or r2 > resistance_1 * 2.2):
+        if bb_up and resistance_1 * 1.01 < bb_up <= resistance_1 * 2.2:
             r2 = _safe_price(bb_up)
         else:
-            r2 = _safe_price(resistance_1 * 1.05)
+            r2 = _safe_price(resistance_1 * (1.10 if (r2 and r2 > resistance_1 * 2.2) else 1.05))
 
     return s2, r2
 
@@ -3656,6 +3656,13 @@ def _sync_get_stock_levels_for_market(
 
         close = _safe_price(rows[0].get("close"))
         date = rows[0].get("date")
+        last_high = _safe_price(rows[0].get("high"))
+        last_low = _safe_price(rows[0].get("low"))
+        pivot_point = (
+            _safe_price((last_high + last_low + close) / 3.0)
+            if (close and last_high and last_low and last_high >= last_low)
+            else None
+        )
         ti_row = ti_by_sym.get(sym) or {}
         vwap_20 = _safe_price(ti_row.get("vwap_20"))
         ema_50, ema_200, split_factor, split_adjusted_ema = _detect_and_adjust_price_split(
@@ -3675,11 +3682,27 @@ def _sync_get_stock_levels_for_market(
         is_loss_making = bool((f_eps is not None and f_eps < 0) or (f_ni is not None and f_ni < 0))
         is_neg_eq = bool(f_bvps is not None and f_bvps <= 0)
 
-        recent_20 = rows[:20]
+        # Truncate lookback before unadjusted corporate split jumps so S2/R2 stay post-split
+        post_split_rows = rows
+        for idx_s in range(1, len(rows)):
+            cur_c = _safe_price(rows[idx_s - 1].get("close"))
+            prev_c = _safe_price(rows[idx_s].get("close"))
+            if cur_c and prev_c and prev_c > 0 and (cur_c / prev_c) < 0.45:
+                post_split_rows = rows[:idx_s]
+                break
+
+        recent_20 = post_split_rows[:20]
         recent_lows = [float(r["low"]) for r in recent_20 if r.get("low")]
         recent_highs = [float(r["high"]) for r in recent_20 if r.get("high")]
-        all_lows = [float(r["low"]) for r in rows if r.get("low")]
-        all_highs = [float(r["high"]) for r in rows if r.get("high")]
+        all_lows = [float(r["low"]) for r in post_split_rows if r.get("low")]
+        filter_outlier_highs = bool(close and recent_highs and max(recent_highs) < close * 1.5)
+        all_highs = [
+            float(r["high"])
+            for r in post_split_rows
+            if r.get("high") and (not filter_outlier_highs or float(r["high"]) <= close * 2.5)
+        ]
+        if not all_highs:
+            all_highs = [float(r["high"]) for r in post_split_rows if r.get("high")]
 
         support_1 = _safe_price(min(recent_lows)) if recent_lows else None
         resistance_1 = _safe_price(max(recent_highs)) if recent_highs else None
@@ -3725,6 +3748,9 @@ def _sync_get_stock_levels_for_market(
             "exchange": exchange_code,
             "currency": currency,
             "close": close,
+            "high": last_high,
+            "low": last_low,
+            "pivot_point": pivot_point,
             "date": date,
             "ema_50": ema_50,
             "ema_200": ema_200,
@@ -7363,43 +7389,86 @@ def _save_tg_portfolio_state(sb: Any, telegram_user_id: int, state: Dict[str, An
     ).execute()
 
 
-_PORTFOLIO_REFRESH_ONLY_RE = re.compile(
-    r"^\s*(?:من\s*فضلك\s+|لو\s*سمحت\s+)?(?:حدث|حدثلي|تحديث|اعمل\s*تحديث(?:\s*ل)?|اعرض|اظهر|شوف|راجع|قيم|هات|وريني)\s*(?:لي\s*)?(?:ال)?محفظ(?:ه|تي|ه\s*بتاعتي)?(?:\s*(?:الان|دلوقتي|الحاليه|باسعار\s*اليوم|من\s*فضلك|لو\s*سمحت))?\s*[!.؟?]*\s*$"
-)
+def _resolve_cash_operation_amount(
+    op: str,
+    cash_amount: Optional[float],
+    price: Optional[float],
+    quantity: Optional[float],
+) -> Optional[float]:
+    amount = _safe_float(cash_amount, 2)
+    if amount is None:
+        amount = _safe_float(price, 2)
+    if amount is None:
+        amount = _safe_float(quantity, 2)
+    if amount is None or amount < 0 or (op in ("add_cash", "deduct_cash") and amount == 0):
+        return None
+    return amount
 
-_PORTFOLIO_WRITE_INTENT_RE = re.compile(
-    r"(?:احفظ|سجل|اشتريت|شريت|ضف|اضف|اضيف|ضيف|ضيفه|ضيفهم|ضيفلي|"
-    r"حط|حطه|دخل|شيل|بيع|بعت|احذف|امسح|الغي|نقص|زود|تزود|"
-    r"عدل|عدلي|غير|حدث|موافق|تمام|اكد|تاكيد|نفذ|اضافه|تعديل|"
-    r"(?:^|[^\w\u0621-\u064a])شراء(?:$|[^\w\u0621-\u064a]))"
-)
 
-_PORTFOLIO_CONFIRM_RE = re.compile(
-    r"(?:^|[^\w\u0621-\u064a])(?:موافق|اكد|تاكيد|نفذ|تمام|ايوه|نعم)(?:$|[^\w\u0621-\u064a])"
-)
+def _compute_cash_mutation(op: str, current_cash: float, amount: float) -> Tuple[float, float, float]:
+    """Return (cash_before, cash_after, shortfall) for set_cash / add_cash / deduct_cash."""
+    cash_before = round(current_cash, 2)
+    if op == "set_cash":
+        new_cash = round(amount, 2)
+        return cash_before, new_cash, 0.0
+    if op == "add_cash":
+        new_cash = round(current_cash + amount, 2)
+        return cash_before, new_cash, 0.0
+    shortfall = round(max(0.0, amount - current_cash), 2)
+    new_cash = round(max(0.0, current_cash - amount), 2)
+    return cash_before, new_cash, shortfall
 
 
-def _validate_portfolio_write_intent(op: str, user_prompt: str) -> Optional[Dict[str, Any]]:
-    """Reject accidental portfolio writes on pure refresh/view requests or unconfirmed replays."""
-    norm_prompt = _normalize_arabic_text(user_prompt or "").lower().strip()
-    if _PORTFOLIO_REFRESH_ONLY_RE.match(norm_prompt):
-        return {
-            "status": "blocked",
-            "message": "الرسالة الحالية تطلب عرض أو تحديث أسعار المحفظة فقط، وليس إضافة أو تعديل كميات؛ استخدم operation='view'.",
-        }
-    if not _PORTFOLIO_WRITE_INTENT_RE.search(norm_prompt):
-        return {
-            "status": "blocked",
-            "message": "لم يتم تأكيد طلب تعديل المحفظة من رسالة المستخدم صراحةً.",
-        }
-    if op in ("add", "buy"):
-        has_digits = bool(re.search(r"[\d\u0660-\u0669]", norm_prompt))
-        if not has_digits and not _PORTFOLIO_CONFIRM_RE.search(norm_prompt):
-            return {
-                "status": "blocked",
-                "message": "لم تُذكر كمية أو سعر شراء جديد في رسالتك الحالية لإضافته للمحفظة؛ استخدم operation='view' لعرض المحفظة.",
-            }
-    return None
+def _apply_buy_cash_accounting(
+    curr_lbl: str,
+    current_cash: float,
+    trade_val: float,
+    deduct_from_cash: bool,
+) -> Tuple[float, float, bool, float, str]:
+    """Compute post-buy cash balance and human-clear accounting note for EGP vs non-EGP purchases."""
+    cash_before = round(current_cash, 2)
+    if not deduct_from_cash:
+        return (
+            cash_before,
+            cash_before,
+            False,
+            0.0,
+            f"لم يُخصم المبلغ من الكاش لأن deduct_from_cash=false (رصيد الكاش الحالي: {cash_before:,.2f} ج.م).",
+        )
+    if curr_lbl != "ج.م":
+        return (
+            cash_before,
+            cash_before,
+            False,
+            0.0,
+            (
+                f"تنبيه عملة: قيمة الشراء ({trade_val:,.2f} {curr_lbl}) بعملة مختلفة عن رصيد الكاش بالجنيه المصري "
+                f"({cash_before:,.2f} ج.م)، لذا لم تُخصم تلقائياً من رصيد الجنيه."
+            ),
+        )
+    shortfall = round(max(0.0, trade_val - current_cash), 2)
+    cash_after = round(max(0.0, current_cash - trade_val), 2)
+    note = (
+        f"تنبيه حسابي: تم خصم قيمة الشراء ({trade_val:,.2f} ج.م) تلقائياً من رصيد الكاش "
+        f"({cash_before:,.2f} ← {cash_after:,.2f} ج.م) — يُمنع استدعاء deduct_cash أو set_cash مرة أخرى لهذه الصفقة!"
+    )
+    if shortfall > 0:
+        note += f" (عجز سيولة مقداره {shortfall:,.2f} ج.م — هبط الرصيد إلى 0.00 ج.م)."
+    return cash_before, cash_after, True, shortfall, note
+
+
+def _avg_price_direction_label(
+    has_existing: bool,
+    old_entry: Optional[float],
+    new_entry: Optional[float],
+) -> str:
+    if not has_existing or old_entry is None or old_entry <= 0 or new_entry is None:
+        return "new"
+    if new_entry < old_entry - 1e-6:
+        return "decreased"
+    if new_entry > old_entry + 1e-6:
+        return "increased"
+    return "unchanged"
 
 
 def _manage_tg_json_portfolio(
@@ -7411,6 +7480,7 @@ def _manage_tg_json_portfolio(
     price: Optional[float],
     user_prompt: str,
     cash_amount: Optional[float],
+    deduct_from_cash: bool = False,
 ) -> Dict[str, Any]:
     """Isolated zero-login portfolio storage backed by telegram_vip_chat_state.portfolio_state."""
     if op in ("view", "get"):
@@ -7426,36 +7496,37 @@ def _manage_tg_json_portfolio(
         except Exception as e:
             return {"status": "error", "message": f"تعذر استرجاع محفظتك: {str(e)}"}
 
-    # Anti-injection write check matches website portfolio behavior
-    write_guard_err = _validate_portfolio_write_intent(op, user_prompt)
-    if write_guard_err:
-        return write_guard_err
-
     lock = _get_tg_portfolio_lock(int(telegram_user_id))
     with lock:
-        if op in ("set_cash", "add_cash"):
-            amount = _safe_float(cash_amount, 2)
+        if op in ("set_cash", "add_cash", "deduct_cash"):
+            amount = _resolve_cash_operation_amount(op, cash_amount, price, quantity)
             if amount is None:
-                amount = _safe_float(price, 2)
-            if amount is None:
-                amount = _safe_float(quantity, 2)
-            if amount is None or amount < 0 or (op == "add_cash" and amount == 0):
                 return {
                     "status": "needs_clarification",
                     "operation": op,
-                    "message": "يلزم تحديد مبلغ السيولة النقدية (الكاش) برقم واضح لتحديث رصيد المحفظة.",
+                    "message": "يلزم تحديد مبلغ السيولة النقدية (الكاش) برقم واضح وموجب لتحديث رصيد المحفظة.",
                 }
             state = _load_tg_portfolio_state(sb, telegram_user_id)
             current_cash = _safe_float(state.get("cash_balance"), 2) or 0.0
-            new_cash = round(amount if op == "set_cash" else (current_cash + amount), 2)
+            cash_before, new_cash, shortfall = _compute_cash_mutation(op, current_cash, amount)
             state["cash_balance"] = new_cash
             _save_tg_portfolio_state(sb, telegram_user_id, state)
+            msg = f"تم بنجاح تحديث رصيد الكاش (السيولة المتاحة) في محفظتك الخاصة على تليجرام إلى {new_cash:,.2f} ج.م."
+            if op == "deduct_cash":
+                msg = f"تم خصم {amount:,.2f} ج.م من الكاش في محفظتك الخاصة على تليجرام (الرصيد الآن {new_cash:,.2f} ج.م)."
+                if shortfall > 0:
+                    msg += f" تنبيه: المطلوب خصمه فاق الرصيد بمقدار {shortfall:,.2f} ج.م."
             return {
                 "status": "success",
                 "operation": op,
+                "cash_before": cash_before,
                 "cash_balance": new_cash,
+                "cash_after": new_cash,
+                "delta_cash": round(new_cash - cash_before, 2),
+                **({"cash_shortfall": shortfall} if shortfall > 0 else {}),
+                "skip_followup_view": True,
                 "storage_mode": "telegram_private_only",
-                "message": f"تم بنجاح تحديث رصيد الكاش (السيولة المتاحة) في محفظتك الخاصة على تليجرام إلى {new_cash:,.2f} ج.م.",
+                "message": msg,
             }
 
         clean_sym, sym_mkt = _resolve_symbol_and_market(symbol)
@@ -7484,16 +7555,18 @@ def _manage_tg_json_portfolio(
                         "لا يُسمح بافتراض كمية أو سعر تلقائياً."
                     ),
                 }
+            old_qty_snap = _safe_float(existing.get("quantity"), 4) or 0.0 if existing is not None else 0.0
+            old_entry_snap = _safe_float(existing.get("entry_price"), 4) if existing is not None else None
             if existing is not None:
-                old_qty = _safe_float(existing.get("quantity"), 4) or 0.0
-                new_qty = round(old_qty + add_qty, 4)
-                old_entry = _safe_float(existing.get("entry_price"), 4)
-                avg_entry = ((old_entry * old_qty) + (new_entry * add_qty)) / new_qty if (old_entry and old_qty > 0 and new_qty > 0) else new_entry
+                new_qty = round(old_qty_snap + add_qty, 4)
+                avg_entry = ((old_entry_snap * old_qty_snap) + (new_entry * add_qty)) / new_qty if (old_entry_snap and old_qty_snap > 0 and new_qty > 0) else new_entry
                 avg_entry_stored = round(avg_entry, 4)
                 positions[existing_idx]["quantity"] = new_qty
                 positions[existing_idx]["entry_price"] = avg_entry_stored
                 msg = f"تم بنجاح تحديث سهم {clean_sym} في محفظتك الخاصة: الإجمالي الآن {new_qty} سهم بمتوسط سعر {_safe_price(avg_entry_stored)} {curr_lbl}."
             else:
+                new_qty = round(add_qty, 4)
+                avg_entry_stored = round(new_entry, 4)
                 stock_name = _resolve_stock_display_name(clean_sym, sym_mkt)
                 positions.append({
                     "id": f"tg-{telegram_user_id}-{clean_sym}",
@@ -7506,6 +7579,13 @@ def _manage_tg_json_portfolio(
                     "added_at": datetime.now(CAIRO_TZ).isoformat(),
                 })
                 msg = f"تم بنجاح حفظ {add_qty} سهم من {clean_sym} في محفظتك الخاصة على تليجرام بسعر {_safe_price(new_entry)} {curr_lbl} (بدون الحاجة لحساب على الموقع)."
+            trade_val = round(add_qty * new_entry, 2)
+            current_cash_tg = _safe_float(state.get("cash_balance"), 2) or 0.0
+            cash_before_tg, cash_after_tg, cash_deducted_tg, shortfall_tg, buy_cash_note_tg = _apply_buy_cash_accounting(
+                curr_lbl, current_cash_tg, trade_val, bool(deduct_from_cash)
+            )
+            if cash_deducted_tg:
+                state["cash_balance"] = cash_after_tg
             _save_tg_portfolio_state(sb, telegram_user_id, state)
             return {
                 "status": "success",
@@ -7514,7 +7594,26 @@ def _manage_tg_json_portfolio(
                 "market": _ui_market_label(sym_mkt),
                 "currency": curr_lbl,
                 "storage_mode": "telegram_private_only",
+                "skip_followup_view": True,
                 "message": msg,
+                "trade_summary": {
+                    "action": "buy",
+                    "symbol": clean_sym,
+                    "quantity": add_qty,
+                    "execution_price": new_entry,
+                    "trade_value": trade_val,
+                    "old_quantity": old_qty_snap,
+                    "new_quantity": new_qty,
+                    "old_avg_price": old_entry_snap,
+                    "new_avg_price": avg_entry_stored,
+                    "avg_price_direction": _avg_price_direction_label(existing is not None, old_entry_snap, avg_entry_stored),
+                    "cash_before": cash_before_tg,
+                    "cash_after": cash_after_tg,
+                    "cash_deducted": cash_deducted_tg,
+                    "cash_after_already_deducted": cash_deducted_tg,
+                    **({"cash_shortfall": shortfall_tg} if shortfall_tg > 0 else {}),
+                    "cash_note_ar": buy_cash_note_tg,
+                },
             }
 
         if op in ("update",):
@@ -7522,18 +7621,37 @@ def _manage_tg_json_portfolio(
                 return {"status": "error", "message": f"سهم {clean_sym} غير موجود في محفظتك الخاصة."}
             if quantity is None and price is None:
                 return {"status": "error", "message": "يلزم تحديد الكمية أو السعر لتعديل المركز."}
+            old_qty_u = _safe_float(existing.get("quantity"), 4)
+            old_entry_u = _safe_float(existing.get("entry_price"), 4)
+            new_qty_u = _safe_float(quantity, 4) if quantity is not None else old_qty_u
+            new_entry_u = _safe_float(price, 4) if price is not None else old_entry_u
             if quantity is not None:
-                positions[existing_idx]["quantity"] = _safe_float(quantity, 4)
+                positions[existing_idx]["quantity"] = new_qty_u
             if price is not None:
-                positions[existing_idx]["entry_price"] = _safe_float(price, 4)
+                positions[existing_idx]["entry_price"] = new_entry_u
             _save_tg_portfolio_state(sb, telegram_user_id, state)
-            return {
+            upd_res: Dict[str, Any] = {
                 "status": "success",
                 "operation": op,
                 "symbol": clean_sym,
                 "storage_mode": "telegram_private_only",
+                "skip_followup_view": True,
                 "message": f"تم تعديل مركز سهم {clean_sym} في محفظتك الخاصة بنجاح.",
+                "trade_summary": {
+                    "action": "update",
+                    "symbol": clean_sym,
+                    "old_quantity": old_qty_u,
+                    "new_quantity": new_qty_u,
+                    "old_avg_price": old_entry_u,
+                    "new_avg_price": new_entry_u,
+                },
             }
+            if quantity is not None and price is None and old_entry_u is not None:
+                upd_res["note_ar"] = (
+                    f"ملاحظة: تم تعديل الكمية فقط وبقي متوسط التكلفة مسجلاً عند {old_entry_u} {curr_lbl} — "
+                    "إذا كان التعديل لإلغاء صفقة سابقة أو تصحيح مركز، مرّر السعر الأصلي (price) أيضاً حتى لا يبقى المتوسط متأثراً."
+                )
+            return upd_res
 
         if op in ("remove", "delete"):
             if existing is None:
@@ -7657,6 +7775,7 @@ def _sync_manage_portfolio(
     user_prompt: str = "",
     cash_amount: Optional[float] = None,
     telegram_user_id: Optional[int] = None,
+    deduct_from_cash: bool = False,
 ) -> Dict[str, Any]:
     """
     Secure portfolio management backed by Supabase `positions` + `profiles.cash_balance`
@@ -7689,6 +7808,7 @@ def _sync_manage_portfolio(
             price=price,
             user_prompt=user_prompt,
             cash_amount=cash_amount,
+            deduct_from_cash=bool(deduct_from_cash),
         )
 
     if not user_id:
@@ -7739,33 +7859,35 @@ def _sync_manage_portfolio(
         except Exception as e:
             return {"status": "error", "message": f"تعذر استرجاع المحفظة: {str(e)}"}
 
-    # Write operations require explicit intent in user's prompt (anti-injection guard)
-    write_guard_err = _validate_portfolio_write_intent(op, user_prompt)
-    if write_guard_err:
-        return write_guard_err
-
-    if op in ("set_cash", "add_cash"):
-        amount = _safe_float(cash_amount, 2)
+    if op in ("set_cash", "add_cash", "deduct_cash"):
+        amount = _resolve_cash_operation_amount(op, cash_amount, price, quantity)
         if amount is None:
-            amount = _safe_float(price, 2)
-        if amount is None:
-            amount = _safe_float(quantity, 2)
-        if amount is None or amount < 0 or (op == "add_cash" and amount == 0):
             return {
                 "status": "needs_clarification",
                 "operation": op,
-                "message": "يلزم تحديد مبلغ السيولة النقدية (الكاش) برقم واضح لتحديث رصيد المحفظة.",
+                "message": "يلزم تحديد مبلغ السيولة النقدية (الكاش) برقم واضح وموجب لتحديث رصيد المحفظة.",
             }
         try:
             p_res = sb.from_("profiles").select("cash_balance").eq("id", user_id).limit(1).execute()
             current_cash = _safe_float(p_res.data[0].get("cash_balance")) or 0.0 if p_res.data else 0.0
-            new_cash = round(amount if op == "set_cash" else (current_cash + amount), 2)
+            cash_before, new_cash, shortfall = _compute_cash_mutation(op, current_cash, amount)
             sb.from_("profiles").update({"cash_balance": new_cash}).eq("id", user_id).execute()
+            msg = f"تم بنجاح تحديث رصيد الكاش (السيولة المتاحة) في محفظتك إلى {new_cash:,.2f} ج.م."
+            if op == "deduct_cash":
+                msg = f"تم خصم {amount:,.2f} ج.م من رصيد الكاش في محفظتك (الرصيد الآن {new_cash:,.2f} ج.م)."
+                if shortfall > 0:
+                    msg += f" تنبيه: المطلوب خصمه فاق الرصيد بمقدار {shortfall:,.2f} ج.م."
             return {
                 "status": "success",
                 "operation": op,
+                "cash_before": cash_before,
                 "cash_balance": new_cash,
-                "message": f"تم بنجاح تحديث رصيد الكاش (السيولة المتاحة) في محفظتك إلى {new_cash:,.2f} ج.م.",
+                "cash_after": new_cash,
+                "delta_cash": round(new_cash - cash_before, 2),
+                **({"cash_shortfall": shortfall} if shortfall > 0 else {}),
+                "skip_followup_view": True,
+                "updated_portfolio_totals": _fetch_compact_portfolio_summary(sb, user_id),
+                "message": msg,
             }
         except Exception as e:
             return {"status": "error", "message": f"تعذر تحديث رصيد الكاش: {str(e)}"}
@@ -7841,6 +7963,21 @@ def _sync_manage_portfolio(
                 msg = f"تم بنجاح إضافة {add_qty} سهم من {clean_sym} إلى محفظتك بسعر {_safe_price(new_entry)} {curr_lbl}."
 
             trade_val = round(add_qty * new_entry, 2)
+            cash_before_b: Optional[float] = None
+            cash_after_b: Optional[float] = None
+            cash_deducted_b = False
+            shortfall_b = 0.0
+            buy_cash_note_b = ""
+            try:
+                p_res = sb.from_("profiles").select("cash_balance").eq("id", user_id).limit(1).execute()
+                cur_cash_b = _safe_float(p_res.data[0].get("cash_balance")) or 0.0 if p_res.data else 0.0
+                cash_before_b, cash_after_b, cash_deducted_b, shortfall_b, buy_cash_note_b = _apply_buy_cash_accounting(
+                    curr_lbl, cur_cash_b, trade_val, bool(deduct_from_cash)
+                )
+                if cash_deducted_b:
+                    sb.from_("profiles").update({"cash_balance": cash_after_b}).eq("id", user_id).execute()
+            except Exception:
+                pass
             return {
                 "status": "success",
                 "operation": op,
@@ -7863,6 +8000,13 @@ def _sync_manage_portfolio(
                     "new_quantity": new_qty,
                     "old_avg_price": old_entry_snap,
                     "new_avg_price": avg_entry_stored,
+                    "avg_price_direction": _avg_price_direction_label(bool(existing), old_entry_snap, avg_entry_stored),
+                    "cash_before": cash_before_b,
+                    "cash_after": cash_after_b,
+                    "cash_deducted": cash_deducted_b,
+                    "cash_after_already_deducted": cash_deducted_b,
+                    **({"cash_shortfall": shortfall_b} if shortfall_b > 0 else {}),
+                    **({"cash_note_ar": buy_cash_note_b} if buy_cash_note_b else {}),
                 },
                 "updated_portfolio_totals": _fetch_compact_portfolio_summary(sb, user_id),
             }
@@ -7870,22 +8014,40 @@ def _sync_manage_portfolio(
         elif op in ("update",):
             if not existing:
                 return {"status": "error", "message": f"سهم {clean_sym} غير موجود في محفظتك المفتوحة."}
+            old_qty_u = _safe_float(existing.get("quantity"), 4)
+            old_entry_u = _safe_float(existing.get("entry_price"), 4)
             updates = {}
+            new_qty_u = _safe_float(quantity, 4) if quantity is not None else old_qty_u
+            new_entry_u = _safe_float(price, 4) if price is not None else old_entry_u
             if quantity is not None:
-                updates["quantity"] = quantity
+                updates["quantity"] = new_qty_u
             if price is not None:
-                updates["entry_price"] = price
+                updates["entry_price"] = new_entry_u
             if not updates:
                 return {"status": "error", "message": "يلزم تحديد الكمية أو السعر لتعديل المركز."}
             sb.from_("positions").update(updates).eq("id", existing["id"]).execute()
-            return {
+            upd_res: Dict[str, Any] = {
                 "status": "success",
                 "operation": op,
                 "symbol": clean_sym,
                 "message": f"تم تعديل مركز سهم {clean_sym} بنجاح.",
                 "skip_followup_view": True,
+                "trade_summary": {
+                    "action": "update",
+                    "symbol": clean_sym,
+                    "old_quantity": old_qty_u,
+                    "new_quantity": new_qty_u,
+                    "old_avg_price": old_entry_u,
+                    "new_avg_price": new_entry_u,
+                },
                 "updated_portfolio_totals": _fetch_compact_portfolio_summary(sb, user_id),
             }
+            if quantity is not None and price is None and old_entry_u is not None:
+                upd_res["note_ar"] = (
+                    f"ملاحظة: تم تعديل الكمية فقط وبقي متوسط التكلفة مسجلاً عند {old_entry_u} {curr_lbl} — "
+                    "إذا كان التعديل لإلغاء صفقة سابقة أو تصحيح مركز، مرّر السعر الأصلي (price) أيضاً حتى لا يبقى المتوسط متأثراً."
+                )
+            return upd_res
 
         elif op in ("remove", "delete"):
             if not existing:
@@ -8008,6 +8170,7 @@ async def execute_manage_portfolio(
     user_prompt: str = "",
     cash_amount: Optional[float] = None,
     telegram_user_id: Optional[int] = None,
+    deduct_from_cash: bool = False,
 ) -> Dict[str, Any]:
     effective_tg_id = telegram_user_id if telegram_user_id is not None else _TG_PORTFOLIO_CTX.get()
     return await asyncio.to_thread(
@@ -8020,6 +8183,7 @@ async def execute_manage_portfolio(
         user_prompt,
         cash_amount,
         effective_tg_id,
+        bool(deduct_from_cash),
     )
 
 
@@ -9465,6 +9629,7 @@ async def dispatch_tool(
                 price=arguments.get("price"),
                 user_prompt=user_prompt,
                 cash_amount=arguments.get("cash_amount"),
+                deduct_from_cash=bool(arguments.get("deduct_from_cash", False)),
             )
 
         elif tool_name == "calculate_position":

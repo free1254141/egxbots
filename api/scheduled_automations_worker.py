@@ -1563,7 +1563,7 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
     has_personal_data = "💼 محفظة المشترك" in str(indicators_brief or "")
     is_public_snapshot = bool(is_public_prompt and not has_personal_data)
     snap_key: Optional[str] = None
-    snap_ttl = 3600.0 * 6 if in_trading_hours else 3600.0 * 16
+    snap_ttl = 15 * 60.0 if in_trading_hours else 3600.0 * 16
     if indicators_brief and str(indicators_brief).strip():
         scope_tag: Optional[str] = (
             "pub"
@@ -1572,7 +1572,12 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
         )
         if scope_tag:
             norm_prompt = re.sub(r"\s+", " ", _normalize_ar(prompt)).strip()
-            fp_raw = f"v1|{target_exchange}|{scope_tag}|{norm_prompt}|{int(in_trading_hours)}|{indicators_brief}"
+            live_hour_bucket = (
+                (now_cairo.strftime("%Y-%m-%d-%H") if target_exchange == "EGX" else mkt_now.strftime("%Y-%m-%d-%H"))
+                if in_trading_hours
+                else "closed"
+            )
+            fp_raw = f"v2|{target_exchange}|{scope_tag}|{norm_prompt}|{int(in_trading_hours)}|{live_hour_bucket}|{indicators_brief}"
             snap_key = f"auto_snap_{scope_tag}_{hashlib.sha256(fp_raw.encode('utf-8')).hexdigest()[:20]}"
 
             ram_hit = _snap_cache_get(snap_key)

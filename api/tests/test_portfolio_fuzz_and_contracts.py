@@ -441,3 +441,196 @@ def test_output_guard_check_e_ignores_hold_as_is_and_exclusion_explanations() ->
     assert "excluded_stock_buy_conflict:FAITA" in res_viol_excl["warnings"]
     assert "downtrend_stock_buy_conflict:RACC" not in res_viol_excl["warnings"]
 
+
+def test_manage_portfolio_llm_driven_zero_regex_cash_deduction_and_update() -> None:
+    """
+    2026-12-03 Audit P1 Fix:
+    1) Zero brittle Arabic regex blocking on manage_portfolio writes (arbitrary dialect / empty user_prompt works).
+    2) deduct_cash + atomic buy(deduct_from_cash=True) update EGP cash cleanly without double-deduction,
+       isolate USD stocks, and report exact avg_price_direction.
+    3) update returns trade_summary & warns if quantity changes without original price.
+    """
+    from api.agentic_chat.tools_schema import AGENTIC_TOOLS_SCHEMA
+    from api.agentic_chat.tools_execution import _sync_manage_portfolio
+
+    mp_schema = next(t["function"] for t in AGENTIC_TOOLS_SCHEMA if t["function"]["name"] == "manage_portfolio")
+    props = mp_schema["parameters"]["properties"]
+    assert {"buy", "deduct_cash", "set_cash", "add_cash"}.issubset(set(props["operation"]["enum"]))
+    assert props["deduct_from_cash"]["type"] == "boolean"
+
+    cash_state = {"cash_balance": 11740.81}
+    positions = [
+        {"id": "pos-hdbk", "user_id": "u-ahm", "symbol": "HDBK", "name": "بنك التعمير والإسكان", "quantity": 62.0, "entry_price": 102.31, "status": "open"},
+        {"id": "pos-faita", "user_id": "u-ahm", "symbol": "FAITA", "name": "فيصل دولار", "quantity": 100.0, "entry_price": 1.00, "status": "open"},
+    ]
+
+    class _FakeQ:
+        def __init__(self, tbl: str):
+            self.tbl = tbl
+            self._eqs = []
+            self._op = "select"
+            self._payload = None
+
+        def select(self, *_a, **_kw): return self
+        def eq(self, col, val): self._eqs.append((col, val)); return self
+        def limit(self, _n): return self
+        def update(self, p): self._op = "update"; self._payload = dict(p); return self
+        def insert(self, p): self._op = "insert"; self._payload = dict(p); return self
+
+        def execute(self):
+            if self.tbl == "profiles":
+                if self._op == "update":
+                    cash_state.update(self._payload)
+                    return type("R", (), {"data": [dict(cash_state)]})()
+                return type("R", (), {"data": [dict(cash_state)]})()
+            if self.tbl == "positions":
+                if self._op == "update":
+                    pid = next((v for k, v in self._eqs if k == "id"), None)
+                    for row in positions:
+                        if row["id"] == pid:
+                            row.update(self._payload)
+                            return type("R", (), {"data": [dict(row)]})()
+                if self._op == "insert":
+                    row = dict(self._payload, id=f"pos-{len(positions)+1}")
+                    positions.append(row)
+                    return type("R", (), {"data": [row]})()
+                sym = next((v for k, v in self._eqs if k == "symbol"), None)
+                matched = [r for r in positions if (sym is None or r["symbol"] == sym) and r["status"] == "open"]
+                return type("R", (), {"data": matched})()
+            return type("R", (), {"data": []})()
+
+    class _FakeSB:
+        def from_(self, tbl: str):
+            return _FakeQ(tbl)
+
+    with mock.patch("api.agentic_chat.tools_execution._get_sb", return_value=_FakeSB()):
+        # Dialect/typo/empty prompt must NEVER be blocked by regex
+        res_ded = _sync_manage_portfolio("u-ahm", "deduct_cash", cash_amount=3318.36, user_prompt="خصمو3318.36")
+        assert res_ded["status"] == "success"
+        assert res_ded["cash_before"] == pytest.approx(11740.81, abs=0.01)
+        assert res_ded["cash_after"] == pytest.approx(8422.45, abs=0.01)
+
+        # Atomic buy with deduct_from_cash=True below old avg reports "decreased" and syncs updated_portfolio_totals.cash_balance
+        res_buy = _sync_manage_portfolio(
+            "u-ahm", "buy", symbol="HDBK", quantity=33, price=100.29, user_prompt="", deduct_from_cash=True
+        )
+        assert res_buy["status"] == "success"
+        ts = res_buy["trade_summary"]
+        assert ts["new_quantity"] == pytest.approx(95.0, abs=0.01)
+        assert ts["avg_price_direction"] == "decreased"
+        assert ts["cash_before"] == pytest.approx(8422.45, abs=0.01)
+        assert ts["cash_after"] == pytest.approx(8422.45 - 3309.57, abs=0.01)
+        assert ts["cash_after_already_deducted"] is True
+        assert res_buy["updated_portfolio_totals"]["cash_balance"] == pytest.approx(ts["cash_after"], abs=0.01)
+
+        # Buying USD stock even with deduct_from_cash=True does NOT subtract USD from EGP cash
+        res_usd = _sync_manage_portfolio(
+            "u-ahm", "buy", symbol="FAITA", quantity=50, price=1.00, user_prompt="", deduct_from_cash=True
+        )
+        assert res_usd["status"] == "success"
+        assert res_usd["currency"] == "$"
+        assert res_usd["trade_summary"]["cash_after_already_deducted"] is False
+        assert res_usd["trade_summary"]["cash_after"] == pytest.approx(ts["cash_after"], abs=0.01)
+
+        # Updating quantity without price preserves warning note so corrupted average is never unnoticed
+        res_upd = _sync_manage_portfolio("u-ahm", "update", symbol="HDBK", quantity=62, user_prompt="")
+        assert res_upd["status"] == "success"
+        assert "note_ar" in res_upd and res_upd["trade_summary"]["old_avg_price"] is not None
+
+
+def test_output_guard_check_e2_missing_rotation_trades_and_space_leaks() -> None:
+    """
+    2026-12-03 Audit Fix:
+    - Check E2 detects omitted partial-trim/buy rows (e.g. GBCO -95 shares = 2,122.30) and appends reconciliation note.
+    - Space-separated English status tags (HOLD CORE / HOLD WATCH / EXIT PRIORITY / TRIM EXCESS) & deduct_cash are sanitized.
+    """
+    from api.agentic_chat.output_guard import verify_and_guard_reply
+
+    payloads = [
+        {
+            "status": "success",
+            "exchange": "EGX",
+            "currency": "ج.م",
+            "optimization": {
+                "allocations": [
+                    {"symbol": "EPPK", "action": "SELL", "deltaShares": -1000, "targetShares": 0, "tradeValue": 9780.0},
+                    {"symbol": "GBCO", "action": "SELL", "deltaShares": -95, "targetShares": 753, "tradeValue": 2122.30},
+                    {"symbol": "AMOC", "action": "BUY", "deltaShares": 1763, "targetShares": 2464, "tradeValue": 21596.75},
+                ]
+            },
+        }
+    ]
+    incomplete_reply = (
+        "## 🟢 أسهم الاحتفاظ الأساسي (HOLD CORE)\n"
+        "- تصفية **EPPK** وتحويل السيولة لشراء **AMOC**.\n"
+        "تم تنفيذ deduct_cash.\n\n"
+        "*نتائج المحاكاة لأغراض البحث والتعليم الشخصي وليست توصية استثمارية.*"
+    )
+    res = verify_and_guard_reply(incomplete_reply, tool_payloads=payloads, market="EGX")
+    assert "missing_rotation_trade:GBCO" in res["warnings"]
+    assert res["block_cache"] is True
+    assert "GBCO" in res["reply"]
+    assert "2,122.30" in res["reply"]
+    assert "HOLD CORE" not in res["reply"]
+    assert "deduct_cash" not in res["reply"]
+    # Reconciliation callout must appear BEFORE the trailing disclaimer
+    assert res["reply"].index("استكمال صفقات خطة التدوير") < res["reply"].index("ليست توصية استثمارية")
+
+
+def test_stock_levels_real_pivot_and_split_outlier_r2_clamp() -> None:
+    """
+    2026-12-03 Audit Fix:
+    - _distinct_secondary_levels + _sync_get_stock_levels_for_market clamp pre-split R2 spikes (ORHD R2=44 / POUL R2=40.99).
+    - Compute real classic pivot_point=(High+Low+Close)/3 instead of leaving it absent (so LLM never copies Close).
+    """
+    from api.agentic_chat.tools_execution import _distinct_secondary_levels, _sync_get_stock_levels_for_market
+
+    # Clamp unadjusted outlier R2=44.00 on a 11.40 resistance stock
+    s2_c, r2_c = _distinct_secondary_levels(9.52, 8.50, 11.40, 44.00, bb_low=8.90, bb_up=12.10)
+    assert s2_c == 8.50
+    assert r2_c == 12.10
+
+    # End-to-end _sync_get_stock_levels_for_market with overnight pre-split rows (44.00 -> 11.14)
+    sample_rows = [
+        {"symbol": "ORHD", "exchange": "EGX", "date": "2026-12-02", "high": 11.40, "low": 10.90, "close": 11.14, "volume": 500000},
+        {"symbol": "ORHD", "exchange": "EGX", "date": "2026-12-01", "high": 11.20, "low": 10.70, "close": 11.00, "volume": 450000},
+        # Older unadjusted pre-split row (4x jump)
+        {"symbol": "ORHD", "exchange": "EGX", "date": "2026-11-15", "high": 44.00, "low": 41.00, "close": 43.20, "volume": 200000},
+    ]
+
+    class _LvlQ:
+        def __init__(self, tbl: str): self.tbl = tbl
+        def select(self, *_a, **_kw): return self
+        def eq(self, *_a, **_kw): return self
+        def in_(self, *_a, **_kw): return self
+        def order(self, *_a, **_kw): return self
+        def limit(self, *_a, **_kw): return self
+        def execute(self):
+            if self.tbl == "stock_prices":
+                return type("R", (), {"data": sample_rows})()
+            if self.tbl == "stock_technical_indicators":
+                return type("R", (), {"data": [{"symbol": "ORHD", "ema_50": 10.50, "ema_200": 9.80, "vwap_20": 11.05, "rsi_14": 60.0, "r_vol": 1.1, "king_ai_score": 70}]})()
+            return type("R", (), {"data": []})()
+
+    class _LvlSB:
+        def from_(self, tbl: str): return _LvlQ(tbl)
+
+    levels = _sync_get_stock_levels_for_market(_LvlSB(), ["ORHD"], "EGX", allow_recommendations=False)
+    assert len(levels) == 1
+    lv = levels[0]
+    expected_pivot = round((11.40 + 10.90 + 11.14) / 3.0, 2)
+    assert lv["pivot_point"] == pytest.approx(expected_pivot, abs=0.02)
+    assert lv["resistance_2"] < 20.0, f"Pre-split outlier R2 leaked: {lv['resistance_2']}"
+
+
+def test_scheduled_automation_live_hour_cache_isolation(monkeypatch) -> None:
+    """2026-12-03 Audit P3 Fix: live-session automations use 15m TTL + live hour bucket so 10:00 header never serves at 12:15."""
+    import inspect
+    import api.scheduled_automations_worker as saw
+
+    src = inspect.getsource(saw)
+    assert "snap_ttl = 15 * 60.0 if in_trading_hours else 3600.0 * 16" in src
+    assert "live_hour_bucket" in src
+
+
+

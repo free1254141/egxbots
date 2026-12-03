@@ -34,6 +34,7 @@ _TOOL_NAME_LABELS: Dict[str, str] = {
     "get_stock": "بيانات السهم",
     "set_cash": "تحديث رصيد الكاش",
     "add_cash": "إضافة رصيد الكاش",
+    "deduct_cash": "خصم من رصيد الكاش",
 }
 _ORDERED_TOOL_PATTERNS: List[Tuple[str, re.Pattern[str], str]] = [
     (name, re.compile(rf"`?\b{re.escape(name)}\b`?"), label)
@@ -77,6 +78,7 @@ _LEAKED_FIELD_LABELS: Dict[str, str] = {
     "hold_watch_symbols": "أسهم المراقبة",
     "do_not_buy_symbols": "الأسهم الممنوعة من الشراء",
     "REDUCE_CONCENTRATION": "تخفيف التركّز",
+    "REDUCE CONCENTRATION": "تخفيف التركّز",
     "book_value_per_share": "القيمة الدفترية للسهم",
     "operating_margin_pct": "الهامش التشغيلي",
     "strong_accumulation": "تجميع قوي",
@@ -85,10 +87,15 @@ _LEAKED_FIELD_LABELS: Dict[str, str] = {
     "dividend_yield_pct": "عائد التوزيعات",
     "weak_accumulation": "تجميع ضعيف",
     "EXIT_PRIORITY": "أولوية خروج",
+    "EXIT PRIORITY": "أولوية خروج",
     "SELL_PRIORITY": "أولوية بيع",
+    "SELL PRIORITY": "أولوية بيع",
     "TRIM_EXCESS": "تخفيف التركّز",
+    "TRIM EXCESS": "تخفيف التركّز",
     "HOLD_WATCH": "مراقبة دون تعزيز",
+    "HOLD WATCH": "مراقبة دون تعزيز",
     "HOLD_CORE": "احتفاظ أساسي",
+    "HOLD CORE": "احتفاظ أساسي",
     "support_1_is_distant": "بعد الدعم الهيكلي",
     "fundamental_diagnosis": "التشخيص المالي",
     "quant_intelligence": "التحليل الكمي ومحاكاة مونت كارلو",
@@ -469,6 +476,66 @@ def _dedupe_trailing_disclaimers(text: str) -> str:
             cleaned.pop()
         return re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned)).strip()
     return text
+
+
+def _find_missing_rotation_trades(
+    reply: str,
+    tool_payloads: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Detect active optimize_portfolio SELL/BUY orders omitted from final tables/prose."""
+    seen: Set[str] = set()
+    missing: List[Dict[str, Any]] = []
+    txt = str(reply or "")
+    for pl in (tool_payloads or []):
+        if not isinstance(pl, dict):
+            continue
+        opt = pl.get("optimization")
+        if not isinstance(opt, dict):
+            continue
+        allocs = opt.get("allocations")
+        if not isinstance(allocs, list):
+            continue
+        curr = str(pl.get("currency") or ("ر.س" if str(pl.get("exchange") or "").upper() == "TADAWUL" else "ج.م")).strip()
+        for row in allocs:
+            if not isinstance(row, dict):
+                continue
+            sym = str(row.get("symbol") or "").strip().upper()
+            action = str(row.get("action") or "").strip().upper()
+            if not sym or action not in ("SELL", "BUY") or sym in seen:
+                continue
+            try:
+                delta_sh = int(round(float(row.get("deltaShares") or 0)))
+                target_sh = int(round(float(row.get("targetShares") or 0)))
+                val = float(row.get("tradeValue") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if abs(delta_sh) <= 0 or val <= 0:
+                continue
+            if not re.search(rf"(?<![A-Z0-9]){re.escape(sym)}(?![A-Z0-9])", txt, re.IGNORECASE):
+                seen.add(sym)
+                missing.append({
+                    "symbol": sym,
+                    "action": action,
+                    "deltaShares": delta_sh,
+                    "targetShares": target_sh,
+                    "tradeValue": round(val, 2),
+                    "currency": curr,
+                })
+    return missing
+
+
+def _insert_before_trailing_disclaimer(text: str, block: str) -> str:
+    """Insert a reconciliation callout before any trailing disclaimer footer (or append cleanly)."""
+    lines = text.splitlines()
+    for idx in range(len(lines) - 1, max(-1, len(lines) - 6), -1):
+        if lines[idx].strip() and _DISCLAIMER_LINE_RE.search(lines[idx]):
+            insert_at = idx
+            while insert_at > 0 and not lines[insert_at - 1].strip():
+                insert_at -= 1
+            head = "\n".join(lines[:insert_at]).rstrip()
+            tail = "\n".join(lines[idx:]).strip()
+            return f"{head}\n\n{block}\n\n{tail}".strip() if head else f"{block}\n\n{tail}".strip()
+    return f"{text.rstrip()}\n\n{block}".strip()
 
 
 def _extract_single_stock_truth(
@@ -1217,6 +1284,31 @@ def verify_and_guard_reply(
             )
             if "تنبيه اتجاه المحفظة التلقائي" not in guarded:
                 guarded = f"{tech_banner}\n\n{guarded}"
+
+    # Check E2: Rotation Trade Completeness Guard (catches dropped partial-trim / buy orders such as GBCO)
+    missing_rot_trades = _find_missing_rotation_trades(guarded, tool_payloads)
+    if missing_rot_trades:
+        parts: List[str] = []
+        for tr in missing_rot_trades:
+            sym_t = tr["symbol"]
+            abs_sh = abs(int(tr["deltaShares"]))
+            val_t = float(tr["tradeValue"])
+            curr_t = tr["currency"]
+            warnings.append(f"missing_rotation_trade:{sym_t}")
+            if tr["action"] == "SELL" and int(tr["targetShares"]) == 0:
+                parts.append(f"**{sym_t}** (تصفية كاملة −{abs_sh:,} سهم = {val_t:,.2f} {curr_t})")
+            elif tr["action"] == "SELL":
+                parts.append(f"**{sym_t}** (تقليص جزئي −{abs_sh:,} سهم = {val_t:,.2f} {curr_t})")
+            else:
+                parts.append(f"**{sym_t}** (شراء +{abs_sh:,} سهم = {val_t:,.2f} {curr_t})")
+        block_cache = True
+        recon_note = (
+            "> ⚠️ **استكمال صفقات خطة التدوير (تطابق السيولة):** شمل المحرك أيضاً أوامر لم تُذكر في الجداول أعلاه: "
+            + "، ".join(parts)
+            + " — لتتطابق السيولة المتحررة مع إجمالي المشتريات بالقرش."
+        )
+        if "استكمال صفقات خطة التدوير" not in guarded:
+            guarded = _insert_before_trailing_disclaimer(guarded, recon_note)
 
     # Check F: Deterministic Single-Stock Close, Valuation, Dividend & Monte Carlo Fact-Checker
     single_truth, checked_dividends, has_any_upcoming_dividend = _extract_single_stock_truth(tool_payloads)

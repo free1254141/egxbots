@@ -177,16 +177,40 @@ def run_simulation() -> int:
         mock.patch("api.agentic_chat.tools_execution._saudi_ti_select_and_order", return_value=("symbol,date,close,rsi_14,ema_50,ema_200,atr_14,exchange", "date")),
         mock.patch("api.routers.offload_public._get_fair_value", return_value={"stocks": []}),
     ):
-        # 1. Anti-injection write guard rejects view-only prompt attempting buy
-        blk = _sync_manage_portfolio(web_uid, "buy", symbol="TMGH", quantity=100, price=80.0, user_prompt="اعرض المحفظة")
-        assert blk["status"] == "blocked", f"Step 1 failed: {blk}"
+        # 1. Data validation works (needs_clarification) + ZERO regex keyword blocking on cash/write ops
+        nc = _sync_manage_portfolio(web_uid, "buy", symbol="TMGH", quantity=None, price=80.0, user_prompt="")
+        assert nc["status"] == "needs_clarification", f"Step 1a failed: {nc}"
 
-        # 2. Website buys HDBK, TMGH, FAITA
+        dc = _sync_manage_portfolio(web_uid, "deduct_cash", cash_amount=3309.57, user_prompt="خصمو3309.57")
+        assert dc["status"] == "success" and dc["cash_after"] == 6690.43, f"Step 1b failed: {dc}"
+
+        ac = _sync_manage_portfolio(web_uid, "add_cash", cash_amount=3309.57, user_prompt="رجع السيولة")
+        assert ac["status"] == "success" and ac["cash_after"] == 10000.0, f"Step 1c failed: {ac}"
+
+        # 2. Website buys HDBK, atomic buy(deduct_from_cash=True), update warning & revert, TMGH, FAITA
         b1 = _sync_manage_portfolio(web_uid, "buy", symbol="HDBK", quantity=1000, price=50.0, user_prompt="سجل شراء 1000 سهم HDBK على 50")
+        b1_cash = _sync_manage_portfolio(
+            web_uid, "buy", symbol="HDBK", quantity=100, price=45.0, user_prompt="", deduct_from_cash=True
+        )
+        assert b1_cash["status"] == "success"
+        assert b1_cash["trade_summary"]["cash_after"] == 5500.0
+        assert b1_cash["trade_summary"]["cash_after_already_deducted"] is True
+        assert b1_cash["trade_summary"]["avg_price_direction"] == "decreased"
+        assert b1_cash["updated_portfolio_totals"]["cash_balance"] == 5500.0
+        # Quantity-only update warns to also restore original price; then full revert restores clean state
+        upd_warn = _sync_manage_portfolio(web_uid, "update", symbol="HDBK", quantity=1000, user_prompt="الغاء شراء اليوم")
+        assert upd_warn["status"] == "success" and "note_ar" in upd_warn
+        upd_fix = _sync_manage_portfolio(web_uid, "update", symbol="HDBK", quantity=1000, price=50.0, user_prompt="رجع المتوسط الأصلي")
+        assert upd_fix["status"] == "success" and upd_fix["trade_summary"]["new_avg_price"] == 50.0
+        _sync_manage_portfolio(web_uid, "add_cash", cash_amount=4500.0, user_prompt="")
+
         b2 = _sync_manage_portfolio(web_uid, "buy", symbol="TMGH", quantity=500, price=80.0, user_prompt="سجل شراء 500 سهم TMGH على 80")
-        b3 = _sync_manage_portfolio(web_uid, "buy", symbol="FAITA", quantity=1000, price=1.00, user_prompt="سجل شراء 1000 سهم FAITA على 1")
+        b3 = _sync_manage_portfolio(
+            web_uid, "buy", symbol="FAITA", quantity=1000, price=1.00, user_prompt="من الكاش", deduct_from_cash=True
+        )
         assert b1["status"] == "success" and b2["status"] == "success" and b3["status"] == "success"
-        assert b3["currency"] == "$"
+        assert b3["currency"] == "$" and b3["trade_summary"]["cash_after"] == 10000.0
+        assert b3["trade_summary"]["cash_after_already_deducted"] is False
 
         # 3. Website partial sell on TMGH increases EGP cash accurately (10,000 + 200*85 = 27,000)
         s1 = _sync_manage_portfolio(web_uid, "sell", symbol="TMGH", quantity=200, price=85.0, user_prompt="سجل بيع 200 سهم TMGH على 85")
