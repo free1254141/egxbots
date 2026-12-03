@@ -508,6 +508,36 @@ def test_portfolio_rotation_guardrails_sharia_leaks_and_prompt():
     assert "tradeSummary" in AGENTIC_SYSTEM_PROMPT
     assert "EPPK" in AGENTIC_SYSTEM_PROMPT
     assert "FAIT" in AGENTIC_SYSTEM_PROMPT and "SAUD" in AGENTIC_SYSTEM_PROMPT and "بنك البركة مصر" in AGENTIC_SYSTEM_PROMPT
+    assert "use_my_portfolio=False" in AGENTIC_SYSTEM_PROMPT
+
+
+def test_eod_bluechip_liquidity_not_capped_and_portfolio_disclaimer_enforced():
+    from api.agentic_chat.tools_execution import _assess_stock_liquidity
+    from api.agentic_chat.output_guard import verify_and_guard_reply
+
+    # EOD (post-close) COMI-scale turnover (125.9M EGP >= 5M) with low r_vol=0.25 must stay liquid
+    hist_comi_eod = [{"date": "2026-12-02", "volume": 1_000_000, "close": 125.90} for _ in range(10)]
+    liq_comi = _assess_stock_liquidity(hist_comi_eod, {"r_vol": 0.25, "date": "2026-12-02"}, 125.90, "EGX")
+    assert liq_comi["is_illiquid"] is False
+    assert liq_comi["is_thin_liquidity"] is False
+
+    # Genuine thin-turnover small cap (600k EGP < 1.5M) must still be flagged thin
+    hist_small = [{"date": "2026-12-02", "volume": 60_000, "close": 10.0} for _ in range(10)]
+    liq_small = _assess_stock_liquidity(hist_small, {"r_vol": 0.25, "date": "2026-12-02"}, 10.0, "EGX")
+    assert liq_small["is_thin_liquidity"] is True
+
+    # Guardrail translates sharia_only + thin liquidity and enforces FRA disclaimer on trade/portfolio payloads
+    res = verify_and_guard_reply(
+        "سهم MPCO ذو سيولة ضعيفة (thin liquidity) — قل لي لأعيد التوزيع بـ `sharia_only`.",
+        tool_payloads=[{"trade_summary": {"action": "sell", "symbol": "HDBK"}}],
+        market="EGX",
+    )
+    assert "thin liquidity" not in res["reply"].lower()
+    assert "(سيولة محدودة)" in res["reply"]
+    assert "sharia_only" not in res["reply"]
+    assert "فلتر التوافق الشرعي فقط" in res["reply"]
+    assert "ليست توصية استثمارية" in res["reply"]
+
 
 
 

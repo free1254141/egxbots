@@ -45,15 +45,20 @@ _LEAKED_FIELD_EXPR_RE = re.compile(
     re.IGNORECASE,
 )
 _PLACEHOLDER_PCT_RE = re.compile(r"(?:[-+−]\s*)?\bX\s*%", re.IGNORECASE)
-_COMI_SHARIA_CLAIM_RE = re.compile(
-    r"(?:"
-    r"استبدل[^\n|؛.]{0,45}\bCOMI\b[^\n|؛.]{0,45}(?:شرعي|الشريع|متوافق)"
-    r"|\bCOMI\b[^\n|؛.]{0,35}(?:بنك\s*متوافق|بنوك\s*متوافق[ةه]|بديل\s*شرعي|متوافق(?:[ةه])?\s*(?:مع\s*)?الشريع)"
-    r")",
+_TRADITIONAL_EGX_BANKS: Tuple[str, ...] = (
+    "COMI", "HDBK", "CIEB", "QNBA", "EXPA", "CANA", "EGBE", "SAIB", "UBEE", "SCBK",
+)
+_TRAD_BANK_ALT = "|".join(_TRADITIONAL_EGX_BANKS)
+_SHARIA_REPLACEMENT_TARGET_RE = re.compile(
+    rf"استبدل[^\n|؛.]{{0,60}}\b(?:بـ|ب)\s*[*`_]*(?<![A-Z0-9])(?P<sym>{_TRAD_BANK_ALT})(?![A-Z0-9])[*`_]*[^\n|؛.]{{0,45}}(?:شرعي|الشريع|متوافق)",
+    re.IGNORECASE,
+)
+_DIRECT_BANK_SHARIA_CLAIM_RE = re.compile(
+    rf"\b(?P<sym>{_TRAD_BANK_ALT})\b[*`_():—–-]*(?!\s*(?:ب(?:ـ|\s)*(?:بنك|بنوك|مصرف|مصارف|سهم|أسهم|اسهم|بديل)))[^\n|؛.]{{0,26}}?(?:بنك\s*متوافق|بنوك\s*متوافق[ةه]|بديل\s*شرعي|متوافق(?:[ةه])?\s*(?:مع\s*)?الشريع|سهم\s*شرعي)",
     re.IGNORECASE,
 )
 _SHARIA_CLAIM_NEGATION_RE = re.compile(
-    r"غير\s*متوافق|غير\s*شرعي|ليس\s*متوافق|ليست\s*متوافق",
+    r"غير\s*متوافق|غير\s*شرعي|ليس\s*متوافق|ليست\s*متوافق|مش\s*متوافق|مش\s*شرعي",
     re.IGNORECASE,
 )
 _ZERO_DIV_PAREN_LEAK_RE = re.compile(
@@ -104,6 +109,11 @@ _LEAKED_FIELD_LABELS: Dict[str, str] = {
     "current_ratio": "نسبة التداول",
     "king_ai_score": "تقييم الذكاء الاصطناعي",
     "data_is_stale": "قدم البيانات",
+    "use_my_portfolio": "استخدام المحفظة المحفوظة",
+    "sharia_only": "فلتر التوافق الشرعي فقط",
+    "is_thin_liquidity": "سيولة محدودة",
+    "excludedDifferentCurrency": "الأسهم المفصولة لاختلاف العملة",
+    "excludedCrossMarket": "الأسهم المفصولة لاختلاف السوق",
     "setup_regime": "التصنيف الكمي للإعداد",
     "brier_score": "دقة المعايرة التاريخية",
     "risk_parity": "توزيع متكافئ للمخاطرة",
@@ -182,22 +192,28 @@ def _norm_ar_guard(text: str) -> str:
 
 
 _BUY_INCREASE_CUES_RE = re.compile(
-    r"(?:زيادة|تعزيز|شراء|زود|تزود|اضف|اضافة|التعزيز|الزيادة|ادخل|دخول|شراء\s+اضافي)"
+    r"(?:زيادة|تعزيز|شراء|زود|تزود|اضف|اضافة|التعزيز|الزيادة|ادخل|دخول|شراء\s+اضافي|(?<![\u0621-\u064A])و?اشتر[ي]?(?![\u0621-\u064A]))"
 )
 _LOCAL_NEGATION_SCOPE_RE = re.compile(
     r"(?:^|[\s(«\"'،؛:\-/])(?:لا|لم|لن|ليس|ليست|مش|غير|عدم|بدون|دون|بلا|ممنوع|منع|يمنع|تمنع|امنع|"
-    r"تجنب|ابتعد|توقف|ايقاف|وقف(?!\s+(?:ال)?خسارة)|الغاء|تاجيل|مستبعد|مستبعدة|فلا|ولا)"
-    r"(?:\s+(?:اي|ادني|تماما|حاليا|جديد|جديدة|اضافي|فكرة|قرار|امر|محاولة|ينصح|انصح|توجد|يوجد|"
+    r"استبعد|يستبعد|تستبعد|نستبعد|استبعاد|تجنب|ابتعد|توقف|ايقاف|وقف(?!\s+(?:ال)?خسارة)|الغاء|تاجيل|مستبعد|مستبعدة|فلا|ولا)"
+    r"(?:\s+(?:اي|ادني|تماما|حاليا|جديد|جديدة|اضافي|التلقائي|الفوري|فكرة|قرار|امر|محاولة|ينصح|انصح|توجد|يوجد|"
     r"مبرر|مسموح|مناسب|تسرع|اندفاع|وقت|بـ|في|عن|علي|لـ|ل|\S{1,12})){0,4}\s*(?:ال)?$"
 )
 _CLAUSE_HOLD_OR_NEGATION_RE = re.compile(
     r"(?:(?:دون|بدون|بلا)\s+(?:\S+\s+){0,2}(?:زيادة|تعزيز|اضافة|شراء|توسع)|"
     r"مراقبة\s+(?:دون|بدون|بلا)\s+(?:\S+\s+){0,2}(?:تعزيز|شراء|زيادة)|"
+    r"(?:احتفظ|الاحتفاظ)\s+ب[^\n]{0,140}كما\s+هو|"
     r"احتفظ\s+ب[^\n]{0,160}(?:(?:دون|بدون|بلا)\s+(?:\S+\s+){0,2}(?:تعزيز|شراء|زيادة|اضافة)|فقط|ولا\s+تعزز|ولا\s+تزود))"
 )
-_STRONG_CLAUSE_DELIM_RE = re.compile(r"\s*(?:[|؛;—–→]|->|\bبينما\b|\bاما\b|\bلكن\b)\s*")
+_STRONG_CLAUSE_DELIM_RE = re.compile(
+    r"\s*(?:[|؛;—–→]|->|\bبينما\b|\bاما\b|\bلكن\b|(?<!\d)(?<!\b[جرد])(?<!\bش)\.(?!\d)(?![مسإق]\b)\s+)\s*"
+)
 _SELL_THEN_CONTRAST_BUY_RE = re.compile(
     r"((?:بيع|تصفية|تخارج|خروج)[^\n]{1,45}?)\s+(و(?:شراء|تعزيز|زيادة|اضافة)(?![\u0621-\u064A]))"
+)
+_HOLD_AS_IS_CONTRAST_RE = re.compile(
+    r"((?:احتفظ|الاحتفاظ)\s+ب[^\n]{1,75}?كما\s+هو(?:\s*\([^)\n]{1,45}\))?)\s+(و(?=[`*\sA-Z0-9\u0621-\u064A]))"
 )
 _SAFE_SNAKE_TOKENS = frozenset({
     "egx_30", "egx_70", "egx_100", "egx_33",
@@ -210,7 +226,10 @@ _GENERIC_SNAKE_LITERAL_RE = re.compile(
     r"(?:(?i:true|false|null|none)|-?\d+(?:\.\d+)?)\s*`?(?:\s*\))?",
 )
 _EXIT_OR_NEGATION_CUES_RE = re.compile(
-    r"(?:لا\s+تزيد|لا\s+ينصح|لا\s+انصح|تجنب|ممنوع|مستبعد|مستبعدة|بيع|تصفية|تخارج|الغاء|خروج|"
+    r"(?:لا\s+تزيد|لا\s+ينصح|لا\s+انصح|تجنب|ممنوع|مستبعد|مستبعدة|استبعد|يستبعد|تستبعد|نستبعد|استبعاد|"
+    r"حماية\s+من\s+(?:الشراء|التعزيز)|السيناريو\s+الايجابي|شرط\s+التفعيل|نعيد\s+تقييم|يعاد\s+تقييم|"
+    r"وقتها\s+(?:يبقي|نعيد|يمكن)|لو\s+[^\n|؛.]{1,35}(?:استعاد|اخترق)|بعد\s+(?:اختراق|استعادة)|"
+    r"بيع|تصفية|تخارج|الغاء|خروج|"
     r"قبل\s+بيع|عوضا\s+عن|بدلا\s+من|عدم\s+الشراء|عدم\s+الزيادة|لا\s+تشتري|غير\s+مناسب|"
     r"(?:دون|بدون|بلا)\s+(?:اي\s+)?(?:زيادة|تعزيز|اضافة|شراء|توسع)|"
     r"لا\s+اضافة|لا\s+مضاعفة|فلا\s+مضاعفة|"
@@ -243,6 +262,7 @@ def _find_affirmative_buy_symbols_on_line(raw_line: str, symbols: Any) -> List[s
     if not _BUY_INCREASE_CUES_RE.search(clean_line):
         return []
     prepared = _SELL_THEN_CONTRAST_BUY_RE.sub(r"\1 | \2", clean_line)
+    prepared = _HOLD_AS_IS_CONTRAST_RE.sub(r"\1 | \2", prepared)
     clauses = [c.strip() for c in _STRONG_CLAUSE_DELIM_RE.split(prepared) if c and c.strip()]
     matched_syms: List[str] = []
     for clause in clauses:
@@ -1387,22 +1407,24 @@ def verify_and_guard_reply(
         guarded = _PLACEHOLDER_PCT_RE.sub("نسبة مئوية", guarded)
         warnings.append("placeholder_token_leaked")
 
-    comi_sharia_bad = False
+    bad_sharia_banks: List[str] = []
     for raw_ln in guarded.splitlines():
         cl_ln = raw_ln.replace("*", "").replace("`", "")
-        for m_comi in _COMI_SHARIA_CLAIM_RE.finditer(cl_ln):
-            if not _SHARIA_CLAIM_NEGATION_RE.search(m_comi.group(0)):
-                comi_sharia_bad = True
-                break
-        if comi_sharia_bad:
-            break
-    if comi_sharia_bad:
-        warnings.append("false_sharia_bank_claim:COMI")
+        for pat in (_SHARIA_REPLACEMENT_TARGET_RE, _DIRECT_BANK_SHARIA_CLAIM_RE):
+            for m_bank in pat.finditer(cl_ln):
+                if not _SHARIA_CLAIM_NEGATION_RE.search(m_bank.group(0)):
+                    sym_b = m_bank.group("sym").upper()
+                    if sym_b not in bad_sharia_banks:
+                        bad_sharia_banks.append(sym_b)
+    if bad_sharia_banks:
+        for sym_b in bad_sharia_banks:
+            warnings.append(f"false_sharia_bank_claim:{sym_b}")
         block_cache = True
         prepended_warning = True
+        joined_banks = " / ".join(bad_sharia_banks)
         sharia_bank_banner = (
-            "> ⚠️ **تدقيق التوافق الشرعي الحتمي:** البنك التجاري الدولي (**COMI**) بنك تقليدي "
-            "**غير متوافق مع الشريعة (EGX33)**؛ البدائل البنكية المتوافقة شرعياً في البورصة المصرية هي: "
+            f"> ⚠️ **تدقيق التوافق الشرعي الحتمي:** البنوك التقليدية (**{joined_banks}**) "
+            "**غير متوافقة مع الشريعة (EGX33)**؛ البدائل البنكية المتوافقة شرعياً في البورصة المصرية هي: "
             "**مصرف أبوظبي الإسلامي - مصر (ADIB)** و**بنك فيصل الإسلامي المصري (FAIT)** و**بنك البركة مصر (SAUD)** فقط."
         )
         if "تدقيق التوافق الشرعي الحتمي" not in guarded:
@@ -1418,6 +1440,37 @@ def verify_and_guard_reply(
         guarded = re.sub(r"(?:البنك\s+)?السعودي\s+الفرنسي(?:\s*\(\s*مصر\s*\))?", "بنك البركة مصر", guarded)
         warnings.append("canonical_bank_name_fixed:SAUD")
         block_cache = True
+
+    if re.search(r"\bthin\s+liquidity\b", guarded, re.IGNORECASE):
+        guarded = re.sub(r"\(\s*thin\s+liquidity\s*\)", "(سيولة محدودة)", guarded, flags=re.IGNORECASE)
+        guarded = re.sub(r"\bthin\s+liquidity\b", "سيولة محدودة", guarded, flags=re.IGNORECASE)
+        warnings.append("internal_field_leaked:thin_liquidity")
+
+    _has_portfolio_payload = False
+    for pl in (tool_payloads or []):
+        if isinstance(pl, dict) and any(
+            k in pl
+            for k in (
+                "optimization",
+                "allocations",
+                "trade_summary",
+                "portfolio_rotation_matrix",
+                "smart_dca_plan",
+                "profit_loss",
+                "is_sharia_compliant",
+            )
+        ):
+            _has_portfolio_payload = True
+            break
+    if _has_portfolio_payload and not re.search(
+        r"ليست\s+توصية\s+استثمارية|ليس\s+نصيحة\s+استثمارية|أغراض\s+البحث\s+والتعليم|لأغراض\s+التعليم",
+        guarded,
+    ):
+        guarded = (
+            f"{guarded.rstrip()}\n\n"
+            "*تنويه: المخرجات أداة تحليل كمي لإدارة المخاطر لأغراض البحث والتعليم الشخصي، "
+            "وليست توصية استثمارية مرخصة ولا تضمن أي عوائد.*"
+        )
 
     guarded = _dedupe_trailing_disclaimers(guarded)
 

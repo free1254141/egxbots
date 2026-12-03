@@ -1047,6 +1047,13 @@ def optimize_portfolio_or(
     total_buy_val = round(sum(float(r.get("tradeValue") or 0.0) for r in buy_rows), 2)
     net_cash_delta = round(total_sell_val - total_buy_val, 2)
     leftover_r = round(leftover_cash, 2)
+    net_cash_after_fees = round(leftover_cash - est_fees, 2)
+    fee_buffer_note = (
+        f"تنبيه عمولة التنفيذ: الكاش المتبقي قبل العمولة ({leftover_r:,.2f}) أقل من العمولة التقديرية ({est_fees:,.2f}) "
+        "— يُنصح بتخفيف سهم واحد من أوامر الشراء لتغطية عمولة السمسرة دون مكشوف."
+        if est_fees > leftover_cash + 0.01
+        else None
+    )
 
     return {
         "objective": obj,
@@ -1072,6 +1079,8 @@ def optimize_portfolio_or(
             "netCashDelta": net_cash_delta,
             "estimatedFees": est_fees,
             "leftoverCash": leftover_r,
+            "netCashAfterFees": net_cash_after_fees,
+            **({"feeBufferNoteAr": fee_buffer_note} if fee_buffer_note else {}),
             "exactSummaryAr": (
                 f"إجمالي المبيعات المحسوب حتمياً ({len(sell_rows)} أسهم): {total_sell_val:,.2f} | "
                 f"إجمالي المشتريات المحسوب حتمياً ({len(buy_rows)} أسهم): {total_buy_val:,.2f} | "

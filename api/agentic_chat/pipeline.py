@@ -1641,6 +1641,7 @@ async def _run_agentic_chat_stream_impl(
     tools_executed_count = 0
     has_missing_stock_data = False
     has_degraded_scan_data = False
+    used_benchmark_fixture = False
     turn_tool_payloads: List[Dict[str, Any]] = []
     guard_warnings: List[str] = []
     guard_block_cache = False
@@ -1801,6 +1802,8 @@ async def _run_agentic_chat_stream_impl(
                     has_missing_stock_data = True
                 if _tool_result_is_degraded_scan(t_name, r):
                     has_degraded_scan_data = True
+                if isinstance(r, dict) and r.get("_is_benchmark_fixture"):
+                    used_benchmark_fixture = True
                 _collect_structured_outputs(r, tables_data, recommendations_data, visuals_data)
                 fast_ctx_payload[t_name] = _strip_ui_only_fields_for_llm(r)
         yield f"data: {json.dumps({'type': 'status', 'status': 'quant_engine', 'step_id': 'quant_verify', 'message': _build_quant_stage_label(fast_tool_names, visuals_data)}, ensure_ascii=False)}\n\n"
@@ -1917,6 +1920,8 @@ async def _run_agentic_chat_stream_impl(
                 turn_tool_payloads.append(r)
                 if _tool_result_is_degraded_scan(t_name, r):
                     has_degraded_scan_data = True
+                if isinstance(r, dict) and r.get("_is_benchmark_fixture"):
+                    used_benchmark_fixture = True
                 if t_name == "get_accumulation_stocks":
                     acc_rows = r.get("accumulation_stocks") or r.get("stocks") or []
                     if isinstance(acc_rows, list) and acc_rows:
@@ -2344,6 +2349,8 @@ async def _run_agentic_chat_stream_impl(
                             searched_term_counts_turn[s_norm_q] = searched_term_counts_turn.get(s_norm_q, 0) + 1
                     if _tool_result_is_degraded_scan(fn_name, r):
                         has_degraded_scan_data = True
+                    if isinstance(r, dict) and r.get("_is_benchmark_fixture"):
+                        used_benchmark_fixture = True
 
                 _append_tool_results(
                     tool_calls,
@@ -2719,7 +2726,8 @@ async def _run_agentic_chat_stream_impl(
         candidate_cache_key = None
 
     if (
-        not is_cross_market
+        not used_benchmark_fixture
+        and not is_cross_market
         and not has_missing_stock_data
         and not has_degraded_scan_data
         and not guard_block_cache

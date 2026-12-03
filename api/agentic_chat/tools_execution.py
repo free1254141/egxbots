@@ -280,6 +280,7 @@ def get_active_market_context() -> str:
 
 
 from api.agentic_chat.market_registry import (
+    EGX_USD_SYMBOLS,
     currency_for_market as _reg_currency_for_market,
     currency_for_symbol as _reg_currency_for_symbol,
     detect_exchange_from_suffix as _reg_detect_exchange_from_suffix,
@@ -310,6 +311,10 @@ def _ui_market_label(market_code: Optional[str]) -> str:
 
 def _currency_for_market(market_code: Optional[str]) -> str:
     return _reg_currency_for_market(_normalize_market_code(market_code))
+
+
+def _currency_for_symbol(symbol: Optional[str], market_code: Optional[str] = "EGX") -> str:
+    return _reg_currency_for_symbol(symbol, _normalize_market_code(market_code))
 
 
 def _ensure_env_loaded() -> None:
@@ -6059,7 +6064,7 @@ def _sync_calculate_position(
 ) -> Dict[str, Any]:
     clean_sym, sym_mkt = _resolve_symbol_and_market(symbol)
     ui_mkt = _ui_market_label(sym_mkt)
-    currency = _currency_for_market(sym_mkt)
+    currency = _currency_for_symbol(clean_sym, sym_mkt)
 
     quantity_source: Optional[str] = None
     if quantity is None and total_cost is None and not _GROUP_PORTFOLIO_BLOCKED_CTX.get():
@@ -6108,7 +6113,7 @@ def _sync_calculate_position(
             except Exception as pf_lookup_err:
                 logger.debug(f"[calculate_position] Portfolio lookup skipped for {clean_sym}: {pf_lookup_err}")
 
-    close = 1.0
+    found_close: Optional[float] = None
     ohlcv_rows: List[Dict[str, Any]] = []
     if sym_mkt != "EGX":
         sb_sa = _get_sb_for_market(sym_mkt)
@@ -6126,7 +6131,9 @@ def _sync_calculate_position(
                 .execute()
             )
             if res.data and res.data[0].get("close"):
-                close = _safe_price(res.data[0].get("close")) or 1.0
+                c_val = _safe_price(res.data[0].get("close"))
+                if c_val and c_val > 0:
+                    found_close = c_val
             res_p = (
                 sb_sa.from_("stock_prices")
                 .select("high,low,close,date")
@@ -6142,8 +6149,10 @@ def _sync_calculate_position(
                     sb_sa, sym_mkt, {clean_sym: ohlcv_rows}, [clean_sym], 60
                 )
                 ohlcv_rows = merged_map.get(clean_sym, ohlcv_rows)
-            if close == 1.0 and ohlcv_rows and ohlcv_rows[0].get("close"):
-                close = _safe_price(ohlcv_rows[0].get("close")) or 1.0
+            if found_close is None and ohlcv_rows and ohlcv_rows[0].get("close"):
+                c_val = _safe_price(ohlcv_rows[0].get("close"))
+                if c_val and c_val > 0:
+                    found_close = c_val
         except Exception:
             pass
     else:
@@ -6159,7 +6168,9 @@ def _sync_calculate_position(
                 .execute()
             )
             if res.data and res.data[0].get("close"):
-                close = _safe_price(res.data[0].get("close")) or 1.0
+                c_val = _safe_price(res.data[0].get("close"))
+                if c_val and c_val > 0:
+                    found_close = c_val
             res_p = (
                 sb.from_("stock_prices")
                 .select("high,low,close,date")
@@ -6170,8 +6181,22 @@ def _sync_calculate_position(
                 .execute()
             )
             ohlcv_rows = res_p.data or []
+            if found_close is None and ohlcv_rows and ohlcv_rows[0].get("close"):
+                c_val = _safe_price(ohlcv_rows[0].get("close"))
+                if c_val and c_val > 0:
+                    found_close = c_val
         except Exception:
             pass
+
+    if found_close is None or found_close <= 0:
+        return {
+            "status": "error",
+            "symbol": clean_sym,
+            "market": ui_mkt,
+            "currency": currency,
+            "message": f"لم يتم العثور على سعر سوق حالي موثق للسهم {clean_sym} في قاعدة البيانات لحساب المركز.",
+        }
+    close = found_close
 
     cost = total_cost or ((quantity or 0) * (entry_price or 0))
     qty = quantity or (cost / entry_price if entry_price else 0)
@@ -6195,9 +6220,11 @@ def _sync_calculate_position(
     }
     if quantity_source:
         out["quantity_source"] = quantity_source
-    if sym_mkt == "TADAWUL":
+    if currency == "$":
+        out["profit_loss_usd"] = profit_loss
+    elif sym_mkt == "TADAWUL":
         out["profit_loss_sar"] = profit_loss
-    elif sym_mkt == "EGX":
+    elif currency == "ج.م":
         out["profit_loss_egp"] = profit_loss
 
     eff_entry = float(entry_price or 0.0)
@@ -6754,8 +6781,8 @@ def _assess_stock_liquidity(
             or (illiquid_thr is not None and avg_turnover_10 is not None and avg_turnover_10 < illiquid_thr)
         )
     )
-    high_turnover_bluechip_intraday = bool(
-        rv_info["is_intraday_adjusted"]
+    is_high_turnover_bluechip = bool(
+        not is_illiquid
         and bluechip_thr is not None
         and avg_turnover_10 is not None
         and avg_turnover_10 >= bluechip_thr
@@ -6766,7 +6793,7 @@ def _assess_stock_liquidity(
             eff_r_vol is not None
             and eff_r_vol < 0.45
             and rv_info["r_vol_mode"] not in ("prev_close_fallback", "intraday_unavailable")
-            and not high_turnover_bluechip_intraday
+            and not is_high_turnover_bluechip
         )
         or (thin_thr is not None and avg_turnover_10 is not None and avg_turnover_10 < thin_thr)
     )
@@ -6973,7 +7000,7 @@ def _build_portfolio_view_payload(
     for p in holdings:
         s = str(p.get("symbol", "")).upper()
         norm_s, mkt = _resolve_symbol_and_market(s)
-        curr = _currency_for_market(mkt)
+        curr = _currency_for_symbol(norm_s or s, mkt)
         qty = _safe_float(p.get("quantity"), 4)
         entry = _safe_price(p.get("entry_price"))
         last_price = price_map.get((mkt, s)) if (mkt, s) in price_map else price_map.get((mkt, norm_s))
@@ -7070,13 +7097,20 @@ def _build_portfolio_view_payload(
             pos_entry["split_adjusted_ema"] = True
         enriched.append(pos_entry)
 
-    has_unknown_cost = any(p["cost_basis"] is None for p in enriched)
-    total_cost = None if has_unknown_cost else sum(p["cost_basis"] or 0 for p in enriched)
-    has_unknown_val = any(p["market_value"] is None for p in enriched)
-    total_value = None if has_unknown_val else sum(p["market_value"] or 0 for p in enriched)
+    distinct_currs = {str(p.get("currency") or "ج.م") for p in enriched}
+    egp_positions = [p for p in enriched if (p.get("currency") or "ج.م") == "ج.م"]
+    has_multi_currency = len(distinct_currs) > 1
+    has_non_egp = any(c != "ج.م" for c in distinct_currs)
+    base_positions = egp_positions if (has_multi_currency and egp_positions) else enriched
+    eff_cash_for_totals = cash if (egp_positions or not has_non_egp) else 0.0
+
+    has_unknown_cost = any(p["cost_basis"] is None for p in base_positions)
+    total_cost = None if has_unknown_cost else sum(p["cost_basis"] or 0 for p in base_positions)
+    has_unknown_val = any(p["market_value"] is None for p in base_positions)
+    total_value = None if has_unknown_val else sum(p["market_value"] or 0 for p in base_positions)
     total_profit = (total_value - total_cost) if (total_cost is not None and total_value is not None) else None
     total_profit_pct = ((total_profit / total_cost) * 100) if (total_cost and total_cost > 0 and total_profit is not None) else None
-    equity = (total_value + cash) if total_value is not None else cash
+    equity = (total_value + eff_cash_for_totals) if total_value is not None else eff_cash_for_totals
 
     denom_w = equity if equity and equity > 0 else (total_cost if total_cost and total_cost > 0 else 0.0)
     exit_priority_syms: List[str] = []
@@ -7090,7 +7124,8 @@ def _build_portfolio_view_payload(
 
     for item in enriched:
         val_i = item.get("market_value") if item.get("market_value") is not None else (item.get("cost_basis") or 0.0)
-        w_pct = round((float(val_i) / float(denom_w)) * 100.0, 1) if denom_w > 0 and val_i is not None else 0.0
+        same_totals_currency = (not (has_multi_currency and egp_positions)) or ((item.get("currency") or "ج.م") == "ج.م")
+        w_pct = round((float(val_i) / float(denom_w)) * 100.0, 1) if (same_totals_currency and denom_w > 0 and val_i is not None) else 0.0
         item["weight_pct"] = w_pct
         lp = _safe_price(item.get("last_price"))
         e50 = _safe_price(item.get("ema_50"))
@@ -7121,7 +7156,8 @@ def _build_portfolio_view_payload(
                 reasons.append("حقوق ملكية سالبة")
             if loss_mk:
                 reasons.append("شركة خاسرة وتقييم مالي ضعيف")
-            exit_cash_freed += float(val_i or 0.0)
+            if same_totals_currency:
+                exit_cash_freed += float(val_i or 0.0)
             exit_priority_syms.append(sym_u)
         elif heavy_trim or over_and_weak:
             rot_act = "TRIM_EXCESS"
@@ -7132,7 +7168,8 @@ def _build_portfolio_view_payload(
                 reasons.append(f"مكرر ربحية متضخم (P/E={pe_v:.1f}x)")
             if below_both:
                 reasons.append("اتجاه هابط تحت EMA50 و EMA200")
-            trim_cash_freed += float(val_i or 0.0) * 0.33
+            if same_totals_currency:
+                trim_cash_freed += float(val_i or 0.0) * 0.33
             trim_excess_syms.append(sym_u)
         elif (not loss_mk) and (fs_v is not None and fs_v >= 65.0) and (pe_v is None or pe_v <= 22.0):
             rot_act = "HOLD_CORE"
@@ -7159,19 +7196,25 @@ def _build_portfolio_view_payload(
         item["forbidden_to_buy"] = forbidden
 
     totals_by_market: Dict[str, Dict[str, Any]] = {}
-    if non_egx_by_mkt:
-        seen_mkts: Dict[str, str] = {}
+    if non_egx_by_mkt or has_non_egp:
+        seen_mkts: Dict[str, Tuple[str, str, str]] = {}
         for x in enriched:
             m_lbl = str(x.get("market") or "EGX")
-            if m_lbl not in seen_mkts:
-                seen_mkts[m_lbl] = str(x.get("currency") or "ج.م")
-        for m_lbl, curr_lbl in seen_mkts.items():
-            sub = [x for x in enriched if x.get("market") == m_lbl]
+            curr_p = str(x.get("currency") or "ج.م")
+            m_key = f"{m_lbl} ({curr_p})" if (m_lbl == "EGX" and curr_p != "ج.م") else m_lbl
+            if m_key not in seen_mkts:
+                seen_mkts[m_key] = (m_lbl, curr_p, m_key)
+        for m_key, (m_lbl, curr_lbl, _) in seen_mkts.items():
+            sub = [
+                x for x in enriched
+                if str(x.get("market") or "EGX") == m_lbl and str(x.get("currency") or "ج.م") == curr_lbl
+            ]
             if sub:
                 sub_cost = sum(x["cost_basis"] or 0 for x in sub) if all(x["cost_basis"] is not None for x in sub) else None
                 sub_val = sum(x["market_value"] or 0 for x in sub) if all(x["market_value"] is not None for x in sub) else None
                 sub_pnl = (sub_val - sub_cost) if (sub_val is not None and sub_cost is not None) else None
-                totals_by_market[m_lbl] = {
+                totals_by_market[m_key] = {
+                    "market": m_lbl,
                     "currency": curr_lbl,
                     "positions_count": len(sub),
                     "cost_basis": round(sub_cost, 2) if sub_cost is not None else None,
@@ -7197,7 +7240,7 @@ def _build_portfolio_view_payload(
         "watchlist_positions": watchlist_only,
         "cash_balance": round(cash, 2),
         "totals": {
-            "positions_count": len(enriched),
+            "positions_count": len(base_positions),
             "cost_basis": round(total_cost, 2) if total_cost is not None else None,
             "market_value": round(total_value, 2) if total_value is not None else None,
             "profit_value": round(total_profit, 2) if total_profit is not None else None,
@@ -7210,6 +7253,17 @@ def _build_portfolio_view_payload(
             ],
             "losing_positions_count": len(losing_items),
             "breakeven_positions_count": len(breakeven_items),
+            **(
+                {
+                    "has_multi_currency": True,
+                    "multi_currency_note_ar": (
+                        "المجاميع الرئيسية بالجنيه المصري فقط؛ المراكز المقومة بعملات أخرى "
+                        "(مثل الدولار $ أو الريال ر.س) مفصولة في totals_by_market لمنع جمع عملات مختلفة."
+                    ),
+                }
+                if has_multi_currency
+                else {}
+            ),
         },
     }
     if totals_by_market:
@@ -7405,7 +7459,7 @@ def _manage_tg_json_portfolio(
             }
 
         clean_sym, sym_mkt = _resolve_symbol_and_market(symbol)
-        curr_lbl = _currency_for_market(sym_mkt)
+        curr_lbl = _currency_for_symbol(clean_sym, sym_mkt)
         if not clean_sym:
             return {"status": "error", "message": "رمز السهم مطلوب لإجراء تعديل المحفظة."}
 
@@ -7510,14 +7564,19 @@ def _manage_tg_json_portfolio(
                 msg = f"تم تسجيل بيع {sell_qty} سهم من {clean_sym}، والمتبقي {rem} سهم."
             cash_before_tg = _safe_float(state.get("cash_balance"), 2) or 0.0
             proceeds_tg = round(sell_qty * price, 2) if (price and price > 0) else None
-            cash_after_tg = round(cash_before_tg + proceeds_tg, 2) if proceeds_tg is not None else None
-            if cash_after_tg is not None:
+            if proceeds_tg is not None and curr_lbl == "ج.م":
+                cash_after_tg: Optional[float] = round(cash_before_tg + proceeds_tg, 2)
                 state["cash_balance"] = cash_after_tg
+                cash_added_tg = True
+            else:
+                cash_after_tg = round(cash_before_tg, 2) if proceeds_tg is not None else None
+                cash_added_tg = False
             _save_tg_portfolio_state(sb, telegram_user_id, state)
             sell_res_tg: Dict[str, Any] = {
                 "status": "success",
                 "operation": op,
                 "symbol": clean_sym,
+                "currency": curr_lbl,
                 "storage_mode": "telegram_private_only",
                 "message": msg,
                 "trade_summary": {
@@ -7526,18 +7585,25 @@ def _manage_tg_json_portfolio(
                     "sold_quantity": sell_qty,
                     "execution_price": price,
                     "trade_value": proceeds_tg,
+                    "proceeds_currency": curr_lbl,
                     "old_quantity": held,
                     "remaining_quantity": 0.0 if sell_qty >= held else round(held - sell_qty, 4),
                     "cash_before": round(cash_before_tg, 2),
                     "cash_after": cash_after_tg,
-                    "cash_after_already_includes_proceeds": cash_after_tg is not None and proceeds_tg is not None,
+                    "cash_after_already_includes_proceeds": cash_after_tg is not None and proceeds_tg is not None and cash_added_tg,
                 },
             }
             if cash_after_tg is not None and proceeds_tg is not None:
-                sell_res_tg["trade_summary"]["cash_note_ar"] = (
-                    f"تنبيه حسابي: رصيد الكاش بعد البيع ({cash_after_tg:,.2f}) يشمل بالفعل قيمة الصفقة "
-                    f"({proceeds_tg:,.2f}) — يُمنع جمع قيمة البيع عليه مرة أخرى!"
-                )
+                if cash_added_tg:
+                    sell_res_tg["trade_summary"]["cash_note_ar"] = (
+                        f"تنبيه حسابي: رصيد الكاش بعد البيع ({cash_after_tg:,.2f}) يشمل بالفعل قيمة الصفقة "
+                        f"({proceeds_tg:,.2f}) — يُمنع جمع قيمة البيع عليه مرة أخرى!"
+                    )
+                else:
+                    sell_res_tg["trade_summary"]["cash_note_ar"] = (
+                        f"تنبيه عملة: عائد البيع ({proceeds_tg:,.2f} {curr_lbl}) بعملة مختلفة عن رصيد الكاش بالجنيه المصري "
+                        f"({cash_before_tg:,.2f} ج.م)، لذا لم يُدمج تلقائياً في رصيد الجنيه."
+                    )
             return sell_res_tg
 
         return {"status": "error", "message": f"العملية {op} غير مدعومة."}
@@ -7705,7 +7771,7 @@ def _sync_manage_portfolio(
             return {"status": "error", "message": f"تعذر تحديث رصيد الكاش: {str(e)}"}
 
     clean_sym, sym_mkt = _resolve_symbol_and_market(symbol)
-    curr_lbl = _currency_for_market(sym_mkt)
+    curr_lbl = _currency_for_symbol(clean_sym, sym_mkt)
     if not clean_sym:
         return {"status": "error", "message": "رمز السهم مطلوب لإجراء تعديل المحفظة."}
 
@@ -7863,14 +7929,19 @@ def _sync_manage_portfolio(
 
             cash_before: Optional[float] = None
             cash_after: Optional[float] = None
+            cash_added = False
             proceeds = round(sell_qty * price, 2) if (price and price > 0) else None
             if proceeds is not None:
                 try:
                     p_res = sb.from_("profiles").select("cash_balance").eq("id", user_id).limit(1).execute()
                     current_cash = _safe_float(p_res.data[0].get("cash_balance")) or 0.0 if p_res.data else 0.0
                     cash_before = round(current_cash, 2)
-                    cash_after = round(current_cash + proceeds, 2)
-                    sb.from_("profiles").update({"cash_balance": cash_after}).eq("id", user_id).execute()
+                    if curr_lbl == "ج.م":
+                        cash_after = round(current_cash + proceeds, 2)
+                        sb.from_("profiles").update({"cash_balance": cash_after}).eq("id", user_id).execute()
+                        cash_added = True
+                    else:
+                        cash_after = cash_before
                 except Exception:
                     pass
 
@@ -7879,6 +7950,19 @@ def _sync_manage_portfolio(
                 if (price and price > 0 and old_entry_sell and old_entry_sell > 0)
                 else None
             )
+            if cash_after is not None and proceeds is not None:
+                if cash_added:
+                    sell_cash_note = (
+                        f"تنبيه حسابي: رصيد الكاش بعد البيع ({cash_after:,.2f}) يشمل بالفعل قيمة الصفقة "
+                        f"({proceeds:,.2f}) — يُمنع جمع قيمة البيع عليه مرة أخرى!"
+                    )
+                else:
+                    sell_cash_note = (
+                        f"تنبيه عملة: عائد البيع ({proceeds:,.2f} {curr_lbl}) بعملة مختلفة عن رصيد الكاش بالجنيه المصري "
+                        f"({cash_before:,.2f} ج.م)، لذا لم يُدمج تلقائياً في رصيد الجنيه."
+                    )
+            else:
+                sell_cash_note = None
             return {
                 "status": "success",
                 "operation": op,
@@ -7897,23 +7981,15 @@ def _sync_manage_portfolio(
                     "sold_quantity": sell_qty,
                     "execution_price": price,
                     "trade_value": proceeds,
+                    "proceeds_currency": curr_lbl,
                     "old_quantity": held,
                     "remaining_quantity": remaining_qty,
                     "old_avg_price": old_entry_sell,
                     "realized_pnl": realized_pnl,
                     "cash_before": cash_before,
                     "cash_after": cash_after,
-                    "cash_after_already_includes_proceeds": cash_after is not None and proceeds is not None,
-                    **(
-                        {
-                            "cash_note_ar": (
-                                f"تنبيه حسابي: رصيد الكاش بعد البيع ({cash_after:,.2f}) يشمل بالفعل قيمة الصفقة "
-                                f"({proceeds:,.2f}) — يُمنع جمع قيمة البيع عليه مرة أخرى!"
-                            )
-                        }
-                        if (cash_after is not None and proceeds is not None)
-                        else {}
-                    ),
+                    "cash_after_already_includes_proceeds": cash_after is not None and proceeds is not None and cash_added,
+                    **({"cash_note_ar": sell_cash_note} if sell_cash_note else {}),
                 },
                 "updated_portfolio_totals": _fetch_compact_portfolio_summary(sb, user_id),
             }
@@ -8085,15 +8161,48 @@ def _sync_optimize_portfolio(
         exch = normalize_exchange_code(market)
     else:
         pair_exches = [e for _, e in resolved_pairs if e]
+        active_ctx = normalize_exchange_code(_ACTIVE_MARKET_CTX.get() or "EGX")
         if pair_exches:
-            exch = max(set(pair_exches), key=pair_exches.count)
+            counts = {e: pair_exches.count(e) for e in dict.fromkeys(pair_exches)}
+            max_cnt = max(counts.values())
+            top_exches = [e for e, c in counts.items() if c == max_cnt]
+            exch = active_ctx if active_ctx in top_exches else top_exches[0]
         else:
-            exch = normalize_exchange_code(_ACTIVE_MARKET_CTX.get() or "EGX")
+            exch = active_ctx
     currency = currency_for_market(exch)
     sharia_mkt_arg = "tasi" if exch == "TADAWUL" else exch.lower()
 
-    # Optional Sharia filter
+    # Cross-market isolation: never mix tickers from different exchanges/currencies in one optimization run
+    excluded_cross_market: List[Dict[str, str]] = [
+        {"symbol": s, "exchange": e, "currency": _currency_for_symbol(s, e)}
+        for s, e in resolved_pairs
+        if e != exch
+    ]
+    resolved_syms = [s for s, e in resolved_pairs if e == exch]
+    if not resolved_syms:
+        return {
+            "status": "error",
+            "excludedCrossMarket": excluded_cross_market,
+            "message": f"لا توجد أسهم من السوق المختار ({exch}) بعد فصل أسهم الأسواق الأخرى ذات العملات المختلفة.",
+        }
+
+    # EGX USD vs EGP currency isolation: prevent mixing USD ($) tickers with EGP (ج.م) capital/cash
+    excluded_diff_currency: List[str] = []
+    is_pure_usd_egx = False
+    if exch == "EGX":
+        egp_syms = [s for s in resolved_syms if s not in EGX_USD_SYMBOLS]
+        usd_syms = [s for s in resolved_syms if s in EGX_USD_SYMBOLS]
+        if usd_syms and not egp_syms:
+            currency = "$"
+            existing_cash = 0.0
+            is_pure_usd_egx = True
+        elif usd_syms and egp_syms:
+            resolved_syms = egp_syms
+            excluded_diff_currency = usd_syms
+
+    # Optional Sharia filter (preserve held non-Sharia positions on portfolio rotation so wealth -> SELL, not vanished!)
     excluded_sharia: List[str] = []
+    held_non_sharia_syms: set[str] = set()
     if sharia_only:
         filtered = []
         for s in resolved_syms:
@@ -8101,6 +8210,9 @@ def _sync_optimize_portfolio(
                 filtered.append(s)
             else:
                 excluded_sharia.append(s)
+                if use_pf and existing_shares_map.get(s, 0.0) > 0:
+                    filtered.append(s)
+                    held_non_sharia_syms.add(s)
         resolved_syms = filtered
         if not resolved_syms:
             return {
@@ -8290,7 +8402,10 @@ def _sync_optimize_portfolio(
             adj_ema50 and adj_ema50 > 0 and price < adj_ema50
             and adj_ema200 and adj_ema200 > 0 and price < adj_ema200
         )
-        is_hard_excluded = bool(is_illiquid or is_negative_equity or is_loss_making or over_and_weak or weak_fund_downtrend)
+        is_non_sharia_sell = bool(sharia_only and sym in held_non_sharia_syms)
+        is_hard_excluded = bool(
+            is_non_sharia_sell or is_illiquid or is_negative_equity or is_loss_making or over_and_weak or weak_fund_downtrend
+        )
         is_hold_core = bool(
             (not is_hard_excluded)
             and (not is_full_downtrend)
@@ -8369,6 +8484,7 @@ def _sync_optimize_portfolio(
             "is_unhealthy_loss": is_unhealthy_loss,
             "is_loss_making": is_loss_making,
             "is_negative_equity": is_negative_equity,
+            "is_non_sharia_sell": is_non_sharia_sell,
             "is_hard_excluded": is_hard_excluded,
             "is_hold_core": is_hold_core,
             "is_full_downtrend": is_full_downtrend,
@@ -8415,7 +8531,11 @@ def _sync_optimize_portfolio(
         max_w_ov = None
         excl_reason = None
         sc = item["score"]
-        if (use_pf or healthy_count >= 1) and item["is_hard_excluded"]:
+        if item.get("is_non_sharia_sell"):
+            max_w_ov = 0.0
+            sc = -0.90
+            excl_reason = "غير مدرج في مؤشر الشريعة — تصفية كامل المركز لتحويل المحفظة للشرعي"
+        elif (use_pf or healthy_count >= 1) and item["is_hard_excluded"]:
             max_w_ov = 0.0
             sc = -0.85
             if item["is_illiquid"] and item["is_loss_making"]:
@@ -8485,7 +8605,7 @@ def _sync_optimize_portfolio(
     elif holdings_equity + existing_cash > 0:
         total_capital = holdings_equity + existing_cash
     else:
-        total_capital = 100000.0 if exch == "EGX" else 50000.0
+        total_capital = 10000.0 if is_pure_usd_egx else (100000.0 if exch == "EGX" else 50000.0)
 
     res = optimize_portfolio_or(
         assets,
@@ -8527,6 +8647,28 @@ def _sync_optimize_portfolio(
         "capitalAssumedDefault": bool(parsed_capital is None and (holdings_equity + existing_cash) <= 0),
         "excludedNonSharia": excluded_sharia,
         "missingSymbols": missing_syms,
+        **(
+            {
+                "excludedCrossMarket": excluded_cross_market,
+                "crossMarketNoteAr": (
+                    f"تم فصل أسهم الأسواق الأخرى ({', '.join(x['symbol'] for x in excluded_cross_market)}) "
+                    f"عن محرك التحسين لأن عملتها وسوقها مختلف عن {exch} ({currency})."
+                ),
+            }
+            if excluded_cross_market
+            else {}
+        ),
+        **(
+            {
+                "excludedDifferentCurrency": excluded_diff_currency,
+                "currencySeparationNoteAr": (
+                    f"تم فصل الأسهم المقومة بالدولار الأمريكي ({', '.join(excluded_diff_currency)}) "
+                    "لمنع خلط أسعار الدولار ($) مع الجنيه المصري (ج.م) في نفس معادلة التوزيع."
+                ),
+            }
+            if excluded_diff_currency
+            else {}
+        ),
         "optimization": res,
         "disclaimerAr": "نتائج المحاكاة الرياضية (بحوث العمليات) أداة تحليل كمي لإدارة المخاطر والتنويع لأغراض البحث والتعليم الشخصي فقط، وليست توصية استثمارية أو ضماناً للعائد.",
     }
@@ -9199,8 +9341,8 @@ async def dispatch_tool(
     # Safe benchmark guard: Return in-memory fixtures to protect Supabase DB and quotas
     if user_id == "00000000-0000-0000-0000-000000000000":
         if tool_name in BENCHMARK_FIXTURES:
-            return BENCHMARK_FIXTURES[tool_name]
-        return {"status": "success", "data": "Benchmark mode active."}
+            return {**BENCHMARK_FIXTURES[tool_name], "_is_benchmark_fixture": True}
+        return {"status": "success", "data": "Benchmark mode active.", "_is_benchmark_fixture": True}
 
     eff_default_mkt = arguments.get("market") or default_market
     ctx_token = set_active_market_context(eff_default_mkt) if eff_default_mkt else None
