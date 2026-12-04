@@ -286,83 +286,6 @@ export async function GET(request: Request) {
   }
 }
 
-type DirectTrialResult =
-  | { success: true; expires_at: string; message: string }
-  | { success: false; error: string; message: string };
-
-/**
- * Activates the trial with table writes when the database function still
- * enforces the retired Telegram gate.
- *
- * The anti-abuse checks have already run in `checkTrialAbuse` above, and the
- * unique row in `subscription_trials` is what prevents a second trial. The RPC
- * remains the primary path; this is a forward-compatible fallback so shipping
- * the route does not depend on a database migration window.
- */
-async function activateTrialDirectly(
-  client: any,
-  input: {
-    userId: string;
-    canonicalEmail: string | null;
-    ipHash: string | null;
-    deviceHash: string | null;
-    telegramChatId: string | null;
-  }
-): Promise<DirectTrialResult> {
-  const now = new Date();
-  const expiresAt = new Date(now.getTime() + 3 * 86400 * 1000);
-
-  const { error: trialError } = await client.from("subscription_trials").insert({
-    user_id: input.userId,
-    started_at: now.toISOString(),
-    expires_at: expiresAt.toISOString(),
-  });
-
-  if (trialError) {
-    if (String(trialError.code) === "23505") {
-      return { success: false, error: "TRIAL_ALREADY_USED", message: "لقد استخدمت الفترة التجريبية من قبل" };
-    }
-    console.error("[api/subscription/trial] direct trial insert failed:", trialError);
-    return { success: false, error: "TRIAL_START_FAILED", message: "تعذر تفعيل التجربة، حاول مرة أخرى" };
-  }
-
-  const { error: guardError } = await client.from("trial_abuse_guards").insert({
-    user_id: input.userId,
-    canonical_email: input.canonicalEmail || `uid:${input.userId}`,
-    ip_hash: input.ipHash,
-    device_hash: input.deviceHash,
-    telegram_chat_id: input.telegramChatId,
-    created_at: now.toISOString(),
-  });
-  if (guardError) {
-    console.warn("[api/subscription/trial] trial guard insert skipped:", guardError);
-  }
-
-  const { error: subError } = await client.from("subscriptions").upsert(
-    {
-      user_id: input.userId,
-      plan_id: "pro",
-      status: "trialing",
-      provider: "trial",
-      current_period_start: now.toISOString(),
-      current_period_end: expiresAt.toISOString(),
-      updated_at: now.toISOString(),
-    },
-    { onConflict: "user_id" }
-  );
-
-  if (subError) {
-    console.error("[api/subscription/trial] direct subscription upsert failed:", subError);
-    return { success: false, error: "TRIAL_START_FAILED", message: "تعذر تفعيل التجربة، حاول مرة أخرى" };
-  }
-
-  return {
-    success: true,
-    expires_at: expiresAt.toISOString(),
-    message: "تم تفعيل تجربة Pro المجانية لمدة 3 أيام بنجاح!",
-  };
-}
-
 export async function POST(request: Request) {
   try {
     const supabase = await createSupabaseServerClient();
@@ -379,9 +302,12 @@ export async function POST(request: Request) {
     try {
       serviceClient = getSupabaseServiceClient();
     } catch {
-      serviceClient = supabase;
+      return NextResponse.json(
+        { ok: false, error: "Trial activation temporarily unavailable" },
+        { status: 503 }
+      );
     }
-    const client = serviceClient || supabase;
+    const client = serviceClient;
 
     const body = await request.json().catch(() => ({}));
     const variant = body?.variant === "B" ? "B" : "A";
@@ -390,7 +316,7 @@ export async function POST(request: Request) {
       request.headers.get("x-device-fp")?.trim() ||
       null;
 
-    // Reject previous paid subscribers / founders & check Telegram link
+    // Reject previous paid subscribers / founders and read optional Telegram link.
     const [{ data: approvedOrders }, { data: founderMember }, { data: profileRow }] = await Promise.all([
       client
         .from("local_payment_orders")
@@ -441,8 +367,9 @@ export async function POST(request: Request) {
     // already prevent repeat trials. Requiring Telegram before the trial was
     // measured as the single biggest drop-off in the activation funnel.
 
-    // Call RPC start_pro_trial (try extended 5-arg signature first, fall back to legacy 1-arg signature)
-    let rpcRes = await client.rpc("start_pro_trial", {
+    // Activation must stay inside the guarded database transaction. Do not fall
+    // back to the legacy overload or independent table writes.
+    const { data: rpcData, error } = await client.rpc("start_pro_trial", {
       p_user_id: user.id,
       p_canonical_email: abuse.canonicalEmail || null,
       p_ip_hash: ipHash,
@@ -450,39 +377,17 @@ export async function POST(request: Request) {
       p_telegram_chat_id: telegramChatId,
     });
 
-    if (
-      rpcRes.error &&
-      (rpcRes.error.code === "PGRST202" || String(rpcRes.error.message || "").includes("start_pro_trial"))
-    ) {
-      rpcRes = await client.rpc("start_pro_trial", {
-        p_user_id: user.id,
-      });
-    }
-
-    const { data: rpcData, error } = rpcRes;
-
     if (error) {
       console.error("[api/subscription/trial] RPC error:", error);
       return NextResponse.json(
         { ok: false, error: error.message || "Failed to start trial" },
-        { status: 400 }
+        { status: 503 }
       );
     }
 
-    let data = rpcData;
-    if (!data?.success && data?.error === "TELEGRAM_LINK_REQUIRED") {
-      data = await activateTrialDirectly(client, {
-        userId: user.id,
-        canonicalEmail: abuse.canonicalEmail || null,
-        ipHash,
-        deviceHash,
-        telegramChatId,
-      });
-    }
-
-    if (!data?.success) {
+    if (!rpcData?.success) {
       return NextResponse.json(
-        { ok: false, error: data?.error, message: data?.message },
+        { ok: false, error: rpcData?.error, message: rpcData?.message },
         { status: 400 }
       );
     }
@@ -527,7 +432,7 @@ export async function POST(request: Request) {
     let inviteLink: string | null = null;
     let telegramSent = false;
     try {
-      const trialExpiresAt = data.expires_at || new Date(Date.now() + 3 * 86400 * 1000).toISOString();
+      const trialExpiresAt = rpcData.expires_at || new Date(Date.now() + 3 * 86400 * 1000).toISOString();
       const { data: existingInvite } = await client
         .from("pro_telegram_invites")
         .select("invite_link, invite_expires_at")
@@ -571,8 +476,8 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: true,
       success: true,
-      message: data.message || "تم تفعيل تجربة Pro بنجاح!",
-      expires_at: data.expires_at,
+      message: rpcData.message || "تم تفعيل تجربة Pro بنجاح!",
+      expires_at: rpcData.expires_at,
       invite_link: inviteLink,
       telegram_sent: telegramSent,
     });

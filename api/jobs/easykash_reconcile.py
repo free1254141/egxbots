@@ -9,7 +9,9 @@ paid and has no access, and abandoned checkouts are never closed, so the admin
 dashboard fills up with zombie orders.
 
 This sweep is bounded, idempotent and safe to run repeatedly:
-  * only ``pending`` / ``submitted`` rows from the last 45 days are touched;
+  * only EasyKash ``pending`` / ``submitted`` rows from the last 45 days are
+    touched (other providers such as ``admin_telegram`` / ``direct_wallet`` are
+    never sent to the EasyKash gateway);
   * ``sync_easykash_order_status`` re-checks the amount before activating;
   * an already approved order is never re-activated.
 
@@ -56,7 +58,8 @@ def run_easykash_reconcile(limit: int = DEFAULT_LIMIT, dry_run: bool = False) ->
     try:
         rows: List[Dict[str, Any]] = (
             sb.table("local_payment_orders")
-            .select("*")
+            .select("id,user_id,plan_id,amount_egp,duration_days,status,provider,updated_at,customer_note,affiliate_id,affiliate_code,commission_amount_egp,commission_status")
+            .eq("provider", "easykash")
             .in_("status", ["pending", "submitted"])
             .gte("created_at", cutoff)
             .order("created_at", desc=False)

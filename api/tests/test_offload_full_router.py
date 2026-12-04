@@ -232,12 +232,14 @@ class _FakeSupabase:
         self.tables = {k: list(v) for k, v in (tables or {}).items()}
         self.rpc_handlers = rpc_handlers or {}
         self.calls = []
+        self.rpc_calls = []
         self.storage = _FakeStorage()
 
     def table(self, name: str):
         return _FakeQuery(name, self)
 
     def rpc(self, fn_name: str, params=None):
+        self.rpc_calls.append((fn_name, params or {}))
         handler = self.rpc_handlers.get(fn_name)
         res = handler(params or {}) if callable(handler) else None
         return SimpleNamespace(execute=lambda: SimpleNamespace(data=res))
@@ -662,6 +664,23 @@ def test_backtests_rejects_admin_spoof_and_payments_founders():
             assert tr_disp.status_code == 403
             assert tr_disp.json()["error"] == "DISPOSABLE_EMAIL_NOT_ALLOWED"
 
+        # A prior trial with the same canonical email remains blocked even
+        # when the account has no Telegram link.
+        db.tables["subscription_trials"] = []
+        db.tables["user_activity_events"] = [{
+            "user_id": "u_previous",
+            "event_name": "trial_started",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "metadata": {"canonical_email": "repeat@example.com"},
+        }]
+        with mock.patch(
+            "api.routers.offload_user.resolve_verified_viewer",
+            return_value={"authenticated": True, "pro": False, "user_id": "u_repeat", "email": "repeat@example.com"},
+        ):
+            repeated = client.post("/api/subscription/trial", json={})
+            assert repeated.status_code == 403
+            assert repeated.json()["error"] == "TRIAL_ABUSE_EMAIL"
+
         with mock.patch(
             "api.easykash_payments.payment_config",
             return_value={"enabled": True, "plans": [{"id": "pro", "amount_egp": 200}, {"id": "pro_6m", "amount_egp": 1000}, {"id": "pro_1y", "amount_egp": 1800}]},
@@ -688,6 +707,32 @@ def test_backtests_rejects_admin_spoof_and_payments_founders():
         # Non-admin chat share forbidden
         sh = client.post("/api/chat/share", json={"question": "q", "answer": "a"})
         assert sh.status_code == 403
+
+
+def test_trial_rpc_error_does_not_fall_back_to_legacy_overload():
+    def unavailable(_params):
+        raise RuntimeError("PGRST202 start_pro_trial not found")
+
+    db = _FakeSupabase(
+        tables={
+            "subscription_trials": [],
+            "local_payment_orders": [],
+            "founders_offer_members": [],
+            "profiles": [{"id": "u1", "telegram_chat_id": None}],
+            "user_activity_events": [],
+        },
+        rpc_handlers={"start_pro_trial": unavailable},
+    )
+    client = _build_client()
+
+    with mock.patch("api.routers.offload_user.get_primary_supabase", return_value=db), mock.patch(
+        "api.routers.offload_user.resolve_verified_viewer",
+        return_value={"authenticated": True, "pro": False, "user_id": "u1", "email": "u1@example.com"},
+    ):
+        response = client.post("/api/subscription/trial", json={})
+
+    assert response.status_code == 503
+    assert len([call for call in db.rpc_calls if call[0] == "start_pro_trial"]) == 1
 
 
 def test_portfolio_rebalance_quota_and_fair_value():

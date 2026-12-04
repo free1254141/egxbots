@@ -3638,18 +3638,8 @@ async def post_subscription_trial(request: Request):
         first_arg = exc.args[0] if getattr(exc, "args", None) else None
         if isinstance(first_arg, dict) and "success" in first_arg:
             rpc_data = first_arg
-        elif "PGRST202" in str(exc) or "start_pro_trial" in str(exc):
-            try:
-                rpc_res2 = sb.rpc("start_pro_trial", {"p_user_id": uid}).execute()
-                rpc_data = getattr(rpc_res2, "data", None)
-            except Exception as exc2:
-                arg2 = exc2.args[0] if getattr(exc2, "args", None) else None
-                if isinstance(arg2, dict) and "success" in arg2:
-                    rpc_data = arg2
-                else:
-                    return JSONResponse({"ok": False, "error": str(exc2)}, status_code=400, headers=_PRIVATE_NO_STORE)
         else:
-            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400, headers=_PRIVATE_NO_STORE)
+            return JSONResponse({"ok": False, "error": "Trial activation temporarily unavailable"}, status_code=503, headers=_PRIVATE_NO_STORE)
 
     if not isinstance(rpc_data, dict) or not rpc_data.get("success"):
         return JSONResponse({"ok": False, "error": (rpc_data or {}).get("error"), "message": (rpc_data or {}).get("message")}, status_code=400, headers=_PRIVATE_NO_STORE)

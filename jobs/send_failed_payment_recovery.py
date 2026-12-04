@@ -196,6 +196,7 @@ def get_failed_checkout_targets() -> List[Dict[str, Any]]:
     orders = (
         supabase.table("local_payment_orders")
         .select("id, user_id, amount_egp, status, created_at, provider")
+        .eq("provider", "easykash")
         .in_("status", ["pending", "submitted", "failed", "expired"])
         .gte("created_at", cutoff)
         .order("created_at", desc=True)

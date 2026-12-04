@@ -7,26 +7,53 @@
 -- window still guard the trial, and a linked Telegram account is still checked
 -- when present.
 --
--- This migration:
---   1. Creates the missing public.trial_abuse_guards table (referenced by the
---      guarded RPC and by the web route's direct-activation fallback).
---   2. Backfills it from the 131 existing trials (email from auth.users,
---      telegram from profiles; ip/device hashes only exist for future trials).
---   3. Drops the legacy 1-argument overload, which bypassed every guard.
---   4. Recreates the guarded 5-argument function without the hard Telegram gate.
+-- This migration is idempotent and compatible with BOTH worlds:
+--   * a fresh database, and
+--   * a database where 20261116090000_trial_anti_abuse.sql already created
+--     public.trial_abuse_guards with `id uuid` as PRIMARY KEY, canonical_email
+--     NOT NULL and NO unique constraint on user_id.
+-- It:
+--   1. Creates the guard table only when missing, using the same shape as the
+--      2026-11-16 migration (id PK, FK to auth.users).
+--   2. Adds the UNIQUE index on user_id that `ON CONFLICT (user_id)` requires
+--      (the 2026-11-16 schema lacks it).
+--   3. Backfills guards from the 131 existing trials, gmail-normalized like the
+--      2026-11-16 backfill, deduped via the unique index.
+--   4. Adds the RLS policies the 2026-11-16 migration omitted (RLS was enabled
+--      with zero policies, so the web route's authenticated insert would fail).
+--   5. Drops the legacy 1-argument overload, which bypassed every guard.
+--   6. Recreates the guarded 5-argument function without the hard Telegram gate
+--      and with an identity gate: an authenticated JWT may only act on itself
+--      (service_role and no-JWT postgres sessions are exempt).
 --
 -- NOTE: the Management API SQL endpoint connects as supabase_read_only_user on
 -- this project, so this file must be applied from the dashboard SQL editor.
 
 create table if not exists public.trial_abuse_guards (
-    user_id uuid not null,
-    canonical_email text,
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references auth.users(id) on delete cascade,
+    canonical_email text not null,
     ip_hash text,
     device_hash text,
     telegram_chat_id text,
-    created_at timestamptz not null default now(),
-    constraint trial_abuse_guards_pkey primary key (user_id)
+    created_at timestamptz not null default now()
 );
+
+-- Required by `on conflict (user_id)` below and by every re-run of the backfill.
+create unique index if not exists uq_trial_abuse_guards_user_id
+    on public.trial_abuse_guards (user_id);
+
+create index if not exists idx_trial_abuse_guards_email
+    on public.trial_abuse_guards (canonical_email);
+create index if not exists idx_trial_abuse_guards_device_created
+    on public.trial_abuse_guards (device_hash, created_at desc)
+    where device_hash is not null;
+create index if not exists idx_trial_abuse_guards_ip_created
+    on public.trial_abuse_guards (ip_hash, created_at desc)
+    where ip_hash is not null;
+create index if not exists idx_trial_abuse_guards_tg
+    on public.trial_abuse_guards (telegram_chat_id)
+    where telegram_chat_id is not null;
 
 alter table public.trial_abuse_guards enable row level security;
 
@@ -40,21 +67,25 @@ create policy "trial_abuse_guards_select_own" on public.trial_abuse_guards
     for select to authenticated
     using (user_id = auth.uid());
 
-create index if not exists idx_trial_guards_email on public.trial_abuse_guards (canonical_email);
-create index if not exists idx_trial_guards_device on public.trial_abuse_guards (device_hash, created_at);
-create index if not exists idx_trial_guards_ip on public.trial_abuse_guards (ip_hash, created_at);
-create index if not exists idx_trial_guards_tg on public.trial_abuse_guards (telegram_chat_id);
-
+-- Backfill from the existing trials (gmail normalization mirrors 2026-11-16).
 insert into public.trial_abuse_guards (user_id, canonical_email, ip_hash, device_hash, telegram_chat_id, created_at)
-select t.user_id::uuid,
-       coalesce(nullif(lower(trim(coalesce(u.email, ''))), ''), 'uid:' || t.user_id::text),
-       null::text,
-       null::text,
-       nullif(trim(coalesce(p.telegram_chat_id, '')), ''),
-       t.started_at
-from public.subscription_trials t
-left join auth.users u on u.id::text = t.user_id::text
-left join public.profiles p on p.id::text = t.user_id::text
+select
+    st.user_id,
+    case
+        when lower(split_part(coalesce(u.email, ''), '@', 2)) in ('gmail.com', 'googlemail.com') then
+            replace(split_part(lower(split_part(coalesce(u.email, ''), '@', 1)), '+', 1), '.', '') || '@gmail.com'
+        when coalesce(u.email, '') like '%@%' then
+            split_part(lower(split_part(u.email, '@', 1)), '+', 1) || '@' || lower(split_part(u.email, '@', 2))
+        else
+            'uid:' || st.user_id::text
+    end as canonical_email,
+    null::text,
+    null::text,
+    nullif(trim(coalesce(p.telegram_chat_id, '')), ''),
+    coalesce(st.started_at, now())
+from public.subscription_trials st
+left join auth.users u on u.id::text = st.user_id::text
+left join public.profiles p on p.id::text = st.user_id::text
 on conflict (user_id) do nothing;
 
 drop function if exists public.start_pro_trial(uuid);
@@ -80,7 +111,23 @@ declare
     v_device text := nullif(trim(coalesce(p_device_hash, '')), '');
     v_tg text;
     v_ip_count integer := 0;
+    v_claims text;
+    v_jwt jsonb;
 begin
+    -- 0. Identity gate: an authenticated JWT may only start a trial for itself.
+    --    Without this, any authenticated user could activate (or clobber) the
+    --    subscription row of ANOTHER user via SECURITY DEFINER. service_role
+    --    (the HF backend acting for a specific user) and no-JWT sessions
+    --    (postgres/SQL editor) are exempt.
+    v_claims := nullif(current_setting('request.jwt.claims', true), '');
+    if v_claims is not null then
+        v_jwt := v_claims::jsonb;
+        if coalesce(v_jwt ->> 'role', '') <> 'service_role'
+           and coalesce(v_jwt ->> 'sub', '') <> p_user_id::text then
+            return jsonb_build_object('success', false, 'error', 'FORBIDDEN', 'message', 'لا يمكن تفعيل التجربة لحساب مستخدم آخر');
+        end if;
+    end if;
+
     -- 1. Check if user already used a trial
     select * into v_existing_trial from public.subscription_trials where user_id::text = p_user_id::text;
     if found then
@@ -166,7 +213,8 @@ begin
         v_device,
         v_tg,
         now()
-    );
+    )
+    on conflict (user_id) do nothing;
 
     -- 9. Upsert subscription with status 'trialing'
     insert into public.subscriptions (
