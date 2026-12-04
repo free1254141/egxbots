@@ -67,7 +67,7 @@ flowchart LR
 | 13 | **LRU + TTL Eviction** | حد أقصى لعدد العناصر + مدة صلاحية | `api/perf_utils.py` → `BoundedTTLCache` |
 | 14 | **Request Coalescing / Single-Flight** | 100 طلب متزامن = استعلام واحد للمصدر | `SingleFlight().do(key, fn)` |
 | 15 | **Cache Stampede / Thundering Herd Prevention** | منع انهيار المصدر لما الكاش يخلص لكل الناس مرة واحدة | Single-Flight + SWR |
-| 16 | **Debouncing** | تجاهل التكرار خلال نافذة زمنية | `REVALIDATE_COOLDOWN_SECONDS` (افتراضي 120s) |
+| 16 | **Debouncing** | تجاهل التكرار خلال نافذة زمنية | `REVALIDATE_COOLDOWN_SECONDS` (افتراضي 900s) |
 | 17 | **Run-to-Run Caching** | الكاش يعيش من تشغيل يومي للتشغيل اللي بعده ويتمسح بالحدث | `_RUN_TO_RUN_TTL = 86400` على HF + مسح بالتاج |
 | 18 | **Monotonic Freshness Guard** | ممنوع بيانات أقدم تكتب فوق بيانات أحدث | `shouldPreferFreshFairValueReport()` |
 | 19 | **Cache Key Isolation / Cache Poisoning Prevention** | ممنوع ردّ مبني على كوكي يتكيّش عام لكل الناس | `_daily_headers` فقط مع `?market=` صريح، غير كده `_private_headers` |
@@ -169,6 +169,12 @@ if not found:
 - `/api/revalidate`, `/api/indexnow`, `/api/cron/*`, `/api/voice/*`, `/api/support/tg-webhook/[token]`.
 
 أي إضافة جديدة للقائمة دي محتاجة مبرر مكتوب في الـ PR/الرد.
+
+### ⚠️ حادثة 2026-11-28: Firewall Bot Filter كسر الـ Tag Invalidation من HF
+- فيرسيل فعّل Firewall (JA3/JA4 fingerprinting + `bot_filter` action=`challenge`) يوم **2026-11-28 16:34 UTC**.
+- أي نداء server-to-server لـ `egxbots.com` (بما فيه `POST /api/revalidate` من `api/cache_invalidation.py` على HF) بيوصله **429 "Vercel Security Checkpoint"** لأن بصمة TLS بتاعته متصنّفة بوت — مش عيب في الكود ولا نفاد كوتة ISR.
+- **النتيجة:** مسح التاجات اليومي معطّل؛ الصفحات العامة بتقعد على آخر HTML لحد الـTTL (7 أيام) أو الـdeploy الجاي، والـfreshness الفعلي للمستخدم محفوظ بـ Client-Side Freshness (نمط 6).
+- **الإصلاح المطلوب (قرار أمني للمستخدم):** قاعدة Firewall مخصصة `path == /api/revalidate AND header x-admin-key == $SECRET` بحركة **Bypass/Allow** (بدل تعطيل الـbot_filter كله)، أو تعطيل الـchallenge مؤقتاً من الداشبورد. لغاية ما ده يحصل: الـ`cache_revalidation` step هيفشل يومياً بـHTTP 429 وده متوقع.
 
 ---
 
