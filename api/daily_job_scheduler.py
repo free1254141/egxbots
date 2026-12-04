@@ -66,6 +66,9 @@ _last_short_swings_retry_at = time.monotonic()
 # Payment health: reconcile gateway state and rescue abandoned checkouts.
 _last_easykash_reconcile_at = time.monotonic()
 _last_abandoned_recovery_at = time.monotonic()
+# Founder price-lock winback: the job guards the Cairo send window and a
+# once-per-Cairo-day dedupe itself, so 0.0 just means "evaluate on first tick".
+_last_founder_winback_at = 0.0
 _last_phase_attempts = {}
 _saudi_last_phase_attempts = {}
 _gcc_last_phase_attempts = {}
@@ -704,7 +707,7 @@ def _retry_saudi_stages(now_riyadh):
 
 
 def _scheduler_worker():
-    global _scheduler_state, _last_recommendation_retry_at, _last_vip_revocation_at, _last_subscription_reminders_at, _last_marketing_lifecycle_at, _last_short_swings_retry_at, _last_easykash_reconcile_at, _last_abandoned_recovery_at
+    global _scheduler_state, _last_recommendation_retry_at, _last_vip_revocation_at, _last_subscription_reminders_at, _last_marketing_lifecycle_at, _last_short_swings_retry_at, _last_easykash_reconcile_at, _last_abandoned_recovery_at, _last_founder_winback_at
     print("[DAILY-JOB-SCHEDULER] Worker started.")
 
     # Pending Telegram events are exceptional retries, not a realtime queue.
@@ -719,6 +722,10 @@ def _scheduler_worker():
     # Abandoned-checkout outreach is user-facing. 0 disables it; the job itself
     # enforces a per-user cooldown so a restart cannot re-message anyone.
     abandoned_recovery_interval = _positive_interval_seconds("ABANDONED_RECOVERY_INTERVAL_SECONDS", 86400, 3600)
+    # Founder price-lock winback joins the daily messaging family; the job
+    # enforces the Cairo 10:00-20:00 window and a once-per-day guard itself,
+    # so a 6h tick can never message anyone twice or at night.
+    founder_winback_interval = _positive_interval_seconds("FOUNDER_WINBACK_INTERVAL_SECONDS", 21600, 3600)
 
     while not _stop_event.is_set():
         try:
@@ -793,6 +800,16 @@ def _scheduler_worker():
                 except Exception as recovery_err:
                     print(f"[DAILY-JOB-SCHEDULER] Abandoned checkout outreach failed: {recovery_err}")
                 _last_abandoned_recovery_at = now_monotonic
+
+            if founder_winback_interval > 0 and now_monotonic - _last_founder_winback_at >= founder_winback_interval:
+                try:
+                    from jobs.send_founder_price_lock_winback import run_winback
+                    result = run_winback()
+                    if result:
+                        print(f"[DAILY-JOB-SCHEDULER] Founder price-lock winback: {result}")
+                except Exception as winback_err:
+                    print(f"[DAILY-JOB-SCHEDULER] Founder winback failed: {winback_err}")
+                _last_founder_winback_at = now_monotonic
 
             # Independent Saudi (Tadawul / TASI) schedule runs in its own daemon thread so it never delays EGX.
             now_riyadh = _now_riyadh()

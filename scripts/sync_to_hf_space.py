@@ -168,6 +168,7 @@ FILES_TO_SYNC = [
     "api/routers/easykash.py",
     "api/routers/direct_wallet.py",
     "jobs/send_failed_payment_recovery.py",
+    "jobs/send_founder_price_lock_winback.py",
     "jobs/telegram_subscription_reminders.py",
     "api/scheduled_automations_worker.py",
     "api/easykash_payments.py",

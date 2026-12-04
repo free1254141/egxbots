@@ -19,7 +19,12 @@ Targeting rules (all bounded):
   * unsubscribed users and users messaged for this campaign in the last 30 days
     are skipped; every send is logged via record_marketing_message.
 
-Usage:
+Production scheduling lives on the HF Space (weeasdwee/AI_BOT):
+api/daily_job_scheduler.py calls run_winback() every ~6h. The job itself only
+sends inside the Cairo 10:00-20:00 window and at most once per Cairo day, so
+tick timing and Space restarts can never message anyone twice or at night.
+
+Local CLI (verification only):
     python jobs/send_founder_price_lock_winback.py --dry-run   # list targets only
     python jobs/send_founder_price_lock_winback.py             # real send
 """
@@ -59,6 +64,42 @@ LAPSED_MAX_DAYS = GRANDFATHER_GRACE_DAYS  # 45
 CANDIDATE_LIMIT = 200
 
 TELEGRAM_SUPPORT_URL = "https://t.me/egxbots_bot"
+
+# User-facing sends are windowed: no messages leave the platform at night.
+SEND_WINDOW_START_HOUR = 10  # Cairo, inclusive
+SEND_WINDOW_END_HOUR = 20    # Cairo, exclusive
+
+try:
+    from zoneinfo import ZoneInfo
+
+    _CAIRO_TZ = ZoneInfo("Africa/Cairo")
+except Exception:  # pragma: no cover - fallback for containers without tzdata
+    _CAIRO_TZ = timezone(timedelta(hours=2))
+
+_last_winback_cairo_date: Optional[str] = None
+
+
+def _cairo_now() -> datetime:
+    return datetime.now(_CAIRO_TZ)
+
+
+def run_winback() -> Dict[str, Any]:
+    """Scheduler entrypoint called by api/daily_job_scheduler.py.
+
+    Sends happen only inside the Cairo daytime window and at most once per
+    Cairo day; the per-user 30-day cooldown in marketing_message_log keeps
+    even an accidental second pass from re-messaging anyone.
+    """
+    global _last_winback_cairo_date
+    now = _cairo_now()
+    if not (SEND_WINDOW_START_HOUR <= now.hour < SEND_WINDOW_END_HOUR):
+        return {"skipped": "outside_send_window", "cairo_hour": now.hour}
+    cairo_date = now.date().isoformat()
+    if _last_winback_cairo_date == cairo_date:
+        return {"skipped": "already_ran_today", "cairo_date": cairo_date}
+    stats = run(dry_run=False)
+    _last_winback_cairo_date = cairo_date
+    return stats
 
 
 def _display_name(row: Dict[str, Any]) -> str:
