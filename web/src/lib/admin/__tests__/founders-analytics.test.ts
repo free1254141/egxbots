@@ -1,4 +1,4 @@
-import {
+﻿import {
   isQualifyingFoundersOrder,
   summarizeFoundersRetention,
   type FounderProfileInput,
@@ -7,7 +7,7 @@ import {
 describe("summarizeFoundersRetention", () => {
   const now = new Date("2026-11-16T09:50:00Z");
 
-  it("classifies renewed, first-term active, 72h grace, churned, excludes admins, and computes exact rates", () => {
+  it("classifies renewed, first-term active, renewal-window, churned, excludes admins, and computes exact rates", () => {
     const profiles = new Map<string, FounderProfileInput>([
       ["u-renewed", { id: "u-renewed", email: "renewed@example.com", whatsapp_number: "01000000001" }],
       ["u-lifetime", { id: "u-lifetime", email: "life@example.com" }],
@@ -46,7 +46,7 @@ describe("summarizeFoundersRetention", () => {
         { user_id: "u-due-soon", plan_id: "pro", status: "active", current_period_end: "2026-11-17T19:00:00Z" },
         { user_id: "u-nov-100", plan_id: "pro", status: "active", current_period_end: "2026-12-05T10:00:00Z" },
         { user_id: "u-grace", plan_id: "pro", status: "canceled", current_period_end: "2026-11-14T18:00:00Z" },
-        { user_id: "u-churned", plan_id: "pro", status: "canceled", current_period_end: "2026-11-04T10:00:00Z" },
+        { user_id: "u-churned", plan_id: "pro", status: "canceled", current_period_end: "2026-09-20T10:00:00Z" },
         { user_id: "ba9c27e8-f62d-452f-8a29-dc77fd092207", plan_id: "pro", status: "active", current_period_end: "2126-11-21T00:00:00Z" },
       ],
     });
@@ -56,7 +56,7 @@ describe("summarizeFoundersRetention", () => {
     expect(summary.renewed_count).toBe(2);
     expect(summary.first_term_active_count).toBe(2);
     expect(summary.expired_count).toBe(2);
-    expect(summary.in_grace_72h_count).toBe(1);
+    expect(summary.in_grace_window_count).toBe(1);
     expect(summary.churned_past_grace_count).toBe(1);
     expect(summary.due_within_3_days_count).toBe(1);
     expect(summary.matured_count).toBe(4);
@@ -70,7 +70,7 @@ describe("summarizeFoundersRetention", () => {
     expect(summary.members[0].user_id).toBe("u-due-soon");
     expect(summary.members[0].status).toBe("active_first_term");
     expect(summary.members[3].user_id).toBe("u-lifetime");
-    expect(summary.members[4].status).toBe("in_grace_72h");
+    expect(summary.members[4].status).toBe("in_grace_window");
     expect(summary.members[5].status).toBe("churned");
   });
 

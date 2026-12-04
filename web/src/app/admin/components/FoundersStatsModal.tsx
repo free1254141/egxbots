@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -45,7 +45,7 @@ function summarizeScopedMetrics(rows: FounderAnalyticsRow[]) {
   const renewed = rows.filter((r) => r.status === "renewed_active").length;
   const firstTerm = rows.filter((r) => r.status === "active_first_term").length;
   const expired = rows.filter((r) => !r.is_active).length;
-  const inGrace = rows.filter((r) => r.status === "in_grace_72h").length;
+  const inGrace = rows.filter((r) => r.status === "in_grace_window").length;
   const matured = renewed + expired;
   const dueSoon = rows.filter(
     (r) => r.is_active && !r.is_lifetime && r.hours_until_expiry !== null && r.hours_until_expiry > 0 && r.hours_until_expiry <= 72
@@ -155,7 +155,7 @@ export default function FoundersStatsModal({
           !row.is_lifetime &&
           row.hours_until_expiry !== null &&
           row.hours_until_expiry <= 72;
-        if (!expWithin3d && row.status !== "in_grace_72h") return false;
+        if (!expWithin3d && row.status !== "in_grace_window") return false;
       }
       if (!q) return true;
       return (
@@ -178,7 +178,7 @@ export default function FoundersStatsModal({
     renewed: 0,
     first_term_active: 0,
     expired: 0,
-    in_grace_72h: 0,
+    in_grace_window: 0,
     matured_total: 0,
     overall_retention_rate: 0,
     matured_retention_rate: 0,
@@ -384,8 +384,8 @@ export default function FoundersStatsModal({
                   </div>
                   <div className="text-[10px] font-bold text-rose-700 dark:text-rose-400 mt-0.5">
                     {isAr
-                      ? `منهم ${scopedKpis.inGrace} بمَهلة 72س`
-                      : `${scopedKpis.inGrace} in 72h grace`}
+                      ? `منهم ${scopedKpis.inGrace} داخل مهلة التجديد`
+                      : `${scopedKpis.inGrace} inside renewal window`}
                   </div>
                 </button>
 
@@ -626,9 +626,9 @@ export default function FoundersStatsModal({
                                     ? isAr ? "ينتهي قريباً ⏰" : "Due Soon ⏰"
                                     : isAr ? "نشط (شهر أول)" : "Active (1st Term)"}
                                 </span>
-                              ) : row.status === "in_grace_72h" ? (
+                              ) : row.status === "in_grace_window" ? (
                                 <span className="inline-block px-2 py-0.5 bg-amber-400 text-black border border-black font-black text-[10px]">
-                                  {isAr ? "مهلة 72 ساعة ⚠️" : "72h Grace ⚠️"}
+                                  {isAr ? "داخل مهلة التجديد ⚠️" : "Renewal window ⚠️"}
                                 </span>
                               ) : (
                                 <span className="inline-block px-2 py-0.5 bg-rose-600 text-white border border-black font-black text-[10px]">
@@ -646,7 +646,7 @@ export default function FoundersStatsModal({
                                 className={`text-[10px] font-black mt-0.5 ${
                                   row.status === "churned"
                                     ? "text-rose-600 dark:text-rose-400"
-                                    : row.status === "in_grace_72h" || isDueSoon
+                                    : row.status === "in_grace_window" || isDueSoon
                                     ? "text-orange-600 dark:text-orange-400"
                                     : "text-emerald-600 dark:text-emerald-400"
                                 }`}

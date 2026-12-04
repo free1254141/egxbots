@@ -639,14 +639,15 @@ def test_backtests_rejects_admin_spoof_and_payments_founders():
         assert bt.status_code == 200
         assert [row["id"] for row in bt.json()] == ["pub-1"]
 
-        # Trial MUST require a linked Telegram account (400 TELEGRAM_LINK_REQUIRED when unlinked)
+        # Telegram linking is OPTIONAL now (2026-12 funnel fix): an unlinked user
+        # starts the trial directly; anti-abuse still runs before activation.
         tr_no_tg = client.post("/api/subscription/trial", json={})
-        assert tr_no_tg.status_code == 400
-        assert tr_no_tg.json()["error"] == "TELEGRAM_LINK_REQUIRED"
-        assert "t.me/egxbots_bot?start=u1" in tr_no_tg.json().get("telegram_bot_url", "")
+        assert tr_no_tg.status_code == 200
+        assert tr_no_tg.json()["success"] is True
 
-        # Once Telegram is linked on the user's profile, trial activates cleanly
+        # Once Telegram is linked on the user's profile, trial still activates cleanly
         db.tables["profiles"] = [{"id": "u1", "telegram_chat_id": "99887766"}]
+        db.tables["subscription_trials"] = []
         tr_with_tg = client.post("/api/subscription/trial", json={})
         assert tr_with_tg.status_code == 200
         assert tr_with_tg.json()["success"] is True

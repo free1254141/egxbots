@@ -1628,6 +1628,11 @@ export default function PricingClient() {
                     ? "بعد المتابعة ستنتقل إلى صفحة EasyKash الرسمية، ومنها تختار البطاقة أو المحفظة أو الدفع النقدي أو أي وسيلة أخرى مفعّلة. بيانات الدفع لا تمر بموقعنا ولا نحفظها."
                     : "Continue to the official EasyKash page, then choose card, wallet, cash, or any other method enabled for this merchant. Payment details never pass through or get stored by our site."}
                 </p>
+                <p className="text-xs font-semibold leading-relaxed text-amber-700 dark:text-amber-300">
+                  {isAr
+                    ? "💡 لو اخترت المحفظة الإلكترونية: تأكد إن فيها الرصيد كافي قبل البدء، وثبّت إشعاراتها لأن رمز التأكيد (OTP) بيوصل عليها، وكمّل التأكيد فوراً — جلسة الدفع بتقفل تلقائياً بعد دقايق لو ماتأكدتش."
+                    : "💡 Paying with a mobile wallet? Make sure it has sufficient balance first, keep its notifications on because the OTP arrives there, and confirm immediately — the gateway session auto-expires within minutes if unconfirmed."}
+                </p>
               </div>
 
               {/* Contact Phone & Email */}

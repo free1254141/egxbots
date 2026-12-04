@@ -18,7 +18,7 @@ import os
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -196,47 +196,99 @@ def _deliver_support_copy_once(rest: str, headers: Dict[str, str], user_id: str,
         return False
 
 
-def message_for(stage: int, days_left: int, end_date: str) -> str:
-    """Compose clear, actionable Arabic renewal reminder."""
-    if stage == 7:
-        lead = f"🔔 تذكير من EGX BOTS PRO\n\nفاضل {days_left} أيام على انتهاء اشتراكك."
+def _days_ar(n: int) -> str:
+    n = abs(int(n))
+    if n == 1:
+        return "يوم"
+    if n == 2:
+        return "يومين"
+    if 3 <= n <= 10:
+        return f"{n} أيام"
+    return f"{n} يوم"
+
+
+def message_for(
+    stage: int,
+    days_left: int,
+    end_date: str,
+    price_egp: int | None = None,
+    window_end: str | None = None,
+) -> str:
+    """Compose clear, actionable Arabic renewal reminder.
+
+    The message must state the price the user will actually pay and, for
+    grandfathered founders, the last day their old rate is still protected.
+    Silence about both is what let lapsed founders discover a 3x price hike
+    on the pricing page instead of in the reminder.
+    """
+    if stage == 15:
+        lead = f"🔔 تذكير من EGX BOTS PRO\n\nفاضل {_days_ar(days_left)} على انتهاء اشتراكك."
+    elif stage == 7:
+        lead = f"🔔 تذكير من EGX BOTS PRO\n\nفاضل {_days_ar(days_left)} على انتهاء اشتراكك."
     elif stage == 3:
         if days_left == 1:
             lead = "⏳ تذكير من EGX BOTS PRO\n\nفاضل يوم واحد على انتهاء اشتراكك."
         elif days_left == 2:
             lead = "⏳ تذكير من EGX BOTS PRO\n\nفاضل يومين على انتهاء اشتراكك."
         else:
-            lead = f"⏳ تذكير من EGX BOTS PRO\n\nفاضل {days_left} أيام على انتهاء اشتراكك."
-    else:
+            lead = f"⏳ تذكير من EGX BOTS PRO\n\nفاضل {_days_ar(days_left)} على انتهاء اشتراكك."
+    elif stage == 0:
         if days_left < 0:
-            lead = "⚠️ تنبيه من EGX BOTS PRO\n\nاشتراكك انتهى مؤخراً."
+            lead = "⚠️ تنبيه من EGX BOTS PRO\n\nاشتراكك انتهى أمس."
         else:
             lead = "⚠️ تذكير من EGX BOTS PRO\n\nاشتراكك بينتهي النهارده."
+    else:
+        lead = f"⚠️ تنبيه من EGX BOTS PRO\n\nاشتراكك انتهى من {_days_ar(days_left)}."
 
-    return (
-        f"{lead}\n"
-        f"تاريخ الانتهاء: {end_date}\n\n"
-        "للاستمرار في الاستفادة من الإشارات الفورية وروبوتات التداول وأدوات Pro، "
-        "تقدر تجدّد اشتراكك من هنا:\n"
-        f"{SITE_URL}\n\n"
-        "لو كنت جدّدت بالفعل، تجاهل الرسالة دي."
+    lines = [lead, f"تاريخ الانتهاء: {end_date}"]
+
+    if price_egp and price_egp < 150 and window_end:
+        lines.append(
+            f"سعرك كمؤسس محفوظ: {price_egp} ج.م/شهر — لحد {window_end}.\n"
+            "بعد التاريخ ده بيرجع للسعر الرسمي 150 ج.م/شهر."
+        )
+    elif price_egp:
+        lines.append(f"سعر التجديد الحالي: {price_egp} ج.م/شهر.")
+
+    lines.append(
+        "للاستمرار في الإشارات الفورية وروبوتات التداول وأدوات Pro، جدّد من هنا:\n"
+        f"{SITE_URL}"
     )
+    if stage <= 0:
+        lines.append(
+            "مش عايز تكمل على Pro؟ عندك باقة الشات الذكي لوحدها بـ100 ج.م/شهر "
+            f"أو باقة VIP لوحدها بـ100 ج.م/شهر من نفس اللينك."
+        )
+    lines.append("لو كنت جدّدت بالفعل، تجاهل الرسالة دي.")
+    return "\n\n".join(lines)
 
 
 def determine_reminder_stage(days_left: int) -> Optional[int]:
     """
     Map remaining days to target reminder stage with catch-up windows
     so skipped days (e.g. weekend/holidays) do not miss alerts:
+      - Stage 15: 8 to 15 days remaining
       - Stage 7: 4 to 7 days remaining
       - Stage 3: 1 to 3 days remaining
       - Stage 0: -1 to 0 days remaining (expired today or yesterday)
+      - Stage -3: -4 to -2 days after expiry
+      - Stage -7: -9 to -5 days after expiry
+      - Stage -15: -20 to -10 days after expiry
     """
+    if 8 <= days_left <= 15:
+        return 15
     if 4 <= days_left <= 7:
         return 7
     if 1 <= days_left <= 3:
         return 3
     if -1 <= days_left <= 0:
         return 0
+    if -4 <= days_left <= -2:
+        return -3
+    if -9 <= days_left <= -5:
+        return -7
+    if -20 <= days_left <= -10:
+        return -15
     return None
 
 
@@ -244,6 +296,48 @@ def is_lifetime_plan(plan_id: str) -> bool:
     """Check if a plan should never receive expiration reminders."""
     p = str(plan_id or "").lower().strip()
     return "lifetime" in p or p in LIFETIME_KEYWORDS
+
+
+def renewal_price_for(user_id: str) -> Tuple[Optional[int], Optional[str]]:
+    """Return (monthly price, founder window end date) for the reminder copy.
+
+    Uses the same billing rules as checkout so the message can never promise a
+    price the pricing page will not honour. Failures degrade to no price line
+    rather than blocking the reminder.
+    """
+    try:
+        from api.payment_common import GRANDFATHER_GRACE_DAYS, plan_amount_egp
+
+        price = int(round(float(plan_amount_egp("pro", user_id=user_id))))
+        window_end = None
+        if price < 150:
+            sub = (
+                _supabase_client()
+                .table("subscriptions")
+                .select("current_period_end")
+                .eq("user_id", user_id)
+                .order("current_period_end", desc=True)
+                .limit(1)
+                .execute()
+            )
+            row = (sub.data or [None])[0] or {}
+            raw = row.get("current_period_end")
+            if raw:
+                end_dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                if end_dt.tzinfo is None:
+                    end_dt = end_dt.replace(tzinfo=timezone.utc)
+                window_end = (end_dt + timedelta(days=GRANDFATHER_GRACE_DAYS)).date().isoformat()
+        return price, window_end
+    except Exception as exc:  # noqa: BLE001 - copy must never break the run
+        print(f"[SUBSCRIPTION_REMINDERS] [warn] price lookup failed user={user_id}: {exc}")
+        return None, None
+
+
+def _supabase_client():
+    from api.stock_ai import _init_supabase, supabase as _sb
+
+    _init_supabase()
+    return _sb
 
 
 def run_subscription_reminders(
@@ -283,20 +377,29 @@ def _execute_subscription_reminders(
     telegram_token = get_telegram_token()
     rest = f"{supabase_url}/rest/v1"
 
-    # 1. Fetch active subscriptions with a set period end
-    resp = requests.get(
-        f"{rest}/subscriptions",
-        headers=headers,
-        params={
-            "select": "id,user_id,plan_id,status,current_period_end",
-            "status": "eq.active",
-            "current_period_end": "not.is.null",
-            "limit": "1000",
-        },
-        timeout=API_TIMEOUT,
-    )
-    resp.raise_for_status()
-    subscriptions = resp.json()
+    # 1. Fetch active subscriptions plus recently lapsed ones (post-expiry stages)
+    def _fetch(params: List[Tuple[str, str]]) -> List[Dict[str, Any]]:
+        r = requests.get(f"{rest}/subscriptions", headers=headers, params=params, timeout=API_TIMEOUT)
+        r.raise_for_status()
+        return r.json()
+
+    active_subs = _fetch([
+        ("select", "id,user_id,plan_id,status,current_period_end"),
+        ("status", "eq.active"),
+        ("current_period_end", "not.is.null"),
+        ("limit", "1000"),
+    ])
+    # Lapsed rows are usually flipped to 'canceled'; keep the lookback tight so
+    # the sweep stays cheap. Covers the -3 / -7 / -15 stages.
+    lapsed_from = (now - timedelta(days=21)).isoformat()
+    lapsed_subs = _fetch([
+        ("select", "id,user_id,plan_id,status,current_period_end"),
+        ("status", "eq.canceled"),
+        ("current_period_end", f"gte.{lapsed_from}"),
+        ("current_period_end", f"lt.{now.isoformat()}"),
+        ("limit", "1000"),
+    ])
+    subscriptions = active_subs + lapsed_subs
 
     eligible = []
     user_ids = set()
@@ -315,6 +418,24 @@ def _execute_subscription_reminders(
         if stage is not None:
             eligible.append((sub, end_dt, days_left, stage))
             user_ids.add(sub["user_id"])
+
+    # A user can hold several historical rows. Keep the one that matters most:
+    # an active subscription wins, otherwise the most recent period end.
+    best: Dict[str, Tuple[Dict[str, Any], datetime, int, int]] = {}
+    for item in eligible:
+        sub, end_dt, days_left, stage = item
+        prev = best.get(sub["user_id"])
+        if prev is None:
+            best[sub["user_id"]] = item
+            continue
+        prev_active = str(prev[0].get("status")) == "active"
+        cur_active = str(sub.get("status")) == "active"
+        if cur_active and not prev_active:
+            best[sub["user_id"]] = item
+        elif cur_active == prev_active and end_dt > prev[1]:
+            best[sub["user_id"]] = item
+    eligible = sorted(best.values(), key=lambda x: x[1])
+    user_ids = {item[0]["user_id"] for item in eligible}
 
     if not eligible:
         print("[SUBSCRIPTION_REMINDERS] [done] No reminders due today")
@@ -335,6 +456,15 @@ def _execute_subscription_reminders(
     profiles = prof_resp.json()
     profile_by_id = {p["id"]: p for p in profiles}
 
+    # Users who already renewed must not get a "your subscription ended" nudge
+    # from an older lapsed row.
+    renewed_users = {
+        s["user_id"]
+        for s in active_subs
+        if s.get("current_period_end")
+        and datetime.fromisoformat(str(s["current_period_end"]).replace("Z", "+00:00")) > now
+    }
+
     sent = 0
     failed = 0
     skipped = 0
@@ -343,6 +473,10 @@ def _execute_subscription_reminders(
         profile = profile_by_id.get(sub["user_id"], {})
         raw_chat_id = profile.get("telegram_chat_id")
         chat_id = parse_chat_id(raw_chat_id)
+
+        if str(sub.get("status")) != "active" and sub["user_id"] in renewed_users:
+            print(f"[SUBSCRIPTION_REMINDERS] [skip] user already renewed user={sub['user_id']}")
+            continue
 
         if dry_run:
             print(f"[SUBSCRIPTION_REMINDERS] [dry-run] would send stage={stage} to user={sub['user_id']} chat_id={chat_id}")
@@ -429,7 +563,14 @@ def _execute_subscription_reminders(
             continue
 
         # Send Telegram notification (if user has linked Telegram)
-        msg_text = message_for(stage, days_left, end_dt.astimezone(CAIRO).date().isoformat())
+        price_egp, window_end = renewal_price_for(sub["user_id"])
+        msg_text = message_for(
+            stage,
+            days_left,
+            end_dt.astimezone(CAIRO).date().isoformat(),
+            price_egp=price_egp,
+            window_end=window_end,
+        )
 
         if not chat_id:
             skipped += 1

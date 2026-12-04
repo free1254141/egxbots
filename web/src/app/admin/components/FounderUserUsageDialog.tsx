@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -219,9 +219,9 @@ export default function FounderUserUsageDialog({
                   {userSummary.badge_label}
                 </span>
               ) : null}
-              {founder?.in_grace_72h && (
+              {founder?.in_grace_window && (
                 <span className="text-[10px] font-black px-2 py-0.5 border border-black bg-amber-400 text-black">
-                  {isAr ? "مهلة 72 ساعة ⚠️" : "72h Grace ⚠️"}
+                  {isAr ? "داخل مهلة التجديد ⚠️" : "Renewal window ⚠️"}
                 </span>
               )}
             </div>

@@ -63,6 +63,9 @@ _last_vip_revocation_at = time.monotonic()
 _last_subscription_reminders_at = time.monotonic()
 _last_marketing_lifecycle_at = time.monotonic()
 _last_short_swings_retry_at = time.monotonic()
+# Payment health: reconcile gateway state and rescue abandoned checkouts.
+_last_easykash_reconcile_at = time.monotonic()
+_last_abandoned_recovery_at = time.monotonic()
 _last_phase_attempts = {}
 _saudi_last_phase_attempts = {}
 _gcc_last_phase_attempts = {}
@@ -701,7 +704,7 @@ def _retry_saudi_stages(now_riyadh):
 
 
 def _scheduler_worker():
-    global _scheduler_state, _last_recommendation_retry_at, _last_vip_revocation_at, _last_subscription_reminders_at, _last_marketing_lifecycle_at, _last_short_swings_retry_at
+    global _scheduler_state, _last_recommendation_retry_at, _last_vip_revocation_at, _last_subscription_reminders_at, _last_marketing_lifecycle_at, _last_short_swings_retry_at, _last_easykash_reconcile_at, _last_abandoned_recovery_at
     print("[DAILY-JOB-SCHEDULER] Worker started.")
 
     # Pending Telegram events are exceptional retries, not a realtime queue.
@@ -710,6 +713,12 @@ def _scheduler_worker():
     vip_revocation_interval = _positive_interval_seconds("VIP_REVOCATION_INTERVAL_SECONDS", 21600, 300)
     subscription_reminders_interval = _positive_interval_seconds("SUBSCRIPTION_REMINDERS_INTERVAL_SECONDS", 43200, 3600)
     marketing_lifecycle_interval = _positive_interval_seconds("MARKETING_LIFECYCLE_INTERVAL_SECONDS", 1800, 600)
+    # Gateway reconciliation closes zombie pending orders whose browser poll never
+    # returned. Cheap and idempotent, so it can run hourly.
+    easykash_reconcile_interval = _positive_interval_seconds("EASYKASH_RECONCILE_INTERVAL_SECONDS", 3600, 900)
+    # Abandoned-checkout outreach is user-facing. 0 disables it; the job itself
+    # enforces a per-user cooldown so a restart cannot re-message anyone.
+    abandoned_recovery_interval = _positive_interval_seconds("ABANDONED_RECOVERY_INTERVAL_SECONDS", 86400, 3600)
 
     while not _stop_event.is_set():
         try:
@@ -764,6 +773,26 @@ def _scheduler_worker():
                 except Exception as mkt_err:
                     print(f"[DAILY-JOB-SCHEDULER] Marketing lifecycle check failed: {mkt_err}")
                 _last_marketing_lifecycle_at = now_monotonic
+
+            if now_monotonic - _last_easykash_reconcile_at >= easykash_reconcile_interval:
+                try:
+                    from api.jobs.easykash_reconcile import run_easykash_reconcile
+                    result = run_easykash_reconcile()
+                    if result.get("changed"):
+                        print(f"[DAILY-JOB-SCHEDULER] EasyKash reconcile: {result}")
+                except Exception as reconcile_err:
+                    print(f"[DAILY-JOB-SCHEDULER] EasyKash reconcile failed: {reconcile_err}")
+                _last_easykash_reconcile_at = now_monotonic
+
+            if abandoned_recovery_interval > 0 and now_monotonic - _last_abandoned_recovery_at >= abandoned_recovery_interval:
+                try:
+                    from jobs.send_failed_payment_recovery import run_recovery_outreach
+                    result = run_recovery_outreach()
+                    if result:
+                        print(f"[DAILY-JOB-SCHEDULER] Abandoned checkout outreach: {result}")
+                except Exception as recovery_err:
+                    print(f"[DAILY-JOB-SCHEDULER] Abandoned checkout outreach failed: {recovery_err}")
+                _last_abandoned_recovery_at = now_monotonic
 
             # Independent Saudi (Tadawul / TASI) schedule runs in its own daemon thread so it never delays EGX.
             now_riyadh = _now_riyadh()

@@ -188,6 +188,7 @@ FILES_TO_SYNC = [
     "api/web_origin.py",
     "api/jobs/__init__.py",
     "api/jobs/telegram_subscription_reminders.py",
+    "api/jobs/easykash_reconcile.py",
     "api/jobs/monthly_journey_admin_reminder.py",
     "api/social_scheduler.py",
     "requirements.txt",

@@ -35,8 +35,42 @@ from api.marketing_lifecycle import (
 TELEGRAM_SUPPORT_URL = "https://t.me/egxbots_bot"
 PRICING_CHECKOUT_URL = f"{APP_URL}/pricing"
 
+# Only chase checkouts that are recent enough to still be actionable, and never
+# repeat the same nudge within a week.
+CHECKOUT_LOOKBACK_DAYS = 14
+RECOVERY_COOLDOWN_DAYS = 7
 
-def send_failed_payment_telegram(chat_id: str | int, display_name: str) -> bool:
+
+def _founder_window_end(user_id: str) -> Optional[str]:
+    """Last date the user's grandfathered price is still honoured."""
+    try:
+        from api.payment_common import GRANDFATHER_GRACE_DAYS
+
+        sub = (
+            supabase.table("subscriptions")
+            .select("current_period_end")
+            .eq("user_id", user_id)
+            .order("current_period_end", desc=True)
+            .limit(1)
+            .execute()
+        )
+        raw = ((sub.data or [None])[0] or {}).get("current_period_end")
+        if not raw:
+            return None
+        end_dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if end_dt.tzinfo is None:
+            end_dt = end_dt.replace(tzinfo=timezone.utc)
+        return (end_dt + timedelta(days=GRANDFATHER_GRACE_DAYS)).date().isoformat()
+    except Exception:
+        return None
+
+
+def send_failed_payment_telegram(
+    chat_id: str | int,
+    display_name: str,
+    founder_price: Optional[int] = None,
+    window_end: Optional[str] = None,
+) -> bool:
     """Sends a friendly EasyKash-only recovery message to the user's Telegram."""
     token = os.getenv("ARTORO_AI_BOT") or os.getenv("SUPPORT_BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
@@ -44,6 +78,14 @@ def send_failed_payment_telegram(chat_id: str | int, display_name: str) -> bool:
 
     relay_url = (os.getenv("TELEGRAM_RELAY_URL", "https://api.telegram.org")).rstrip("/")
     clean_name = html.escape(display_name or "المستثمر")
+
+    if founder_price in (50, 100) and window_end:
+        founder_line = (
+            f"• 👑 <b>الباقة الشاملة Pro:</b> {founder_price} ج.م/شهر بسعرك المحفوظ كمؤسس "
+            f"لحد <b>{window_end}</b> (بدلاً من 150 ج.م/شهر)\n"
+        )
+    else:
+        founder_line = "• 👑 <b>الباقة الشاملة Pro:</b> 150 ج.م/شهر\n"
 
     text = (
         f"أهلاً بك يا <b>{clean_name}</b> 👋\n\n"
@@ -55,7 +97,7 @@ def send_failed_payment_telegram(chat_id: str | int, display_name: str) -> bool:
         "📌 <b>الباقات المتاحة الآن عبر الموقع:</b>\n"
         "• 🤖 <b>الشات الذكي فقط:</b> 100 ج.م/شهر\n"
         "• 📡 <b>تليجرام VIP فقط:</b> 100 ج.م/شهر\n"
-        "• 👑 <b>الباقة الشاملة Pro:</b> 150 ج.م/شهر (مع حفظ سعر <b>50 / 100 ج.م</b> تلقائياً للمؤسسين المؤهلين)\n\n"
+        f"{founder_line}\n"
         "لو محتاج مساعدة فنية في إتمام العملية، راسلنا مباشرة عبر البوت وسنساعدك فوراً.\n"
         "⚠️ <i>المنصة أدوات تحليل فني وإحصائي (SaaS) لأغراض البحث الشخصي فقط.</i>"
     )
@@ -89,11 +131,16 @@ def send_failed_payment_email(user_id: str, email: str, display_name: str) -> bo
         return False
 
     pro_price, founder_tier = _resolve_user_pro_offer(user_id)
-    founder_note = (
-        f" (وسعرك المحفوظ كمؤسس هو <strong>{founder_tier} ج.م/شهر</strong> على الباقة الشاملة)"
-        if founder_tier in (50, 100)
-        else ""
-    )
+    window_end = _founder_window_end(user_id) if founder_tier in (50, 100) else None
+    if founder_tier in (50, 100) and window_end:
+        founder_note = (
+            f" (وسعرك المحفوظ كمؤسس هو <strong>{founder_tier} ج.م/شهر</strong> "
+            f"لحد <strong>{window_end}</strong> على الباقة الشاملة)"
+        )
+    elif founder_tier in (50, 100):
+        founder_note = f" (وسعرك المحفوظ كمؤسس هو <strong>{founder_tier} ج.م/شهر</strong> على الباقة الشاملة)"
+    else:
+        founder_note = ""
 
     clean_name = display_name or "المستثمر"
     subject = f"واجهت مشكلة في الدفع عبر EasyKash يا {clean_name}؟ إليك الحل السريع 💳"
@@ -139,31 +186,50 @@ def send_failed_payment_email(user_id: str, email: str, display_name: str) -> bo
 
 
 def get_failed_checkout_targets() -> List[Dict[str, Any]]:
-    """Returns unique users with failed/pending checkout orders who are not currently Pro."""
+    """Returns unique users with recent failed/abandoned EasyKash checkouts.
+
+    Bounded on purpose: an order older than two weeks is no longer an abandoned
+    checkout, it is history. Chasing it looks like spam and hurts deliverability.
+    """
     _init_supabase()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=CHECKOUT_LOOKBACK_DAYS)).isoformat()
     orders = (
         supabase.table("local_payment_orders")
         .select("id, user_id, amount_egp, status, created_at, provider")
-        .neq("status", "approved")
+        .in_("status", ["pending", "submitted", "failed", "expired"])
+        .gte("created_at", cutoff)
         .order("created_at", desc=True)
-        .limit(100)
+        .limit(200)
         .execute()
     )
 
-    user_ids = list(dict.fromkeys([o["user_id"] for o in orders.data if o.get("user_id")]))
+    rows = orders.data or []
+    user_ids = list(dict.fromkeys([o["user_id"] for o in rows if o.get("user_id")]))
     targets = []
 
     for uid in user_ids:
-        # Check if already Pro
+        # Anyone who already has access does not need a payment-rescue message.
         sub_res = (
             supabase.table("subscriptions")
-            .select("status")
+            .select("status,current_period_end")
             .eq("user_id", uid)
-            .eq("status", "active")
+            .in_("status", ["active", "trialing"])
             .limit(1)
             .execute()
         )
         if sub_res.data:
+            continue
+
+        # If a later attempt already succeeded, the earlier failure is resolved.
+        approved = (
+            supabase.table("local_payment_orders")
+            .select("id")
+            .eq("user_id", uid)
+            .eq("status", "approved")
+            .limit(1)
+            .execute()
+        )
+        if approved.data:
             continue
 
         email = ""
@@ -206,8 +272,8 @@ def get_failed_checkout_targets() -> List[Dict[str, Any]]:
 def dispatch_failed_payment_recovery_for_user(user_id: str) -> Dict[str, Any]:
     """Triggers empathetic outreach for a specific user whose payment failed or was incomplete."""
     _init_supabase()
-    # Check cooldown (avoid sending more than once every 24 hours to the same user)
-    if has_recent_message(user_id, "failed_payment_recovery", cooldown_days=1):
+    # One nudge per week. Anything shorter trains people to ignore the message.
+    if has_recent_message(user_id, "failed_payment_recovery", cooldown_days=RECOVERY_COOLDOWN_DAYS):
         return {"ok": True, "skipped": "cooldown"}
 
     # Check if user has already become active Pro
@@ -215,7 +281,7 @@ def dispatch_failed_payment_recovery_for_user(user_id: str) -> Dict[str, Any]:
         supabase.table("subscriptions")
         .select("id")
         .eq("user_id", user_id)
-        .eq("status", "active")
+        .in_("status", ["active", "trialing"])
         .limit(1)
         .execute()
     )
@@ -249,7 +315,14 @@ def dispatch_failed_payment_recovery_for_user(user_id: str) -> Dict[str, Any]:
 
     tg_sent = False
     if p.get("telegram_chat_id"):
-        tg_sent = send_failed_payment_telegram(p["telegram_chat_id"], name)
+        _, founder_tier = _resolve_user_pro_offer(user_id)
+        window_end = _founder_window_end(user_id) if founder_tier in (50, 100) else None
+        tg_sent = send_failed_payment_telegram(
+            p["telegram_chat_id"],
+            name,
+            founder_price=founder_tier if founder_tier in (50, 100) else None,
+            window_end=window_end,
+        )
 
     email_sent = False
     if email and "@" in email and "test" not in email.lower() and email != "egxbots@gmail.com":
@@ -288,6 +361,15 @@ def dispatch_to_all_failed_targets() -> Dict[str, Any]:
 
     print(f"\nCompleted! Stats: {stats}")
     return stats
+
+
+def run_recovery_outreach() -> Dict[str, Any]:
+    """Scheduler entrypoint: bounded, cooldown-guarded abandoned-checkout outreach."""
+    try:
+        return dispatch_to_all_failed_targets()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[RECOVERY] run_recovery_outreach failed: {exc}")
+        return {"error": str(exc)[:300]}
 
 
 if __name__ == "__main__":

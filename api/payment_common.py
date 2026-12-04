@@ -14,6 +14,11 @@ _SETTINGS_CACHE_SECONDS = 15
 _settings_cache: dict = {"fetched_at": 0.0, "row": None}
 _ELIGIBILITY_MEMO: ContextVar[dict | None] = ContextVar("billing_eligibility_memo", default=None)
 
+# Founders keep their 50 / 100 EGP rate for this long after a lapse. A 3-day window
+# meant a forgotten renewal silently tripled the price, which is why almost no
+# founder ever came back.
+GRANDFATHER_GRACE_DAYS = 45
+
 
 @contextmanager
 def eligibility_scope():
@@ -130,7 +135,13 @@ def pro_discount_active() -> bool:
 
 
 def _has_active_or_grace_subscription(user_id: str) -> bool:
-    """Return True if the user's latest subscription is active or within 3-day grace."""
+    """Return True if the user's latest subscription is active or within the founder renewal window.
+
+    The window is deliberately generous: a founder who lapses for a few weeks should
+    still be able to come back at the price they originally signed up for. A short
+    window silently tripled the price for lapsed 50 EGP founders and was the main
+    reason they never returned.
+    """
     sub_res = (
         supabase.table("subscriptions")
         .select("status, current_period_end")
@@ -153,13 +164,22 @@ def _has_active_or_grace_subscription(user_id: str) -> bool:
                 end_dt = end_dt.replace(tzinfo=timezone.utc)
             if now < end_dt:
                 return True
-            if now <= end_dt + timedelta(days=3):
+            if now <= end_dt + timedelta(days=GRANDFATHER_GRACE_DAYS):
                 return True
             return False
         except Exception:
             pass
 
     return status in ("active", "trialing")
+
+
+def founder_price_window_end(subscription_end: datetime | None) -> datetime | None:
+    """Last moment a lapsed founder keeps the grandfathered price."""
+    if subscription_end is None:
+        return None
+    if subscription_end.tzinfo is None:
+        subscription_end = subscription_end.replace(tzinfo=timezone.utc)
+    return subscription_end + timedelta(days=GRANDFATHER_GRACE_DAYS)
 
 
 def _has_non_coupon_order(rows: object) -> bool:
@@ -182,8 +202,8 @@ def is_user_eligible_for_50_egp_renewal(user_id: str | None) -> bool:
 
     Rules:
     1. User must have previously joined under the 50 EGP founders era (tracked in founders_offer_members or non-coupon 50 EGP Pro orders).
-    2. User is currently active, OR expired within the 3-day grace period (72 hours).
-    3. If expired > 3 days ago without renewing, or new user, eligibility is forfeited (price becomes 100 EGP).
+    2. User is currently active, OR lapsed within the founder renewal window (45 days).
+    3. If lapsed beyond that window, or new user, eligibility is forfeited (price becomes 100 EGP).
     """
     if not user_id or user_id == "ba9c27e8-f62d-452f-8a29-dc77fd092207":
         return False
@@ -236,8 +256,8 @@ def is_user_eligible_for_100_egp_renewal(user_id: str | None) -> bool:
 
     Rules:
     1. User joined under founders offer (tracked in founders_offer_members or approved non-coupon 100 EGP Pro orders).
-    2. User is currently active, OR expired within the 3-day grace period (72 hours).
-    3. If expired > 3 days ago without renewing, eligibility is forfeited (reverts to regular 150 EGP once offer ends).
+    2. User is currently active, OR lapsed within the founder renewal window (45 days).
+    3. If lapsed beyond that window, eligibility is forfeited (reverts to regular 150 EGP once offer ends).
     """
     if not user_id or user_id == "ba9c27e8-f62d-452f-8a29-dc77fd092207":
         return False

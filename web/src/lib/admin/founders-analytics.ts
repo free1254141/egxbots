@@ -9,7 +9,7 @@ export type FounderCohort = "50_EGP" | "100_EGP" | "REGULAR" | "LIFETIME" | "B2B
 export type FounderStatus =
   | "renewed_active"
   | "active_first_term"
-  | "in_grace_72h"
+  | "in_grace_window"
   | "churned";
 
 export interface FounderMemberInput {
@@ -64,7 +64,7 @@ export interface FounderAnalyticsRow {
   current_period_end: string | null;
   is_active: boolean;
   is_lifetime: boolean;
-  in_grace_72h: boolean;
+  in_grace_window: boolean;
   status: FounderStatus;
   days_until_expiry: number | null;
   hours_until_expiry: number | null;
@@ -76,7 +76,7 @@ export interface FoundersCohortSummary {
   renewed: number;
   first_term_active: number;
   expired: number;
-  in_grace_72h: number;
+  in_grace_window: number;
   matured_total: number;
   overall_retention_rate: number;
   matured_retention_rate: number;
@@ -92,7 +92,7 @@ export interface FoundersRetentionSummary {
   renewed_count: number;
   first_term_active_count: number;
   expired_count: number;
-  in_grace_72h_count: number;
+  in_grace_window_count: number;
   churned_past_grace_count: number;
   matured_count: number;
   due_within_3_days_count: number;
@@ -113,7 +113,9 @@ export const FOUNDERS_ADMIN_USER_IDS = ADMIN_EXCLUDED_USER_IDS;
 export const FOUNDERS_ADMIN_EMAILS = ADMIN_EXCLUDED_EMAILS;
 
 const FIFTY_ERA_CUTOFF_MS = Date.parse("2026-11-01T00:00:00Z");
-const GRACE_WINDOW_MS = 72 * 60 * 60 * 1000;
+// Founder renewal window. Mirrors GRANDFATHER_GRACE_DAYS in api/payment_common.py:
+// a lapsed founder keeps the grandfathered price for this long after expiry.
+const GRACE_WINDOW_MS = 45 * 24 * 60 * 60 * 1000;
 const THREE_DAYS_MS = 72 * 60 * 60 * 1000;
 const MS_PER_HOUR = 60 * 60 * 1000;
 const MS_PER_DAY = 24 * MS_PER_HOUR;
@@ -298,7 +300,7 @@ function summarizeCohort(rows: FounderAnalyticsRow[]): FoundersCohortSummary {
   const renewed = rows.filter((r) => r.status === "renewed_active").length;
   const first_term_active = rows.filter((r) => r.status === "active_first_term").length;
   const expired = rows.filter((r) => !r.is_active).length;
-  const in_grace_72h = rows.filter((r) => r.status === "in_grace_72h").length;
+  const in_grace_window = rows.filter((r) => r.status === "in_grace_window").length;
   const matured_total = renewed + expired;
 
   return {
@@ -307,7 +309,7 @@ function summarizeCohort(rows: FounderAnalyticsRow[]): FoundersCohortSummary {
     renewed,
     first_term_active,
     expired,
-    in_grace_72h,
+    in_grace_window,
     matured_total,
     overall_retention_rate: roundPct(active, total),
     matured_retention_rate: roundPct(renewed, matured_total),
@@ -418,15 +420,15 @@ export function summarizeFoundersRetention(params: {
         (!endIso || endMs > nowMs)
     );
 
-    const inGrace72h = Boolean(!isActive && endMs > 0 && endMs <= nowMs && nowMs - endMs <= GRACE_WINDOW_MS);
+    const inGraceWindow = Boolean(!isActive && endMs > 0 && endMs <= nowMs && nowMs - endMs <= GRACE_WINDOW_MS);
     const hasRenewed = isActive && (userOrders.length >= 2 || isLifetime);
 
     const status: FounderStatus = isActive
       ? hasRenewed
         ? "renewed_active"
         : "active_first_term"
-      : inGrace72h
-      ? "in_grace_72h"
+      : inGraceWindow
+      ? "in_grace_window"
       : "churned";
 
     const diffMs = endMs > 0 ? endMs - nowMs : null;
@@ -451,7 +453,7 @@ export function summarizeFoundersRetention(params: {
       current_period_end: endIso,
       is_active: isActive,
       is_lifetime: isLifetime,
-      in_grace_72h: inGrace72h,
+      in_grace_window: inGraceWindow,
       status,
       days_until_expiry: daysUntil,
       hours_until_expiry: hoursUntil,
@@ -492,8 +494,8 @@ export function summarizeFoundersRetention(params: {
     renewed_count: overall.renewed,
     first_term_active_count: overall.first_term_active,
     expired_count: overall.expired,
-    in_grace_72h_count: overall.in_grace_72h,
-    churned_past_grace_count: overall.expired - overall.in_grace_72h,
+    in_grace_window_count: overall.in_grace_window,
+    churned_past_grace_count: overall.expired - overall.in_grace_window,
     matured_count: overall.matured_total,
     due_within_3_days_count: dueWithin3Days,
     overall_retention_rate: overall.overall_retention_rate,

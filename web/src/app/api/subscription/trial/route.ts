@@ -273,7 +273,7 @@ export async function GET(request: Request) {
         eligible: true,
         has_used_trial: false,
         telegram_linked: Boolean(telegramChatId),
-        requires_telegram_link: true,
+        requires_telegram_link: false,
       },
       { headers: TRIAL_CACHE_HEADERS }
     );
@@ -284,6 +284,83 @@ export async function GET(request: Request) {
       { status: 500 }
     );
   }
+}
+
+type DirectTrialResult =
+  | { success: true; expires_at: string; message: string }
+  | { success: false; error: string; message: string };
+
+/**
+ * Activates the trial with table writes when the database function still
+ * enforces the retired Telegram gate.
+ *
+ * The anti-abuse checks have already run in `checkTrialAbuse` above, and the
+ * unique row in `subscription_trials` is what prevents a second trial. The RPC
+ * remains the primary path; this is a forward-compatible fallback so shipping
+ * the route does not depend on a database migration window.
+ */
+async function activateTrialDirectly(
+  client: any,
+  input: {
+    userId: string;
+    canonicalEmail: string | null;
+    ipHash: string | null;
+    deviceHash: string | null;
+    telegramChatId: string | null;
+  }
+): Promise<DirectTrialResult> {
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 3 * 86400 * 1000);
+
+  const { error: trialError } = await client.from("subscription_trials").insert({
+    user_id: input.userId,
+    started_at: now.toISOString(),
+    expires_at: expiresAt.toISOString(),
+  });
+
+  if (trialError) {
+    if (String(trialError.code) === "23505") {
+      return { success: false, error: "TRIAL_ALREADY_USED", message: "لقد استخدمت الفترة التجريبية من قبل" };
+    }
+    console.error("[api/subscription/trial] direct trial insert failed:", trialError);
+    return { success: false, error: "TRIAL_START_FAILED", message: "تعذر تفعيل التجربة، حاول مرة أخرى" };
+  }
+
+  const { error: guardError } = await client.from("trial_abuse_guards").insert({
+    user_id: input.userId,
+    canonical_email: input.canonicalEmail || `uid:${input.userId}`,
+    ip_hash: input.ipHash,
+    device_hash: input.deviceHash,
+    telegram_chat_id: input.telegramChatId,
+    created_at: now.toISOString(),
+  });
+  if (guardError) {
+    console.warn("[api/subscription/trial] trial guard insert skipped:", guardError);
+  }
+
+  const { error: subError } = await client.from("subscriptions").upsert(
+    {
+      user_id: input.userId,
+      plan_id: "pro",
+      status: "trialing",
+      provider: "trial",
+      current_period_start: now.toISOString(),
+      current_period_end: expiresAt.toISOString(),
+      updated_at: now.toISOString(),
+    },
+    { onConflict: "user_id" }
+  );
+
+  if (subError) {
+    console.error("[api/subscription/trial] direct subscription upsert failed:", subError);
+    return { success: false, error: "TRIAL_START_FAILED", message: "تعذر تفعيل التجربة، حاول مرة أخرى" };
+  }
+
+  return {
+    success: true,
+    expires_at: expiresAt.toISOString(),
+    message: "تم تفعيل تجربة Pro المجانية لمدة 3 أيام بنجاح!",
+  };
 }
 
 export async function POST(request: Request) {
@@ -360,17 +437,9 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!telegramChatId) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "TELEGRAM_LINK_REQUIRED",
-          message: "يرجى ربط حسابك ببوت تليجرام أولاً لتفعيل التجربة المجانية لمدة 3 أيام (خطوة واحدة في 5 ثوانٍ).",
-          telegram_bot_url: `https://t.me/egxbots_bot?start=${user.id}`,
-        },
-        { status: 400 }
-      );
-    }
+    // Telegram linking is optional: email / device / IP anti-abuse checks above
+    // already prevent repeat trials. Requiring Telegram before the trial was
+    // measured as the single biggest drop-off in the activation funnel.
 
     // Call RPC start_pro_trial (try extended 5-arg signature first, fall back to legacy 1-arg signature)
     let rpcRes = await client.rpc("start_pro_trial", {
@@ -390,7 +459,7 @@ export async function POST(request: Request) {
       });
     }
 
-    const { data, error } = rpcRes;
+    const { data: rpcData, error } = rpcRes;
 
     if (error) {
       console.error("[api/subscription/trial] RPC error:", error);
@@ -398,6 +467,17 @@ export async function POST(request: Request) {
         { ok: false, error: error.message || "Failed to start trial" },
         { status: 400 }
       );
+    }
+
+    let data = rpcData;
+    if (!data?.success && data?.error === "TELEGRAM_LINK_REQUIRED") {
+      data = await activateTrialDirectly(client, {
+        userId: user.id,
+        canonicalEmail: abuse.canonicalEmail || null,
+        ipHash,
+        deviceHash,
+        telegramChatId,
+      });
     }
 
     if (!data?.success) {

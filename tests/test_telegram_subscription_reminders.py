@@ -31,6 +31,11 @@ def test_is_lifetime_plan():
 
 
 def test_determine_reminder_stage():
+    # Stage 15 window: 8 to 15 days
+    assert determine_reminder_stage(15) == 15
+    assert determine_reminder_stage(12) == 15
+    assert determine_reminder_stage(8) == 15
+
     # Stage 7 window: 4 to 7 days
     assert determine_reminder_stage(7) == 7
     assert determine_reminder_stage(6) == 7
@@ -46,11 +51,18 @@ def test_determine_reminder_stage():
     assert determine_reminder_stage(0) == 0
     assert determine_reminder_stage(-1) == 0
 
+    # Post-expiry stages keep nudging a lapsed founder while the price is protected
+    assert determine_reminder_stage(-2) == -3
+    assert determine_reminder_stage(-4) == -3
+    assert determine_reminder_stage(-5) == -7
+    assert determine_reminder_stage(-9) == -7
+    assert determine_reminder_stage(-10) == -15
+    assert determine_reminder_stage(-20) == -15
+
     # Outside windows: None
-    assert determine_reminder_stage(8) is None
+    assert determine_reminder_stage(16) is None
     assert determine_reminder_stage(30) is None
-    assert determine_reminder_stage(-2) is None
-    assert determine_reminder_stage(-10) is None
+    assert determine_reminder_stage(-21) is None
 
 
 def test_get_telegram_token_never_uses_support_bot():
