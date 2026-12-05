@@ -28,7 +28,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 
-from api.stock_ai import supabase
+from api.stock_ai import _init_supabase, supabase
 
 try:
     from api.perf_utils import ALL_PAID_PLAN_IDS
@@ -328,8 +328,46 @@ def _build_email_html(headline: str, greeting: str, content_paragraphs: List[str
 </html>"""
 
 
-def _resolve_user_pro_offer(user_id: Optional[str] = None) -> tuple[int, Optional[int]]:
-    """Return ``(effective_pro_price_egp, founder_tier)`` respecting 50/100 EGP Founders lock."""
+def _founder_lock_deadline(user_id: Optional[str], founder_tier: Optional[int]) -> Optional[str]:
+    """YYYY-MM-DD of the last day the grandfathered founder price holds, or None.
+
+    Email mirror of the Telegram reminders' price-aware deadline line: an email
+    must never promise a founder price without saying when it expires.
+    """
+    if not user_id or founder_tier not in (50, 100):
+        return None
+    try:
+        from api.payment_common import founder_price_window_end
+
+        _init_supabase()
+        rows = (
+            supabase.table("subscriptions")
+            .select("current_period_end")
+            .eq("user_id", user_id)
+            .order("current_period_end", desc=True)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        raw = (rows[0] or {}).get("current_period_end") if rows else None
+        if not raw:
+            return None
+        end_dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if end_dt.tzinfo is None:
+            end_dt = end_dt.replace(tzinfo=timezone.utc)
+        window = founder_price_window_end(end_dt)
+        return window.date().isoformat() if window else None
+    except Exception:
+        return None
+
+
+def _resolve_user_pro_offer(user_id: Optional[str] = None) -> tuple[int, Optional[int], Optional[str]]:
+    """Return ``(effective_pro_price_egp, founder_tier, lock_deadline)`` respecting 50/100 EGP Founders lock.
+
+    ``lock_deadline`` is set only for founder-tier users; it is the date after
+    which their locked price reverts to the regular price.
+    """
     if user_id:
         try:
             from api.payment_common import (
@@ -338,9 +376,9 @@ def _resolve_user_pro_offer(user_id: Optional[str] = None) -> tuple[int, Optiona
             )
 
             if is_user_eligible_for_50_egp_renewal(user_id):
-                return 50, 50
+                return 50, 50, _founder_lock_deadline(user_id, 50)
             if is_user_eligible_for_100_egp_renewal(user_id):
-                return 100, 100
+                return 100, 100, _founder_lock_deadline(user_id, 100)
         except Exception:
             pass
 
@@ -348,12 +386,12 @@ def _resolve_user_pro_offer(user_id: Optional[str] = None) -> tuple[int, Optiona
         from api.payment_common import current_pro_offer_copy
 
         pro_price, _ = current_pro_offer_copy()
-        return int(round(float(pro_price))), None
+        return int(round(float(pro_price))), None, None
     except Exception:
-        return 150, None
+        return 150, None, None
 
 
-def _build_tiers_summary_html(pro_price: int, founder_tier: Optional[int] = None) -> str:
+def _build_tiers_summary_html(pro_price: int, founder_tier: Optional[int] = None, lock_deadline: Optional[str] = None) -> str:
     """Build FRA-compliant HTML block summarizing the 3-tier split or Founder Full Bundle lock."""
     duration_line = (
         "⏱️ <strong>خصم المدة التصاعدي:</strong> اختر أي مدة من شهر حتى 12 شهراً لأي باقة "
@@ -366,8 +404,14 @@ def _build_tiers_summary_html(pro_price: int, founder_tier: Optional[int] = None
     if founder_tier in (50, 100):
         six_m = 300 if founder_tier == 50 else 600
         one_y = 600 if founder_tier == 50 else 1200
+        deadline_line = (
+            f"• ⏳ السعر ده محفوظ ليك لحد <strong>{lock_deadline}</strong> — بعده يرجع السعر الرسمي 150 ج.م/شهر.<br>"
+            if lock_deadline
+            else ""
+        )
         return (
             f"<strong>🔒 سعرك محفوظ كمؤسس في الباقة الشاملة ({founder_tier} ج.م/شهر بدلاً من 150 ج.م):</strong><br>"
+            f"{deadline_line}"
             f"• <strong>الباقة الشاملة Pro:</strong> {founder_tier} ج.م/شهر — أو باقة 6 شهور بـ <strong>{six_m:,} ج.م</strong> / السنوية بـ <strong>{one_y:,} ج.م</strong> (سعر ثابت بدون خصم مدة إضافي).<br>"
             "• <strong>تشمل كل شيء معاً:</strong> 350 رسالة تحليلية شهرياً مع ARTORO + تحليل صور الشارت والمحفظة (Vision AI) + محفظة 15 سهماً + 5 مهام مجدولة يومياً + قنوات تليجرام VIP (EGX + TASI).<br>"
             "• كما يمكنك اختيار <strong>باقة الشات الذكي فقط (100 ج.م/شهر)</strong> أو <strong>باقة تليجرام VIP فقط (100 ج.م/شهر)</strong> مع خصم مدة تصاعدي حتى 25%.<br>"
@@ -453,7 +497,7 @@ def process_abandoned_checkouts() -> int:
                     continue
 
                 order_plan = str(order.get("plan_id") or "pro").strip().lower()
-                pro_price, founder_tier = _resolve_user_pro_offer(uid)
+                pro_price, founder_tier, lock_deadline = _resolve_user_pro_offer(uid)
 
                 if order_plan == "chat_only":
                     subject = "⏳ تذكير: استكمل اشتراكك في باقة الشات الذكي (100 ج.م/شهر) | EGX BOTS"
@@ -483,7 +527,7 @@ def process_abandoned_checkouts() -> int:
                     subject = f"⏳ تذكير: استكمل اشتراكك في الباقة الشاملة Pro ({pro_price} ج.م/شهر) | EGX BOTS"
                     paragraphs = [
                         "لاحظنا أنك بدأت خطوات الاشتراك في <strong>الباقة الشاملة EGX BOTS Pro</strong> ولم تستكمل عملية الدفع عبر EasyKash بعد.",
-                        _build_tiers_summary_html(pro_price, founder_tier),
+                        _build_tiers_summary_html(pro_price, founder_tier, lock_deadline),
                     ]
                     cta_text = f"استكمال الاشتراك الآن ({pro_price} ج.م/شهر)"
                     cta_url = f"{APP_URL}/pricing?plan=pro"
@@ -754,7 +798,7 @@ def process_trial_expiring() -> int:
                 if is_user_unsubscribed(uid, user_email):
                     continue
 
-                pro_price, founder_tier = _resolve_user_pro_offer(uid)
+                pro_price, founder_tier, lock_deadline = _resolve_user_pro_offer(uid)
                 highlights = _fetch_user_journey_highlights(uid)
                 top_sym = (highlights.get("top_symbols") or [None])[0]
 
@@ -782,7 +826,7 @@ def process_trial_expiring() -> int:
                     paragraphs.append(
                         "نتمنى أن تكون قد استفدت من أدوات التحليل الفني ومساعد ARTORO ومؤشرات السيولة الفورية وكاشف المصائد خلال الأيام الماضية."
                     )
-                paragraphs.append(_build_tiers_summary_html(pro_price, founder_tier))
+                paragraphs.append(_build_tiers_summary_html(pro_price, founder_tier, lock_deadline))
                 cta_url = f"{APP_URL}/pricing?from=trial_expiring"
 
                 message_id = str(uuid.uuid4())
@@ -1026,7 +1070,7 @@ def process_trial_day2() -> int:
                 if is_user_unsubscribed(uid, user_email):
                     continue
 
-                pro_price, founder_tier = _resolve_user_pro_offer(uid)
+                pro_price, founder_tier, lock_deadline = _resolve_user_pro_offer(uid)
 
                 subject = "📊 كيف يلتقط رادار السيولة الاختراقات الفنية ومصائد السوق مبكراً؟ | EGX BOTS"
                 greeting = f"أهلاً {display_name} 🎯"
@@ -1036,7 +1080,7 @@ def process_trial_day2() -> int:
                     "1️⃣ <strong>رادار السيولة الذكية:</strong> يرصد تدفقات السيولة غير الاعتيادية والاختراقات السعرية اللحظية بالبورصة المصرية والسعودية.<br>"
                     "2️⃣ <strong>كاشف المصائد والقمم:</strong> يميّز رقمياً بين نماذج الارتداد التجميعي (Spring) ومصائد القمم (Upthrust) مع تحديد مستويات المراقبة.<br>"
                     "3️⃣ <strong>مساعد التحليل الفني ARTORO:</strong> يقرأ الشارت وصور المحافظ (Vision AI) ويحسب القيمة العادلة والتوافق الشرعي لأي سهم.",
-                    _build_tiers_summary_html(pro_price, founder_tier),
+                    _build_tiers_summary_html(pro_price, founder_tier, lock_deadline),
                 ]
                 message_id = str(uuid.uuid4())
                 html = _build_email_html(
@@ -1469,7 +1513,7 @@ def process_fast_checkout_nudge_15m() -> int:
                 order_plan = str(order.get("plan_id") or "pro").strip().lower()
                 if order_plan not in ("chat_only", "vip_only", "pro", "pro_6m", "pro_1y"):
                     order_plan = "pro"
-                pro_price, founder_tier = _resolve_user_pro_offer(uid)
+                pro_price, founder_tier, lock_deadline = _resolve_user_pro_offer(uid)
 
                 tg_sent = False
                 if tg_chat_id:
@@ -1495,7 +1539,7 @@ def process_fast_checkout_nudge_15m() -> int:
                         "1️⃣ تأكد من تفعيل <strong>3D Secure</strong> (رسالة تأكيد البنك OTP) عند الدفع بالبطاقة.<br>"
                         "2️⃣ أو اختر من داخل نفس شاشة EasyKash الدفع عبر <strong>المحفظة الإلكترونية</strong> أو <strong>كود فوري (Fawry)</strong> — وبيتفعل حسابك فوراً بعد التأكيد.<br>"
                         "3️⃣ لو احتجت مساعدة تقنية فورية، تواصل معنا على بوت الدعم <strong>@egxbots_bot</strong>.",
-                        _build_tiers_summary_html(pro_price, founder_tier),
+                        _build_tiers_summary_html(pro_price, founder_tier, lock_deadline),
                     ]
                     message_id = str(uuid.uuid4())
                     html = _build_email_html(
@@ -1605,7 +1649,7 @@ def process_portfolio_risk_teaser(max_users: int = 8) -> int:
                 total_val = float(highlights.get("total_value") or 0.0)
                 pos_cnt = len(u_rows)
 
-                pro_price, founder_tier = _resolve_user_pro_offer(uid)
+                pro_price, founder_tier, lock_deadline = _resolve_user_pro_offer(uid)
                 subject = f"📊 فحص تركز محفظتك ({pos_cnt} أسهم — الأعلى وزن {top_sym}) ومحاكاة HRP | EGX BOTS"
                 greeting = f"أهلاً {display_name} 📊"
 
@@ -1623,7 +1667,7 @@ def process_portfolio_risk_teaser(max_users: int = 8) -> int:
                     "🔒 <strong>تقرير محاكاة تدوير المحفظة الكمي الكامل (HRP — Weighted Distribution):</strong><br>"
                     "متاح لك فوراً مع جدول الأوزان والكميات المقترحة وتقليل التذبذب في <strong>باقة الشات الذكي (100 ج.م/شهر)</strong> "
                     f"أو <strong>الباقة الشاملة Pro ({pro_price} ج.م/شهر)</strong>.",
-                    _build_tiers_summary_html(pro_price, founder_tier),
+                    _build_tiers_summary_html(pro_price, founder_tier, lock_deadline),
                 ]
                 message_id = str(uuid.uuid4())
                 html = _build_email_html(
