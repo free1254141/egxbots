@@ -1055,6 +1055,27 @@ def optimize_portfolio_or(
         else None
     )
 
+    sector_alloc_syms: Dict[str, List[str]] = {}
+    for row in allocations:
+        if float(row.get("actualWeightPct") or 0.0) > 0:
+            s_lbl = str(row.get("sector") or "أخرى")
+            sector_alloc_syms.setdefault(s_lbl, []).append(str(row.get("symbol") or ""))
+
+    sector_conc_warnings: List[Dict[str, Any]] = []
+    for sec_lbl, w_pct in sorted(sector_breakdown.items(), key=lambda kv: kv[1], reverse=True):
+        sec_syms = sector_alloc_syms.get(sec_lbl, [])
+        if w_pct >= 35.0 and (len(sec_syms) >= 2 or w_pct >= 40.0):
+            sector_conc_warnings.append({
+                "sector": sec_lbl,
+                "weightPct": w_pct,
+                "symbols": sec_syms,
+                "warningAr": (
+                    f"⚠️ تنبيه تركز قطاعي: قطاع {sec_lbl} يمثل {w_pct:.1f}% من التوزيع "
+                    f"({', '.join(sec_syms)}) — يُفضّل تنويع القطاعات وتقليصه إلى ≤ 35% "
+                    "أو استبدال أحد الأسهم بسهم من قطاع مختلف."
+                ),
+            })
+
     return {
         "objective": obj,
         "objectiveLabelAr": OBJECTIVE_LABELS_AR.get(obj, obj),
@@ -1106,6 +1127,12 @@ def optimize_portfolio_or(
             for k, v in sorted(sector_breakdown.items(), key=lambda kv: kv[1], reverse=True)
             if v > 0
         ],
+        **({"sectorConcentrationWarnings": sector_conc_warnings} if sector_conc_warnings else {}),
+        **(
+            {"sectorConcentrationWarningAr": " | ".join(w["warningAr"] for w in sector_conc_warnings)}
+            if sector_conc_warnings
+            else {}
+        ),
         "highCorrelationPairs": top_corr_pairs[:5],
         "excludedFromBuying": [
             {"symbol": a.symbol, "reason": a.exclusion_reason}

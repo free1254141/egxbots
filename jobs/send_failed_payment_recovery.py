@@ -130,8 +130,8 @@ def send_failed_payment_email(user_id: str, email: str, display_name: str) -> bo
     if is_user_unsubscribed(user_id, email):
         return False
 
-    pro_price, founder_tier = _resolve_user_pro_offer(user_id)
-    window_end = _founder_window_end(user_id) if founder_tier in (50, 100) else None
+    pro_price, founder_tier, lock_deadline = _resolve_user_pro_offer(user_id)
+    window_end = lock_deadline or (_founder_window_end(user_id) if founder_tier in (50, 100) else None)
     if founder_tier in (50, 100) and window_end:
         founder_note = (
             f" (وسعرك المحفوظ كمؤسس هو <strong>{founder_tier} ج.م/شهر</strong> "
@@ -205,7 +205,12 @@ def get_failed_checkout_targets() -> List[Dict[str, Any]]:
     )
 
     rows = orders.data or []
-    user_ids = list(dict.fromkeys([o["user_id"] for o in rows if o.get("user_id")]))
+    latest_order_by_uid: Dict[str, str] = {}
+    for o in rows:
+        u_id = o.get("user_id")
+        if u_id and u_id not in latest_order_by_uid:
+            latest_order_by_uid[u_id] = str(o.get("created_at") or "")
+    user_ids = list(latest_order_by_uid.keys())
     targets = []
 
     for uid in user_ids:
@@ -221,15 +226,18 @@ def get_failed_checkout_targets() -> List[Dict[str, Any]]:
         if sub_res.data:
             continue
 
-        # If a later attempt already succeeded, the earlier failure is resolved.
-        approved = (
+        # Only skip if an approved order landed AFTER the failed/abandoned checkout
+        # (never skip returning/lapsed founders because of last month's invoice).
+        app_q = (
             supabase.table("local_payment_orders")
             .select("id")
             .eq("user_id", uid)
             .eq("status", "approved")
-            .limit(1)
-            .execute()
         )
+        latest_failed_at = latest_order_by_uid.get(uid) or ""
+        if latest_failed_at:
+            app_q = app_q.gt("created_at", latest_failed_at)
+        approved = app_q.limit(1).execute()
         if approved.data:
             continue
 
@@ -273,9 +281,11 @@ def get_failed_checkout_targets() -> List[Dict[str, Any]]:
 def dispatch_failed_payment_recovery_for_user(user_id: str) -> Dict[str, Any]:
     """Triggers empathetic outreach for a specific user whose payment failed or was incomplete."""
     _init_supabase()
-    # One nudge per week. Anything shorter trains people to ignore the message.
+    # One nudge per week, and avoid double-emailing right after abandoned_checkout.
     if has_recent_message(user_id, "failed_payment_recovery", cooldown_days=RECOVERY_COOLDOWN_DAYS):
         return {"ok": True, "skipped": "cooldown"}
+    if has_recent_message(user_id, "abandoned_checkout", cooldown_days=3):
+        return {"ok": True, "skipped": "abandoned_checkout_cooldown"}
 
     # Check if user has already become active Pro
     sub_res = (
@@ -316,8 +326,8 @@ def dispatch_failed_payment_recovery_for_user(user_id: str) -> Dict[str, Any]:
 
     tg_sent = False
     if p.get("telegram_chat_id"):
-        _, founder_tier = _resolve_user_pro_offer(user_id)
-        window_end = _founder_window_end(user_id) if founder_tier in (50, 100) else None
+        _, founder_tier, lock_deadline = _resolve_user_pro_offer(user_id)
+        window_end = lock_deadline or (_founder_window_end(user_id) if founder_tier in (50, 100) else None)
         tg_sent = send_failed_payment_telegram(
             p["telegram_chat_id"],
             name,

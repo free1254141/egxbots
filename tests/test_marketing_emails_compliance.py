@@ -145,7 +145,7 @@ def test_abandoned_checkout_tailored_and_skips_active_split_tiers():
         return True
 
     def fake_offer(uid):
-        return (50, 50) if uid == "u-pro" else (150, None)
+        return (50, 50, "2027-01-15") if uid == "u-pro" else (150, None, None)
 
     with (
         patch.object(ml, "supabase", fake_db),
@@ -176,6 +176,7 @@ def test_abandoned_checkout_tailored_and_skips_active_split_tiers():
 
     pro_subj, pro_html = sent_by_email["u-pro@example.com"]
     assert "50 ج.م" in pro_subj
+    assert "2027-01-15" in pro_html
     assert "300 ج.م" in pro_html and "600 ج.م" in pro_html
     _assert_clean_copy(pro_subj + pro_html)
 
@@ -195,7 +196,7 @@ def test_trial_lifecycle_emails_are_fra_compliant_and_split_aware():
         patch.object(ml, "has_recent_message", return_value=False),
         patch.object(ml, "is_user_unsubscribed", return_value=False),
         patch.object(ml, "get_user_email", return_value="trial@example.com"),
-        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None)),
+        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None, None)),
         patch.object(ml, "send_resend_email", side_effect=fake_send),
         patch.object(ml, "record_marketing_message"),
     ):
@@ -234,7 +235,7 @@ def test_failed_payment_recovery_is_easykash_only_and_compliant():
 
     with (
         patch.object(failed_recovery, "is_user_unsubscribed", return_value=False),
-        patch.object(failed_recovery, "_resolve_user_pro_offer", return_value=(150, None)),
+        patch.object(failed_recovery, "_resolve_user_pro_offer", return_value=(150, None, None)),
         patch.object(failed_recovery, "send_resend_email", side_effect=fake_email),
         patch.object(failed_recovery, "record_marketing_message") as mock_rec,
         patch.dict("os.environ", {"ARTORO_AI_BOT": "123:abc"}, clear=False),
@@ -323,7 +324,7 @@ def test_founders_and_signup_email_jobs_respect_50_100_150_matrix():
     ):
         assert final_48h.send_founders_final_48h_email("u48", "u48@x.com", "نادر", 12, True)
 
-    with patch.object(new_signups, "_resolve_user_pro_offer", return_value=(150, None)):
+    with patch.object(new_signups, "_resolve_user_pro_offer", return_value=(150, None, None)):
         subj, html = new_signups.build_email("u_new", "new@x.com", "زياد")
         captured.append((subj, html))
 
@@ -385,7 +386,7 @@ def test_personalized_trial_expiring_fast_nudge_portfolio_teaser_and_winback():
         patch.object(ml, "is_user_unsubscribed", return_value=False),
         patch.object(ml, "get_daily_sent_count", return_value=5),
         patch.object(ml, "get_user_email", side_effect=lambda uid: f"{uid}@example.com"),
-        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None)),
+        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None, None)),
         patch.object(ml, "_fetch_user_journey_highlights", return_value=sample_hl),
         patch.object(ml, "send_resend_email", side_effect=fake_send),
         patch.object(ml, "record_marketing_message"),
@@ -413,7 +414,7 @@ def test_personalized_trial_expiring_fast_nudge_portfolio_teaser_and_winback():
         patch.object(ml, "is_user_unsubscribed", return_value=False),
         patch.object(ml, "get_daily_sent_count", return_value=5),
         patch.object(ml, "get_user_email", return_value="u-pos@example.com"),
-        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None)),
+        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None, None)),
         patch.object(ml, "_fetch_user_journey_highlights", return_value=sample_hl),
         patch.object(ml, "send_resend_email", side_effect=fake_send),
         patch.object(ml, "record_marketing_message"),
@@ -481,7 +482,7 @@ def test_highlights_filters_unverified_chat_words_and_fast_nudge_tg_idempotency(
         patch.object(ml, "is_user_unsubscribed", return_value=False),
         patch.object(ml, "get_daily_sent_count", return_value=0),
         patch.object(ml, "get_user_email", return_value="u-tg@example.com"),
-        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None)),
+        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None, None)),
         patch.object(ml, "_send_telegram_onboarding_nudge", return_value=True),
         patch.object(ml, "send_resend_email", return_value=False),
         patch.object(ml, "record_marketing_message", side_effect=lambda *args, **kwargs: recorded.append((args, kwargs))),

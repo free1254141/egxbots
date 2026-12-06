@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import AsyncGenerator, Dict, Any, List, Optional, Sequence, Tuple
 import httpx
 import pytz
@@ -1445,8 +1445,13 @@ async def _run_agentic_chat_stream_impl(
     cairo_day_ar = _ARABIC_WEEKDAYS[now_cairo.weekday()]
     riyadh_day_ar = _ARABIC_WEEKDAYS[now_riyadh.weekday()]
     is_cairo_weekend = now_cairo.weekday() in (4, 5)
+    next_sunday_str = (
+        (now_cairo + timedelta(days=(6 - now_cairo.weekday()))).strftime("%Y-%m-%d")
+        if is_cairo_weekend
+        else ""
+    )
     session_day_note = (
-        f"اليوم ({cairo_day_ar}) عطلة نهاية الأسبوع الرسمية (الجمعة/السبت) في مصر والخليج — أول جلسة تداول قادمة هي يوم الأحد القادم الساعة 10:00 صباحاً (وليس الإثنين)."
+        f"اليوم ({cairo_day_ar}) عطلة نهاية الأسبوع الرسمية (الجمعة/السبت) في مصر والخليج — أول جلسة تداول قادمة هي يوم الأحد القادم ({next_sunday_str}) الساعة 10:00 صباحاً (وليس الإثنين)."
         if is_cairo_weekend
         else f"تنبيه تقويمي: اليوم ({cairo_day_ar}) يوم عمل وتداول رسمي في البورصة المصرية وليس عطلة الجمعة/السبت — اعتمد تاريخ أحدث جلسة في الأدوات ولا تصف يوم {cairo_day_ar} بالعطلة."
     )

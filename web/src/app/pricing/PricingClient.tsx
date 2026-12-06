@@ -2748,15 +2748,15 @@ export default function PricingClient() {
                             : `Subscribing for ${durationText} (${formatPrice(proDurationPricing.totalEgp)} instead of ${formatPrice(proRegularDurationPricing.totalEgp)}) preserves your Founding Member status across both AI Chat + VIP Radar.`)
                           : isGrandfathered
                           ? (isAr
-                            ? `${formatPrice(50)} شهرياً (سعر المؤسسين المستمر للباقة الشاملة ما دمت مجدداً أو خلال مهلة الـ 72 ساعة).`
-                            : `${formatPrice(50)}/mo grandfathered Full Bundle rate active for your account as long as renewed.`)
+                            ? `${formatPrice(50)} شهرياً (سعر المؤسسين المستمر للباقة الشاملة ما دمت مجدداً أو خلال مهلة الـ 14 يوم).`
+                            : `${formatPrice(50)}/mo grandfathered Full Bundle rate active for your account within the 14-day renewal window.`)
                           : isGrandfathered100 && !foundersIsOpen
                           ? (isAr
-                            ? `${formatPrice(100)} شهرياً (سعر المؤسسين المثبت للباقة الشاملة ما دمت مجدداً أو خلال مهلة الـ 72 ساعة).`
-                            : `${formatPrice(100)}/mo grandfathered Full Bundle rate active for your account as long as renewed.`)
+                            ? `${formatPrice(100)} شهرياً (سعر المؤسسين المثبت للباقة الشاملة ما دمت مجدداً أو خلال مهلة الـ 14 يوم).`
+                            : `${formatPrice(100)}/mo grandfathered Full Bundle rate active for your account within the 14-day renewal window.`)
                           : (isAr
-                            ? `${formatPrice(100)} شهرياً عرض باقة المؤسسين الشاملة — يثبّت سعرك بـ ${formatPrice(100)} مدى الحياة مع مهلة سماح 72 ساعة عند كل تجديد.`
-                            : `${formatPrice(100)}/mo founders offer — locks your ${formatPrice(100)}/mo Full Bundle rate for life with 72h renewal grace period.`)}
+                            ? `${formatPrice(100)} شهرياً عرض باقة المؤسسين الشاملة — يثبّت سعرك بـ ${formatPrice(100)} مدى الحياة مع مهلة سماح 14 يوم عند كل تجديد.`
+                            : `${formatPrice(100)}/mo founders offer — locks your ${formatPrice(100)}/mo Full Bundle rate for life with a 14-day renewal window.`)}
                       </p>
                     </div>
                   )}

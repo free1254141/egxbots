@@ -59,8 +59,8 @@ export default function FoundingMemberBanner({ memberNumber, language = "ar" }: 
           <span className="inline-flex items-center gap-1 bg-black/10 border border-black/30 px-2 py-0.5 text-[10px] font-bold text-black rounded-xs">
             <AlertCircle className="w-3 h-3 text-amber-800" />
             {isAr 
-              ? "مهلة التجديد: لديك 72 ساعة سماح بعد انتهاء كل شهر للحفاظ على سعر المؤسسين المخفض مدى الحياة قبل عودته للسعر الرسمي (200 ج.م)."
-              : "Grace period: 72 hours renewal window upon expiry to retain your locked founder rate for life before reverting to 200 EGP."}
+              ? "مهلة التجديد: لديك 14 يوم سماح بعد انتهاء كل شهر للحفاظ على سعر المؤسسين المخفض مدى الحياة قبل عودته للسعر الرسمي (150 ج.م)."
+              : "Grace period: 14-day renewal window upon expiry to retain your locked founder rate for life before reverting to 150 EGP."}
           </span>
         </div>
       </div>

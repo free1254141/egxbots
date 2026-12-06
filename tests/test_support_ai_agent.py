@@ -12,16 +12,16 @@ from api.support_ai_agent import (
 
 def test_explain_founders_policy():
     policy = tool_explain_founders_policy()
-    assert policy["grace_period_hours"] == 1080
-    assert policy["grace_period_days"] == 45
-    assert "45" in policy["rule"]
+    assert policy["grace_period_hours"] == 336
+    assert policy["grace_period_days"] == 14
+    assert "14" in policy["rule"]
     assert "50" in policy["founders_tiers"]["tier_1_october"]
     assert "100" in policy["founders_tiers"]["tier_2_founders_100"]
 
 def test_execute_support_tool_dispatch():
     # 1. explain_founders_policy
     res1 = execute_support_tool("explain_founders_policy", {})
-    assert "45" in res1
+    assert "14" in res1
 
     # 2. Unknown tool
     res2 = execute_support_tool("unknown_tool_xyz", {})

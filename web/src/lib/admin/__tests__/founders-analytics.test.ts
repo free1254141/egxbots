@@ -1,4 +1,4 @@
-﻿import {
+import {
   isQualifyingFoundersOrder,
   summarizeFoundersRetention,
   type FounderProfileInput,
@@ -151,5 +151,33 @@ describe("summarizeFoundersRetention", () => {
     expect(summary.cohort_lifetime.total).toBe(1);
     expect(summary.members.find((m) => m.user_id === "u-regular")?.is_founder).toBe(false);
     expect(summary.members.find((m) => m.user_id === "u-life-new")?.cohort).toBe("LIFETIME");
+  });
+
+  it("enforces the 14-day founder renewal grace boundary cleanly", () => {
+    const refNow = new Date("2026-12-06T00:00:00Z");
+    const summary = summarizeFoundersRetention({
+      now: refNow,
+      profilesById: new Map<string, FounderProfileInput>([
+        ["u-13d", { id: "u-13d", email: "inside14@example.com" }],
+        ["u-15d", { id: "u-15d", email: "past14@example.com" }],
+      ]),
+      founderMembers: [
+        { user_id: "u-13d", joined_at: "2026-10-05T00:00:00Z" },
+        { user_id: "u-15d", joined_at: "2026-10-05T00:00:00Z" },
+      ],
+      approvedOrders: [
+        { user_id: "u-13d", plan_id: "pro", amount_egp: 50, status: "approved", created_at: "2026-10-05T00:00:00Z" },
+        { user_id: "u-15d", plan_id: "pro", amount_egp: 50, status: "approved", created_at: "2026-10-05T00:00:00Z" },
+      ],
+      subscriptions: [
+        { user_id: "u-13d", plan_id: "pro", status: "canceled", current_period_end: "2026-11-23T00:00:00Z" },
+        { user_id: "u-15d", plan_id: "pro", status: "canceled", current_period_end: "2026-11-21T00:00:00Z" },
+      ],
+    });
+
+    expect(summary.members.find((m) => m.user_id === "u-13d")?.status).toBe("in_grace_window");
+    expect(summary.members.find((m) => m.user_id === "u-15d")?.status).toBe("churned");
+    expect(summary.in_grace_window_count).toBe(1);
+    expect(summary.churned_past_grace_count).toBe(1);
   });
 });

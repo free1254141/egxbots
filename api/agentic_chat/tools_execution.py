@@ -16,7 +16,7 @@ import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Sequence, Tuple
 import pytz
 
 from api.stock_ai import _init_supabase, supabase
@@ -1673,9 +1673,11 @@ def _compute_stock_context_metrics(
     metrics: Dict[str, Any] = {}
     if ema_50:
         metrics["above_ema50"] = close >= ema_50
+        metrics["dist_to_ema50_pct"] = round(((ema_50 - close) / close) * 100.0, 2)
         metrics["ema50_position_ar"] = f"فوق EMA50 ({ema_50}) ✅" if close >= ema_50 else f"تحت EMA50 ({ema_50}) 🔴"
     if ema_200:
         metrics["above_ema200"] = close >= ema_200
+        metrics["dist_to_ema200_pct"] = round(((ema_200 - close) / close) * 100.0, 2)
         metrics["ema200_position_ar"] = f"فوق EMA200 ({ema_200}) ✅" if close >= ema_200 else f"تحت EMA200 ({ema_200}) 🔴"
     if vwap_20:
         metrics["above_vwap"] = close >= vwap_20
@@ -3663,6 +3665,18 @@ def _sync_get_stock_levels_for_market(
             if (close and last_high and last_low and last_high >= last_low)
             else None
         )
+        above_pivot: Optional[bool] = None
+        pivot_diff_pct: Optional[float] = None
+        pivot_position_ar: Optional[str] = None
+        if close and pivot_point and pivot_point > 0:
+            pivot_diff_pct = round(((close - pivot_point) / pivot_point) * 100.0, 2)
+            above_pivot = close > pivot_point
+            if abs(close - pivot_point) < 1e-6:
+                pivot_position_ar = f"عند نقطة الارتكاز تماماً ({pivot_point}) (0.00%)"
+            elif close > pivot_point:
+                pivot_position_ar = f"أعلى من نقطة الارتكاز ({pivot_point}) بـ +{abs(pivot_diff_pct):.2f}%"
+            else:
+                pivot_position_ar = f"تحت نقطة الارتكاز ({pivot_point}) بـ -{abs(pivot_diff_pct):.2f}%"
         ti_row = ti_by_sym.get(sym) or {}
         vwap_20 = _safe_price(ti_row.get("vwap_20"))
         ema_50, ema_200, split_factor, split_adjusted_ema = _detect_and_adjust_price_split(
@@ -3751,6 +3765,15 @@ def _sync_get_stock_levels_for_market(
             "high": last_high,
             "low": last_low,
             "pivot_point": pivot_point,
+            **(
+                {
+                    "above_pivot": above_pivot,
+                    "pivot_diff_pct": pivot_diff_pct,
+                    "pivot_position_ar": pivot_position_ar,
+                }
+                if pivot_position_ar is not None
+                else {}
+            ),
             "date": date,
             "ema_50": ema_50,
             "ema_200": ema_200,
@@ -6317,6 +6340,26 @@ async def execute_calculate_position(
 # ---------------------------------------------------------------------------
 # Tool: get_price_traps
 # ---------------------------------------------------------------------------
+_TRAP_SIDE_MEANING_AR = {
+    "bear": "مصيدة دببة (كسر هابط كاذب — إشارة ارتداد صاعد وليست تحذير قمة أو إشارة هبوط)",
+    "bull": "مصيدة ثيران (اختراق صاعد كاذب — إشارة تصريف وانعكاس هابط؛ تحذير من مطاردة القمة)",
+}
+
+
+def _annotate_trap_items(items: Sequence[Dict[str, Any]], trap_side: str) -> List[Dict[str, Any]]:
+    """Attach explicit Arabic directional trap semantics so bear/bull traps are never confused in prose."""
+    meaning = _TRAP_SIDE_MEANING_AR.get(trap_side)
+    annotated: List[Dict[str, Any]] = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        copy_item = dict(item)
+        if meaning:
+            copy_item.setdefault("trap_meaning_ar", meaning)
+        annotated.append(copy_item)
+    return annotated
+
+
 def _sync_get_price_traps(
     market: Optional[str] = None,
     symbol: Optional[str] = None,
@@ -6380,6 +6423,8 @@ def _sync_get_price_traps(
 
         latest_bar_by_sym = {s: b_list[-1] for s, b_list in bars_by_sym.items() if b_list}
         detected = detect_daily_traps(indicators, latest_bar_by_sym, max_per_side=min(limit or 8, 15))
+        detected["bearTraps"] = _annotate_trap_items(detected.get("bearTraps") or [], "bear")
+        detected["bullTraps"] = _annotate_trap_items(detected.get("bullTraps") or [], "bull")
         return {
             "status": "success",
             "market": ui_mkt,
@@ -6414,8 +6459,8 @@ def _sync_get_price_traps(
             "currency": currency,
             "symbol": clean_sym,
             "asOf": payload.get("asOf"),
-            "bearTraps": bear_list[:limit],
-            "bullTraps": bull_list[:limit],
+            "bearTraps": _annotate_trap_items(bear_list[:limit], "bear"),
+            "bullTraps": _annotate_trap_items(bull_list[:limit], "bull"),
             "totalBearTraps": len(bear_list),
             "totalBullTraps": len(bull_list),
         }
@@ -6457,6 +6502,8 @@ def _sync_get_price_traps(
 
     latest_bar_by_sym = {s: b_list[-1] for s, b_list in bars_by_sym.items() if b_list}
     detected = detect_daily_traps(indicators, latest_bar_by_sym, max_per_side=min(limit or 8, 15))
+    detected["bearTraps"] = _annotate_trap_items(detected.get("bearTraps") or [], "bear")
+    detected["bullTraps"] = _annotate_trap_items(detected.get("bullTraps") or [], "bull")
     return {
         "status": "success",
         "market": ui_mkt,
@@ -7457,6 +7504,13 @@ def _apply_buy_cash_accounting(
     return cash_before, cash_after, True, shortfall, note
 
 
+def _compute_remaining_cash_affordable_shares(cash_after: Optional[float], unit_price: Optional[float]) -> Optional[int]:
+    """Return whole shares purchasable with leftover EGP cash at `unit_price`."""
+    if cash_after is None or unit_price is None or unit_price <= 0:
+        return None
+    return max(0, int(float(cash_after) // float(unit_price)))
+
+
 def _avg_price_direction_label(
     has_existing: bool,
     old_entry: Optional[float],
@@ -7611,6 +7665,9 @@ def _manage_tg_json_portfolio(
                     "cash_after": cash_after_tg,
                     "cash_deducted": cash_deducted_tg,
                     "cash_after_already_deducted": cash_deducted_tg,
+                    "remaining_cash_affordable_shares": (
+                        _compute_remaining_cash_affordable_shares(cash_after_tg, new_entry) if curr_lbl == "ج.م" else None
+                    ),
                     **({"cash_shortfall": shortfall_tg} if shortfall_tg > 0 else {}),
                     "cash_note_ar": buy_cash_note_tg,
                 },
@@ -8005,6 +8062,9 @@ def _sync_manage_portfolio(
                     "cash_after": cash_after_b,
                     "cash_deducted": cash_deducted_b,
                     "cash_after_already_deducted": cash_deducted_b,
+                    "remaining_cash_affordable_shares": (
+                        _compute_remaining_cash_affordable_shares(cash_after_b, new_entry) if curr_lbl == "ج.م" else None
+                    ),
                     **({"cash_shortfall": shortfall_b} if shortfall_b > 0 else {}),
                     **({"cash_note_ar": buy_cash_note_b} if buy_cash_note_b else {}),
                 },
@@ -8776,7 +8836,7 @@ def _sync_optimize_portfolio(
         total_capital=total_capital,
         objective=normalize_objective(objective),
         max_weight_pct=eff_cap_pct,
-        max_sector_pct=float(max_sector_pct) if max_sector_pct is not None else 45.0,
+        max_sector_pct=float(max_sector_pct) if max_sector_pct is not None else 35.0,
         min_cash_pct=float(min_cash_pct) if min_cash_pct is not None else 0.0,
         exchange=exch,
         turnover_penalty=0.015 if holdings_equity > 0 else 0.0,

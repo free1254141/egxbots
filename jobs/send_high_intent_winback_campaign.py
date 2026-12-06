@@ -304,7 +304,7 @@ def run_campaign(dry_run: bool = False, max_emails: int = 72) -> Dict[str, Any]:
 
     if dry_run:
         for item in candidates[:6]:
-            pro_price, founder_tier = ml._resolve_user_pro_offer(item["user_id"])
+            pro_price, founder_tier, _lock_deadline = ml._resolve_user_pro_offer(item["user_id"])
             hl = ml._fetch_user_journey_highlights(item["user_id"])
             subj, _html_b, _tg = build_winback_email_copy(
                 cohort=item["cohort"],
@@ -334,7 +334,7 @@ def run_campaign(dry_run: bool = False, max_emails: int = 72) -> Dict[str, Any]:
         if ml._trial_already_paid(uid):
             continue
         try:
-            pro_price, founder_tier = ml._resolve_user_pro_offer(uid)
+            pro_price, founder_tier, _lock_deadline = ml._resolve_user_pro_offer(uid)
             highlights = ml._fetch_user_journey_highlights(uid)
             msg_id = str(uuid.uuid4())
             subj, html_body, tg_html = build_winback_email_copy(

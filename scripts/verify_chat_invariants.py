@@ -37,6 +37,7 @@ CRITICAL_MODULES = [
 CRITICAL_MODULES = [m for m in CRITICAL_MODULES if m]
 
 OFFLINE_TEST_SUITES = [
+    "api/tests/test_chat_audit_2026_12_06_fixes.py",
     "api/tests/test_quant_debate_stock_tools_2026_12_03.py",
     "api/tests/test_sunday_audit_fixes_2026_11_29.py",
     "api/tests/test_structural_chat_hardening_2026_11_28.py",

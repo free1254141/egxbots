@@ -96,7 +96,7 @@ def target_users(since: str, limit: int):
 
 
 def build_email(user_id: str, email: str, name: str) -> tuple[str, str]:
-    pro_price, founder_tier = _resolve_user_pro_offer(user_id)
+    pro_price, founder_tier, lock_deadline = _resolve_user_pro_offer(user_id)
     subject = "أهلاً بيك في EGX BOTS 👋 — خطوتك الأولى لتحليل أسهم EGX وتاسي بالذكاء الاصطناعي"
     greeting = f"أهلاً {name} 🚀"
     paragraphs = [
@@ -106,7 +106,7 @@ def build_email(user_id: str, email: str, name: str) -> tuple[str, str]:
         "2️⃣ اربط حسابك بتيليجرام وخذ <strong>10 رسائل إضافية مجاناً</strong> وتابع من الموبايل.<br/>"
         "3️⃣ تابع الماسح الفني ومحفظتك لمعرفة مستويات المراقبة وإشارات السيولة أولاً بأول.",
         "<strong>إيه اللي بيميز التحليل عندنا؟</strong> كل قراءة فنية بتوصلك بمؤشرات رقمية واضحة: مستويات الدعم والمقاومة، القيمة العادلة، والتوافق الشرعي — مع تحقق فوري من حداثة البيانات.",
-        _build_tiers_summary_html(pro_price, founder_tier),
+        _build_tiers_summary_html(pro_price, founder_tier, lock_deadline),
     ]
     html = _build_email_html(
         subject,

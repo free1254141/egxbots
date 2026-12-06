@@ -14,10 +14,10 @@ _SETTINGS_CACHE_SECONDS = 15
 _settings_cache: dict = {"fetched_at": 0.0, "row": None}
 _ELIGIBILITY_MEMO: ContextVar[dict | None] = ContextVar("billing_eligibility_memo", default=None)
 
-# Founders keep their 50 / 100 EGP rate for this long after a lapse. A 3-day window
-# meant a forgotten renewal silently tripled the price, which is why almost no
-# founder ever came back.
-GRANDFATHER_GRACE_DAYS = 45
+# Founders keep their 50 / 100 EGP rate for 14 days after a lapse. A 3-day window
+# meant a forgotten renewal silently tripled the price, while 45 days removed urgency;
+# 14 days balances payday/forgotten-renewal flexibility with strong urgency.
+GRANDFATHER_GRACE_DAYS = 14
 
 
 @contextmanager
@@ -202,7 +202,7 @@ def is_user_eligible_for_50_egp_renewal(user_id: str | None) -> bool:
 
     Rules:
     1. User must have previously joined under the 50 EGP founders era (tracked in founders_offer_members or non-coupon 50 EGP Pro orders).
-    2. User is currently active, OR lapsed within the founder renewal window (45 days).
+    2. User is currently active, OR lapsed within the founder renewal window (14 days).
     3. If lapsed beyond that window, or new user, eligibility is forfeited (price becomes 100 EGP).
     """
     if not user_id or user_id == "ba9c27e8-f62d-452f-8a29-dc77fd092207":
@@ -256,7 +256,7 @@ def is_user_eligible_for_100_egp_renewal(user_id: str | None) -> bool:
 
     Rules:
     1. User joined under founders offer (tracked in founders_offer_members or approved non-coupon 100 EGP Pro orders).
-    2. User is currently active, OR lapsed within the founder renewal window (45 days).
+    2. User is currently active, OR lapsed within the founder renewal window (14 days).
     3. If lapsed beyond that window, eligibility is forfeited (reverts to regular 150 EGP once offer ends).
     """
     if not user_id or user_id == "ba9c27e8-f62d-452f-8a29-dc77fd092207":

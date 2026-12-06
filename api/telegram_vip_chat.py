@@ -598,7 +598,7 @@ def build_pricing_dialog_html(
         f"🔥 <b>باقات الاشتراك والأسعار المرنة:</b>\n"
         f"• <b>شات الذكاء الاصطناعي فقط (AI Chat Pro):</b> 100 ج.م/شهر\n"
         f"• <b>رادار وقناة تليجرام VIP فقط:</b> 100 ج.م/شهر\n"
-        f"• <b>الباقة الشاملة Pro ({price} ج.م عرض المؤسسين / شهر):</b> تجمع الشات + VIP معاً بمهلة 72 ساعة عند التجديد — الدفع الإلكتروني الرسمي عبر بوابة <b>EasyKash</b> المعتمدة (بطاقات بنكية، محافظ إلكترونية، فوري).\n\n"
+        f"• <b>الباقة الشاملة Pro ({price} ج.م عرض المؤسسين / شهر):</b> تجمع الشات + VIP معاً بمهلة 14 يوم عند التجديد — الدفع الإلكتروني الرسمي عبر بوابة <b>EasyKash</b> المعتمدة (بطاقات بنكية، محافظ إلكترونية، فوري).\n\n"
         if is_open
         else (
             f"💎 <b>قيمة الاشتراك والباقات المتاحة:</b>\n"
@@ -1818,6 +1818,133 @@ def _execute_and_reply_vip_chat_inner(
     )
 
 
+STARTER_AUTOMATIONS_PACK: Tuple[Tuple[str, str, str], ...] = (
+    (
+        "ملخص ما قبل الجلسة",
+        "08:30",
+        "ما هو ملخص وضع السوق اليوم وأهم الأخبار ومستويات الدعم والمقاومة للأسهم القيادية؟",
+    ),
+    (
+        "فحص أسهم المحفظة",
+        "09:00",
+        "حلل أسهم محفظتي المسجلة وحدد مستويات الدعم والمقاومة ونقاط وقف الخسارة المحسوبة لكل سهم.",
+    ),
+    (
+        "أسهم السيولة والزخم",
+        "10:15",
+        "إيه أقوى الأسهم اللي بتجمع سيولة ذكية وأحجام تداول متزايدة اليوم مع مناطق الدخول الآمنة؟",
+    ),
+)
+
+
+def _trigger_automations_sync() -> None:
+    """Refresh in-memory scheduled automations cache in the background."""
+    try:
+        from api.scheduled_automations_worker import sync_automations_cache
+        threading.Thread(target=sync_automations_cache, daemon=True).start()
+    except Exception:
+        pass
+
+
+def activate_starter_automations_pack(telegram_user_id: int) -> Dict[str, Any]:
+    """Activate the proven 3-report daily automations pack for a linked Chat Pro/Trial user."""
+    try:
+        from api.perf_utils import get_primary_supabase, has_active_chat_pro
+    except Exception:
+        return {"ok": False, "reason": "service_unavailable"}
+
+    sb = get_primary_supabase()
+    if sb is None:
+        return {"ok": False, "reason": "service_unavailable"}
+
+    tg_str = str(telegram_user_id or "").strip()
+    if not tg_str:
+        return {"ok": False, "reason": "not_linked"}
+
+    uid: Optional[str] = None
+    try:
+        p_res = sb.table("profiles").select("id").eq("telegram_chat_id", tg_str).limit(1).execute()
+        p_rows = getattr(p_res, "data", None) or []
+        if p_rows and p_rows[0].get("id"):
+            uid = str(p_rows[0]["id"])
+    except Exception:
+        uid = None
+
+    if not uid:
+        try:
+            st_res = sb.table("telegram_vip_chat_state").select("linked_user_id").eq("telegram_user_id", int(tg_str)).limit(1).execute()
+            st_rows = getattr(st_res, "data", None) or []
+            if st_rows and st_rows[0].get("linked_user_id"):
+                uid = str(st_rows[0]["linked_user_id"])
+        except Exception:
+            uid = None
+
+    if not uid:
+        return {"ok": False, "reason": "not_linked"}
+
+    try:
+        sub_res = (
+            sb.table("subscriptions")
+            .select("plan_id, status, current_period_end")
+            .eq("user_id", uid)
+            .in_("status", ["active", "trialing"])
+            .limit(5)
+            .execute()
+        )
+        sub_rows = getattr(sub_res, "data", None) or []
+    except Exception:
+        return {"ok": False, "reason": "service_unavailable"}
+
+    if not has_active_chat_pro(sub_rows):
+        return {"ok": False, "reason": "chat_pro_required"}
+
+    ex_res = (
+        sb.table("scheduled_chat_automations")
+        .select("id, scheduled_time, name")
+        .eq("user_id", uid)
+        .limit(6)
+        .execute()
+    )
+    existing = getattr(ex_res, "data", None) or []
+    existing_times = {str(r.get("scheduled_time") or "").strip()[:5] for r in existing}
+    remaining = max(0, 5 - len(existing))
+
+    to_insert: List[Dict[str, Any]] = []
+    for title, sched_time, prompt in STARTER_AUTOMATIONS_PACK:
+        if len(to_insert) >= remaining:
+            break
+        if sched_time in existing_times:
+            continue
+        to_insert.append(
+            {
+                "user_id": uid,
+                "name": title,
+                "prompt": prompt,
+                "scheduled_time": sched_time,
+                "days_of_week": "trading_days",
+                "telegram_chat_id": tg_str,
+                "is_active": True,
+            }
+        )
+
+    if not to_insert:
+        return {
+            "ok": True,
+            "created": 0,
+            "already_configured": True,
+            "total": len(existing),
+        }
+
+    sb.table("scheduled_chat_automations").insert(to_insert).execute()
+    _trigger_automations_sync()
+    return {
+        "ok": True,
+        "created": len(to_insert),
+        "already_configured": False,
+        "total": len(existing) + len(to_insert),
+    }
+
+
 def handle_vip_chat_update(data: Dict[str, Any], bot_token: str) -> bool:
     """
     Process a Telegram update (callback_query or message) for the VIP Chat room or @egxbots_bot private chat.
@@ -1847,6 +1974,55 @@ def handle_vip_chat_update(data: Dict[str, Any], bot_token: str) -> bool:
         tg_user_id, user_name = _extract_user_info(from_obj)
 
         if not chat_id or not tg_user_id:
+            return True
+
+        if cb_data == "vip_auto_pack":
+            pack_res = activate_starter_automations_pack(tg_user_id)
+            if pack_res.get("ok"):
+                if pack_res.get("already_configured"):
+                    answer_vip_callback(bot_token, cb_id, "✅ تقاريرك اليومية مفعّلة بالفعل!", show_alert=False)
+                    send_vip_message(
+                        bot_token=bot_token,
+                        chat_id=chat_id,
+                        text=(
+                            "✅ <b>حزمة التقارير اليومية مفعّلة على حسابك بالفعل!</b>\n"
+                            "يمكنك تعديل المواعيد أو الأسئلة في أي وقت من ملفك الشخصي."
+                        ),
+                        message_thread_id=thread_id,
+                        reply_markup={"inline_keyboard": [[{"text": "⏰ إدارة المهام المجدولة", "url": "https://egxbots.com/profile#automations"}]]},
+                    )
+                else:
+                    created = int(pack_res.get("created") or 0)
+                    answer_vip_callback(bot_token, cb_id, f"✅ تم تفعيل {created} تقارير يومية بنجاح!", show_alert=False)
+                    send_vip_message(
+                        bot_token=bot_token,
+                        chat_id=chat_id,
+                        text=(
+                            f"⏰ <b>تم تفعيل باقة التقارير اليومية التلقائية ({created} تقارير أيام التداول) بنجاح!</b>\n\n"
+                            "• <b>08:30 ص:</b> ملخص ما قبل الجلسة ومستويات القياديات\n"
+                            "• <b>09:00 ص:</b> فحص أسهم محفظتك المسجلة\n"
+                            "• <b>10:15 ص:</b> رصد أسهم السيولة الذكية والزخم\n\n"
+                            "💡 سجّل أسهم محفظتك في الموقع أو أرسل صورة محفظتك هنا ليظهر فحصها تلقائياً كل صباح."
+                        ),
+                        message_thread_id=thread_id,
+                        reply_markup={"inline_keyboard": [[{"text": "💼 تسجيل المحفظة والأتمتة", "url": "https://egxbots.com/profile#automations"}]]},
+                    )
+            elif pack_res.get("reason") == "chat_pro_required":
+                answer_vip_callback(bot_token, cb_id, "هذه الميزة متاحة لباقة الشات الذكي أو الباقة الشاملة Pro.", show_alert=True)
+                send_vip_message(
+                    bot_token=bot_token,
+                    chat_id=chat_id,
+                    text=(
+                        "🔒 <b>التقارير اليومية المجدولة متاحة لمشتركي باقة الشات الذكي (100 ج.م) أو الباقة الشاملة Pro (150 ج.م).</b>\n"
+                        "يمكنك الترقية خلال دقيقة من صفحة الأسعار:"
+                    ),
+                    message_thread_id=thread_id,
+                    reply_markup={"inline_keyboard": [[{"text": "💎 ترقية الباقة الآن", "url": "https://egxbots.com/pricing"}]]},
+                )
+            elif pack_res.get("reason") == "not_linked":
+                answer_vip_callback(bot_token, cb_id, "يرجى ربط حسابك أولاً من الموقع.", show_alert=True)
+            else:
+                answer_vip_callback(bot_token, cb_id, "تعذّر التفعيل مؤقتاً، حاول مرة أخرى بعد لحظات.", show_alert=True)
             return True
 
         # Satisfaction / CSAT & Micro-NPS inline button callbacks

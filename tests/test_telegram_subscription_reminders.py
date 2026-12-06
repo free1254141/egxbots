@@ -51,17 +51,18 @@ def test_determine_reminder_stage():
     assert determine_reminder_stage(0) == 0
     assert determine_reminder_stage(-1) == 0
 
-    # Post-expiry stages keep nudging a lapsed founder while the price is protected
+    # Post-expiry stages keep nudging a lapsed founder inside the 14-day lock
     assert determine_reminder_stage(-2) == -3
     assert determine_reminder_stage(-4) == -3
     assert determine_reminder_stage(-5) == -7
-    assert determine_reminder_stage(-9) == -7
-    assert determine_reminder_stage(-10) == -15
-    assert determine_reminder_stage(-20) == -15
+    assert determine_reminder_stage(-8) == -7
+    assert determine_reminder_stage(-9) == -12
+    assert determine_reminder_stage(-14) == -12
 
     # Outside windows: None
     assert determine_reminder_stage(16) is None
     assert determine_reminder_stage(30) is None
+    assert determine_reminder_stage(-15) is None
     assert determine_reminder_stage(-21) is None
 
 

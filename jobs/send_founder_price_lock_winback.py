@@ -2,16 +2,15 @@
 
 Why
 ---
-The founders' 45-day renewal window (api/payment_common.GRANDFATHER_GRACE_DAYS)
+The founders' 14-day renewal window (api/payment_common.GRANDFATHER_GRACE_DAYS)
 means a lapsed founder can still come back at 50 / 100 EGP instead of 150. The
 Dec-1/2 winback waves targeted high-intent and trial users, not lapsed founders,
 and never said the old price was still protected. This campaign closes that gap.
 
 Targeting rules (all bounded):
-  * founder-era members (founders_offer_members.joined_at < 2026-11-01);
-  * latest subscription lapsed 21..45 days ago — older than the reminder job's
-    post-expiry stages (0..-21 days) so the two never double-message, and still
-    inside the grandfathered price window;
+  * founder-era members in founders_offer_members (50 & 100 EGP cohorts);
+  * latest subscription lapsed 9..14 days ago — inside the closing stretch of
+    the 14-day grandfathered price window;
   * no active/trialing subscription and no approved order after the lapse;
   * verified eligible for 50 or 100 EGP via the same billing rules as checkout
     (is_user_eligible_for_50_egp_renewal / 100) — the message can never promise
@@ -59,8 +58,8 @@ from api.stock_ai import _init_supabase, supabase  # noqa: E402
 CAMPAIGN = "founder_price_lock_winback"
 MESSAGE_TYPE = CAMPAIGN
 COOLDOWN_DAYS = 30
-LAPSED_MIN_DAYS = 21
-LAPSED_MAX_DAYS = GRANDFATHER_GRACE_DAYS  # 45
+LAPSED_MIN_DAYS = 9
+LAPSED_MAX_DAYS = GRANDFATHER_GRACE_DAYS  # 14
 CANDIDATE_LIMIT = 200
 
 TELEGRAM_SUPPORT_URL = "https://t.me/egxbots_bot"
@@ -151,13 +150,10 @@ def _telegram_send(chat_id: str, text: str) -> bool:
 def get_targets(limit: int = CANDIDATE_LIMIT) -> List[Dict[str, Any]]:
     _init_supabase()
     now = datetime.now(timezone.utc)
-    min_end = now - timedelta(days=LAPSED_MAX_DAYS)
-    max_end = now - timedelta(days=LAPSED_MIN_DAYS)
 
     founders = (
         supabase.table("founders_offer_members")
         .select("user_id, joined_at")
-        .lt("joined_at", "2026-11-01T00:00:00Z")
         .limit(limit)
         .execute()
         .data

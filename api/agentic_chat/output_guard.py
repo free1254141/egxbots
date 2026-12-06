@@ -1062,6 +1062,271 @@ def _fix_inverted_level_ordering(text: str) -> Tuple[str, bool]:
     return out, changed
 
 
+_PIOTROSKI_SCALE_RE = re.compile(
+    r"((?:Piotroski(?:\s+F-?Score)?|بيوتروسكي)\s*[:=]?\s*\d)\s*/\s*10(?![\d.])",
+    re.IGNORECASE,
+)
+
+_TRIM_SELL_CLAUSE_VERB_RE = re.compile(
+    r"(?<![\u0621-\u064A])(?:خفف|قلص|تخفيف|تقليص|تصفية|بيع|اخرج\s+من|تخرج\s+من|بع)(?![\u0621-\u064A])"
+)
+_BUY_CLAUSE_STOP_RE = re.compile(
+    r"(?<![\u0621-\u064A])(?:واشتر|وشراء|لشراء|وتعزيز|لتعزيز|وزيادة|لزيادة|واضافة|لاضافة|لتمويل\s+(?:شراء|تعزيز|زيادة)|مقابل\s+(?:شراء|تعزيز|زيادة)|ثم\s+(?:شراء|تعزيز|زيادة|اضافة)|احتفظ|واحتفظ|بدلا\s+من|بدل|عوضا\s+عن)(?![\u0621-\u064A])"
+)
+_TRIM_NEGATION_PREFIX_RE = re.compile(
+    r"(?:لا|لم|لن|مش|غير|عدم|دون|بدون|توقف\s+عن|لا\s+حاجة\s+ل)\s*$"
+)
+_ABOVE_R1_PROSE_RE = re.compile(
+    r"(?P<prefix>و?سعر(?:ها|ه)?\s+)(?:أعلى|اعلى|فوق)\s+من\s+(?P<noun>مقاومت(?:ها|ه)?\s+الأولى|المقاومة\s+الأولى)"
+    r"|(?P<brk>اخترق(?:ت)?\s+(?:مقاومت(?:ها|ه)?\s+الأولى|المقاومة\s+الأولى)(?:\s+تقريباً)?)"
+)
+_R1_NEGATION_BEFORE_RE = re.compile(
+    r"(?:لا|لم|لن|ليس|ليست|مش|غير|دون|بدون|ما\s*زال(?:ت)?|قبل|عند|إذا|اذا|لو|شرط|بشرط|انتظر|تحت|أدنى|ادنى|قرب|ملاصق[^\n]{0,12})\s*$"
+)
+_R1_RHETORICAL_AFTER_RE = re.compile(
+    r"^\s*(?:(?:\([^)\n]{1,25}\)|\d[\d,]*(?:\.\d+)?)\s*)*[؟?]\s*لا\b"
+)
+_LT_ONE_PCT_CHANGE_RE = re.compile(
+    r"(?:تغيّ?رات?(?:ها|ه)?|تحركات(?:ها|ه)?)\s+اليومي[ةه]?\s+(?:أقل|اقل|دون)\s+من\s+(?:1|١)\s*%"
+)
+
+
+def _find_rotation_action_contradictions(
+    reply: str,
+    tool_payloads: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Detect prose telling the user to trim/sell a symbol whose optimize_portfolio order is BUY."""
+    buy_orders: Dict[str, int] = {}
+    for pl in tool_payloads or []:
+        if not isinstance(pl, dict):
+            continue
+        opt = pl.get("optimization")
+        if not isinstance(opt, dict):
+            continue
+        for row in (opt.get("allocations") or []):
+            if not isinstance(row, dict):
+                continue
+            sym = str(row.get("symbol") or "").strip().upper()
+            action = str(row.get("action") or "").strip().upper()
+            try:
+                delta_sh = int(round(float(row.get("deltaShares") or 0)))
+            except (TypeError, ValueError):
+                delta_sh = 0
+            if sym and action == "BUY" and delta_sh > 0:
+                buy_orders[sym] = delta_sh
+    if not buy_orders:
+        return []
+
+    conflicts: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    buy_sym_re = re.compile(
+        r"(?<![A-Z0-9])(" + "|".join(re.escape(s) for s in sorted(buy_orders, key=len, reverse=True)) + r")(?![A-Z0-9])"
+    )
+    for raw_ln in str(reply or "").splitlines():
+        st = raw_ln.strip()
+        if not st or st.startswith("|") or st.startswith(">"):
+            continue
+        for clause in _STRONG_CLAUSE_DELIM_RE.split(raw_ln):
+            if not clause or not clause.strip():
+                continue
+            cl_norm = _norm_ar_guard(clause.replace("*", "").replace("`", ""))
+            for vm in _TRIM_SELL_CLAUSE_VERB_RE.finditer(cl_norm):
+                before_verb = cl_norm[max(0, vm.start() - 24):vm.start()]
+                if _TRIM_NEGATION_PREFIX_RE.search(before_verb):
+                    continue
+                tail = cl_norm[vm.end():]
+                m_stop = _BUY_CLAUSE_STOP_RE.search(tail)
+                action_span = tail[:m_stop.start()] if m_stop else tail
+                for m_sym in buy_sym_re.finditer(action_span):
+                    sym = m_sym.group(1)
+                    if sym not in seen:
+                        seen.add(sym)
+                        conflicts.append({"symbol": sym, "deltaShares": buy_orders[sym]})
+    return conflicts
+
+
+def _collect_screener_stock_facts(
+    tool_payloads: List[Dict[str, Any]],
+) -> Dict[str, Dict[str, float]]:
+    """Collect close, resistance_1, and change_pct per stock symbol across all tool payloads."""
+    facts: Dict[str, Dict[str, float]] = {}
+
+    def _visit(node: Any, depth: int) -> None:
+        if depth > 5:
+            return
+        if isinstance(node, list):
+            for item in node:
+                _visit(item, depth + 1)
+            return
+        if not isinstance(node, dict):
+            return
+        sym_raw = node.get("symbol")
+        if isinstance(sym_raw, str) and sym_raw.strip():
+            full_s = sym_raw.strip().upper()
+            base_s = full_s.split(".")[0]
+            for s_key in (full_s, base_s):
+                rec = facts.setdefault(s_key, {})
+                for pk in ("close", "current_price", "price"):
+                    if "close" not in rec and node.get(pk) is not None:
+                        try:
+                            v = float(node[pk])
+                            if v > 0:
+                                rec["close"] = v
+                                break
+                        except (TypeError, ValueError):
+                            pass
+                for rk in ("resistance_1", "resistance1", "r1", "resistance"):
+                    if "resistance_1" not in rec and node.get(rk) is not None:
+                        try:
+                            v = float(node[rk])
+                            if v > 0:
+                                rec["resistance_1"] = v
+                                break
+                        except (TypeError, ValueError):
+                            pass
+                for ck in ("change_pct", "changePct", "daily_change_pct"):
+                    if "change_pct" not in rec and node.get(ck) is not None:
+                        try:
+                            rec["change_pct"] = float(node[ck])
+                            break
+                        except (TypeError, ValueError):
+                            pass
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                _visit(v, depth + 1)
+
+    for pl in tool_payloads or []:
+        _visit(pl, 0)
+    return facts
+
+
+def _verify_screener_prose_claims(
+    guarded: str,
+    tool_payloads: List[Dict[str, Any]],
+) -> Tuple[str, List[str], bool]:
+    """Check G2: fix inverted 'above R1' claims when close < r1, and flag '< 1% daily change' misstatements."""
+    facts = _collect_screener_stock_facts(tool_payloads)
+    if not facts:
+        return guarded, [], False
+    sym_pat = re.compile(
+        r"(?<![A-Z0-9])(" + "|".join(re.escape(s) for s in sorted(facts, key=len, reverse=True)) + r")(?![A-Z0-9])"
+    )
+    lines = guarded.splitlines()
+    warnings: List[str] = []
+    block_cache = False
+
+    for idx, ln in enumerate(lines):
+        st = ln.strip()
+        if not st or st.startswith("|") or st.startswith(">"):
+            continue
+
+        # G2a: Check inverted price-vs-R1 claims per clause/segment on this line
+        if _ABOVE_R1_PROSE_RE.search(ln):
+            segs = re.split(r"(—|،)", ln)
+            changed_seg = False
+            for s_idx in range(0, len(segs), 2):
+                seg = segs[s_idx]
+                m_claim = _ABOVE_R1_PROSE_RE.search(seg)
+                if not m_claim:
+                    continue
+                ctx_segs = [seg]
+                if s_idx - 2 >= 0 and not sym_pat.search(seg):
+                    ctx_segs.append(segs[s_idx - 2])
+                matched_syms = sym_pat.findall(" ".join(ctx_segs))
+                if not matched_syms:
+                    continue
+                target_sym = matched_syms[-1]
+                sf = facts.get(target_sym) or {}
+                c_val, r1_val = sf.get("close"), sf.get("resistance_1")
+                if not (c_val and r1_val and c_val < r1_val * 0.995):
+                    continue
+                before_ctx = seg[max(0, m_claim.start() - 28):m_claim.start()]
+                after_ctx = seg[m_claim.end():m_claim.end() + 20]
+                if _R1_NEGATION_BEFORE_RE.search(before_ctx) or _R1_RHETORICAL_AFTER_RE.search(after_ctx):
+                    continue
+                if m_claim.group("brk"):
+                    new_seg = _ABOVE_R1_PROSE_RE.sub("اقترب من مقاومته الأولى دون اختراقها", seg, count=1)
+                else:
+                    new_seg = _ABOVE_R1_PROSE_RE.sub(r"\g<prefix>أدنى من \g<noun>", seg, count=1)
+                if new_seg != seg:
+                    segs[s_idx] = new_seg
+                    changed_seg = True
+                    block_cache = True
+                    tag = f"price_vs_resistance_inverted:{target_sym}"
+                    if tag not in warnings:
+                        warnings.append(tag)
+            if changed_seg:
+                lines[idx] = "".join(segs)
+                ln = lines[idx]
+
+        # G2b: Check '< 1%' daily change claims against tool change_pct
+        if _LT_ONE_PCT_CHANGE_RE.search(ln):
+            bad_notes: List[str] = []
+            for sym_m in dict.fromkeys(sym_pat.findall(ln)):
+                chg = (facts.get(sym_m) or {}).get("change_pct")
+                if chg is not None and abs(chg) >= 1.5:
+                    block_cache = True
+                    tag = f"change_pct_claim_mismatch:{sym_m}"
+                    if tag not in warnings:
+                        warnings.append(tag)
+                    bad_notes.append(f"{sym_m} تغيّره الفعلي {chg:+.2f}%")
+            if bad_notes and "تدقيق التغير:" not in lines[idx]:
+                lines[idx] = f"{lines[idx]} (تدقيق التغير: {'، '.join(bad_notes)})"
+
+    return "\n".join(lines), warnings, block_cache
+
+
+def _fix_ema_table_distance_signs(
+    guarded: str,
+    sym: str,
+    close: Optional[float],
+    ema_50: Optional[float],
+    ema_200: Optional[float],
+) -> Tuple[str, bool]:
+    """Check F4: fix inverted EMA distance signs in single-stock Markdown level tables."""
+    if not close or close <= 0 or (not ema_50 and not ema_200):
+        return guarded, False
+    lines = guarded.splitlines()
+    changed = False
+    pct_tok_re = re.compile(r"([+−-])\s*(\d+(?:\.\d+)?)\s*%")
+
+    for idx, ln in enumerate(lines):
+        st = ln.strip()
+        if not (st.startswith("|") and st.count("|") >= 3):
+            continue
+        cells = [c.strip() for c in st.strip("|").split("|")]
+        if len(cells) < 3:
+            continue
+        label_norm = cells[0].replace("*", "").replace("`", "").upper()
+        # Apply only on dedicated single-MA rows (avoid merged 'EMA50 / EMA200' rows)
+        ref_lvl: Optional[float] = None
+        if "EMA50" in label_norm and "EMA200" not in label_norm and ema_50 and ema_50 > 0:
+            ref_lvl = ema_50
+        elif "EMA200" in label_norm and "EMA50" not in label_norm and ema_200 and ema_200 > 0:
+            ref_lvl = ema_200
+        if not ref_lvl:
+            continue
+
+        dist_cell = cells[-1]
+        if any(phrase in dist_cell for phrase in ("تحته ب", "فوقه ب", "السعر أدنى", "السعر أعلى")):
+            continue
+        m_pct = pct_tok_re.search(dist_cell)
+        if not m_pct:
+            continue
+        sign_ch = m_pct.group(1)
+        expected_pct = ((ref_lvl - close) / close) * 100.0
+        if ref_lvl > close * 1.001 and sign_ch in ("-", "−"):
+            cells[-1] = dist_cell[:m_pct.start()] + f"+{abs(expected_pct):.1f}%" + dist_cell[m_pct.end():]
+            lines[idx] = "| " + " | ".join(cells) + " |"
+            changed = True
+        elif ref_lvl < close * 0.999 and sign_ch == "+":
+            cells[-1] = dist_cell[:m_pct.start()] + f"-{abs(expected_pct):.1f}%" + dist_cell[m_pct.end():]
+            lines[idx] = "| " + " | ".join(cells) + " |"
+            changed = True
+
+    return "\n".join(lines), changed
+
+
 def verify_and_guard_reply(
     reply: str,
     tool_payloads: List[Dict[str, Any]],
@@ -1157,6 +1422,11 @@ def verify_and_guard_reply(
     if _SHARIA_TAX_TYPO_RE.search(guarded):
         guarded = _SHARIA_TAX_TYPO_RE.sub("الضوابط الشرعية", guarded)
         warnings.append("sharia_typo_fixed")
+
+    # Check D3: Piotroski scale sanitizer (F-Score is /9, never /10)
+    if _PIOTROSKI_SCALE_RE.search(guarded):
+        guarded = _PIOTROSKI_SCALE_RE.sub(r"\1/9", guarded)
+        warnings.append("piotroski_scale_fixed")
 
     # Check D1: Stock Index Unit Sanitizer (indices >= 1,000 in col-1 tables or direct index prose -> 'نقطة')
     idx_unit_fixed = False
@@ -1310,6 +1580,23 @@ def verify_and_guard_reply(
         if "استكمال صفقات خطة التدوير" not in guarded:
             guarded = _insert_before_trailing_disclaimer(guarded, recon_note)
 
+    # Check E3: Summary-vs-HRP BUY/SELL Contradiction Guard (prevents telling user to trim/sell a BUY symbol)
+    rot_contradictions = _find_rotation_action_contradictions(guarded, tool_payloads)
+    if rot_contradictions:
+        parts_e3: List[str] = []
+        for rc in rot_contradictions:
+            warnings.append(f"rotation_action_contradiction:{rc['symbol']}")
+            parts_e3.append(f"**{rc['symbol']}** (أمر المحرك الفعلي: **شراء +{rc['deltaShares']:,} سهم** وليس تخفيفاً أو بيعاً)")
+        block_cache = True
+        prepended_warning = True
+        e3_banner = (
+            "> ⚠️ **تنبيه اتساق ملخص التدوير التلقائي:** الأسهم التالية وردت في الملخص بعبارة تخفيف/بيع رغم أن جدول المحرك يأمر بزيادتها: "
+            + " | ".join(parts_e3)
+            + " — اعتمد أوامر جدول الأوزان والأعداد المرفق."
+        )
+        if "تنبيه اتساق ملخص التدوير التلقائي" not in guarded:
+            guarded = f"{e3_banner}\n\n{guarded}"
+
     # Check F: Deterministic Single-Stock Close, Valuation, Dividend & Monte Carlo Fact-Checker
     single_truth, checked_dividends, has_any_upcoming_dividend = _extract_single_stock_truth(tool_payloads)
     if single_truth is not None:
@@ -1462,6 +1749,13 @@ def verify_and_guard_reply(
                     guarded = _EMA_ABOVE_PRICE_INVERTED_RE.sub(r"\1تحت السعر (أي السعر أعلاها)", guarded)
                     warnings.append(f"ema_direction_prose_fixed:{sym_f}")
 
+        # Check F4: Single-stock Markdown level table EMA distance sign correction (e.g. +3.2% vs -3.1% for above-price EMA50)
+        guarded, ema_sign_fixed = _fix_ema_table_distance_signs(
+            guarded, sym_f, actual_close, ema50_f, ema200_f
+        )
+        if ema_sign_fixed:
+            warnings.append(f"ema_distance_sign_fixed:{sym_f}")
+
     # Check F3: Deterministic Price-Level Ordering Sanitizer (S1 > Stop > S2 and EMA200 < R1 prose inversions)
     guarded, level_order_fixed = _fix_inverted_level_ordering(guarded)
     if level_order_fixed:
@@ -1487,6 +1781,13 @@ def verify_and_guard_reply(
         block_cache = True
     if tbl_prepended:
         prepended_warning = True
+
+    # Check G2: Screener prose price-vs-resistance & <1% change claim verifier (blocks bad VIP cache writes)
+    guarded, g2_warnings, g2_block_cache = _verify_screener_prose_claims(guarded, tool_payloads)
+    if g2_warnings:
+        warnings.extend(g2_warnings)
+    if g2_block_cache:
+        block_cache = True
 
     # Check H: Placeholder %-leak sanitizer ('-X%') and Traditional-Bank Sharia Claim Guard (COMI)
     if _PLACEHOLDER_PCT_RE.search(guarded):

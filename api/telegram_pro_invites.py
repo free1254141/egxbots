@@ -614,6 +614,9 @@ def send_pro_welcome_to_user_telegram(
         buttons = []
         if include_vip_invite and invite_link:
             buttons.append([{"text": "💎 الانضمام لقناة VIP", "url": invite_link}])
+        is_vip_only_plan = bool(include_vip_invite and "رادار" in plan_name)
+        if not is_vip_only_plan:
+            buttons.append([{"text": "⏰ فعّل 3 تقارير يومية بضغطة زر", "callback_data": "vip_auto_pack"}])
         buttons.append([{"text": "🌐 فتح حسابك والتقارير", "url": "https://egxbots.com/reports"}])
 
         msg = (

@@ -272,8 +272,8 @@ def determine_reminder_stage(days_left: int) -> Optional[int]:
       - Stage 3: 1 to 3 days remaining
       - Stage 0: -1 to 0 days remaining (expired today or yesterday)
       - Stage -3: -4 to -2 days after expiry
-      - Stage -7: -9 to -5 days after expiry
-      - Stage -15: -20 to -10 days after expiry
+      - Stage -7: -8 to -5 days after expiry
+      - Stage -12: -14 to -9 days after expiry (final nudge inside the 14-day founder lock)
     """
     if 8 <= days_left <= 15:
         return 15
@@ -285,10 +285,10 @@ def determine_reminder_stage(days_left: int) -> Optional[int]:
         return 0
     if -4 <= days_left <= -2:
         return -3
-    if -9 <= days_left <= -5:
+    if -8 <= days_left <= -5:
         return -7
-    if -20 <= days_left <= -10:
-        return -15
+    if -14 <= days_left <= -9:
+        return -12
     return None
 
 
@@ -390,8 +390,8 @@ def _execute_subscription_reminders(
         ("limit", "1000"),
     ])
     # Lapsed rows are usually flipped to 'canceled'; keep the lookback tight so
-    # the sweep stays cheap. Covers the -3 / -7 / -15 stages.
-    lapsed_from = (now - timedelta(days=21)).isoformat()
+    # the sweep stays cheap. Covers the -3 / -7 / -12 stages inside the 14-day window.
+    lapsed_from = (now - timedelta(days=15)).isoformat()
     lapsed_subs = _fetch([
         ("select", "id,user_id,plan_id,status,current_period_end"),
         ("status", "eq.canceled"),

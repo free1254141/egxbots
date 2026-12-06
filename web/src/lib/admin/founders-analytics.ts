@@ -115,7 +115,7 @@ export const FOUNDERS_ADMIN_EMAILS = ADMIN_EXCLUDED_EMAILS;
 const FIFTY_ERA_CUTOFF_MS = Date.parse("2026-11-01T00:00:00Z");
 // Founder renewal window. Mirrors GRANDFATHER_GRACE_DAYS in api/payment_common.py:
 // a lapsed founder keeps the grandfathered price for this long after expiry.
-const GRACE_WINDOW_MS = 45 * 24 * 60 * 60 * 1000;
+const GRACE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 const THREE_DAYS_MS = 72 * 60 * 60 * 1000;
 const MS_PER_HOUR = 60 * 60 * 1000;
 const MS_PER_DAY = 24 * MS_PER_HOUR;
