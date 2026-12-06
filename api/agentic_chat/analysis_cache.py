@@ -40,6 +40,7 @@ from api.agentic_chat.market_registry import (
     currency_for_market,
     detect_exchange_from_suffix,
     get_last_completed_session_ready_ts_for_market,
+    get_market_config,
     get_market_now,
     is_market_live_session,
     normalize_exchange_code,
@@ -252,6 +253,20 @@ def resolve_cache_validity(
     # If inside live trading session for this exchange, never serve anything older than 15 minutes
     if is_market_live_session(exch, local_dt):
         return False
+
+    # Calendar/weekend rollover guard:
+    # A Saturday holiday reply saying "النهارده السبت — الجلسة القادمة الأحد" must NEVER be served on Sunday morning,
+    # and Thursday EOD cached text must not bleed across a multi-day weekend onto Sunday/holiday mornings when stale,
+    # while Wednesday 17:30 -> Thursday 08:30 (trading day overnight, day_delta == 1) remains valid.
+    computed_local_dt = get_market_now(exch, now_ts=computed_at_ts)
+    if computed_local_dt.date() != local_dt.date():
+        try:
+            trading_weekdays = tuple(get_market_config(exch).trading_weekdays)
+        except Exception:
+            trading_weekdays = (6, 0, 1, 2, 3)
+        day_delta = (local_dt.date() - computed_local_dt.date()).days
+        if computed_local_dt.weekday() not in trading_weekdays or day_delta >= 2:
+            return False
 
     try:
         ready_ts = (

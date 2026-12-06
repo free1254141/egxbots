@@ -4181,6 +4181,19 @@ async def execute_get_market(market: Optional[str] = None) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Tool: get_recommendations
 # ---------------------------------------------------------------------------
+def _format_rec_status_ar(raw_status: Any) -> Tuple[str, bool]:
+    st = str(raw_status or "").strip().lower()
+    if st in ("open", "active"):
+        return "نشطة (مفتوحة)", True
+    if st == "win":
+        return "مغلقة — رابحة ✅ (ليست مفتوحة حالياً)", False
+    if st == "loss":
+        return "مغلقة — خاسرة ❌ (ليست مفتوحة حالياً)", False
+    if st == "closed":
+        return "مغلقة (ليست مفتوحة حالياً)", False
+    return str(raw_status or "مغلقة"), False
+
+
 def _sync_get_recommendations(
     status: str = "open",
     timeframe: str = "all",
@@ -4258,6 +4271,7 @@ def _sync_get_recommendations(
             nm = names_map.get(sym, {})
             stock_name_ar = nm.get("name_ar") or _alias_name_for_symbol(sym, market=eff_mkt)
             clean_name = (stock_name_ar or nm.get("name") or r.get("name") or sym).split(",")[0].strip()
+            status_ar, is_open = _format_rec_status_ar(r.get("status"))
             rec_item: Dict[str, Any] = {
                 "symbol": sym,
                 "market": ui_mkt,
@@ -4269,7 +4283,8 @@ def _sync_get_recommendations(
                 "entry_price": _safe_price(r.get("entry_price")),
                 "target_price": _safe_price(r.get("target_price")),
                 "stop_loss": _safe_price(r.get("stop_loss")),
-                "status": "نشطة (مفتوحة)" if r.get("status") in ["open", "active"] else r.get("status"),
+                "status": status_ar,
+                "is_open": is_open,
                 "timeframe": "سوينغ يومي 🎯",
                 "strategy": r.get("model_name") or "خوارزمية الذكاء الاصطناعي",
                 "date": str(r.get("created_at") or "")[:10],
@@ -4284,16 +4299,25 @@ def _sync_get_recommendations(
             _enrich_rec_distances(rec_item)
             recs.append(rec_item)
 
+        open_count = sum(1 for rec_item in recs if rec_item.get("is_open"))
+        closed_count = len(recs) - open_count
         out: Dict[str, Any] = {
             "status": "success",
             "market": ui_mkt,
             "exchange": eff_mkt,
             "currency": currency,
             "count": len(recs),
+            "open_count": open_count,
+            "closed_count": closed_count,
             "filter_status": status,
             "sharia_only": sharia_only,
             "recommendations": recs,
         }
+        if open_count == 0 and (recs or status in ("all", "open")):
+            out["open_status_note"] = (
+                "⚠️ لا توجد حالياً أي توصية رسمية مفتوحة (open_count = 0)؛ "
+                "أي صفوف واردة هنا هي صفقات تاريخية مغلقة فقط ويُمنع تماماً وصفها بأنها «مفتوحة حالياً»."
+            )
         if not recs:
             out["note"] = (
                 f"لا توجد توصيات منشورة حالياً في جدول توصيات {cfg.name_ar} ({ui_mkt}). "
@@ -4334,6 +4358,7 @@ def _sync_get_recommendations(
         stock_name_ar = _alias_name_for_symbol(sym, market="EGX")
         clean_name = (stock_name_ar or r.get("name") or sym).split(",")[0].strip()
 
+        status_ar, is_open = _format_rec_status_ar(r.get("status"))
         recs.append({
             "symbol": sym,
             "market": "EGX",
@@ -4345,7 +4370,8 @@ def _sync_get_recommendations(
             "entry_price": _safe_price(r.get("entry_price")),
             "target_price": _safe_price(r.get("target_price")),
             "stop_loss": _safe_price(r.get("stop_loss")),
-            "status": "نشطة (مفتوحة)" if r.get("status") in ["open", "active"] else r.get("status"),
+            "status": status_ar,
+            "is_open": is_open,
             "timeframe": "سوينغ يومي 🎯",
             "strategy": r.get("model_name") or "خوارزمية الذكاء الاصطناعي",
             "date": str(r.get("created_at") or "")[:10],
@@ -4379,16 +4405,26 @@ def _sync_get_recommendations(
         for rec_item in recs:
             _enrich_rec_distances(rec_item)
 
-    return {
+    open_count = sum(1 for rec_item in recs if rec_item.get("is_open"))
+    closed_count = len(recs) - open_count
+    egx_out: Dict[str, Any] = {
         "status": "success",
         "market": ui_mkt,
         "exchange": "EGX",
         "currency": currency,
         "count": len(recs),
+        "open_count": open_count,
+        "closed_count": closed_count,
         "filter_status": status,
         "sharia_only": sharia_only,
         "recommendations": recs,
     }
+    if open_count == 0 and (recs or status in ("all", "open")):
+        egx_out["open_status_note"] = (
+            "⚠️ لا توجد حالياً أي توصية رسمية مفتوحة (open_count = 0)؛ "
+            "أي صفوف واردة هنا هي صفقات تاريخية مغلقة فقط ويُمنع تماماً وصفها بأنها «مفتوحة حالياً»."
+        )
+    return egx_out
 
 
 async def execute_get_recommendations(

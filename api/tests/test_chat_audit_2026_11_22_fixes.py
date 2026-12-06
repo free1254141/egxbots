@@ -4,6 +4,7 @@ No live LLM, network, or Supabase calls are executed.
 """
 
 import json
+import re
 from unittest.mock import patch
 
 
@@ -192,7 +193,7 @@ def test_scheduled_automations_cache_safety_and_hourly_prefix():
         user_msg = captured_payloads[0]["messages"][1]["content"]
         assert sys_msg == worker.AUTOMATION_STATIC_SYSTEM_PROMPT
         assert ":00 القاهرة." not in sys_msg
-        assert ":00 القاهرة." in user_msg
+        assert re.search(r"\d{2}:\d{2} القاهرة\.", user_msg)
 
 
 # ---------------------------------------------------------------------------

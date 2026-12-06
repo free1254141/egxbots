@@ -999,6 +999,21 @@ _STOP_TO_HIGHER_SUPPORT_RE = re.compile(
 _RES_TO_LOWER_EMA_RE = re.compile(
     r"(\**المقاومة(?:\s+الأولى)?\s+(\d[\d,]*(?:\.\d+)?)\**[^\n]{0,95}اختراق[^\n]{0,45})لاختبار\s+\**(?:متوسط\s+)?(EMA\s*(?:200|50))\**\s+عند\s+\**(\d[\d,]*(?:\.\d+)?)\**\s*كعتبة\s+تأكيد\s+أعلى"
 )
+_INVERTED_OPEN_BEFORE_STOP_RE = re.compile(
+    r"(?P<verb>و?يفتح(?:\s+الطريق)?\s+(?:لـ\s*|نحو\s+|إلى\s+)?)"
+    r"(?P<b_mid>\**)(?P<b_s>\d[\d,]*(?:\.\d+)?)(?P=b_mid)"
+    r"(?:\s*،)?\s*ثم\s+(?:مستوى\s+)?وقف(?:\s+الخسارة)?(?:\s+الصارم|\s+العملي)?(?:\s+عند)?\s+"
+    r"(?P<b_end>\**)(?P<c_s>\d[\d,]*(?:\.\d+)?)(?P=b_end)"
+)
+_INVERTED_BREAKDOWN_PAIR_RE = re.compile(
+    r"كسر\s+(?P<w1>\**)(?P<p1>\d[\d,]*(?:\.\d+)?)(?P<l1>\s*\([^)\n]{1,24}\))?(?P=w1)"
+    r"\s+ثم\s+"
+    r"(?P<w2>\**)(?P<p2>\d[\d,]*(?:\.\d+)?)(?P<l2>\s*\([^)\n]{1,24}\))?(?P=w2)"
+)
+_FV_PREMIUM_PCT_RE = re.compile(
+    r"(?P<prefix>السعر(?:\s+الحالي)?\s+أعلى\s+من\s+القيمة\s+العادلة[^\n%]{0,45}?(?:بنحو|بنسبة|بـ)\s*)"
+    r"(?P<b1>\**)(?P<plus>\+?)(?P<pct>\d+(?:\.\d+)?)\s*%(?P<b2>\**)"
+)
 
 
 def _fix_inverted_level_ordering(text: str) -> Tuple[str, bool]:
@@ -1025,6 +1040,38 @@ def _fix_inverted_level_ordering(text: str) -> Tuple[str, bool]:
                 f"كسر {bold_wrap}{a_s}{bold_wrap} يفعّل وقف الخسارة الصارم عند {b_end}{c_s}{b_end} "
                 f"ثم يفتح الطريق نحو {b_mid}{b_s}{b_mid}"
             )
+        return m.group(0)
+
+    def _repl_open_before_stop(m: re.Match) -> str:
+        nonlocal changed
+        verb = m.group("verb")
+        b_mid = m.group("b_mid")
+        b_s = m.group("b_s")
+        b_end = m.group("b_end")
+        c_s = m.group("c_s")
+        try:
+            b_v = float(b_s.replace(",", ""))
+            c_v = float(c_s.replace(",", ""))
+        except (TypeError, ValueError):
+            return m.group(0)
+        if c_v > b_v:
+            changed = True
+            act = "ويفعّل" if verb.startswith("و") else "يفعّل"
+            return f"{act} وقف الخسارة عند {b_end}{c_s}{b_end} ثم يفتح {b_mid}{b_s}{b_mid}"
+        return m.group(0)
+
+    def _repl_breakdown_pair(m: re.Match) -> str:
+        nonlocal changed
+        w1, p1, l1 = m.group("w1"), m.group("p1"), m.group("l1") or ""
+        w2, p2, l2 = m.group("w2"), m.group("p2"), m.group("l2") or ""
+        try:
+            p1_v = float(p1.replace(",", ""))
+            p2_v = float(p2.replace(",", ""))
+        except (TypeError, ValueError):
+            return m.group(0)
+        if 0 < p1_v < p2_v and (p2_v / p1_v) <= 1.5:
+            changed = True
+            return f"كسر {w2}{p2}{l2}{w2} ثم {w1}{p1}{l1}{w1}"
         return m.group(0)
 
     def _repl_stop_sup(m: re.Match) -> str:
@@ -1057,6 +1104,8 @@ def _fix_inverted_level_ordering(text: str) -> Tuple[str, bool]:
         return m.group(0)
 
     out = _INVERTED_BREAKDOWN_STOP_RE.sub(_repl_breakdown, text)
+    out = _INVERTED_OPEN_BEFORE_STOP_RE.sub(_repl_open_before_stop, out)
+    out = _INVERTED_BREAKDOWN_PAIR_RE.sub(_repl_breakdown_pair, out)
     out = _STOP_TO_HIGHER_SUPPORT_RE.sub(_repl_stop_sup, out)
     out = _RES_TO_LOWER_EMA_RE.sub(_repl_res_ema, out)
     return out, changed
@@ -1703,6 +1752,34 @@ def verify_and_guard_reply(
                             guarded = f"{fv_banner}\n\n{guarded}"
                 except (TypeError, ValueError):
                     pass
+
+        if actual_close and actual_close > 0 and actual_fv and actual_fv > 0 and actual_close > actual_fv * 1.15:
+            discount_pct = ((actual_close - actual_fv) / actual_close) * 100.0
+            premium_pct = ((actual_close - actual_fv) / actual_fv) * 100.0
+            fv_swap_fixed = False
+
+            def _repl_fv_denom(m_fvp: re.Match) -> str:
+                nonlocal fv_swap_fixed
+                try:
+                    stated_pct = float(m_fvp.group("pct"))
+                except (TypeError, ValueError):
+                    return m_fvp.group(0)
+                ls = guarded.rfind("\n", 0, m_fvp.start()) + 1
+                le = guarded.find("\n", m_fvp.end())
+                line_slice = guarded[ls : (le if le != -1 else len(guarded))]
+                if "أقل من السعر" in line_slice:
+                    return m_fvp.group(0)
+                if abs(stated_pct - discount_pct) <= 3.5 and abs(stated_pct - premium_pct) >= 8.0:
+                    fv_swap_fixed = True
+                    return (
+                        f"{m_fvp.group('prefix')}{m_fvp.group('b1')}+{premium_pct:.1f}%{m_fvp.group('b2')} "
+                        f"(أي القيمة العادلة أقل من السعر بنحو {discount_pct:.1f}%)"
+                    )
+                return m_fvp.group(0)
+
+            guarded = _FV_PREMIUM_PCT_RE.sub(_repl_fv_denom, guarded)
+            if fv_swap_fixed:
+                warnings.append(f"fv_denominator_swapped_fixed:{sym_f}")
 
         valid_stops = rec_f.get("valid_stops") or []
         valid_res = rec_f.get("valid_resistances") or []

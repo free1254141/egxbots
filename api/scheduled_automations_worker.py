@@ -86,7 +86,7 @@ AUTOMATION_STATIC_SYSTEM_PROMPT = (
     "2. قدّم تحليلاً فنياً واقعياً ومحترفاً ومباشراً مقسماً بوضوح حسب نقاط سؤال المشترك بدون حشو، مع مراعاة تنبيهات القيم العادلة والتحذيرات المالية إن وُجدت.\n"
     "3. ركز على مستويات الدعم، المقاومة، اتجاه السيولة، وحجم التداول؛ وإذا ورد في البيانات أن السيولة اللحظية لا تزال قيد التحديث أو أن الرقم يمثل آخر إغلاق مكتمل أو مُعايرة زمنية، فانقل هذا التوصيف بأمانة ولا تصف السهم خطأً بانعدام السيولة.\n"
     "4. التزم بحالة الجلسة المذكورة في مقدمة رسالة المستخدم فقط: إذا كانت الجلسة مفتوحة لا تكتب أن الوقت خارج ساعات التداول، وإذا كانت مغلقة أو عطلة فقدّم رؤية استباقية واستعداداً للجلسة القادمة.\n"
-    "5. اختم دائماً بنصيحة إدارة مخاطر ذكية مبنية على مستوى الدعم ووقف الخسارة الحقيقي المرفق في البيانات (لا تثبّت نسبة عشوائية 2.5%-3.5% بل انقل `وقف محسوب` أو مستوى الدعم الفعلي)، والتزم تماماً بعلامات `فوق EMA ✅` أو `تحت EMA 🔴` المحسوبة حتمياً في البيانات، وعند ذكر مستوى تأكيد الاختراق أو الانعكاس سمِّه صراحةً بمسماه الدقيق («المقاومة الأولى» أو «متوسط EMA200») ولا تخلط رقم المقاومة برقم EMA200، ولا تكتب أبداً أي مسمى تقني إنجليزي.\n"
+    "5. اختم دائماً بنصيحة إدارة مخاطر ذكية مبنية على مستوى الدعم ووقف الخسارة الحقيقي المرفق في البيانات (لا تثبّت نسبة عشوائية 2.5%-3.5% بل انقل `وقف محسوب` أو مستوى الدعم الفعلي)، والتزم تماماً بعلامات `فوق EMA ✅` أو `تحت EMA 🔴` المحسوبة حتمياً في البيانات، وعند ذكر مستوى تأكيد الاختراق أو الانعكاس سمِّه صراحةً بمسماه الدقيق («المقاومة الأولى» أو «متوسط EMA200») ولا تخلط رقم المقاومة برقم EMA200، وانقل رقم «ارتكاز» (نقطة الارتكاز) حرفياً من البيانات دون اختراعه من متوسط الدعم والمقاومة، ولا تصف سهماً بأنه «الوحيد فوق كل المتوسطات» إلا إذا تأكدت من العدّ أن العدد الفعلي سهم واحد فقط، ولا تجعل الهدف الأول مساوياً لسعر الدخول، ولا تكتب أبداً أي مسمى تقني إنجليزي.\n"
     "6. التزم باللغة العربية الواضحة وتنسيق تليجرام أنيق ومرتب مع الإيموجي المناسب للقراءة السريعة، واستخدم مصطلحات البحث الكمي والتعليمي دون وعود عوائد.\n"
     "7. احرص على إكمال كل فكرة وجملة بدقة، ولا تترك أي فقرة أو نقطة مقطوعة أو غير مكتملة أبداً."
 )
@@ -796,10 +796,22 @@ def _extract_symbols_from_text(text: str, exchange: str = "EGX") -> tuple[List[s
     if exch == "EGX":
         catalog = _get_egx_stocks_catalog()
         name_map: Dict[str, str] = {}
+        try:
+            from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
+            for c_sym, c_info in CANONICAL_EGX_STOCK_NAMES.items():
+                c_ar = str((c_info or {}).get("name_ar") or "").strip()
+                if c_sym and c_ar:
+                    name_map[str(c_sym).upper()] = c_ar
+        except Exception:
+            pass
         for row in catalog:
             sym = str(row.get("symbol") or "").upper().replace(".CA", "").replace(".EGX", "").strip()
             if sym:
-                name_map[sym] = str(row.get("name_ar") or row.get("name") or sym)
+                db_ar = str(row.get("name_ar") or "").strip()
+                if db_ar and db_ar.upper() != sym:
+                    name_map[sym] = db_ar
+                else:
+                    name_map.setdefault(sym, str(row.get("name") or sym))
 
         words = re.findall(r"[A-Za-z]{2,8}", text)
         found: List[str] = []
@@ -929,7 +941,7 @@ def _build_automation_snapshot_context(
 
     combined_text = f"{task_name} {prompt}"
     extracted_syms, name_map = _extract_symbols_from_text(combined_text, exchange=eff_mkt)
-    all_symbols = list(dict.fromkeys([_strip_market_symbol_suffix(s) for s in (symbols or []) if s] + extracted_syms))[:15]
+    all_symbols = list(dict.fromkeys([_strip_market_symbol_suffix(s) for s in (symbols or []) if s] + extracted_syms))[:30]
 
     sections: List[str] = []
     snapshot_stocks_by_sym: Dict[str, Dict[str, Any]] = {}
@@ -939,11 +951,11 @@ def _build_automation_snapshot_context(
     raw_port_positions: List[Tuple[str, str, str, Any, float]] = []
     if user_id and _contains_personal_portfolio_intent(combined_text):
         pos_rows = _supabase_request(
-            f"positions?user_id=eq.{user_id}&status=eq.open&select=symbol,quantity,entry_price&limit=15"
+            f"positions?user_id=eq.{user_id}&status=eq.open&select=symbol,quantity,entry_price&limit=30"
         ) or []
         if not pos_rows:
             pos_rows = _supabase_request(
-                f"positions?user_id=eq.{user_id}&status=eq.OPEN&select=symbol,quantity,entry_price&limit=15"
+                f"positions?user_id=eq.{user_id}&status=eq.OPEN&select=symbol,quantity,entry_price&limit=30"
             ) or []
         if isinstance(pos_rows, list) and pos_rows:
             for p in pos_rows:
@@ -951,7 +963,7 @@ def _build_automation_snapshot_context(
                 if not psym:
                     continue
                 if pos_mkt == eff_mkt or (eff_mkt != "EGX" and psym in name_map):
-                    if psym not in all_symbols and len(all_symbols) < 15:
+                    if psym not in all_symbols and len(all_symbols) < 30:
                         all_symbols.append(psym)
                 pname = name_map.get(psym, psym)
                 pos_curr = currency_for_symbol(psym, pos_mkt) or mkt_curr
@@ -961,12 +973,12 @@ def _build_automation_snapshot_context(
                     entry_f = 0.0
                 raw_port_positions.append((psym, pname, pos_curr, p.get("quantity"), entry_f))
 
-    # 2. Specific Symbols (all up to 15, deduplicated to latest row per symbol) or Top Bullish Market Indicators
+    # 2. Specific Symbols (all up to 30, deduplicated to latest row per symbol) or Top Bullish Market Indicators
     if eff_mkt == "EGX":
         if all_symbols:
-            sym_filter = ",".join(all_symbols[:15])
+            sym_filter = ",".join(all_symbols[:30])
             raw_rows = _supabase_request(
-                f"stock_technical_indicators?symbol=in.({sym_filter})&select=symbol,date,close,change_pct,volume,r_vol,rsi_14,ema_20,ema_50,ema_200,macd,macd_signal,bb_upper,bb_lower,atr_14,vwap_20,cmf_20,egx_ai_score,divergence_summary&order=date.desc&limit=45"
+                f"stock_technical_indicators?symbol=in.({sym_filter})&select=symbol,date,close,change_pct,volume,r_vol,rsi_14,ema_20,ema_50,ema_200,macd,macd_signal,bb_upper,bb_lower,atr_14,vwap_20,cmf_20,egx_ai_score,divergence_summary&order=date.desc&limit=90"
             ) or []
             rows: List[Dict[str, Any]] = []
             seen_syms: set[str] = set()
@@ -1004,14 +1016,14 @@ def _build_automation_snapshot_context(
             "rsi_14,ema_50,ema_200,vwap_20,momentum_10,atr_14,adx_14,cmf_20"
         )
         if all_symbols:
-            sym_filter = ",".join(all_symbols[:15])
+            sym_filter = ",".join(all_symbols[:30])
             raw_rows = _market_supabase_request(
-                f"stock_technical_indicators?exchange=eq.{eff_mkt}&symbol=in.({sym_filter})&select={gcc_rich_cols}&order=date.desc&limit=45",
+                f"stock_technical_indicators?exchange=eq.{eff_mkt}&symbol=in.({sym_filter})&select={gcc_rich_cols}&order=date.desc&limit=90",
                 exchange=eff_mkt,
             )
             if raw_rows is None:
                 raw_rows = _market_supabase_request(
-                    f"stock_technical_indicators?exchange=eq.{eff_mkt}&symbol=in.({sym_filter})&select={gcc_safe_cols}&order=updated_at.desc&limit=45",
+                    f"stock_technical_indicators?exchange=eq.{eff_mkt}&symbol=in.({sym_filter})&select={gcc_safe_cols}&order=updated_at.desc&limit=90",
                     exchange=eff_mkt,
                 ) or []
             rows = []
@@ -1050,8 +1062,9 @@ def _build_automation_snapshot_context(
 
     fund_brief_map: Dict[str, Dict[str, Any]] = {}
     open_stop_map: Dict[str, float] = {}
+    pivot_map: Dict[str, float] = {}
     if isinstance(rows, list) and rows:
-        row_syms = [_strip_market_symbol_suffix(str(r.get("symbol") or "")) for r in rows if r.get("symbol")][:20]
+        row_syms = [_strip_market_symbol_suffix(str(r.get("symbol") or "")) for r in rows if r.get("symbol")][:30]
         if row_syms:
             sym_in = ",".join(row_syms)
             f_rows = _market_supabase_request(
@@ -1063,11 +1076,11 @@ def _build_automation_snapshot_context(
                     fund_brief_map[_strip_market_symbol_suffix(str(fr["symbol"]))] = fr
             if eff_mkt == "EGX":
                 sr_rows = _supabase_request(
-                    f"scan_results?symbol=in.({sym_in})&status=eq.open&select=symbol,stop_loss&limit=20"
+                    f"scan_results?symbol=in.({sym_in})&status=eq.open&select=symbol,stop_loss&limit=30"
                 ) or []
             else:
                 sr_rows = _market_supabase_request(
-                    f"scan_results?exchange=eq.{eff_mkt}&symbol=in.({sym_in})&status=in.(open,active)&select=symbol,stop_loss&limit=20",
+                    f"scan_results?exchange=eq.{eff_mkt}&symbol=in.({sym_in})&status=in.(open,active)&select=symbol,stop_loss&limit=30",
                     exchange=eff_mkt,
                 ) or []
             for sr in (sr_rows if isinstance(sr_rows, list) else []):
@@ -1076,6 +1089,33 @@ def _build_automation_snapshot_context(
                         open_stop_map[_strip_market_symbol_suffix(str(sr["symbol"]))] = float(sr["stop_loss"])
                     except Exception:
                         pass
+            if raw_port_positions or any(k in combined_text.lower() for k in ("ارتكاز", "بيفوت", "pivot", "مستويات", "محفظ")):
+                try:
+                    if eff_mkt == "EGX":
+                        px_rows = _supabase_request(
+                            f"stock_prices?symbol=in.({sym_in})&select=symbol,date,high,low,close&order=date.desc&limit={len(row_syms) * 2}"
+                        ) or []
+                    else:
+                        px_rows = _market_supabase_request(
+                            f"stock_prices?exchange=eq.{eff_mkt}&symbol=in.({sym_in})&select=symbol,date,high,low,close&order=date.desc&limit={len(row_syms) * 2}",
+                            exchange=eff_mkt,
+                        ) or []
+                    for pr in (px_rows if isinstance(px_rows, list) else []):
+                        if not isinstance(pr, dict) or not pr.get("symbol"):
+                            continue
+                        ps = _strip_market_symbol_suffix(str(pr["symbol"]))
+                        if ps in pivot_map:
+                            continue
+                        try:
+                            hi = float(pr.get("high") or 0.0)
+                            lo = float(pr.get("low") or 0.0)
+                            cl = float(pr.get("close") or 0.0)
+                            if hi >= lo > 0 and cl > 0:
+                                pivot_map[ps] = round((hi + lo + cl) / 3.0, 3)
+                        except (TypeError, ValueError):
+                            continue
+                except Exception:
+                    pass
 
         lines = [f"📊 بيانات {mkt_label_ar} والمؤشرات الفنية المسجلة (مقارنات المتوسطات محسوبة بدقة في الخلفية):"]
         for r in rows:
@@ -1123,8 +1163,17 @@ def _build_automation_snapshot_context(
                 e200_f = float(ema200)
                 pos200 = "فوق EMA200 ✅" if close_f >= e200_f else "تحت EMA200 🔴"
                 extra.append(f"EMA200: {e200_f:.3f} ({pos200})")
-            if sup1 or res1 or stp:
+            pv_val = pivot_map.get(sym)
+            if pv_val or sup1 or res1 or stp:
                 lvl_parts = []
+                if pv_val and pv_val > 0:
+                    if close_f > pv_val + 1e-6:
+                        pv_pos = "فوق الارتكاز ✅"
+                    elif close_f < pv_val - 1e-6:
+                        pv_pos = "تحت الارتكاز 🔴"
+                    else:
+                        pv_pos = "عند الارتكاز"
+                    lvl_parts.append(f"ارتكاز {pv_val:.3f} ({pv_pos})")
                 if sup1:
                     lvl_parts.append(f"دعم {float(sup1):.3f}")
                 if res1:
@@ -1222,7 +1271,7 @@ def _build_automation_snapshot_context(
 
     # 2b. Official Disclosures (SAUDI_SUPABASE also stores Tadawul disclosures in egx_disclosures; isolate non-EGX/non-TADAWUL markets)
     if all_symbols and eff_mkt in ("EGX", "TADAWUL") and any(k in combined_text for k in ("أخبار", "اخبار", "إفصاح", "افصاح", "توزيع", "مجاني", "مجانى", "رأس المال", "استحقاق")):
-        disc_filter = ",".join(all_symbols[:15])
+        disc_filter = ",".join(all_symbols[:30])
         disc_rows = _market_supabase_request(
             f"egx_disclosures?symbol=in.({disc_filter})&select=symbol,disclosure_date,title,sentiment&order=disclosure_date.desc&limit=6",
             exchange=eff_mkt,
@@ -1510,9 +1559,9 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
         symbols = [w.upper() for w in words if w.upper() not in _NON_TICKER_STOP_WORDS]
         day_ar = arabic_days[now_cairo.weekday()]
         session_status_str = (
-            f"جلسة البورصة المصرية مفتوحة حالياً للتداول (10:00 ص – 2:30 م بتوقيت القاهرة) — التوقيت الآن: {day_ar} {now_cairo.strftime('%Y-%m-%d %H:00')} القاهرة."
+            f"جلسة البورصة المصرية مفتوحة حالياً للتداول (10:00 ص – 2:30 م بتوقيت القاهرة) — التوقيت الآن: {day_ar} {now_cairo.strftime('%Y-%m-%d %H:%M')} القاهرة."
             if in_trading_hours
-            else f"البورصة المصرية مغلقة حالياً (خارج ساعات التداول الرسمية 10:00 ص – 2:30 م الأحد–الخميس) — التوقيت الآن: {day_ar} {now_cairo.strftime('%Y-%m-%d %H:00')} القاهرة."
+            else f"البورصة المصرية مغلقة حالياً (خارج ساعات التداول الرسمية 10:00 ص – 2:30 م الأحد–الخميس) — التوقيت الآن: {day_ar} {now_cairo.strftime('%Y-%m-%d %H:%M')} القاهرة."
         )
         mkt_name_ar = "البورصة المصرية"
         cache_country = "Egypt"
@@ -1533,18 +1582,18 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
         tz_ar = _TZ_AR_LABELS.get(mkt_cfg.timezone_name if mkt_cfg else "", mkt_cfg.timezone_name if mkt_cfg else "UTC")
         if sess_len >= 1400 or target_exchange == "COMMODITIES":
             session_status_str = (
-                f"أسواق {mkt_name_ar} العالمية مفتوحة حالياً للتداول على مدار الساعة (الإثنين–الجمعة UTC) — التوقيت الآن: {day_ar} {mkt_now.strftime('%Y-%m-%d %H:00')} UTC."
+                f"أسواق {mkt_name_ar} العالمية مفتوحة حالياً للتداول على مدار الساعة (الإثنين–الجمعة UTC) — التوقيت الآن: {day_ar} {mkt_now.strftime('%Y-%m-%d %H:%M')} UTC."
                 if in_trading_hours
-                else f"أسواق {mkt_name_ar} العالمية مغلقة حالياً (عطلة نهاية الأسبوع) — التوقيت الآن: {day_ar} {mkt_now.strftime('%Y-%m-%d %H:00')} UTC."
+                else f"أسواق {mkt_name_ar} العالمية مغلقة حالياً (عطلة نهاية الأسبوع) — التوقيت الآن: {day_ar} {mkt_now.strftime('%Y-%m-%d %H:%M')} UTC."
             )
         else:
             open_ar = _format_hhmm_ar(mkt_cfg.session_open_min if mkt_cfg else 600)
             close_ar = _format_hhmm_ar(mkt_cfg.session_close_min if mkt_cfg else 900)
             days_ar = _format_trading_days_ar(mkt_cfg.trading_weekdays if mkt_cfg else (6, 0, 1, 2, 3))
             session_status_str = (
-                f"جلسة {mkt_name_ar} مفتوحة حالياً للتداول ({open_ar} – {close_ar} بتوقيت {tz_ar}) — التوقيت الآن: {day_ar} {mkt_now.strftime('%Y-%m-%d %H:00')} {tz_ar}."
+                f"جلسة {mkt_name_ar} مفتوحة حالياً للتداول ({open_ar} – {close_ar} بتوقيت {tz_ar}) — التوقيت الآن: {day_ar} {mkt_now.strftime('%Y-%m-%d %H:%M')} {tz_ar}."
                 if in_trading_hours
-                else f"{mkt_name_ar} مغلق حالياً (خارج ساعات التداول الرسمية {open_ar} – {close_ar} {days_ar}) — التوقيت الآن: {day_ar} {mkt_now.strftime('%Y-%m-%d %H:00')} {tz_ar}."
+                else f"{mkt_name_ar} مغلق حالياً (خارج ساعات التداول الرسمية {open_ar} – {close_ar} {days_ar}) — التوقيت الآن: {day_ar} {mkt_now.strftime('%Y-%m-%d %H:%M')} {tz_ar}."
             )
 
     indicators_brief = _fetch_market_indicators_brief(
