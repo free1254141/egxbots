@@ -33,6 +33,7 @@ try:
     import api.saudi_stock_aliases as _saudi_aliases_mod
 
     _ext_resolve_saudi_symbol = getattr(_saudi_aliases_mod, "resolve_saudi_symbol", None)
+    _EXT_SAUDI_NAMES_AR: Dict[str, str] = getattr(_saudi_aliases_mod, "SAUDI_STOCK_NAMES_AR", None) or {}
     _EXT_SAUDI_MAPPINGS: Dict[str, str] = (
         getattr(_saudi_aliases_mod, "SAUDI_STOCK_MAPPINGS", None)
         or getattr(_saudi_aliases_mod, "SAUDI_STOCK_ALIASES", None)
@@ -41,7 +42,17 @@ try:
     )
 except ImportError:
     _ext_resolve_saudi_symbol = None
+    _EXT_SAUDI_NAMES_AR = {}
     _EXT_SAUDI_MAPPINGS = {}
+
+try:
+    from api.gcc_stock_aliases import get_gcc_stock_name_ar, get_gcc_stock_name_en
+except ImportError:
+    def get_gcc_stock_name_ar(symbol: str, exchange: str = "") -> str:
+        return ""
+
+    def get_gcc_stock_name_en(symbol: str, exchange: str = "") -> str:
+        return ""
 
 CAIRO_TZ = pytz.timezone("Africa/Cairo")
 RIYADH_TZ = pytz.timezone("Asia/Riyadh")
@@ -792,17 +803,25 @@ def _alias_name_for_symbol(sym: str, market: Optional[str] = None) -> Optional[s
     eff_mkt = _normalize_market_code(market) if market else (
         "TADAWUL" if _SAUDI_TICKER_RE.fullmatch(str(sym or "").strip()) else "EGX"
     )
+    sym_u = str(sym or "").strip().upper()
     if eff_mkt == "TADAWUL":
+        canon_sa = _EXT_SAUDI_NAMES_AR.get(sym_u)
+        if canon_sa:
+            return canon_sa
         # Prefer Arabic names first
         for src in (_BUILTIN_SAUDI_ALIASES, _EXT_SAUDI_MAPPINGS):
             for name_k, mapped_sym in src.items():
-                if str(mapped_sym).upper() == str(sym).upper() and re.search(r"[\u0600-\u06FF]", str(name_k)):
+                if str(mapped_sym).upper() == sym_u and re.search(r"[\u0600-\u06FF]", str(name_k)):
                     return str(name_k)
         for src in (_BUILTIN_SAUDI_ALIASES, _EXT_SAUDI_MAPPINGS):
             for name_k, mapped_sym in src.items():
-                if str(mapped_sym).upper() == str(sym).upper():
+                if str(mapped_sym).upper() == sym_u:
                     return str(name_k)
         return None
+    if eff_mkt in ("QSE", "DFM", "ADX"):
+        gcc_ar = get_gcc_stock_name_ar(sym_u, eff_mkt)
+        if gcc_ar:
+            return gcc_ar
     for ar_name, mapped_sym in ARABIC_STOCK_MAPPINGS.items():
         if mapped_sym == sym:
             return ar_name
@@ -1068,14 +1087,22 @@ def _rsi_wilder(closes: List[float], period: int = 14) -> Optional[float]:
 
 
 def _compute_indicators_from_price_rows(rows_desc: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Compute technical indicators & S/R levels from OHLCV bars (ordered newest first)."""
+    """Compute split-safe technical indicators & S/R levels from OHLCV bars (ordered newest first)."""
     valid = [
         r for r in (rows_desc or [])
         if isinstance(r, dict) and r.get("close") is not None and float(r.get("close") or 0) > 0
     ]
     if not valid:
         return {}
-    asc = sorted(valid, key=lambda r: str(r.get("date") or ""))
+    desc_sorted = sorted(valid, key=lambda r: str(r.get("date") or ""), reverse=True)
+    post_split_desc = desc_sorted
+    for idx_s in range(1, len(desc_sorted)):
+        cur_c = float(desc_sorted[idx_s - 1]["close"])
+        prev_c = float(desc_sorted[idx_s]["close"])
+        if prev_c > 0 and ((cur_c / prev_c) < 0.45 or (cur_c / prev_c) > 2.25):
+            post_split_desc = desc_sorted[:idx_s]
+            break
+    asc = list(reversed(post_split_desc))
     closes = [float(r["close"]) for r in asc]
     highs = [float(r.get("high") or r["close"]) for r in asc]
     lows = [float(r.get("low") or r["close"]) for r in asc]
@@ -1155,6 +1182,15 @@ def _compute_indicators_from_price_rows(rows_desc: List[Dict[str, Any]]) -> Dict
     r1 = _safe_price(max(recent_20_highs)) if recent_20_highs else _safe_price(close_val * 1.05)
     s2 = _safe_price(min(all_60_lows)) if all_60_lows else (_safe_price(s1 * 0.96) if s1 else None)
     r2 = _safe_price(max(all_60_highs)) if all_60_highs else (_safe_price(r1 * 1.05) if r1 else None)
+    s1, r1, s2, r2 = _sanitize_support_resistance_levels(
+        _safe_price(close_val),
+        s1,
+        r1,
+        s2,
+        r2,
+        bb_low=_safe_price(bb_low),
+        bb_up=_safe_price(bb_up),
+    )
 
     # Heuristic technical score (0-100) from verified price/indicator series
     score = 50.0
@@ -1500,6 +1536,119 @@ def _distinct_secondary_levels(
     return s2, r2
 
 
+def _sanitize_support_resistance_levels(
+    close: Optional[float],
+    support_1: Optional[float],
+    resistance_1: Optional[float],
+    support_2: Optional[float] = None,
+    resistance_2: Optional[float] = None,
+    *,
+    bb_low: Optional[float] = None,
+    bb_up: Optional[float] = None,
+    atr: Optional[float] = None,
+) -> Tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
+    """Keep S1/R1/S2/R2 within sane post-split market bands and prevent R1 <= close (e.g. FWRY 18.62/18.62 or GTWL R1=158.99)."""
+    if not close or close <= 0:
+        return support_1, resistance_1, support_2, resistance_2
+
+    s1 = support_1
+    if s1 is None or s1 < close * 0.65 or s1 > close * 0.997:
+        cand_s1: Optional[float] = None
+        if bb_low and close * 0.65 <= bb_low <= close * 0.997:
+            cand_s1 = bb_low
+        elif atr and atr > 0:
+            atr_s1 = close - 1.5 * atr
+            if close * 0.65 <= atr_s1 <= close * 0.997:
+                cand_s1 = atr_s1
+        s1 = _safe_price(cand_s1 if cand_s1 is not None else close * 0.95)
+    else:
+        s1 = _safe_price(s1)
+
+    r1 = resistance_1
+    if r1 is None or r1 <= close * 1.003 or r1 > close * 1.45:
+        cand_r1: Optional[float] = None
+        if bb_up and close * 1.005 < bb_up <= close * 1.45:
+            cand_r1 = bb_up
+        elif atr and atr > 0:
+            atr_r1 = close + 2.0 * atr
+            if close * 1.005 < atr_r1 <= close * 1.45:
+                cand_r1 = atr_r1
+        r1 = _safe_price(cand_r1 if cand_r1 is not None else close * 1.05)
+    else:
+        r1 = _safe_price(r1)
+
+    bb_up_safe = bb_up if (bb_up and bb_up <= close * 1.65) else None
+    bb_low_safe = bb_low if (bb_low and bb_low >= close * 0.50) else None
+    s2, r2 = _distinct_secondary_levels(s1, support_2, r1, resistance_2, bb_low=bb_low_safe, bb_up=bb_up_safe)
+
+    if r1 and r2 and r2 > close * 1.85:
+        r2 = _safe_price(min(r1 * 1.12, close * 1.85))
+    if s1 and s2 and s2 < close * 0.45:
+        s2 = _safe_price(max(s1 * 0.92, close * 0.45))
+
+    return s1, r1, s2, r2
+
+
+def _compute_clean_ohlcv_levels(
+    sym_rows: List[Dict[str, Any]],
+    close_hint: Optional[float] = None,
+    *,
+    bb_low: Optional[float] = None,
+    bb_up: Optional[float] = None,
+    atr: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Compute post-split, outlier-trimmed S1/R1/S2/R2/stop_loss directly from recent OHLCV rows."""
+    if not sym_rows:
+        return {}
+    post_split_rows = sym_rows
+    for idx_s in range(1, len(sym_rows)):
+        cur_c = _safe_price(sym_rows[idx_s - 1].get("close"))
+        prev_c = _safe_price(sym_rows[idx_s].get("close"))
+        if cur_c and prev_c and prev_c > 0 and ((cur_c / prev_c) < 0.45 or (cur_c / prev_c) > 2.25):
+            post_split_rows = sym_rows[:idx_s]
+            break
+
+    ref_close = _safe_price(close_hint) or _safe_price(post_split_rows[0].get("close"))
+    recent_20 = post_split_rows[:20]
+
+    raw_recent_lows = [float(r["low"]) for r in recent_20 if r.get("low") and float(r["low"]) > 0]
+    raw_recent_highs = [float(r["high"]) for r in recent_20 if r.get("high") and float(r["high"]) > 0]
+    if ref_close and ref_close > 0:
+        recent_lows = [v for v in raw_recent_lows if v >= ref_close * 0.55] or raw_recent_lows
+        recent_highs = [v for v in raw_recent_highs if v <= ref_close * 1.45] or raw_recent_highs
+        all_lows = [float(r["low"]) for r in post_split_rows if r.get("low") and float(r["low"]) >= ref_close * 0.45]
+        all_highs = [float(r["high"]) for r in post_split_rows if r.get("high") and float(r["high"]) <= ref_close * 1.85]
+    else:
+        recent_lows = raw_recent_lows
+        recent_highs = raw_recent_highs
+        all_lows = [float(r["low"]) for r in post_split_rows if r.get("low") and float(r["low"]) > 0]
+        all_highs = [float(r["high"]) for r in post_split_rows if r.get("high") and float(r["high"]) > 0]
+
+    raw_s1 = _safe_price(min(recent_lows)) if recent_lows else None
+    raw_r1 = _safe_price(max(recent_highs)) if recent_highs else None
+    raw_s2 = _safe_price(min(all_lows)) if all_lows else None
+    raw_r2 = _safe_price(max(all_highs)) if all_highs else None
+
+    s1, r1, s2, r2 = _sanitize_support_resistance_levels(
+        ref_close,
+        raw_s1,
+        raw_r1,
+        raw_s2,
+        raw_r2,
+        bb_low=bb_low,
+        bb_up=bb_up,
+        atr=atr,
+    )
+    return {
+        "support_1": s1,
+        "resistance_1": r1,
+        "support_2": s2,
+        "resistance_2": r2,
+        "stop_loss": _safe_price(s1 * 0.98) if s1 else None,
+        "entry_zone": f"{s1} – {_safe_price(s1 * 1.02)}" if s1 else "غير محدد",
+    }
+
+
 def _compute_stock_verdict(
     close: Optional[float],
     change_pct: Optional[float],
@@ -1665,6 +1814,7 @@ def _compute_stock_context_metrics(
     *,
     support_2: Optional[float] = None,
     resistance_2: Optional[float] = None,
+    currency: str = "ج.م",
 ) -> Dict[str, Any]:
     """Pre-compute exact percentage distances, EMA position tags, tactical near-term support/stop, and risk/reward."""
     if not close or close <= 0:
@@ -1675,10 +1825,24 @@ def _compute_stock_context_metrics(
         metrics["above_ema50"] = close >= ema_50
         metrics["dist_to_ema50_pct"] = round(((ema_50 - close) / close) * 100.0, 2)
         metrics["ema50_position_ar"] = f"فوق EMA50 ({ema_50}) ✅" if close >= ema_50 else f"تحت EMA50 ({ema_50}) 🔴"
+        pct_vs_e50 = round(((close - ema_50) / ema_50) * 100.0, 2)
+        metrics["price_vs_ema50_pct"] = pct_vs_e50
+        metrics["ema50_gap_ar"] = (
+            f"فوق EMA50 ({ema_50}) بـ +{abs(pct_vs_e50):.2f}% ✅"
+            if close >= ema_50
+            else f"تحت EMA50 ({ema_50}) بـ -{abs(pct_vs_e50):.2f}% 🔴"
+        )
     if ema_200:
         metrics["above_ema200"] = close >= ema_200
         metrics["dist_to_ema200_pct"] = round(((ema_200 - close) / close) * 100.0, 2)
         metrics["ema200_position_ar"] = f"فوق EMA200 ({ema_200}) ✅" if close >= ema_200 else f"تحت EMA200 ({ema_200}) 🔴"
+        pct_vs_e200 = round(((close - ema_200) / ema_200) * 100.0, 2)
+        metrics["price_vs_ema200_pct"] = pct_vs_e200
+        metrics["ema200_gap_ar"] = (
+            f"فوق EMA200 ({ema_200}) بـ +{abs(pct_vs_e200):.2f}% ✅"
+            if close >= ema_200
+            else f"تحت EMA200 ({ema_200}) بـ -{abs(pct_vs_e200):.2f}% 🔴"
+        )
     if vwap_20:
         metrics["above_vwap"] = close >= vwap_20
     dist_s1_pct: Optional[float] = None
@@ -1741,6 +1905,20 @@ def _compute_stock_context_metrics(
         dist_parts.append(f"وقف الخسارة العملي ({metrics['tactical_stop_loss']}): {metrics['dist_to_tactical_stop_pct']:+.2f}%")
     if resistance_1 and dist_r1_pct is not None:
         dist_parts.append(f"المقاومة الأولى ({resistance_1}): {dist_r1_pct:+.2f}%")
+        if resistance_1 > close:
+            r1_gap = round(resistance_1 - close, 4)
+            if 0 < r1_gap < 1.0 and currency == "ج.م":
+                piasters = round(r1_gap * 100.0, 1)
+                piaster_lbl = f"{int(round(piasters))}" if abs(piasters - round(piasters)) < 0.05 else f"{piasters:g}"
+                metrics["r1_gap_ar"] = f"+{r1_gap:g} {currency} ({piaster_lbl} قرشاً / {dist_r1_pct:+.2f}%)"
+            else:
+                metrics["r1_gap_ar"] = f"+{r1_gap:g} {currency} ({dist_r1_pct:+.2f}%)"
+    if resistance_1 and resistance_2 and resistance_2 > resistance_1:
+        metrics["breakout_next_target"] = resistance_2
+        metrics["breakout_plan_ar"] = (
+            f"عند اختراق المقاومة الأولى ({resistance_1}) يصبح الهدف الأول التالي هو {resistance_2} "
+            f"(لا تجعل {resistance_1} هدفاً بعد اختراقها)"
+        )
     if dist_parts:
         metrics["levels_distance_ar"] = " | ".join(dist_parts)
 
@@ -2497,7 +2675,7 @@ def _resolve_symbol_display_names(symbol: str, exchange: str = "EGX") -> Tuple[s
         alias_ar = ""
 
     name_ar = canon_ar if (sym == "MCQE" and (not db_ar or "مكادي" in db_ar)) else (db_ar or canon_ar or alias_ar)
-    name_en = db_en or canon_en
+    name_en = db_en or canon_en or (get_gcc_stock_name_en(sym, exch) if exch in ("QSE", "DFM", "ADX") else "")
     return (name_ar, name_en)
 
 
@@ -2662,23 +2840,9 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 s_sym = r.get("symbol")
                 by_sym.setdefault(s_sym, []).append(r)
             for s_sym, sym_rows in by_sym.items():
-                recent_20 = sym_rows[:20]
-                recent_lows = [float(r["low"]) for r in recent_20 if r.get("low")]
-                recent_highs = [float(r["high"]) for r in recent_20 if r.get("high")]
-                all_lows = [float(r["low"]) for r in sym_rows if r.get("low")]
-                all_highs = [float(r["high"]) for r in sym_rows if r.get("high")]
-                s1 = _safe_price(min(recent_lows)) if recent_lows else None
-                r1 = _safe_price(max(recent_highs)) if recent_highs else None
-                s2 = _safe_price(min(all_lows)) if all_lows else (_safe_price(s1 * 0.96) if s1 else None)
-                r2 = _safe_price(max(all_highs)) if all_highs else (_safe_price(r1 * 1.05) if r1 else None)
-                levels_map[s_sym] = {
-                    "support_1": s1,
-                    "resistance_1": r1,
-                    "support_2": s2,
-                    "resistance_2": r2,
-                    "stop_loss": _safe_price(s1 * 0.98) if s1 else None,
-                    "entry_zone": f"{s1} – {_safe_price(s1 * 1.02)}" if s1 else "غير محدد",
-                }
+                lvl_clean = _compute_clean_ohlcv_levels(sym_rows)
+                if lvl_clean:
+                    levels_map[s_sym] = lvl_clean
         except Exception:
             pass
 
@@ -2833,18 +2997,18 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
             dist_score = _safe_float(wyckoff_info.get("dist_score"))
 
             lvl = levels_map.get(sym, {})
-            support_1 = lvl.get("support_1") or (bb_low if bb_low else (_safe_price(close_price * 0.96) if close_price else None))
-            resistance_1 = lvl.get("resistance_1") or (bb_up if bb_up else (_safe_price(close_price * 1.05) if close_price else None))
-            support_2, resistance_2 = _distinct_secondary_levels(
-                support_1,
+            support_1, resistance_1, support_2, resistance_2 = _sanitize_support_resistance_levels(
+                close_price,
+                lvl.get("support_1"),
+                lvl.get("resistance_1"),
                 lvl.get("support_2"),
-                resistance_1,
                 lvl.get("resistance_2"),
                 bb_low=bb_low,
                 bb_up=bb_up,
+                atr=_safe_price(latest_tech.get("atr_14")),
             )
-            stop_loss = lvl.get("stop_loss") or (_safe_price(support_1 * 0.98) if support_1 else None)
-            entry_zone = lvl.get("entry_zone") or (f"{support_1} – {_safe_price(support_1 * 1.02)}" if support_1 else "غير محدد")
+            stop_loss = _safe_price(support_1 * 0.98) if support_1 else lvl.get("stop_loss")
+            entry_zone = f"{support_1} – {_safe_price(support_1 * 1.02)}" if support_1 else "غير محدد"
 
             verdict = _compute_stock_verdict(
                 close=close_price,
@@ -2856,6 +3020,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 acc_score=acc_score,
                 dist_score=dist_score,
             )
+            sym_currency = _reg_currency_for_symbol(sym, "EGX")
             ctx_metrics = _compute_stock_context_metrics(
                 close=close_price,
                 ema_50=ema_50,
@@ -2866,6 +3031,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 stop_loss=stop_loss,
                 support_2=support_2,
                 resistance_2=resistance_2,
+                currency=sym_currency,
             )
 
             sym_prices_egx = by_sym.get(sym, []) if "by_sym" in locals() else []
@@ -2876,7 +3042,6 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 ohlcv_rows=sym_prices_egx,
             )
 
-            sym_currency = _reg_currency_for_symbol(sym, "EGX")
             egx_item: Dict[str, Any] = {
                 "symbol": sym,
                 "market": "EGX",
@@ -3152,83 +3317,96 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
 
                 def _q_st() -> Dict[str, Dict[str, Any]]:
                     out_m: Dict[str, Dict[str, Any]] = {}
-                    try:
-                        res_st = (
-                            sb_sa.from_("stocks")
-                            .select("symbol,name,name_ar,sector,industry,currency")
-                            .eq("exchange", exch_code)
-                            .in_("symbol", equity_syms)
-                            .limit(len(equity_syms))
-                            .execute()
-                        )
-                        for r in (res_st.data or []):
-                            if r.get("symbol"):
-                                out_m[r["symbol"]] = r
-                    except Exception:
-                        pass
+                    for _attempt in range(2):
+                        try:
+                            res_st = (
+                                sb_sa.from_("stocks")
+                                .select("symbol,name,name_ar,sector,industry,currency")
+                                .eq("exchange", exch_code)
+                                .in_("symbol", equity_syms)
+                                .limit(len(equity_syms))
+                                .execute()
+                            )
+                            for r in (res_st.data or []):
+                                if r.get("symbol"):
+                                    out_m[r["symbol"]] = r
+                            if out_m or res_st.data is not None:
+                                break
+                        except Exception:
+                            if _attempt == 0:
+                                time.sleep(0.04)
                     return out_m
 
                 def _q_sf() -> Dict[str, Dict[str, Any]]:
                     out_m: Dict[str, Dict[str, Any]] = {}
-                    try:
-                        res_sf = (
-                            sb_sa.from_("stock_fundamentals")
-                            .select("symbol,data,fund_score")
-                            .eq("exchange", exch_code)
-                            .in_("symbol", equity_syms)
-                            .limit(len(equity_syms))
-                            .execute()
-                        )
-                        for r in (res_sf.data or []):
-                            if r.get("symbol"):
-                                out_m[r["symbol"]] = r
-                    except Exception:
-                        pass
+                    for _attempt in range(2):
+                        try:
+                            res_sf = (
+                                sb_sa.from_("stock_fundamentals")
+                                .select("symbol,data,fund_score")
+                                .eq("exchange", exch_code)
+                                .in_("symbol", equity_syms)
+                                .limit(len(equity_syms))
+                                .execute()
+                            )
+                            for r in (res_sf.data or []):
+                                if r.get("symbol"):
+                                    out_m[r["symbol"]] = r
+                            break
+                        except Exception:
+                            if _attempt == 0:
+                                time.sleep(0.04)
                     return out_m
 
                 def _q_ti() -> Dict[str, Dict[str, Any]]:
                     out_m: Dict[str, Dict[str, Any]] = {}
-                    try:
-                        ti_cols, order_col = _saudi_ti_select_and_order(sb_sa)
-                        res_sti = (
-                            sb_sa.from_("stock_technical_indicators")
-                            .select(ti_cols)
-                            .eq("exchange", exch_code)
-                            .in_("symbol", equity_syms)
-                            .order(order_col, desc=True)
-                            .limit(len(equity_syms) * 2)
-                            .execute()
-                        )
-                        for r in (res_sti.data or []):
-                            s_sym = r.get("symbol")
-                            if s_sym and s_sym not in out_m:
-                                out_m[s_sym] = r
-                    except Exception:
-                        pass
+                    for _attempt in range(2):
+                        try:
+                            ti_cols, order_col = _saudi_ti_select_and_order(sb_sa)
+                            res_sti = (
+                                sb_sa.from_("stock_technical_indicators")
+                                .select(ti_cols)
+                                .eq("exchange", exch_code)
+                                .in_("symbol", equity_syms)
+                                .order(order_col, desc=True)
+                                .limit(len(equity_syms) * 2)
+                                .execute()
+                            )
+                            for r in (res_sti.data or []):
+                                s_sym = r.get("symbol")
+                                if s_sym and s_sym not in out_m:
+                                    out_m[s_sym] = r
+                            break
+                        except Exception:
+                            if _attempt == 0:
+                                time.sleep(0.04)
                     return out_m
 
                 def _q_rec() -> Dict[str, Dict[str, Any]]:
                     out_m: Dict[str, Dict[str, Any]] = {}
                     if not allow_recs:
                         return out_m
-                    try:
-                        res_mrec = (
-                            sb_sa.from_("scan_results")
-                            .select("symbol,signal,entry_price,target_price,stop_loss,status,created_at")
-                            .eq("exchange", exch_code)
-                            .in_("symbol", equity_syms)
-                            .in_("status", ["open", "active"])
-                            .order("created_at", desc=True)
-                            .limit(max(len(equity_syms) * 2, 10))
-                            .execute()
-                        )
-                        for row in (res_mrec.data or []):
-                            if isinstance(row, dict) and row.get("symbol"):
-                                s_k = str(row["symbol"]).upper()
-                                if s_k not in out_m:
-                                    out_m[s_k] = row
-                    except Exception:
-                        pass
+                    for _attempt in range(2):
+                        try:
+                            res_mrec = (
+                                sb_sa.from_("scan_results")
+                                .select("symbol,signal,entry_price,target_price,stop_loss,status,created_at")
+                                .eq("exchange", exch_code)
+                                .in_("symbol", equity_syms)
+                                .in_("status", ["open", "active"])
+                                .order("created_at", desc=True)
+                                .limit(max(len(equity_syms) * 2, 10))
+                                .execute()
+                            )
+                            for row in (res_mrec.data or []):
+                                if isinstance(row, dict) and row.get("symbol"):
+                                    s_k = str(row["symbol"]).upper()
+                                    if s_k not in out_m:
+                                        out_m[s_k] = row
+                            break
+                        except Exception:
+                            if _attempt == 0:
+                                time.sleep(0.04)
                     return out_m
 
                 def _q_ohlcv() -> Dict[str, List[Dict[str, Any]]]:
@@ -3258,7 +3436,12 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                     stock_name_ar = meta.get("name_ar") or _alias_name_for_symbol(sym, market=exch_code)
                     if stock_name_ar:
                         stock_name_ar = str(stock_name_ar).split(",")[0].strip()
-                    stock_name_en = meta.get("name") or (str(fd.get("name")).split(",")[0].strip() if fd.get("name") else sym)
+                    stock_name_en = (
+                        meta.get("name")
+                        or (str(fd.get("name")).split(",")[0].strip() if fd.get("name") else "")
+                        or (get_gcc_stock_name_en(sym, exch_code) if exch_code in ("QSE", "DFM", "ADX") else "")
+                        or sym
+                    )
 
                     db_ti = sa_ti_map.get(sym, {})
                     calc_ti = _compute_indicators_from_price_rows(sa_ohlcv_map.get(sym, []))
@@ -3291,22 +3474,45 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                     if macd_h is None:
                         macd_h = calc_ti.get("macd_histogram")
 
-                    ema_20 = _safe_price(db_ti.get("ema_20")) or calc_ti.get("ema_20")
-                    ema_50 = _safe_price(db_ti.get("ema_50")) or calc_ti.get("ema_50")
-                    ema_200 = _safe_price(db_ti.get("ema_200")) or calc_ti.get("ema_200")
-                    vwap_20 = _safe_price(db_ti.get("vwap_20")) or calc_ti.get("vwap_20")
-                    bb_low = _safe_price(db_ti.get("bb_lower")) or calc_ti.get("bb_lower")
-                    bb_up = _safe_price(db_ti.get("bb_upper")) or calc_ti.get("bb_upper")
+                    raw_ema_50_sa = _safe_price(db_ti.get("ema_50")) or calc_ti.get("ema_50")
+                    raw_ema_200_sa = _safe_price(db_ti.get("ema_200")) or calc_ti.get("ema_200")
+                    ema_50, ema_200, split_factor_sa, split_adj_sa = _detect_and_adjust_price_split(
+                        sa_ohlcv_map.get(sym, []),
+                        raw_ema_50_sa,
+                        raw_ema_200_sa,
+                        close_price,
+                    )
 
-                    support_1 = calc_ti.get("support_1") or (bb_low if bb_low else (_safe_price(close_price * 0.96) if close_price else None))
-                    resistance_1 = calc_ti.get("resistance_1") or (bb_up if bb_up else (_safe_price(close_price * 1.05) if close_price else None))
-                    support_2, resistance_2 = _distinct_secondary_levels(
-                        support_1,
+                    def _pick_sa_split_safe_level(db_val: Optional[float], calc_val: Optional[float]) -> Optional[float]:
+                        if split_adj_sa and calc_val is not None:
+                            return calc_val
+                        if (
+                            db_val is not None
+                            and close_price
+                            and close_price > 0
+                            and (db_val > close_price * 2.2 or db_val < close_price * 0.35)
+                        ):
+                            if calc_val is not None:
+                                return calc_val
+                            if split_factor_sa and split_factor_sa > 0:
+                                return _safe_price(db_val * split_factor_sa)
+                            return None
+                        return db_val if db_val is not None else calc_val
+
+                    ema_20 = _pick_sa_split_safe_level(_safe_price(db_ti.get("ema_20")), calc_ti.get("ema_20"))
+                    vwap_20 = _pick_sa_split_safe_level(_safe_price(db_ti.get("vwap_20")), calc_ti.get("vwap_20"))
+                    bb_low = _pick_sa_split_safe_level(_safe_price(db_ti.get("bb_lower")), calc_ti.get("bb_lower"))
+                    bb_up = _pick_sa_split_safe_level(_safe_price(db_ti.get("bb_upper")), calc_ti.get("bb_upper"))
+
+                    support_1, resistance_1, support_2, resistance_2 = _sanitize_support_resistance_levels(
+                        close_price,
+                        calc_ti.get("support_1"),
+                        calc_ti.get("resistance_1"),
                         calc_ti.get("support_2"),
-                        resistance_1,
                         calc_ti.get("resistance_2"),
                         bb_low=bb_low,
                         bb_up=bb_up,
+                        atr=_safe_price(db_ti.get("atr_14")) or _safe_price(calc_ti.get("atr_14")),
                     )
                     stop_loss = calc_ti.get("stop_loss") or (_safe_price(support_1 * 0.98) if support_1 else None)
                     entry_zone = calc_ti.get("entry_zone") or (f"{support_1} – {_safe_price(support_1 * 1.02)}" if support_1 else "غير محدد")
@@ -3333,6 +3539,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                         ema_50=ema_50,
                         ema_200=ema_200,
                     )
+                    item_currency = cfg.currency_ar or meta.get("currency") or cfg.currency_code
                     ctx_metrics_sa = _compute_stock_context_metrics(
                         close=close_price,
                         ema_50=ema_50,
@@ -3341,6 +3548,9 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                         support_1=support_1,
                         resistance_1=resistance_1,
                         stop_loss=stop_loss,
+                        support_2=support_2,
+                        resistance_2=resistance_2,
+                        currency=item_currency,
                     )
 
                     sharia_sa = fd.get("is_sharia_compliant")
@@ -3348,7 +3558,6 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                         sharia_sa = bool(sharia_sa)
 
                     sym_u = str(sym).upper()
-                    item_currency = cfg.currency_ar or meta.get("currency") or cfg.currency_code
                     sa_item: Dict[str, Any] = {
                         "symbol": sym,
                         "market": cfg.ui_code,
@@ -3396,7 +3605,12 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                             fund_score=raw_fund.get("fund_score"),
                             close_price=close_price,
                             name=stock_name_en,
+                            trade_currency=item_currency,
+                            split_factor=split_factor_sa,
+                            symbol=sym,
+                            market=exch_code,
                         ),
+                        **({"price_split_adjusted": True} if split_adj_sa else {}),
                         "verdict": verdict,
                         "has_active_recommendation": sym_u in mkt_rec_by_sym,
                         **(
@@ -3461,6 +3675,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                                     ema_50 or close_price,
                                     fd if isinstance(fd, dict) else None,
                                     market=exch_code,
+                                    split_factor=split_factor_sa,
                                     symbol=sym,
                                     ema_200=ema_200,
                                 )
@@ -3696,36 +3911,19 @@ def _sync_get_stock_levels_for_market(
         is_loss_making = bool((f_eps is not None and f_eps < 0) or (f_ni is not None and f_ni < 0))
         is_neg_eq = bool(f_bvps is not None and f_bvps <= 0)
 
-        # Truncate lookback before unadjusted corporate split jumps so S2/R2 stay post-split
-        post_split_rows = rows
-        for idx_s in range(1, len(rows)):
-            cur_c = _safe_price(rows[idx_s - 1].get("close"))
-            prev_c = _safe_price(rows[idx_s].get("close"))
-            if cur_c and prev_c and prev_c > 0 and (cur_c / prev_c) < 0.45:
-                post_split_rows = rows[:idx_s]
-                break
-
-        recent_20 = post_split_rows[:20]
-        recent_lows = [float(r["low"]) for r in recent_20 if r.get("low")]
-        recent_highs = [float(r["high"]) for r in recent_20 if r.get("high")]
-        all_lows = [float(r["low"]) for r in post_split_rows if r.get("low")]
-        filter_outlier_highs = bool(close and recent_highs and max(recent_highs) < close * 1.5)
-        all_highs = [
-            float(r["high"])
-            for r in post_split_rows
-            if r.get("high") and (not filter_outlier_highs or float(r["high"]) <= close * 2.5)
-        ]
-        if not all_highs:
-            all_highs = [float(r["high"]) for r in post_split_rows if r.get("high")]
-
-        support_1 = _safe_price(min(recent_lows)) if recent_lows else None
-        resistance_1 = _safe_price(max(recent_highs)) if recent_highs else None
-        raw_s2 = _safe_price(min(all_lows)) if all_lows else None
-        raw_r2 = _safe_price(max(all_highs)) if all_highs else None
-        support_2, resistance_2 = _distinct_secondary_levels(support_1, raw_s2, resistance_1, raw_r2)
-
-        stop_loss = _safe_price(support_1 * 0.98) if support_1 else None
-        entry_zone = f"{support_1} – {_safe_price(support_1 * 1.02)}" if support_1 else "غير محدد"
+        lvl_clean_lv = _compute_clean_ohlcv_levels(
+            rows,
+            close_hint=close,
+            bb_low=_safe_price(ti_row.get("bb_lower")),
+            bb_up=_safe_price(ti_row.get("bb_upper")),
+            atr=_safe_price(ti_row.get("atr_14")),
+        )
+        support_1 = lvl_clean_lv.get("support_1")
+        resistance_1 = lvl_clean_lv.get("resistance_1")
+        support_2 = lvl_clean_lv.get("support_2")
+        resistance_2 = lvl_clean_lv.get("resistance_2")
+        stop_loss = lvl_clean_lv.get("stop_loss")
+        entry_zone = lvl_clean_lv.get("entry_zone") or "غير محدد"
 
         has_rec = False
         rec_data = None
@@ -3749,6 +3947,9 @@ def _sync_get_stock_levels_for_market(
             support_1=support_1,
             resistance_1=resistance_1,
             stop_loss=stop_loss,
+            support_2=support_2,
+            resistance_2=resistance_2,
+            currency=currency,
         )
         rv_info_lv = resolve_intraday_r_vol(
             _safe_float(ti_row.get("r_vol")),
@@ -4677,8 +4878,16 @@ def _sync_get_technical_scan(
             rsi = _safe_float(r.get("rsi_14"))
             bb_low = _safe_price(r.get("bb_lower"))
             bb_up = _safe_price(r.get("bb_upper"))
-            s1 = r.get("support_1") or (bb_low if bb_low else (_safe_price(close * 0.96) if close else None))
-            r1 = r.get("resistance_1") or (bb_up if bb_up else (_safe_price(close * 1.05) if close else None))
+            s1, r1, s2_san, r2_san = _sanitize_support_resistance_levels(
+                close,
+                r.get("support_1"),
+                r.get("resistance_1"),
+                r.get("support_2"),
+                r.get("resistance_2"),
+                bb_low=bb_low,
+                bb_up=bb_up,
+                atr=_safe_price(r.get("atr_14")),
+            )
             vol_val = r.get("volume")
             vol_sma = r.get("vol_sma20") or r.get("volume_sma_20")
             r_vol = _safe_float(r.get("_paced_r_vol"))
@@ -4723,8 +4932,8 @@ def _sync_get_technical_scan(
                 "king_ai_score": _safe_float(r.get("king_ai_score")),
                 "support_1": s1,
                 "resistance_1": r1,
-                "support_2": r.get("support_2") or (_safe_price(s1 * 0.96) if s1 else None),
-                "resistance_2": r.get("resistance_2") or (_safe_price(r1 * 1.05) if r1 else None),
+                "support_2": s2_san,
+                "resistance_2": r2_san,
                 "stop_loss": r.get("stop_loss") or (_safe_price(s1 * 0.98) if s1 else None),
                 "verdict": verdict,
                 "date": r.get("date") or (str(r.get("updated_at"))[:10] if r.get("updated_at") else None),
@@ -4808,8 +5017,16 @@ def _sync_get_technical_scan(
         rsi = _safe_float(r.get("rsi_14"))
         bb_low = _safe_price(r.get("bb_lower"))
         bb_up = _safe_price(r.get("bb_upper"))
-        s1 = bb_low if bb_low else (_safe_price(close * 0.96) if close else None)
-        r1 = bb_up if bb_up else (_safe_price(close * 1.05) if close else None)
+        s1, r1, s2_san, r2_san = _sanitize_support_resistance_levels(
+            close,
+            r.get("support_1"),
+            r.get("resistance_1"),
+            r.get("support_2"),
+            r.get("resistance_2"),
+            bb_low=bb_low,
+            bb_up=bb_up,
+            atr=_safe_price(r.get("atr_14")),
+        )
 
         if change_pct is not None and change_pct > 0 and rsi is not None and 45 <= rsi <= 68:
             verdict = "🟢 إيجابي / فرصة جيدة"
@@ -4851,8 +5068,8 @@ def _sync_get_technical_scan(
             "egx_ai_score": _safe_float(r.get("egx_ai_score")),
             "support_1": s1,
             "resistance_1": r1,
-            "support_2": _safe_price(s1 * 0.96) if s1 else None,
-            "resistance_2": _safe_price(r1 * 1.05) if r1 else None,
+            "support_2": s2_san,
+            "resistance_2": r2_san,
             "stop_loss": _safe_price(s1 * 0.98) if s1 else None,
             "verdict": verdict,
             "date": r.get("date"),

@@ -1014,6 +1014,11 @@ _FV_PREMIUM_PCT_RE = re.compile(
     r"(?P<prefix>السعر(?:\s+الحالي)?\s+أعلى\s+من\s+القيمة\s+العادلة[^\n%]{0,45}?(?:بنحو|بنسبة|بـ)\s*)"
     r"(?P<b1>\**)(?P<plus>\+?)(?P<pct>\d+(?:\.\d+)?)\s*%(?P<b2>\**)"
 )
+_BREAKOUT_SAME_TARGET_RE = re.compile(
+    r"(?P<head>(?:اختراق|الدخول\s+فوق)\s+(?:المقاومة(?:\s+الأولى)?\s+)?(?P<w0>\**)(?P<brk>\d[\d,]*(?:\.\d+)?)(?P=w0)"
+    r"[^\n]{0,95}?(?:الهدف(?:\s+الأول)?|الأهداف)\s*:?\s*)"
+    r"(?P<w1>\**)(?P<t1>\d[\d,]*(?:\.\d+)?)(?P=w1)\s*ثم\s+(?P<t2>(?:\**\d[\d,]*(?:\.\d+)?\**|امتداد))"
+)
 
 
 def _fix_inverted_level_ordering(text: str) -> Tuple[str, bool]:
@@ -1103,11 +1108,40 @@ def _fix_inverted_level_ordering(text: str) -> Tuple[str, bool]:
             return f"{prefix}للتأكيد بعد تجاوز **{ema_lbl} عند {ema_s}** الذي يسبق المقاومة {res_s}"
         return m.group(0)
 
+    def _repl_breakout_same_target(m: re.Match) -> str:
+        nonlocal changed
+        head, w0, brk_s, t1_s, t2 = (
+            m.group("head"),
+            m.group("w0"),
+            m.group("brk"),
+            m.group("t1"),
+            m.group("t2"),
+        )
+        try:
+            brk_v = float(brk_s.replace(",", ""))
+            t1_v = float(t1_s.replace(",", ""))
+        except (TypeError, ValueError):
+            return m.group(0)
+        if abs(brk_v - t1_v) > max(brk_v * 0.002, 1e-4):
+            return m.group(0)
+        if t2 == "امتداد":
+            changed = True
+            return f"{head}امتداد فوق {w0}{brk_s}{w0}"
+        try:
+            t2_v = float(t2.replace("*", "").replace(",", ""))
+        except (TypeError, ValueError):
+            return m.group(0)
+        if t2_v > brk_v:
+            changed = True
+            return f"{head}{t2}"
+        return m.group(0)
+
     out = _INVERTED_BREAKDOWN_STOP_RE.sub(_repl_breakdown, text)
     out = _INVERTED_OPEN_BEFORE_STOP_RE.sub(_repl_open_before_stop, out)
     out = _INVERTED_BREAKDOWN_PAIR_RE.sub(_repl_breakdown_pair, out)
     out = _STOP_TO_HIGHER_SUPPORT_RE.sub(_repl_stop_sup, out)
     out = _RES_TO_LOWER_EMA_RE.sub(_repl_res_ema, out)
+    out = _BREAKOUT_SAME_TARGET_RE.sub(_repl_breakout_same_target, out)
     return out, changed
 
 

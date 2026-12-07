@@ -1840,7 +1840,7 @@ async def _run_agentic_chat_stream_impl(
     # Canonical Market / Accumulation Preset Fast-Track (eliminates Round-1 LLM tool-selection overhead)
     elif (
         (
-            candidate_cache_key in ("vip_accumulation", "vip_market_summary", "vip_top_stocks", "vip_intraday_signals", "vip_tech_screener")
+            candidate_cache_key in ("vip_accumulation", "vip_market_summary", "vip_top_stocks", "vip_intraday_signals", "vip_tech_screener", "vip_market_news")
             or (
                 candidate_cache_key
                 in ("vip_market_pulse_and_recs", "vip_open_recommendations", "vip_open_recommendations_sharia")
@@ -1880,6 +1880,11 @@ async def _run_agentic_chat_stream_impl(
             ]
             if allow_recommendations:
                 preset_tool_specs.append(("get_recommendations", {"status": "open", "market": preset_mkt_ui}))
+        elif candidate_cache_key == "vip_market_news":
+            preset_tool_specs = [
+                ("get_news", {"market": preset_mkt_ui}),
+                ("get_disclosures", {"market": preset_mkt_ui}),
+            ]
         elif candidate_cache_key == "vip_open_recommendations":
             preset_tool_specs = [
                 ("get_recommendations", {"status": "open", "market": preset_mkt_ui}),

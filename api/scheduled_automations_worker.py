@@ -619,7 +619,7 @@ def _get_egx_stocks_catalog() -> List[Dict[str, Any]]:
     if rows and isinstance(rows, list):
         _cached_egx_stocks = rows
         _last_stocks_refresh = time.time()
-    return _cached_egx_stocks
+    return _cached_egx_stocks or []
 
 
 def _get_market_stocks_catalog(exchange: str = "EGX") -> List[Dict[str, Any]]:
@@ -794,7 +794,7 @@ def _extract_symbols_from_text(text: str, exchange: str = "EGX") -> tuple[List[s
         exch = str(exchange or "EGX").strip().upper() or "EGX"
 
     if exch == "EGX":
-        catalog = _get_egx_stocks_catalog()
+        catalog = _get_egx_stocks_catalog() or []
         name_map: Dict[str, str] = {}
         try:
             from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
@@ -844,14 +844,23 @@ def _extract_symbols_from_text(text: str, exchange: str = "EGX") -> tuple[List[s
 
     # Non-EGX markets: build localized name_map and extract exchange-accurate tickers
     name_map = {}
+    extract_all_saudi_symbols = None  # type: ignore[assignment]
+    gcc_aliases_for_exch: Dict[str, str] = {}
     if exch == "TADAWUL":
         try:
             from api.saudi_stock_aliases import SAUDI_STOCK_NAMES_AR, extract_all_saudi_symbols
             name_map.update(SAUDI_STOCK_NAMES_AR)
         except Exception:
             extract_all_saudi_symbols = None  # type: ignore[assignment]
-    else:
-        extract_all_saudi_symbols = None  # type: ignore[assignment]
+    elif exch in ("QSE", "DFM", "ADX"):
+        try:
+            from api.gcc_stock_aliases import GCC_STOCK_CATALOG, GCC_UNAMBIGUOUS_ARABIC_ALIASES
+            for g_sym, g_info in GCC_STOCK_CATALOG.get(exch, {}).items():
+                if g_sym:
+                    name_map[g_sym] = str(g_info.get("name_ar") or g_info.get("name") or g_sym)
+            gcc_aliases_for_exch.update(GCC_UNAMBIGUOUS_ARABIC_ALIASES.get(exch, {}))
+        except Exception:
+            pass
 
     catalog = _get_market_stocks_catalog(exch)
     for row in catalog:
@@ -883,9 +892,21 @@ def _extract_symbols_from_text(text: str, exchange: str = "EGX") -> tuple[List[s
                     found.append(core)
 
     norm_text = _normalize_ar(text)
-    for alias, sym in _GCC_ARABIC_ALIASES_BY_EXCHANGE.get(exch, {}).items():
-        if alias in norm_text and sym not in found:
-            found.append(sym)
+    merged_gcc_aliases: Dict[str, str] = {}
+    for src_map in (_GCC_ARABIC_ALIASES_BY_EXCHANGE.get(exch, {}), gcc_aliases_for_exch):
+        for k_al, v_sym in src_map.items():
+            nk_al = " ".join(_normalize_ar(str(k_al)).split())
+            if nk_al and v_sym:
+                merged_gcc_aliases.setdefault(nk_al, v_sym)
+    masked_gcc_text = norm_text
+    for alias, sym in sorted(merged_gcc_aliases.items(), key=lambda kv: len(kv[0]), reverse=True):
+        if alias not in masked_gcc_text:
+            continue
+        pat = rf"(?<![A-Za-z0-9\u0600-\u06FF]){re.escape(alias)}(?![A-Za-z0-9\u0600-\u06FF])"
+        if re.search(pat, masked_gcc_text):
+            if sym not in found:
+                found.append(sym)
+            masked_gcc_text = re.sub(pat, " ", masked_gcc_text)
 
     for row in catalog:
         sym = _strip_market_symbol_suffix(str(row.get("symbol") or ""))
@@ -1063,6 +1084,7 @@ def _build_automation_snapshot_context(
     fund_brief_map: Dict[str, Dict[str, Any]] = {}
     open_stop_map: Dict[str, float] = {}
     pivot_map: Dict[str, float] = {}
+    ema20_backfill_map: Dict[str, float] = {}
     if isinstance(rows, list) and rows:
         row_syms = [_strip_market_symbol_suffix(str(r.get("symbol") or "")) for r in rows if r.get("symbol")][:30]
         if row_syms:
@@ -1089,35 +1111,68 @@ def _build_automation_snapshot_context(
                         open_stop_map[_strip_market_symbol_suffix(str(sr["symbol"]))] = float(sr["stop_loss"])
                     except Exception:
                         pass
-            if raw_port_positions or any(k in combined_text.lower() for k in ("ارتكاز", "بيفوت", "pivot", "مستويات", "محفظ")):
+            need_ema20_backfill = (eff_mkt != "EGX") and any(r.get("ema_20") is None for r in rows)
+            want_pivot = bool(raw_port_positions) or any(
+                k in combined_text.lower() for k in ("ارتكاز", "بيفوت", "pivot", "مستويات", "محفظ")
+            )
+            if need_ema20_backfill or want_pivot:
                 try:
+                    px_limit = min(len(row_syms) * 25, 375) if (need_ema20_backfill and len(row_syms) <= 15) else (len(row_syms) * 2)
                     if eff_mkt == "EGX":
                         px_rows = _supabase_request(
-                            f"stock_prices?symbol=in.({sym_in})&select=symbol,date,high,low,close&order=date.desc&limit={len(row_syms) * 2}"
+                            f"stock_prices?symbol=in.({sym_in})&select=symbol,date,high,low,close&order=date.desc&limit={px_limit}"
                         ) or []
                     else:
                         px_rows = _market_supabase_request(
-                            f"stock_prices?exchange=eq.{eff_mkt}&symbol=in.({sym_in})&select=symbol,date,high,low,close&order=date.desc&limit={len(row_syms) * 2}",
+                            f"stock_prices?exchange=eq.{eff_mkt}&symbol=in.({sym_in})&select=symbol,date,high,low,close&order=date.desc&limit={px_limit}",
                             exchange=eff_mkt,
                         ) or []
+                    px_by_sym: Dict[str, List[Dict[str, Any]]] = {}
                     for pr in (px_rows if isinstance(px_rows, list) else []):
                         if not isinstance(pr, dict) or not pr.get("symbol"):
                             continue
                         ps = _strip_market_symbol_suffix(str(pr["symbol"]))
-                        if ps in pivot_map:
-                            continue
-                        try:
-                            hi = float(pr.get("high") or 0.0)
-                            lo = float(pr.get("low") or 0.0)
-                            cl = float(pr.get("close") or 0.0)
-                            if hi >= lo > 0 and cl > 0:
-                                pivot_map[ps] = round((hi + lo + cl) / 3.0, 3)
-                        except (TypeError, ValueError):
-                            continue
+                        px_by_sym.setdefault(ps, []).append(pr)
+                        if want_pivot and ps not in pivot_map:
+                            try:
+                                hi = float(pr.get("high") or 0.0)
+                                lo = float(pr.get("low") or 0.0)
+                                cl = float(pr.get("close") or 0.0)
+                                if hi >= lo > 0 and cl > 0:
+                                    pivot_map[ps] = round((hi + lo + cl) / 3.0, 3)
+                            except (TypeError, ValueError):
+                                pass
+                    if need_ema20_backfill:
+                        for ps, sym_px in px_by_sym.items():
+                            valid_px = [
+                                b for b in sym_px
+                                if b.get("close") is not None and float(b.get("close") or 0.0) > 0
+                            ]
+                            valid_px.sort(key=lambda b: str(b.get("date") or ""), reverse=True)
+                            post_split_px = valid_px
+                            for idx_s in range(1, len(valid_px)):
+                                try:
+                                    cur_c = float(valid_px[idx_s - 1]["close"])
+                                    prev_c = float(valid_px[idx_s]["close"])
+                                    if prev_c > 0 and ((cur_c / prev_c) < 0.45 or (cur_c / prev_c) > 2.25):
+                                        post_split_px = valid_px[:idx_s]
+                                        break
+                                except (TypeError, ValueError):
+                                    continue
+                            closes_asc = [float(b["close"]) for b in reversed(post_split_px)]
+                            if len(closes_asc) >= 15:
+                                seed_n = min(20, len(closes_asc))
+                                ema_v = sum(closes_asc[:seed_n]) / seed_n
+                                k_ema = 2.0 / 21.0
+                                for cv in closes_asc[seed_n:]:
+                                    ema_v = cv * k_ema + ema_v * (1.0 - k_ema)
+                                ema20_backfill_map[ps] = round(ema_v, 4)
                 except Exception:
                     pass
 
         lines = [f"📊 بيانات {mkt_label_ar} والمؤشرات الفنية المسجلة (مقارنات المتوسطات محسوبة بدقة في الخلفية):"]
+        above_all_emas_syms: List[str] = []
+        has_missing_ema20 = False
         for r in rows:
             sym = _strip_market_symbol_suffix(str(r.get("symbol") or ""))
             ar_name = name_map.get(sym, "")
@@ -1128,7 +1183,7 @@ def _build_automation_snapshot_context(
             r_date = str(r.get("date") or r.get("updated_at") or "")[:10]
             chg = float(r.get("change_pct") or 0)
             rsi = float(r.get("rsi_14") or 50)
-            ema20 = r.get("ema_20")
+            ema20 = r.get("ema_20") if r.get("ema_20") is not None else ema20_backfill_map.get(sym)
             ema50 = r.get("ema_50")
             ema200 = r.get("ema_200")
             rvol = r.get("r_vol")
@@ -1143,8 +1198,8 @@ def _build_automation_snapshot_context(
             bb_l = r.get("bb_lower")
             atr_raw = r.get("atr_14")
             atr_f = float(atr_raw) if atr_raw is not None else 0.0
-            sup1 = float(bb_l) if (bb_l is not None and 0 < float(bb_l) < close_f) else (round(max(close_f * 0.85, close_f - 1.5 * atr_f), 3) if close_f > 0 and atr_f > 0 else None)
-            res1 = float(bb_u) if (bb_u is not None and float(bb_u) > close_f) else (round(close_f + 2.0 * atr_f, 3) if close_f > 0 and atr_f > 0 else None)
+            sup1 = float(bb_l) if (bb_l is not None and close_f * 0.65 <= float(bb_l) <= close_f * 0.997) else (round(max(close_f * 0.85, close_f - 1.5 * atr_f), 3) if close_f > 0 and atr_f > 0 else (round(close_f * 0.95, 3) if close_f > 0 else None))
+            res1 = float(bb_u) if (bb_u is not None and close_f * 1.003 < float(bb_u) <= close_f * 1.45) else (round(min(close_f * 1.45, close_f + 2.0 * atr_f), 3) if close_f > 0 and atr_f > 0 else (round(close_f * 1.05, 3) if close_f > 0 else None))
             sr_stop = open_stop_map.get(sym)
             stp = sr_stop if (sr_stop is not None and 0 < sr_stop < close_f) else (round(sup1 * 0.98, 3) if sup1 and sup1 > 0 else (round(max(close_f * 0.82, close_f - 2.0 * atr_f), 3) if close_f > 0 and atr_f > 0 else None))
             ai_sc = r.get("egx_ai_score") if r.get("egx_ai_score") is not None else r.get("king_ai_score")
@@ -1152,9 +1207,10 @@ def _build_automation_snapshot_context(
             if ema20:
                 e20_f = float(ema20)
                 pos20 = "فوق EMA20 ✅" if close_f >= e20_f else "تحت EMA20 🔴"
-                ema20_str = f"{e20_f:.3f} ({pos20})"
+                ema20_part = f" | EMA20: {e20_f:.3f} ({pos20})"
             else:
-                ema20_str = "غير متاح"
+                has_missing_ema20 = True
+                ema20_part = ""
             if ema50:
                 e50_f = float(ema50)
                 pos50 = "فوق EMA50 ✅" if close_f >= e50_f else "تحت EMA50 🔴"
@@ -1163,6 +1219,9 @@ def _build_automation_snapshot_context(
                 e200_f = float(ema200)
                 pos200 = "فوق EMA200 ✅" if close_f >= e200_f else "تحت EMA200 🔴"
                 extra.append(f"EMA200: {e200_f:.3f} ({pos200})")
+            if ema50 and ema200 and close_f >= float(ema50) and close_f >= float(ema200):
+                if (ema20 is None) or (close_f >= float(ema20)):
+                    above_all_emas_syms.append(f"#{sym}")
             pv_val = pivot_map.get(sym)
             if pv_val or sup1 or res1 or stp:
                 lvl_parts = []
@@ -1230,8 +1289,19 @@ def _build_automation_snapshot_context(
                     "date": r_date,
                 }
             lines.append(
-                f"• {label}{date_tag}: آخر سعر مسجل {close} {row_curr} ({chg:+.2f}%) | RSI: {rsi:.1f} | EMA20: {ema20_str}{extra_str}"
+                f"• {label}{date_tag}: آخر سعر مسجل {close} {row_curr} ({chg:+.2f}%) | RSI: {rsi:.1f}{ema20_part}{extra_str}"
             )
+        if len(rows) >= 2:
+            ema_set_lbl = "EMA50/200" if has_missing_ema20 else "EMA20/50/200"
+            if len(above_all_emas_syms) == 1:
+                lines.insert(1, f"📌 ملخص المتوسطات الحتمي: سهم واحد فقط فوق {ema_set_lbl} معاً ({above_all_emas_syms[0]})")
+            elif len(above_all_emas_syms) > 1:
+                lines.insert(
+                    1,
+                    f"📌 ملخص المتوسطات الحتمي: {len(above_all_emas_syms)} أسهم فوق {ema_set_lbl} معاً ({'، '.join(above_all_emas_syms)}) — يُمنع وصف أي منها بأنه «الوحيد»",
+                )
+            else:
+                lines.insert(1, f"📌 ملخص المتوسطات الحتمي: لا يوجد سهم في القائمة فوق {ema_set_lbl} معاً حالياً")
         sections.append("\n".join(lines))
 
     # Build deterministic portfolio summary with exact winner/loser counts using live indicator closes

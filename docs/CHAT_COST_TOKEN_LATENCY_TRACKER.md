@@ -1,6 +1,6 @@
 # 📊 متابعة تكلفة الشات واستهلاك التوكن وزمن الرد (قبل وبعد التحديث)
 
-> **آخر تحديث تلقائي:** `2026-12-06 14:41 (توقيت القاهرة)`
+> **آخر تحديث تلقائي:** `2026-12-07 01:31 (توقيت القاهرة)`
 > **نقطة الفصل المرجعية (Update Cutoff):** `2026-11-17 21:11 القاهرة` (`2026-11-17T19:11:33 UTC` — كوميت `94105490` / HF `0fd31aad`)
 > **أداة التحديث الدوري (كل يومين):**
 > ```bash
@@ -22,26 +22,26 @@
 
 | المؤشر | قبل التحديث (`< 2026-11-17 21:11`) | بعد التحديث (`>= 2026-11-17 21:11`) | الفرق / الملاحظة |
 |---|---:|---:|---|
-| **النطاق الزمني (UTC)** | `2026-11-15T16:58:57` → `2026-11-17T18:25:15` | `2026-11-22T11:00:32` → `2026-12-06T12:12:27` | عينة: قبل 200 / بعد 1000 رد |
+| **النطاق الزمني (UTC)** | `2026-11-15T16:58:57` → `2026-11-17T18:25:15` | `2026-11-22T14:23:35` → `2026-12-06T23:24:33` | عينة: قبل 200 / بعد 1000 رد |
 | **إجمالي الردود** | 200 | 1000 | — |
 | **ردود VIP Cache (0 توكن)** | 9 (4.5%) | 60 (6.0%) | تزيد مع تكرار أسئلة اليوم |
 | **ردود LLM المباشرة** | 191 | 940 | — |
-| **متوسط زمن الرد (الكل)** | 16.44s (16,443 ms) | 13.64s (13,643 ms) | يشمل الكاش والمباشر |
-| **الوسيط / P90 (الكل)** | 14.42s (14,416 ms) / 29.09s (29,087 ms) | 12.84s (12,842 ms) / 21.60s (21,600 ms) | — |
-| **متوسط زمن الرد (LLM مباشر فقط)** | 16.89s (16,888 ms) | 14.44s (14,444 ms) | بدون احتساب الكاش |
-| **الوسيط / P90 (LLM مباشر)** | 14.60s (14,602 ms) / 28.92s (28,923 ms) | 13.36s (13,364 ms) / 21.75s (21,754 ms) | — |
+| **متوسط زمن الرد (الكل)** | 16.44s (16,443 ms) | 13.57s (13,574 ms) | يشمل الكاش والمباشر |
+| **الوسيط / P90 (الكل)** | 14.42s (14,416 ms) / 29.09s (29,087 ms) | 12.73s (12,733 ms) / 21.59s (21,589 ms) | — |
+| **متوسط زمن الرد (LLM مباشر فقط)** | 16.89s (16,888 ms) | 14.37s (14,371 ms) | بدون احتساب الكاش |
+| **الوسيط / P90 (LLM مباشر)** | 14.60s (14,602 ms) / 28.92s (28,923 ms) | 13.21s (13,210 ms) / 21.70s (21,704 ms) | — |
 | **متوسط زمن الرد (VIP Cache)** | 7.04s (7,036 ms) | 0.88s (881 ms) | استجابة شبه فورية |
-| **متوسط طول الإجابة (حرف)** | 3,233 | 3,103 | تعكس ثراء المحتوى |
-| **متوسط توكن الإدخال/رد (مقدّر/مقاس)** | 11,236 | 43,579 | تشمل جولتي Round 0+1 |
-| **متوسط توكن الإخراج/رد (مقدّر/مقاس)** | 1,189 | 1,441 | — |
-| **متوسط التكلفة للرد** | \$0.00143 | \$0.00314 | *(تقديري للصفوف القديمة قبل `metadata.usage`)* |
-| **التكلفة لكل 1,000 رد** | **\$1.431** | **\$3.136** | تتجه للانخفاض مع VIP + Prefix Cache |
+| **متوسط طول الإجابة (حرف)** | 3,233 | 3,102 | تعكس ثراء المحتوى |
+| **متوسط توكن الإدخال/رد (مقدّر/مقاس)** | 11,236 | 43,883 | تشمل جولتي Round 0+1 |
+| **متوسط توكن الإخراج/رد (مقدّر/مقاس)** | 1,189 | 1,440 | — |
+| **متوسط التكلفة للرد** | \$0.00143 | \$0.00315 | *(تقديري للصفوف القديمة قبل `metadata.usage`)* |
+| **التكلفة لكل 1,000 رد** | **\$1.431** | **\$3.150** | تتجه للانخفاض مع VIP + Prefix Cache |
 
 ### حالة القياس الفعلي الدقيق (`metadata.usage` من DeepSeek API)
-- **الصفوف المقاسة فعلياً (`metadata.usage`):** `998` رد (`938` رد LLM مباشر)
-- **متوسط التوكن المقاس/رد:** Prompt `43,644` | Output `1,443` | **Prefix Cache Hit:** `88.1%`
-- **متوسط التكلفة المقاسة/رد:** `$0.003141` (`~$3.141` لكل 1,000 رد | إجمالي العينة: `$3.1344` | أعلى رد: `$0.01470`)
-- **تدخلات الحارس الحتمي (`output_guard`):** `49` رد (`missing_stock_data`×13, `sharia_typo_fixed`×7, `internal_field_leaked:r_vol`×5, `level_order_inverted_fixed`×2, `downtrend_stock_buy_conflict:POUL`×2, `downtrend_stock_buy_conflict:ABUK`×2, `downtrend_stock_buy_conflict:GBCO`×2, `fair_value_hallucination:KORA:stated=2.57_actual=2.13`×2, `internal_field_leaked:dividend_per_share`×1, `internal_field_leaked`×1, `internal_field_leaked:strong_accumulation`×1, `multi_stock_price_mismatch:ETRS:stated=0.69_actual=11.0`×1, `multi_stock_price_mismatch:HDBK:stated=0.51_actual=104.94`×1, `multi_stock_price_mismatch:AMOC:stated=2.51_actual=12.01`×1, `multi_stock_price_mismatch:ORHD:stated=0.19_actual=10.85`×1, `multi_stock_price_mismatch:SCEM:stated=0.53_actual=98.81`×1, `multi_stock_price_mismatch:ARCC:stated=1.04_actual=67.15`×1, `multi_stock_price_mismatch:MCQE:stated=1.1_actual=179.27`×1, `multi_stock_price_mismatch:TORA:stated=2.03_actual=56.99`×1, `multi_stock_price_mismatch:SVCE:stated=1.66_actual=8.75`×1, `multi_stock_price_mismatch:SUCE:stated=0.1_actual=146.5`×1, `ungrounded_stock_table:TMGH,GBCO,MFPC`×1, `excluded_stock_buy_conflict:MPCO`×1, `excluded_stock_buy_conflict:BTFH`×1, `excluded_stock_buy_conflict:AMER`×1, `downtrend_stock_buy_conflict:ORHD`×1, `downtrend_stock_buy_conflict:TAQA`×1, `downtrend_stock_buy_conflict:VALU`×1, `downtrend_stock_buy_conflict:ACTF`×1, `internal_field_leaked:fund_score`×1, `valuation_direction_contradiction:COSG`×1, `excluded_stock_buy_conflict:ORHD`×1, `excluded_stock_buy_conflict:POUL`×1, `excluded_stock_buy_conflict:ABUK`×1, `level_hallucination:COSG:stop_loss`×1, `internal_field_leaked:vol_ratio`×1, `internal_field_leaked:weak_distribution`×1, `excluded_stock_buy_conflict:PRCL`×1, `excluded_stock_buy_conflict:IEEC`×1, `internal_field_leaked:dist_score`×1, `excluded_stock_buy_conflict:ACAMD`×1, `internal_field_leaked:is_sharia_compliant`×1, `tool_name_leaked:get_disclosures`×1)
+- **الصفوف المقاسة فعلياً (`metadata.usage`):** `999` رد (`939` رد LLM مباشر)
+- **متوسط التوكن المقاس/رد:** Prompt `43,916` | Output `1,441` | **Prefix Cache Hit:** `88.1%`
+- **متوسط التكلفة المقاسة/رد:** `$0.003152` (`~$3.152` لكل 1,000 رد | إجمالي العينة: `$3.1492` | أعلى رد: `$0.01470`)
+- **تدخلات الحارس الحتمي (`output_guard`):** `47` رد (`missing_stock_data`×12, `sharia_typo_fixed`×7, `internal_field_leaked:r_vol`×5, `level_order_inverted_fixed`×2, `downtrend_stock_buy_conflict:POUL`×2, `downtrend_stock_buy_conflict:ABUK`×2, `downtrend_stock_buy_conflict:GBCO`×2, `fair_value_hallucination:KORA:stated=2.57_actual=2.13`×2, `internal_field_leaked:dividend_per_share`×1, `internal_field_leaked`×1, `internal_field_leaked:strong_accumulation`×1, `multi_stock_price_mismatch:ETRS:stated=0.69_actual=11.0`×1, `multi_stock_price_mismatch:HDBK:stated=0.51_actual=104.94`×1, `multi_stock_price_mismatch:AMOC:stated=2.51_actual=12.01`×1, `multi_stock_price_mismatch:ORHD:stated=0.19_actual=10.85`×1, `multi_stock_price_mismatch:SCEM:stated=0.53_actual=98.81`×1, `multi_stock_price_mismatch:ARCC:stated=1.04_actual=67.15`×1, `multi_stock_price_mismatch:MCQE:stated=1.1_actual=179.27`×1, `multi_stock_price_mismatch:TORA:stated=2.03_actual=56.99`×1, `multi_stock_price_mismatch:SVCE:stated=1.66_actual=8.75`×1, `multi_stock_price_mismatch:SUCE:stated=0.1_actual=146.5`×1, `ungrounded_stock_table:TMGH,GBCO,MFPC`×1, `excluded_stock_buy_conflict:MPCO`×1, `excluded_stock_buy_conflict:BTFH`×1, `excluded_stock_buy_conflict:AMER`×1, `downtrend_stock_buy_conflict:ORHD`×1, `downtrend_stock_buy_conflict:TAQA`×1, `downtrend_stock_buy_conflict:VALU`×1, `downtrend_stock_buy_conflict:ACTF`×1, `internal_field_leaked:fund_score`×1, `valuation_direction_contradiction:COSG`×1, `excluded_stock_buy_conflict:ORHD`×1, `excluded_stock_buy_conflict:POUL`×1, `excluded_stock_buy_conflict:ABUK`×1, `level_hallucination:COSG:stop_loss`×1, `internal_field_leaked:vol_ratio`×1, `internal_field_leaked:weak_distribution`×1, `excluded_stock_buy_conflict:PRCL`×1, `excluded_stock_buy_conflict:IEEC`×1, `internal_field_leaked:dist_score`×1, `excluded_stock_buy_conflict:ACAMD`×1, `internal_field_leaked:is_sharia_compliant`×1)
 
 ### توزيع القنوات — قبل التحديث
 | القناة (`chat_source`) | العدد | نسبة VIP Cache | متوسط الزمن | P90 |
@@ -54,9 +54,9 @@
 ### توزيع القنوات — بعد التحديث
 | القناة (`chat_source`) | العدد | نسبة VIP Cache | متوسط الزمن | P90 |
 |---|---:|---:|---:|---:|
-| `web_chat` | 440 | 4.1% | 14.13s (14,128 ms) | 22.25s (22,248 ms) |
-| `telegram_private` | 283 | 8.8% | 14.40s (14,398 ms) | 24.91s (24,909 ms) |
-| `scheduled_automation` | 206 | 4.9% | 12.05s (12,055 ms) | 17.79s (17,793 ms) |
+| `web_chat` | 445 | 4.0% | 13.99s (13,991 ms) | 22.22s (22,220 ms) |
+| `telegram_private` | 279 | 9.0% | 14.35s (14,345 ms) | 24.95s (24,954 ms) |
+| `scheduled_automation` | 205 | 4.9% | 12.09s (12,085 ms) | 17.83s (17,831 ms) |
 | `telegram_topic` | 71 | 9.9% | 12.25s (12,248 ms) | 18.63s (18,629 ms) |
 
 ---
@@ -95,6 +95,7 @@
 | 2026-12-02 18:19 | 1000 | 6.1% | 14.27s (14,270 ms) | 15.07s (15,075 ms) | 998 | 87.8% | $0.00321 | $3.203 |
 | 2026-12-03 15:52 | 1000 | 5.8% | 14.07s (14,073 ms) | 14.82s (14,825 ms) | 998 | 87.9% | $0.00317 | $3.166 |
 | 2026-12-06 14:41 | 1000 | 6.0% | 13.64s (13,643 ms) | 14.44s (14,444 ms) | 998 | 88.1% | $0.00314 | $3.136 |
+| 2026-12-07 01:31 | 1000 | 6.0% | 13.57s (13,574 ms) | 14.37s (14,371 ms) | 999 | 88.1% | $0.00315 | $3.150 |
 <!-- SNAPSHOT_HISTORY_END -->
 
 ---
@@ -112,6 +113,55 @@
 *يُحفظ هذا القسم تلقائياً عند تشغيل `--update-doc`. اتبع [chat-audit SKILL](../.agent/skills/chat-audit/SKILL.md) لإضافة مراجعة جديدة دون حذف السجلات السابقة.*
 
 <!-- QUALITY_AUDIT_LOG_START -->
+### مراجعة 2026-12-07 (فجراً 01:31 القاهرة) — مراجعة ما بعد إغلاق جلسة الأحد (`n = 22` — قبل نشر `866124f3` / HF `ad488be6`)
+
+- **نطاق المراجعة الكامل:** من نهاية آخر مراجعة (`2026-12-06T12:12:28Z`) حتى `2026-12-06T23:24:33Z` (`2026-12-06 16:38` ← `2026-12-07 01:24` بتوقيت القاهرة — **`22`** رداً مساعداً / `44` رسالة عبر **`8`** مستخدمين فريدين: `18` ويب + `3` تليجرام خاص + `1` أتمتة مجدولة؛ **`22/22`** مقاسة في `metadata.usage` و`0` تقييمات جديدة في `chat_feedback`؛ جميع الـ `22` رداً نُفذت على `9912e8f2` قبل نشر `866124f3` / HF `ad488be6` الساعة `01:28` القاهرة).
+
+#### 1. 🔴 أخطاء وثغرات الردود (بدون تجميل — فحص 100% من الردود)
+1. **هبوط `VIP Cache` إلى `0.0%` (`0/22`) وتفويت أزرار سريعة وأعلى تكلفة بالنافذة (`[04]`، `[13]`، `[19]`):**
+   - في **`[13]`** (`wmasri973@gmail.com`، زر المنصة *"ما هي أكثر الأسهم ارتفاعاً وتصدرت حركة السوق اليوم؟"*) وفي **`[04]`** (`zooomaa@yahoo.com`، *"ماهى توصيات البرنامج المفتوحة"*): أعادت `build_analysis_cache_key` قيمة `None` فاستهلكا جولتي LLM بلا كاش.
+   - في **`[19]`** (`shehabjetli24@gmail.com`، *"أهم أخبار وإفصاحات البورصة المصرية اليوم"* — **أغلى رد بالنافذة `` `$0.00789` `` / `82,291` توكن**): تعرّفت `build_analysis_cache_key` على `vip_market_news`، لكن هذا المفتاح غير مُدرج ضمن `Canonical Preset Fast-Track` في `api/agentic_chat/pipeline.py:1843` فاستغرق جولتين و`82k` توكن بدلاً من جولة واحدة (`~26k`).
+2. **شذوذ مقاومة ما قبل التقسيم في `GTWL` (`R1 = 158.99` = `+219.9%`) وإفساد مونت كارلو (`[08]` — `kokibobo2026@onet.pl`):**
+   - أغلق `GTWL` عند `49.70 ج.م`، لكن `resistance_1` جاءت `158.99 ج.م` (`3.2×` السعر!) من قمة ما قبل تجزئة/حركة سابقة بدون تقليم شذوذ، فنتج عن محاكاة مونت كارلو احتمال لمس الهدف **`0%`** مقابل `56%` لوقف الخسارة!
+3. **تضارب رقم المقاومة الأولى لسهم `FWRY` عند نفس الإغلاق `18.62` بين 3 مسارات (`[10]` مقابل `[11]` مقابل `[12]`):**
+   - ظهر `FWRY R1 = 18.62` (مساوياً للإغلاق من `bb_upper`) في **`[10]`** (`get_technical_scan`)، ثم `19.686` (`close + 2×ATR`) في **`[11]`** (`scheduled_automations_worker`)، ثم `18.80` (قمة سابقة) في **`[12]`** (`get_stock`).
+4. **3 هفوات حسابية ونثرية محددة (`[12]`، `[01]`، `[21]`):**
+   - **`[12]` (`zooomaa@yahoo.com`، `FWRY`):** وصف فارق `18.80 - 18.62 = 0.18 ج.م` بـ *«على بُعد قرش واحد!»* بينما الفارق الفعلي **`18 قرشاً`**.
+   - **`[01]` (`ahmedalkateb1973@gmail.com`، `16:38` القاهرة قبل مزامنة `17:15`):** ذكر اتساع سوق قديم من الذاكرة (`156 هابط مقابل 65 صاعد`) دون استدعاء `get_market` (بينما كان الفعلي المسجل `86/116` في `[03]` ثم إغلاق `81/132` في `[07]`).
+   - **`[21]` (`shehabjetli24@gmail.com`، `ARAB` عند `0.264`):** ذكر *«فوق EMA50 (`0.2541`) بفارق `+3.75%` وفوق EMA200 (`0.2254`) بفارق `+14.62%`»* — قسم على سعر الإغلاق بدلاً من المتوسط (الفارق الفعلي فوق المتوسط هو `+3.90%` و`+17.13%`).
+5. **أخطاء ظهرت في هذه النافذة وتم إغلاقها بالفعل ضمن نشر `866124f3` / HF `ad488be6` (`01:28` القاهرة):**
+   - غياب الاسم العربي لـ `#MBEG` في `[11]` (`20:00` القاهرة) ← **تم حله** بربط `CANONICAL_EGX_STOCK_NAMES` في `scheduled_automations_worker.py`.
+   - هدف أول مساوٍ لنقطة الاختراق في `[06]` (`TMGH`: *«اختراق 89 → الهدف الأول 89»*) و`[15]` (`BLDN`: *«اختراق 1.349 — الأهداف 1.349»*) ← **أُضيفت قاعدته** في `prompts.py` و`AUTOMATION_STATIC_SYSTEM_PROMPT`.
+
+#### 2. مؤشرات الأداء والكاش والتكلفة والزمن (`since 2026-12-06T12:12:28Z`)
+| المؤشر | النافذة الحالية (`n = 22`) | التراكمي العام (`n = 1000`) | الملاحظة |
+|---|---:|---:|---|
+| **VIP / Snapshot Cache** | **`0.0%`** (`0/22`) | `6.0%` (`60/1000`، `0.88s`) | غياب الكاش لتنوع أسئلة المتابعة وبسبب الأزرار/الأخبار غير المربوطة |
+| **DeepSeek Prefix Cache Hit** | **`91.3%`** (`22/22` مقاساً `100%`) | **`88.1%`** (`999/1000` مقاساً) | **أعلى نسبة Prefix Hit مسجلة حتى الآن** (`avg_in=64,343`, `avg_out=1,353`) |
+| **التكلفة الفعلية (`metadata.usage`)** | إجمالي `` `$0.08323` `` \| متوسط `` `$0.00378`/رد `` (**`` `$3.783`/1k ``**) \| أقصى `` `$0.00789` `` (`[19]`) | `` `$0.00315`/رد `` (**`` `$3.150`/1k ``**) | ارتفع المتوسط بالنافذة لأن `81.8%` من الردود `web_chat` مع `0% VIP Cache` |
+| **زمن الاستجابة (`latency_ms`)** | الكل/مباشر: متوسط **`11.12s`** (`11,117 ms`) \| وسيط **`10.73s`** \| **P90 `13.32s`** \| **P95 `19.01s`** \| أقصى **`23.59s`** (`[03]`) | الكل **`13.57s`** (`13,574 ms`) \| مباشر **`14.37s`** (`14,371 ms`) | التراكمي يواصل التحسن رغم انعدام الكاش في النافذة |
+| **تدخلات الحارس (`output_guard`)** | **`0 / 22` (`0%`)** | `47 / 1000` | انعدام كامل لتسريبات الأسماء البرمجية والتحذيرات النصية |
+| **تقييمات المستخدمين (`chat_feedback`)** | **`0` تقييمات جديدة** | — | لا شكاوى مسجلة في النافذة |
+| **توزيع القنوات (`n = 22`)** | ويب `18` (`0%` كاش، `` `$0.06821` ``، `11.36s`) \| تليجرام خاص `3` (`0%` كاش، `` `$0.01371` ``، `9.72s`) \| أتمتة `1` (`0%` كاش، `` `$0.00131` ``، `10.83s`) | — | تليجرام الخاص أسرع من الويب بـ `1.64s` في المتوسط |
+
+- **أعلى 5 ردود تكلفة في النافذة:** `[19]` (`shehabjetli24`, `` `$0.00789` ``, `13.20s`, `in=82,291`, `out=1,412`), `[03]` (`ahmedalkateb`, `` `$0.00746` ``, `23.59s`, `in=115,705`, `out=2,068`), `[15]` (`wmasri973`, `` `$0.00629` ``, `13.34s`, `in=123,632`, `out=1,747`), `[12]` (`zooomaa`, `` `$0.00545` ``, `19.31s`, `in=74,222`, `out=2,744`), `[10]` (`kokibobo2026`, `` `$0.00472` ``, `12.37s`, `in=71,664`, `out=1,794`).
+
+#### 3. ✅ نقاط القوة المثبتة في النافذة
+- **`91.3%` Prefix Cache Hit** و**`0/22`** تحذيرات حارس وتسريبات.
+- **صفقات بيع المحفظة خالية من الأخطاء (`[01]` `SUGR`, `[02]` `MPCO`):** حساب ربح محقق دقيق (`+2.86%` و`+7.22%`) وتحديث الكاش ذرياً (`92.86 ← 5,492.86 ← 9,652.86 ج.م`) مع التذكير بعدم جمع قيمة البيع مرتين.
+- **عزل وتدقيق السوق القطري (`[15]` `BLDN` بالريال القطري `ر.ق`):** عملة صحيحة وتفسير دقيق لتعديل الأسهم المجانية (`15%`) إلى `1.165 ر.ق`.
+- **دقة شرعية ودولارية (`[09]` `COMI`, `[22]` `CFGH`):** رفض صريح لتطهير البنك التقليدي وطرح `ADIB`/`FAIT`/`SAUD`، وتحذير واضح لسهم `CFGH` المقوّم بالدولار (`0.107 $`).
+- **التزام واضح بالمقام المزدوج للقيمة العادلة** على `TAQA` (`[14]`) و`MAAL` (`[17]`) و`ARAB` (`[20]`).
+
+#### 4. خطة الإصلاح المقترحة التالية (`P1` / `P2` — بانتظار قرارك بدون رفع)
+- **P1:**
+  1. **تقليم شذوذ `resistance_1` في `tools_execution.py` (`get_stock` / `get_stock_levels`):** وضع سقف/معالجة للقمم الشاذة ما قبل التقسيم (`R1 > close * 1.45` مثل `GTWL = 158.99` عند إغلاق `49.70`) قبل تمريرها لمحرك مونت كارلو وجدول المستويات.
+  2. **رفع `VIP Cache` و`Fast-Track` (`analysis_cache.py` + `pipeline.py`):** ربط *"ما هي أكثر الأسهم ارتفاعاً وتصدرت حركة السوق اليوم؟"* بـ `vip_top_stocks` و*"ماهى توصيات البرنامج المفتوحة"* بـ `vip_open_recommendations`، وإضافة `vip_market_news` إلى `Canonical Preset Fast-Track` لتوفير `~65%` من تكلفة أخبار السوق (`[19]` `` `$0.00789` `` ← `` `~$0.0025` ``).
+- **P2:**
+  3. **توحيد fallback `resistance_1` عند `bb_upper <= close` (`tools_execution.py` + `scheduled_automations_worker.py`):** منع إرجاع `resistance_1 == close` (`FWRY 18.62` في `[10]`) ومواءمة `get_technical_scan` مع `get_stock`.
+  4. **ضبط دقة النثر (`prompts.py`):** منع تقريب الفوارق السعرية الصغيرة ذهنياً (*«قرش واحد»* لـ `0.18 ج.م`)، ومنع ذكر أرقام اتساع السوق من الذاكرة دون استدعاء `get_market` في الدور نفسه.
+
+---
 ### مراجعة 2026-12-06 (ظهراً 14:41 القاهرة) — مراجعة جلسة الأحد الحية بعد نشر `9912e8f2` / HF `9e981d20` (`n = 36` — `97.2%` بعد النشر)
 
 - **نطاق المراجعة الكامل:** من نهاية آخر مراجعة (`2026-12-05T21:46:49Z`) حتى `2026-12-06T12:12:27Z` (`2026-12-06 02:17` ← `14:12` بتوقيت القاهرة — **`36`** رداً مساعداً / `72` رسالة عبر **`13`** مستخدماً فريداً: `20` أتمتة مجدولة + `9` ويب + `6` تليجرام خاص + `1` مواضيع تليجرام؛ **`36/36`** مقاسة في `metadata.usage` و`0` تقييمات جديدة في `chat_feedback`؛ الرد `[01]` نُفذ قبل النشر بـ `4` دقائق، والردود **`[02]–[36]` (`97.2%`)** نُفذت بعد نشر `9912e8f2` / HF `9e981d20` الساعة `02:21` القاهرة).

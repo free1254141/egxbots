@@ -34,6 +34,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from api.stock_aliases import resolve_stock_symbol, ARABIC_STOCK_MAPPINGS, _KNOWN_SYMBOLS
+from api.saudi_stock_aliases import SAUDI_STOCK_ALIASES, SAUDI_STOCK_NAMES_AR
+from api.gcc_stock_aliases import GCC_UNAMBIGUOUS_ARABIC_ALIASES, GCC_VALID_TICKERS_BY_EXCHANGE
 from api.egx_trading_calendar import is_egx_session
 from api.agentic_chat.market_registry import (
     EGX_USD_SYMBOLS,
@@ -790,7 +792,7 @@ def resolve_tool_calls_to_cache_key(tool_calls: List[Dict[str, Any]]) -> Optiona
                     return "vip_open_recommendations"
                 return None
 
-    # Parallel Market Overview / Accumulation / Screener discovery (e.g. "أقوى الأسهم اللي بتجمع سيولة وأحجام تداول")
+    # Parallel Market / Technical Screener / Top Gainers discovery
     if names_set.issubset({"get_market", "get_accumulation_stocks", "get_technical_scan", "screen_stocks"}):
         market_ok = all(p[2] == "vip_market_summary" for p in parsed if p[0] == "get_market")
         if market_ok:
@@ -800,9 +802,17 @@ def resolve_tool_calls_to_cache_key(tool_calls: List[Dict[str, Any]]) -> Optiona
                     return acc_keys[0]
             scan_keys = [p[2] for p in parsed if p[0] in ("get_technical_scan", "screen_stocks")]
             if scan_keys and len(set(scan_keys)) == 1:
+                if scan_keys[0] == "vip_tech_screener_top_gainers":
+                    return "vip_top_stocks"
                 if "get_market" in names_set and scan_keys[0] == "vip_tech_screener":
                     return "vip_market_and_screener"
                 return scan_keys[0]
+
+    # Parallel News / Disclosures without get_market -> canonical vip_market_news
+    if not ("get_market" in names_set) and names_set.issubset({"get_news", "get_disclosures"}):
+        news_keys = [p[2] for p in parsed]
+        if news_keys and all(k == "vip_market_news" for k in news_keys):
+            return "vip_market_news"
 
     # Parallel Market Summary + Market-Wide News/Disclosures -> canonical vip_market_summary
     if "get_market" in names_set and names_set.issubset({"get_market", "get_news", "get_disclosures"}):
@@ -854,12 +864,60 @@ DIALOGUE_WORDS = {
 _MARKET_CONSTRAINT_PHRASES = tuple(
     _normalize_ar_for_cache(p)
     for p in (
-        " خارج المقصور", " المقصور", " otc ", " سعود", " السعود", " تاسي", " سوق تداول", " في تداول", " tadawul ",
+        " خارج المقصور", " المقصور", " otc ",
         " شرعي", " الشرعي", " شريعه", " الشريعه", " حلال", " اسلامي", " الاسلامي", " sharia ", " egx33",
         " قطاع ", " لقطاع ", " بقطاع ", " اقل من ", " الاقل من ", " لاقل من ",
         " تحت سعر", " فوق سعر", " مضاربه لحظ", " غير ", " ماعدا ", " بدون ",
     )
 )
+
+_EXCHANGE_SCOPE_PHRASES: Dict[str, Tuple[str, ...]] = {
+    "EGX": tuple(
+        _normalize_ar_for_cache(p)
+        for p in (" مصر", " المصري", " البورصه المصريه", " السوق المصري", " egx ")
+    ),
+    "TADAWUL": tuple(
+        _normalize_ar_for_cache(p)
+        for p in (" سعود", " السعود", " تاسي", " سوق تداول", " في تداول", " tadawul ")
+    ),
+    "QSE": tuple(
+        _normalize_ar_for_cache(p)
+        for p in (" قطر", " القطري", " القطريه", " سوق قطر", " بورصه قطر", " qse ")
+    ),
+    "DFM": tuple(
+        _normalize_ar_for_cache(p)
+        for p in (" دبي", " سوق دبي", " بورصه دبي", " الامارات", " الاماراتي", " الاماراتيه", " dfm ")
+    ),
+    "ADX": tuple(
+        _normalize_ar_for_cache(p)
+        for p in (" ابوظبي", " ابو ظبي", " سوق ابوظبي", " بورصه ابوظبي", " الامارات", " الاماراتي", " الاماراتيه", " adx ")
+    ),
+}
+_SAUDI_SCOPE_PHRASES = frozenset(_EXCHANGE_SCOPE_PHRASES["TADAWUL"])
+
+
+def _build_sorted_saudi_cache_aliases() -> Tuple[Tuple[str, str], ...]:
+    merged: Dict[str, str] = {}
+    for k, sym in SAUDI_STOCK_ALIASES.items():
+        if k and sym and not str(k).strip().isdigit():
+            merged.setdefault(_normalize_ar_for_cache(str(k)), str(sym).strip().upper())
+    for sym, ar_name in SAUDI_STOCK_NAMES_AR.items():
+        if sym and ar_name:
+            merged.setdefault(_normalize_ar_for_cache(str(ar_name)), str(sym).strip().upper())
+    return tuple(sorted(merged.items(), key=lambda kv: len(kv[0]), reverse=True))
+
+
+_SAUDI_SORTED_CACHE_ALIASES: Tuple[Tuple[str, str], ...] = _build_sorted_saudi_cache_aliases()
+_GCC_SORTED_CACHE_ALIASES: Dict[str, Tuple[Tuple[str, str], ...]] = {
+    exch_k: tuple(
+        sorted(
+            ((_normalize_ar_for_cache(k), v) for k, v in alias_map.items()),
+            key=lambda kv: len(kv[0]),
+            reverse=True,
+        )
+    )
+    for exch_k, alias_map in GCC_UNAMBIGUOUS_ARABIC_ALIASES.items()
+}
 
 _INTRADAY_CANONICAL_ALLOWED_WORDS = frozenset(
     _normalize_ar_for_cache(w)
@@ -895,6 +953,7 @@ _PURE_STOCK_QUERY_WORDS = {
         "عايز", "عاوز", "اريد", "ابغى", "هات", "اعطني", "وريني", "قولي", "لي", "ممكن",
         "هل", "ما", "ايه", "كام", "كم", "رايك", "رأيك", "في", "فى", "عن", "من", "مع", "على", "الى", "ل", "و", "هو", "هي",
         "النهارده", "النهاردة", "اليوم", "حاليا", "حالا", "حالاً", "الان", "الآن", "دلوقتي", "الجديد", "اخر", "احدث",
+        "سوق", "بورصه", "البورصه", "قطريه", "اماراتيه", "ظبي",
         "مصر", "مصري", "المصري", "المصرية", "السعودي", "سعودي", "السعودية", "تداول", "تاسي", "قطر", "قطري", "الامارات", "اماراتي", "دبي", "ابوظبي",
         "egx", "tasi", "tadawul", "qse", "dfm", "adx", "ca", "sr", "sa", "qa", "qe", "du", "ad", "kw",
         "stock", "analyze", "analysis", "price", "of", "news", "financial", "technical", "dividend", "dividends", "fair", "value",
@@ -988,15 +1047,15 @@ def build_analysis_cache_key(
         return None
 
     exch = normalize_exchange_code(market)
-    saudi_phrases = {
-        _normalize_ar_for_cache(p)
-        for p in (" سعود", " السعود", " تاسي", " سوق تداول", " في تداول", " tadawul ")
-    }
-    active_constraints = (
-        tuple(p for p in _MARKET_CONSTRAINT_PHRASES if p not in saudi_phrases)
-        if exch != "EGX"
-        else _MARKET_CONSTRAINT_PHRASES
+    own_scope_phrases = frozenset(_EXCHANGE_SCOPE_PHRASES.get(exch, ()))
+    foreign_scope_phrases = tuple(
+        p
+        for other_exch, phrases in _EXCHANGE_SCOPE_PHRASES.items()
+        if other_exch != exch
+        for p in phrases
+        if p not in own_scope_phrases
     )
+    active_constraints = _MARKET_CONSTRAINT_PHRASES + foreign_scope_phrases
     has_scope_constraint = any(phrase in norm for phrase in active_constraints)
 
     # Pure canonical Sharia recommendations query (no sector/OTC/price/stock constraints)
@@ -1071,11 +1130,15 @@ def build_analysis_cache_key(
     ):
         return "vip_intraday_signals"
 
-    # Canonical Market-Wide Buttons & Direct Queries (only when NOT narrowed by OTC/Sharia/Saudi/sector/price filters)
+    # Canonical Market-Wide Buttons & Direct Queries (only when NOT narrowed by OTC/Sharia/foreign-market/sector/price filters)
     if not has_scope_constraint:
-        if any(k in norm for k in (
+        if not any(tok in norm for tok in (" سهم ", " لسهم ", " شركه ", " لشركه ")) and any(k in norm for k in (
             " ملخص السوق ", " حاله السوق ", " وضع السوق ", " market summary ",
             " تحليل السوق ", " تحليل السوق الان ", " وضع السوق الان ", " حاله السوق الان ",
+            " ملخص سوق ", " حاله سوق ", " وضع سوق ", " تحليل سوق ",
+            " ملخص بورصه ", " وضع بورصه ", " حاله بورصه ",
+            " ملخص dfm ", " ملخص adx ", " ملخص qse ", " ملخص تاسي ",
+            " وضع dfm ", " وضع adx ", " وضع qse ", " وضع تاسي ",
         )):
             return "vip_market_summary"
         if any(k in norm for k in (
@@ -1087,6 +1150,7 @@ def build_analysis_cache_key(
             return "vip_tech_screener"
         if any(k in norm for k in (
             " اقوي الاسهم ", " افضل الاسهم ", " افضل اسهم السوق ", " اقوي اسهم السوق ", " top stocks ",
+            " اكثر الاسهم ارتفاعا ", " اعلي الاسهم ارتفاعا ", " تصدرت حركه السوق ", " المتصدرون اليوم ",
         )) and not any(k in norm for k in ("تجميع", "تجمع", "بتجمع", "سيوله", "قطاع", "فني", "مسح")):
             return "vip_top_stocks"
         if any(k in norm for k in (
@@ -1096,7 +1160,8 @@ def build_analysis_cache_key(
             return "vip_market_news"
         if any(k in norm for k in (
             " التوصيات المفتوحه ", " كل التوصيات المفتوحه ", " التوصيات المفتوحه حاليا ",
-            " كل التوصيات المفتوحه حاليا ", " صفقات السوينغ ", " صفقات السوينج ", " توصيات اليوم ",
+            " كل التوصيات المفتوحه حاليا ", " توصيات البرنامج المفتوحه ", " توصيات المنصه المفتوحه ",
+            " توصيات مفتوحه ", " صفقات السوينغ ", " صفقات السوينج ", " توصيات اليوم ",
         )):
             return "vip_open_recommendations"
         if any(k in norm for k in (" توصيات الاسبوع الحالي ", " توصيات هذا الاسبوع ")):
@@ -1106,25 +1171,49 @@ def build_analysis_cache_key(
 
     # Single or Two-Stock Comparison query
     is_comparison_query = bool(re.search(r"\b(?:قارن|مقارن|مقارنه|ايهما|مقابل|vs|versus)\b", norm))
-    latin_matches = re.findall(r"\b[A-Za-z]{2,8}\b", query)
-    stopwords = {"THE", "AND", "FOR", "BUY", "SELL", "BOT", "EGX", "VIP", "AI", "CHAT", "RSI", "MACD", "VS"}
-    valid_tickers = _get_valid_latin_tickers()
+    latin_matches = re.findall(r"\b[A-Za-z]{2,14}\b", query)
+    stopwords = {
+        "THE", "AND", "FOR", "BUY", "SELL", "BOT", "EGX", "VIP", "AI", "CHAT", "RSI", "MACD", "VS",
+        "QSE", "ADX", "TASI", "TADAWUL", "SAR", "QAR", "AED", "EGP", "USD", "UAE",
+    }
     found_syms: List[str] = []
-    for tok in latin_matches:
-        u = tok.upper()
-        if u not in stopwords and u in valid_tickers:
-            res = resolve_stock_symbol(u)
-            sym_clean = (res or u).strip().upper().replace(".CA", "")
-            if sym_clean and sym_clean not in found_syms:
-                found_syms.append(sym_clean)
+    if exch == "EGX":
+        valid_tickers = _get_valid_latin_tickers()
+        for tok in latin_matches:
+            u = tok.upper()
+            if u not in stopwords and u in valid_tickers:
+                res = resolve_stock_symbol(u)
+                sym_clean = (res or u).strip().upper().replace(".CA", "")
+                if sym_clean and sym_clean not in found_syms:
+                    found_syms.append(sym_clean)
+    elif exch in GCC_VALID_TICKERS_BY_EXCHANGE:
+        gcc_tickers = set(GCC_VALID_TICKERS_BY_EXCHANGE.get(exch, frozenset()))
+        if not is_test_environment():
+            try:
+                from api.agentic_chat import tools_execution as _te_mod
+                cached_cat = _te_mod._CATALOG_CACHE.get(exch)
+                if cached_cat and isinstance(cached_cat[1], list):
+                    for item in cached_cat[1]:
+                        s_u = str(item.get("symbol") or "").strip().upper()
+                        if s_u:
+                            gcc_tickers.add(s_u)
+            except Exception:
+                pass
+        has_stock_cue = any(tok in norm for tok in (" سهم ", " لسهم ", " stock "))
+        for tok in latin_matches:
+            u = tok.upper()
+            if u in {"DFM", "ADX", "QSE"} and not has_stock_cue:
+                continue
+            if u not in stopwords and u in gcc_tickers and u not in found_syms:
+                found_syms.append(u)
 
     # Also collect Arabic company aliases across the query (longest-first, masking matched span)
     # Match explicit suffixed tickers (e.g. 2222.SR, QNBK.QA, EMAAR.DU, EMIRATESNBD.AE) and 4-digit Tadawul codes
-    for suf_tok in re.findall(r"\b[A-Za-z0-9]{2,12}\.(?:SR|SA|TADAWUL|QA|QE|QSE|DU|DFM|AD|ADX|AE|KW|KSE|CA)\b", query, re.IGNORECASE):
+    for suf_tok in re.findall(r"\b[A-Za-z0-9]{2,14}\.(?:SR|SA|TADAWUL|QA|QE|QSE|DU|DFM|AD|ADX|AE|KW|KSE|CA)\b", query, re.IGNORECASE):
         hit = detect_exchange_from_suffix(suf_tok)
         if hit and hit[0] not in found_syms:
             found_syms.append(hit[0])
-    if exch == "TADAWUL" or any(p in norm for p in saudi_phrases):
+    if exch == "TADAWUL" or any(p in norm for p in _SAUDI_SCOPE_PHRASES):
         for m_num in re.finditer(r"(?<!\d)(\d{4})(?!\d)", query):
             num_code = m_num.group(1)
             n_val = int(num_code)
@@ -1137,12 +1226,12 @@ def build_analysis_cache_key(
         for ar_name, sym in sorted(ARABIC_STOCK_MAPPINGS.items(), key=lambda x: len(x[0]), reverse=True):
             ar_low = _normalize_ar_for_cache(ar_name)
             matched = False
-            for pat in (f" {ar_low} ", f" و{ar_low} ", f" ب{ar_low} "):
+            for prefix, rep_prefix in (("", " "), ("و", " و"), ("ب", " ب"), ("ل", " ل")):
+                pat = f" {prefix}{ar_low} "
                 if pat in ar_scan_norm:
                     matched = True
-                    # Preserve conjunction prefix when removing matched alias so adjacent aliases remain detectable
-                    replacement = " و" if pat.startswith(" و") else (" ب" if pat.startswith(" ب") else " ")
-                    ar_scan_norm = ar_scan_norm.replace(pat, replacement, 1)
+                    # Preserve conjunction/preposition prefix cleanly when removing matched alias
+                    ar_scan_norm = ar_scan_norm.replace(pat, rep_prefix, 1)
                     break
             if matched and sym not in found_syms:
                 found_syms.append(sym)
@@ -1160,6 +1249,22 @@ def build_analysis_cache_key(
                         found_syms.append(f_sym)
             except Exception:
                 pass
+    elif exch in _GCC_SORTED_CACHE_ALIASES or exch == "TADAWUL":
+        alias_pairs = _SAUDI_SORTED_CACHE_ALIASES if exch == "TADAWUL" else _GCC_SORTED_CACHE_ALIASES.get(exch, ())
+        for ar_low, sym in alias_pairs:
+            if not ar_low:
+                continue
+            matched = False
+            for prefix, rep_prefix in (("", " "), ("و", " و"), ("ب", " ب"), ("ل", " ل")):
+                pat = f" {prefix}{ar_low} "
+                if pat in ar_scan_norm:
+                    matched = True
+                    ar_scan_norm = ar_scan_norm.replace(pat, rep_prefix, 1)
+                    break
+            if matched and sym not in found_syms:
+                found_syms.append(sym)
+                if len(found_syms) >= 3:
+                    break
 
     if is_comparison_query:
         if len(found_syms) == 2 and _is_pure_single_stock_query(ar_scan_norm, found_syms, allow_comparison=True):

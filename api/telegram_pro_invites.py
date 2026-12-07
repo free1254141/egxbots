@@ -611,17 +611,26 @@ def send_pro_welcome_to_user_telegram(
             invite = ensure_pro_invite(user_id, subscription_end or datetime.now(timezone.utc).isoformat())
             invite_link = str((invite or {}).get("invite_link") or "").strip()
 
+        is_trial_plan = ("تجربة" in plan_name) or ("trial" in plan_name.lower())
         buttons = []
         if include_vip_invite and invite_link:
             buttons.append([{"text": "💎 الانضمام لقناة VIP", "url": invite_link}])
         is_vip_only_plan = bool(include_vip_invite and "رادار" in plan_name)
         if not is_vip_only_plan:
-            buttons.append([{"text": "⏰ فعّل 3 تقارير يومية بضغطة زر", "callback_data": "vip_auto_pack"}])
+            auto_label = "⏰ فعّل 3 تقارير يومية مجاناً الآن" if is_trial_plan else "⏰ فعّل 3 تقارير يومية بضغطة زر"
+            buttons.append([{"text": auto_label, "callback_data": "vip_auto_pack"}])
+        if is_trial_plan:
+            buttons.append([{"text": "💬 ابدأ الشات الذكي الآن", "url": "https://egxbots.com/chat?from=tg_trial_welcome"}])
         buttons.append([{"text": "🌐 فتح حسابك والتقارير", "url": "https://egxbots.com/reports"}])
 
+        header_line = (
+            f"🎁 <b>تم تفعيل {html.escape(plan_name)} بنجاح — جميع مزايا Pro مفتوحة لك الآن!</b> 🚀\n\n"
+            if is_trial_plan
+            else f"✅ <b>تم تأكيد دفع اشتراكك وتفعيل باقة {html.escape(plan_name)} بنجاح!</b> 🚀\n\n"
+        )
         msg = (
             f"🎉 <b>أهلاً وسهلاً بك يا {display_name}!</b>\n\n"
-            f"✅ <b>تم تأكيد دفع اشتراكك وتفعيل باقة {html.escape(plan_name)} بنجاح!</b> 🚀\n\n"
+            f"{header_line}"
             "━━━━━━━━━━━━━━━━━━━━\n"
         )
         if include_vip_invite and invite_link:
@@ -653,14 +662,14 @@ def send_pro_welcome_to_user_telegram(
         else:
             msg += (
                 "📊 <b>مزايا باقتك المفعّلة الآن:</b>\n"
-                "• تنبيهات فنية وخوارزمية للمؤشرات والسيولة لحظياً على قناة VIP\n"
-                "• وصول كامل لمساعد الذكاء الاصطناعي ARTORO (350 استفساراً شهرياً) والماسح الفني\n"
-                "• مؤشرات وتحليلات فنية رقمية لأي سهم تريده عبر هذا الشات\n\n"
+                "• قراءة صور المحافظ والشارت بالذكاء الاصطناعي (Vision AI)\n"
+                "• 3 تقارير يومية مجدولة تصلك تلقائياً على تليجرام\n"
+                "• مساعد الذكاء الاصطناعي ARTORO + تنبيهات قناة VIP بدون تأخير\n\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
-                "💡 <b>كيف تبدأ؟</b>\n"
-                "1. اضغط زر <b>الانضمام لقناة VIP</b> أدناه لمتابعة التنبيهات أولاً بأول.\n"
-                "2. اسألني هنا عن أي سهم (مثلاً: اكتب رمز السهم مثل <code>COMI</code> أو <code>TMGH</code>).\n\n"
-                "تنويه: جميع المؤشرات والتحليلات رقمية لأغراض البحث والمتابعة الفنية فقط."
+                "🚀 <b>خطوتان لتفعيل حسابك في 30 ثانية:</b>\n"
+                "1️⃣ <b>📸 حلّل محفظتك بصورة:</b> أرسل هنا الآن سكرين شوت لمحفظتك (من ثاندر أو أي سمسار) وسأقرأها وأحلّل مخاطرها لك فوراً.\n"
+                "2️⃣ <b>⏰ فعّل التنبيهات اليومية:</b> اضغط زر «فعّل 3 تقارير يومية» بالأسفل ليصلك تقرير صباحي تلقائي كل يوم تداول.\n\n"
+                "<i>تنويه: جميع المؤشرات والتحليلات رقمية لأغراض البحث الشخصي والتعليم فقط وليست نصيحة استثمارية.</i>"
             )
 
         token = os.getenv("ARTORO_AI_BOT") or os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("SUPPORT_BOT_TOKEN")

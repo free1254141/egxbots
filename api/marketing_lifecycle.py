@@ -1616,10 +1616,27 @@ def process_portfolio_risk_teaser(max_users: int = 8) -> int:
                 by_uid.setdefault(uid, []).append(r)
 
         daily_sent = get_daily_sent_count()
+        recent_7d_uids: set[str] = set()
+        try:
+            cutoff_7d = (now - timedelta(days=7)).isoformat()
+            rec_res = (
+                supabase.table("marketing_message_log")
+                .select("user_id")
+                .eq("channel", "email")
+                .gte("sent_at", cutoff_7d)
+                .limit(1000)
+                .execute()
+            )
+            recent_7d_uids = {str(x["user_id"]) for x in (rec_res.data or []) if x.get("user_id")}
+        except Exception:
+            recent_7d_uids = set()
+
         for uid, u_rows in by_uid.items():
             if sent_count >= max_users or (daily_sent + emails_sent >= MARKETING_DAILY_EMAIL_CAP):
                 break
             try:
+                if uid in recent_7d_uids:
+                    continue
                 if _trial_already_paid(uid):
                     continue
                 t_res = (
@@ -1634,7 +1651,7 @@ def process_portfolio_risk_teaser(max_users: int = 8) -> int:
                     continue
                 if has_recent_message(uid, "portfolio_risk_teaser", cooldown_days=14):
                     continue
-                if has_recent_message(uid, "high_intent_winback_2026_12", cooldown_days=3):
+                if has_recent_message(uid, "high_intent_winback_2026_12", cooldown_days=7):
                     continue
 
                 display_name, user_email = _trial_recipient(uid)

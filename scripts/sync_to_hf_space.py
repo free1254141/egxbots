@@ -110,6 +110,7 @@ FILES_TO_SYNC = [
     "daily_job_config.json",
     "api/stock_aliases.py",
     "api/saudi_stock_aliases.py",
+    "api/gcc_stock_aliases.py",
     "api/saudi_daily_runner.py",
     "api/saudi_price_sync.py",
     "api/saudi_storage_history.py",

@@ -14,6 +14,7 @@ import os
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -1895,7 +1896,23 @@ def activate_starter_automations_pack(telegram_user_id: int) -> Dict[str, Any]:
     except Exception:
         return {"ok": False, "reason": "service_unavailable"}
 
+    has_active_trial = False
     if not has_active_chat_pro(sub_rows):
+        try:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            tr_res = (
+                sb.table("subscription_trials")
+                .select("expires_at")
+                .eq("user_id", uid)
+                .gte("expires_at", now_iso)
+                .limit(1)
+                .execute()
+            )
+            has_active_trial = bool(getattr(tr_res, "data", None))
+        except Exception:
+            has_active_trial = False
+
+    if not has_active_chat_pro(sub_rows) and not has_active_trial:
         return {"ok": False, "reason": "chat_pro_required"}
 
     ex_res = (

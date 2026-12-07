@@ -246,6 +246,7 @@ export default function ChatWidget() {
     const [trialEligibleModal, setTrialEligibleModal] = useState<boolean>(false);
     const [telegramLinkedModal, setTelegramLinkedModal] = useState<boolean>(false);
     const [trialStartingModal, setTrialStartingModal] = useState<boolean>(false);
+    const [dismissedActivationTip, setDismissedActivationTip] = useState<boolean>(false);
 
     // Autonomous Recommendations preferences
     const [showAutonomousModal, setShowAutonomousModal] = useState<boolean>(false);
@@ -1475,6 +1476,54 @@ export default function ChatWidget() {
                                     />
                                 );
                             })}
+
+                            {user && !isLoading && !dismissedActivationTip && (() => {
+                                const assistantReplyCount = messages.filter(
+                                    (m) => m.role === "assistant" && !m.isStreaming && Boolean(m.content)
+                                ).length;
+                                if (assistantReplyCount < 1 || assistantReplyCount > 3) return null;
+                                return (
+                                    <div
+                                        className={`w-full mx-auto px-3 py-2 rounded-xl border border-amber-300/70 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-950/20 flex flex-wrap items-center justify-between gap-2 text-xs ${isWideView ? "max-w-[96%] lg:max-w-[94%] xl:max-w-[1560px] 2xl:max-w-[1720px]" : "max-w-3xl lg:max-w-4xl"}`}
+                                        dir={language === "ar" ? "rtl" : "ltr"}
+                                    >
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="font-bold text-amber-900 dark:text-amber-300">
+                                                {language === "ar" ? "جرّب أقوى ميزتين في تجربتك:" : "Try the 2 most popular Pro features:"}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                onClick={() => fileInputRef.current?.click()}
+                                                className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-zinc-900 border border-amber-400/60 dark:border-amber-500/40 px-2.5 py-1 font-bold text-zinc-900 dark:text-amber-200 hover:bg-amber-100/80 dark:hover:bg-amber-900/40 transition-colors cursor-pointer"
+                                            >
+                                                <span>{language === "ar" ? "📸 حلّل صورة محفظتك (Vision AI)" : "📸 Analyze portfolio screenshot (Vision AI)"}</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    handleSuggestedButtonClick(
+                                                        language === "ar"
+                                                            ? "اعمل لي تنبيه يومي على تليجرام لمتابعة أهم أسهم محفظتي قبل الجلسة"
+                                                            : "Set up a daily Telegram alert before market open for my key stocks"
+                                                    )
+                                                }
+                                                className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-zinc-900 border border-emerald-400/60 dark:border-emerald-500/40 px-2.5 py-1 font-bold text-zinc-900 dark:text-emerald-200 hover:bg-emerald-50 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
+                                            >
+                                                <span>{language === "ar" ? "🔔 فعّل تنبيه تليجرام يومي" : "🔔 Set daily Telegram alert"}</span>
+                                            </button>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => setDismissedActivationTip(true)}
+                                            className="p-1 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200 rounded-md cursor-pointer"
+                                            aria-label={language === "ar" ? "إغلاق الاقتراح" : "Dismiss tip"}
+                                            title={language === "ar" ? "إغلاق" : "Dismiss"}
+                                        >
+                                            <X className="h-3.5 w-3.5" />
+                                        </button>
+                                    </div>
+                                );
+                            })()}
 
                             {isLoading && !messages[messages.length - 1]?.content && !messages[messages.length - 1]?.answerStages?.length && (
                                 <div className={`flex gap-3 w-full mx-auto items-center p-3 rounded-2xl bg-white dark:bg-black border border-slate-200 dark:border-white/20 shadow-xs dark:shadow-[3px_3px_0_0_#FFE600] transition-all duration-300 ${isWideView ? "max-w-[96%] lg:max-w-[94%] xl:max-w-[1560px] 2xl:max-w-[1720px]" : "max-w-3xl lg:max-w-4xl"}`}>
