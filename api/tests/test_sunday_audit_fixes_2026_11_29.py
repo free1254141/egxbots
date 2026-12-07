@@ -122,7 +122,10 @@ def test_p1_automation_loss_company_still_warned_and_max_tokens_4096():
 
     src = Path(worker.__file__).read_text(encoding="utf-8")
     assert '"max_tokens": 2800' not in src
-    assert '"max_tokens": 4096' in src
+    assert (
+        '"max_tokens": 4096' in src
+        or ('"max_tokens": dyn_max_tokens' in src and "6144 if is_large_portfolio else 4096" in src)
+    )
 
 
 def test_p1_sharia_cross_market_isolation_for_taqa_and_all_egx_call_sites():

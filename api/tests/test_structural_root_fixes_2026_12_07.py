@@ -570,3 +570,335 @@ class TestGccFourMarketRootFixes:
         assert item.get("fundamentals_split_adjusted") is True
         assert item["eps"] < 3.0
         assert item["book_value_per_share"] < 15.0
+
+
+class _FakeAfternoonQuery(_FakeQuery):
+    @property
+    def not_(self):
+        return self
+
+    def neq(self, *_args, **_kwargs):
+        return self
+
+    def is_(self, *_args, **_kwargs):
+        return self
+
+    def ilike(self, *_args, **_kwargs):
+        return self
+
+    def single(self):
+        return SimpleNamespace(data=self._rows[0] if self._rows else None)
+
+    def maybe_single(self):
+        return SimpleNamespace(data=self._rows[0] if self._rows else None)
+
+
+class _FakeAfternoonSB:
+    def __init__(self, handler):
+        self._handler = handler
+
+    def from_(self, name):
+        return _FakeAfternoonQuery(self._handler(name))
+
+    def table(self, name):
+        return self.from_(name)
+
+
+class TestDeepRootFixes20261207Afternoon:
+    def test_accumulation_stocks_egx_and_non_egx_sanitizes_levels_rvol_and_temporal_note(self):
+        from api.agentic_chat import tools_execution as te
+
+        def _egx_handler(tbl: str):
+            if tbl == "stock_scans_summary":
+                return [
+                    {
+                        "symbol": "FWRY",
+                        "scan_date": "2026-12-03",
+                        "signal": "ACCUMULATION",
+                        "wyckoff_phase": "C_SPRING",
+                        "acc_score": 82,
+                        "vol_ratio": 1.85,
+                        "consecutive_acc_days": 5,
+                    }
+                ]
+            if tbl == "stocks":
+                return [{"symbol": "FWRY", "name": "Fawry", "name_ar": "فوري"}]
+            if tbl == "stock_technical_indicators":
+                return [
+                    {
+                        "symbol": "FWRY",
+                        "close": 18.62,
+                        "change_pct": 1.2,
+                        "rsi_14": 56.0,
+                        "r_vol": None,
+                        "atr_14": 0.45,
+                        "bb_lower": 17.90,
+                        "bb_upper": 18.62,
+                        "king_ai_score": 78,
+                        "egx_ai_score": 80,
+                        "date": "2026-12-07",
+                    }
+                ]
+            return []
+
+        def _tasi_handler(tbl: str):
+            if tbl == "stock_scans_summary":
+                return [
+                    {
+                        "symbol": "1120",
+                        "scan_date": "2026-12-04",
+                        "signal": "ACCUMULATION",
+                        "wyckoff_phase": "D_SOS",
+                        "acc_score": 79,
+                        "vol_ratio": 2.10,
+                        "consecutive_acc_days": 4,
+                        "rsi_14": 58.0,
+                        "change_pct": 0.9,
+                    }
+                ]
+            if tbl == "stock_technical_indicators":
+                return [
+                    {
+                        "symbol": "1120",
+                        "close": 95.0,
+                        "change_pct": 0.9,
+                        "rsi_14": 58.0,
+                        "r_vol": 2.10,
+                        "atr_14": 1.50,
+                        "bb_lower": 92.0,
+                        "bb_upper": 95.0,
+                        "king_ai_score": 81,
+                        "date": "2026-12-07",
+                    }
+                ]
+            return []
+
+        te._TOOL_CACHE.clear()
+        try:
+            with patch.object(te, "_get_sb", return_value=_FakeAfternoonSB(_egx_handler)), \
+                 patch.object(te, "is_sharia_compliant", return_value=True):
+                egx_res = te._sync_get_accumulation_stocks(market="EGX")
+            assert egx_res["status"] == "success"
+            fwry = egx_res["accumulation_stocks"][0]
+            assert fwry["resistance_1"] is not None and fwry["resistance_1"] > 18.62
+            assert fwry["r_vol"] == 1.85
+            assert fwry["wyckoff_scan_date"] == "2026-12-03"
+            assert fwry["price_date"] == "2026-12-07"
+            assert "تنبيه توقيت" in str(egx_res.get("scan_temporal_note_ar") or "")
+            assert "wyckoff_scan_date" in str(egx_res.get("scan_temporal_note_ar") or "")
+
+            with patch.object(te, "_get_sb_for_market", return_value=_FakeAfternoonSB(_tasi_handler)), \
+                 patch.object(te, "_get_market_stocks_catalog", return_value=[{"symbol": "1120", "name": "Al Rajhi", "name_ar": "الراجحي", "is_sharia": True}]), \
+                 patch.object(te, "is_sharia_compliant", return_value=True):
+                tasi_res = te._sync_get_accumulation_stocks(market="TADAWUL")
+            assert tasi_res["status"] == "success"
+            rajhi = tasi_res["accumulation_stocks"][0]
+            assert rajhi["resistance_1"] is not None and rajhi["resistance_1"] > 95.0
+            assert rajhi["r_vol"] is not None
+            assert rajhi["wyckoff_scan_date"] == "2026-12-04"
+            assert rajhi["price_date"] == "2026-12-07"
+            assert "تنبيه توقيت" in str(tasi_res.get("scan_temporal_note_ar") or "")
+            assert "wyckoff_scan_date" in str(tasi_res.get("scan_temporal_note_ar") or "")
+        finally:
+            te._TOOL_CACHE.clear()
+
+    def test_manage_portfolio_view_sanitizes_compressed_bb_resistance_est(self):
+        from api.agentic_chat import tools_execution as te
+
+        def _port_handler(tbl: str):
+            if tbl in ("positions", "user_portfolios"):
+                return [
+                    {
+                        "id": "p1",
+                        "user_id": "u-test",
+                        "symbol": "FWRY",
+                        "quantity": 100,
+                        "buy_price": 17.50,
+                        "avg_buy_price": 17.50,
+                        "market": "EGX",
+                        "status": "open",
+                        "created_at": "2026-11-01T10:00:00Z",
+                    }
+                ]
+            if tbl in ("profiles", "user_portfolio_cash"):
+                return [{"id": "u-test", "user_id": "u-test", "cash_balance": 5000.0}]
+            if tbl == "stock_technical_indicators":
+                return [
+                    {
+                        "symbol": "FWRY",
+                        "close": 18.62,
+                        "change_pct": 1.1,
+                        "rsi_14": 57.0,
+                        "ema_50": 18.00,
+                        "ema_200": 17.20,
+                        "bb_lower": 17.90,
+                        "bb_upper": 18.62,
+                        "atr_14": 0.45,
+                        "egx_ai_score": 78,
+                        "date": "2026-12-07",
+                    }
+                ]
+            if tbl == "stocks":
+                return [{"symbol": "FWRY", "name_ar": "فوري"}]
+            return []
+
+        te._TOOL_CACHE.clear()
+        try:
+            with patch.object(te, "_get_sb", return_value=_FakeAfternoonSB(_port_handler)), \
+                 patch.object(te, "_sync_get_stock", return_value={"status": "success", "stocks": []}):
+                res = te._sync_manage_portfolio(user_id="u-test", operation="view")
+            assert res["status"] == "success"
+            holdings = res.get("holdings") or res.get("positions") or res.get("portfolio") or []
+            assert len(holdings) == 1
+            h = holdings[0]
+            assert h["resistance_est"] is not None and h["resistance_est"] > 18.62
+        finally:
+            te._TOOL_CACHE.clear()
+
+    def test_scheduled_automations_large_portfolio_dynamic_tokens_clean_truncation_and_cache_skip(self):
+        from api import scheduled_automations_worker as worker
+
+        syms = [f"SYM{i:02d}" for i in range(1, 16)]
+        port_rows = [
+            {"symbol": s, "quantity": 100, "avg_buy_price": 10.0, "market": "EGX"}
+            for s in syms
+        ]
+        ti_rows = [
+            {
+                "symbol": s,
+                "date": "2026-12-07",
+                "close": 12.0,
+                "change_pct": 1.2,
+                "rsi_14": 56.0,
+                "ema_20": 11.5,
+                "ema_50": 11.0,
+                "ema_200": 10.5,
+                "r_vol": 1.4,
+                "bb_upper": 13.0,
+                "bb_lower": 11.2,
+                "atr_14": 0.4,
+                "egx_ai_score": 76,
+            }
+            for s in syms
+        ]
+
+        def _fake_sb_req(endpoint: str, **_kw):
+            if endpoint.startswith("user_portfolios?"):
+                return port_rows
+            if endpoint.startswith("stocks?"):
+                return [{"symbol": s, "name": s, "name_ar": s} for s in syms]
+            if endpoint.startswith("stock_technical_indicators?"):
+                return ti_rows
+            if endpoint.startswith("stock_scans_summary?"):
+                if "select=scan_date" in endpoint:
+                    return [{"scan_date": "2026-12-05"}]
+                return [
+                    {
+                        "symbol": "SYM01",
+                        "scan_date": "2026-12-05",
+                        "signal": "ACCUMULATION",
+                        "wyckoff_phase": "C_SPRING",
+                        "acc_score": 80,
+                        "vol_ratio": 1.5,
+                        "consecutive_acc_days": 4,
+                        "rsi_14": 56.0,
+                        "change_pct": 1.2,
+                    }
+                ]
+            return []
+
+        captured_payload = {}
+
+        class _FakeResp:
+            status_code = 200
+
+            def json(self):
+                return {
+                    "choices": [
+                        {
+                            "finish_reason": "length",
+                            "message": {
+                                "content": "• #SYM01: السهم فوق المتوسطات وإيجابي.\n1. **لا متوسطات هابطة جديدة** على الأس"
+                            },
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 6144},
+                }
+
+        def _fake_post(_url, json=None, **_kw):
+            captured_payload.update(json or {})
+            return _FakeResp()
+
+        worker._clear_automation_snapshot_cache()
+        worker._cached_market_stocks.clear()
+        try:
+            with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "sk-test-dummy"}), \
+                 patch.object(worker, "_supabase_request", side_effect=_fake_sb_req), \
+                 patch.object(worker.requests, "post", side_effect=_fake_post):
+                brief = worker._fetch_market_indicators_brief(
+                    syms,
+                    prompt="حلل محفظتي كلها وفرص التجميع",
+                    user_id="user-15",
+                    market="EGX",
+                )
+                assert "[تاريخ مسح وايكوف: 2026-12-05]" in brief
+                reply = worker._generate_ai_consultation(
+                    "حلل محفظتي كلها",
+                    "TestUser",
+                    user_id="user-15",
+                )
+            assert captured_payload["max_tokens"] == 6144
+            assert "تنسيق مختصر إلزامي للمحافظ الكبيرة" in captured_payload["messages"][1]["content"]
+            assert "على الأس" not in reply
+            assert "اختصار بقية التفاصيل" in reply
+            assert getattr(worker._AUTO_METRICS_TLS, "last_cache_key", None) is None
+            snaps = getattr(worker._AUTO_METRICS_TLS, "last_snapshot_payloads", None) or []
+            assert snaps and snaps[0]["stocks"][0]["above_all_emas"] is True
+        finally:
+            worker._clear_automation_snapshot_cache()
+            worker._cached_market_stocks.clear()
+
+    def test_output_guard_check_f4_contradictory_only_stock_and_false_above_emas(self):
+        from api.agentic_chat.output_guard import verify_and_guard_reply
+        from api.agentic_chat.prompts import AGENTIC_SYSTEM_PROMPT
+
+        multi_payloads = [
+            {
+                "stocks": [
+                    {"symbol": "JUFO", "close": 31.0, "above_all_emas": True},
+                    {"symbol": "FWRY", "close": 18.6, "above_all_emas": True},
+                    {"symbol": "ASCM", "close": 52.0, "above_all_emas": True},
+                ]
+            }
+        ]
+        bad_text = (
+            "يُعد JUFO السهم الوحيد الصاعد حالياً بجانب FWRY وASCM.\n"
+            "كما أن JUFO هو السهم الوحيد فوق المتوسطات الآن."
+        )
+        res = verify_and_guard_reply(bad_text, multi_payloads, market="EGX")
+        assert "contradictory_only_stock_fixed" in res["warnings"]
+        assert "false_only_above_emas_fixed" in res["warnings"]
+        assert "السهم الوحيد" not in res["reply"]
+        assert "أحد الأسهم" in res["reply"]
+        assert "من بين الأسهم" in res["reply"]
+        assert "FWRY" in res["reply"] and "ASCM" in res["reply"]
+
+        # Valid single stock above all EMAs must NOT be modified
+        single_payloads = [
+            {
+                "stocks": [
+                    {"symbol": "JUFO", "close": 31.0, "above_all_emas": True},
+                    {"symbol": "ABUK", "close": 45.0, "above_all_emas": False},
+                ]
+            }
+        ]
+        valid_text = "JUFO هو السهم الوحيد فوق المتوسطات حالياً."
+        res_ok = verify_and_guard_reply(valid_text, single_payloads, market="EGX")
+        assert "contradictory_only_stock_fixed" not in res_ok["warnings"]
+        assert "false_only_above_emas_fixed" not in res_ok["warnings"]
+        assert res_ok["reply"] == valid_text
+
+        # Prompts guard check
+        assert "wyckoff_scan_date" in AGENTIC_SYSTEM_PROMPT and "price_date" in AGENTIC_SYSTEM_PROMPT
+        assert "بجانب" in AGENTIC_SYSTEM_PROMPT
+

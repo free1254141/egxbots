@@ -1410,6 +1410,143 @@ def _fix_ema_table_distance_signs(
     return "\n".join(lines), changed
 
 
+def _to_pos_float_guard(val: Any) -> Optional[float]:
+    try:
+        if val is None or isinstance(val, bool):
+            return None
+        num = float(val)
+        return num if num > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _collect_above_all_emas_symbols(tool_payloads: List[Dict[str, Any]]) -> set:
+    """Collect distinct stock symbols whose ground-truth data shows them above all EMAs."""
+    above_syms: set = set()
+    if not isinstance(tool_payloads, list):
+        return above_syms
+
+    candidates: List[Dict[str, Any]] = []
+    for p in tool_payloads:
+        if not isinstance(p, dict):
+            continue
+        if p.get("symbol") or p.get("ticker"):
+            candidates.append(p)
+        for key in (
+            "stocks",
+            "holdings",
+            "results",
+            "recommendations",
+            "items",
+            "opportunities",
+            "accumulation_stocks",
+            "data",
+            "rows",
+            "positions",
+            "portfolio",
+        ):
+            val = p.get(key)
+            if isinstance(val, list):
+                for item in val:
+                    if isinstance(item, dict):
+                        candidates.append(item)
+            elif isinstance(val, dict) and (val.get("symbol") or val.get("ticker")):
+                candidates.append(val)
+
+    for row in candidates:
+        sym = str(row.get("symbol") or row.get("ticker") or "").strip().upper()
+        if not sym:
+            continue
+        above_flag = row.get("above_all_emas")
+        if above_flag is True:
+            above_syms.add(sym)
+            continue
+        if above_flag is False:
+            continue
+
+        above_50 = row.get("above_ema50")
+        above_200 = row.get("above_ema200")
+        close_f = _to_pos_float_guard(row.get("close") or row.get("last_price") or row.get("price"))
+        ema20 = _to_pos_float_guard(row.get("ema_20") or row.get("ema20"))
+        ema50 = _to_pos_float_guard(row.get("ema_50") or row.get("ema50"))
+        ema200 = _to_pos_float_guard(row.get("ema_200") or row.get("ema200"))
+
+        if above_50 is True and above_200 is True:
+            if ema20 is None or (close_f is not None and close_f >= ema20):
+                above_syms.add(sym)
+                continue
+
+        if close_f and ema50 and ema200 and close_f >= ema50 and close_f >= ema200:
+            if ema20 is None or close_f >= ema20:
+                above_syms.add(sym)
+
+    return above_syms
+
+
+_ONLY_CONJUNCTION_RE = re.compile(
+    r"(?:بجانب|إلى\s+جانب|الى\s+جانب|بالإضافة\s+إلى|بالاضافة\s+الى|\bمع\s+#?[A-Z0-9]{2,10}\b)"
+)
+_ONLY_STOCK_RE = re.compile(r"(?:السهم\s+الوحيد|الوحيد\s+في\s+(?:محفظتك|القائمة|السوق))")
+_ONLY_ABOVE_EMAS_RE = re.compile(
+    r"(?:السهم\s+)?الوحيد[^\n]{0,45}(?:فوق(?:\s+كل)?\s+المتوسطات|فوق\s+(?:جميع\s+)?EMA|أعلى\s+(?:كل\s+)?المتوسطات)"
+)
+_ONLY_NEGATION_RE = re.compile(r"(?:ليس|ليست|غير\s+الوحيد|يُمنع|يمنع)")
+
+
+def _fix_contradictory_only_stock_claims(
+    text: str, tool_payloads: List[Dict[str, Any]]
+) -> Tuple[str, List[str]]:
+    """Rewrite self-contradictory or false 'السهم الوحيد' claims (Check F4a/F4b)."""
+    if not text:
+        return text, []
+
+    above_all_syms = _collect_above_all_emas_symbols(tool_payloads)
+    multi_above_emas = len(above_all_syms) >= 2
+    lines = text.splitlines()
+    f4a_fixed = False
+    f4b_fixed = False
+
+    for idx, line in enumerate(lines):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith(">"):
+            continue
+        if _ONLY_NEGATION_RE.search(line):
+            continue
+
+        updated = line
+        if _ONLY_STOCK_RE.search(updated) and _ONLY_CONJUNCTION_RE.search(updated):
+            new_line = re.sub(r"السهم\s+الوحيد", "أحد الأسهم", updated)
+            if new_line == updated:
+                new_line = re.sub(
+                    r"الوحيد(\s+في\s+(?:محفظتك|القائمة|السوق))",
+                    r"ضمن الأسهم\1",
+                    updated,
+                )
+            if new_line != updated:
+                updated = new_line
+                f4a_fixed = True
+
+        if multi_above_emas and _ONLY_ABOVE_EMAS_RE.search(updated):
+            new_line = re.sub(
+                r"(?:السهم\s+)?الوحيد(?=[^\n]{0,45}(?:المتوسطات|EMA))",
+                "من بين الأسهم",
+                updated,
+            )
+            if new_line != updated:
+                updated = new_line
+                f4b_fixed = True
+
+        if updated != line:
+            lines[idx] = updated
+
+    warnings: List[str] = []
+    if f4a_fixed:
+        warnings.append("contradictory_only_stock_fixed")
+    if f4b_fixed:
+        warnings.append("false_only_above_emas_fixed")
+    return "\n".join(lines), warnings
+
+
 def verify_and_guard_reply(
     reply: str,
     tool_payloads: List[Dict[str, Any]],
@@ -1871,6 +2008,10 @@ def verify_and_guard_reply(
     guarded, level_order_fixed = _fix_inverted_level_ordering(guarded)
     if level_order_fixed:
         warnings.append("level_order_inverted_fixed")
+
+    # Check F4: Self-contradictory / false 'الوحيد فوق كل المتوسطات' guard
+    guarded, only_warnings = _fix_contradictory_only_stock_claims(guarded, tool_payloads)
+    warnings.extend(only_warnings)
 
     if checked_dividends and not has_any_upcoming_dividend and _PHANTOM_DIV_RE.search(guarded):
         warnings.append("phantom_upcoming_dividend")

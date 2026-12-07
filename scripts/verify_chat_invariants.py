@@ -174,8 +174,12 @@ def _check_architectural_contracts() -> None:
 
     # 4. Automation Grounding & Synthesis Ceiling Contract
     worker_src = (ROOT / "api" / "scheduled_automations_worker.py").read_text(encoding="utf-8")
-    if '"max_tokens": 2800' in worker_src or '"max_tokens": 4096' not in worker_src:
-        violations.append("AUTOMATION_MAX_TOKENS: expected '\"max_tokens\": 4096' (no 2800 ceiling)")
+    has_dynamic_ceiling = (
+        '"max_tokens": dyn_max_tokens' in worker_src
+        and "6144 if is_large_portfolio else 4096" in worker_src
+    )
+    if '"max_tokens": 2800' in worker_src or ('"max_tokens": 4096' not in worker_src and not has_dynamic_ceiling):
+        violations.append("AUTOMATION_MAX_TOKENS: expected '>= 4096' or dynamic 4096/6144 max_tokens (no 2800 ceiling)")
     if "domain_facts" not in worker_src:
         violations.append("AUTOMATION_DOMAIN_FACTS: scheduled_automations_worker.py must use domain_facts")
     if re.search(r"verify_and_guard_reply\(\s*[^,]+,\s*\[\s*\]", worker_src):

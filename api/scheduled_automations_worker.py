@@ -86,9 +86,9 @@ AUTOMATION_STATIC_SYSTEM_PROMPT = (
     "2. قدّم تحليلاً فنياً واقعياً ومحترفاً ومباشراً مقسماً بوضوح حسب نقاط سؤال المشترك بدون حشو، مع مراعاة تنبيهات القيم العادلة والتحذيرات المالية إن وُجدت.\n"
     "3. ركز على مستويات الدعم، المقاومة، اتجاه السيولة، وحجم التداول؛ وإذا ورد في البيانات أن السيولة اللحظية لا تزال قيد التحديث أو أن الرقم يمثل آخر إغلاق مكتمل أو مُعايرة زمنية، فانقل هذا التوصيف بأمانة ولا تصف السهم خطأً بانعدام السيولة.\n"
     "4. التزم بحالة الجلسة المذكورة في مقدمة رسالة المستخدم فقط: إذا كانت الجلسة مفتوحة لا تكتب أن الوقت خارج ساعات التداول، وإذا كانت مغلقة أو عطلة فقدّم رؤية استباقية واستعداداً للجلسة القادمة.\n"
-    "5. اختم دائماً بنصيحة إدارة مخاطر ذكية مبنية على مستوى الدعم ووقف الخسارة الحقيقي المرفق في البيانات (لا تثبّت نسبة عشوائية 2.5%-3.5% بل انقل `وقف محسوب` أو مستوى الدعم الفعلي)، والتزم تماماً بعلامات `فوق EMA ✅` أو `تحت EMA 🔴` المحسوبة حتمياً في البيانات، وعند ذكر مستوى تأكيد الاختراق أو الانعكاس سمِّه صراحةً بمسماه الدقيق («المقاومة الأولى» أو «متوسط EMA200») ولا تخلط رقم المقاومة برقم EMA200، وانقل رقم «ارتكاز» (نقطة الارتكاز) حرفياً من البيانات دون اختراعه من متوسط الدعم والمقاومة، ولا تصف سهماً بأنه «الوحيد فوق كل المتوسطات» إلا إذا تأكدت من العدّ أن العدد الفعلي سهم واحد فقط، ولا تجعل الهدف الأول مساوياً لسعر الدخول، ولا تكتب أبداً أي مسمى تقني إنجليزي.\n"
+    "5. اختم دائماً بنصيحة إدارة مخاطر ذكية مبنية على مستوى الدعم ووقف الخسارة الحقيقي المرفق في البيانات (لا تثبّت نسبة عشوائية 2.5%-3.5% بل انقل `وقف محسوب` أو مستوى الدعم الفعلي)، والتزم تماماً بعلامات `فوق EMA ✅` أو `تحت EMA 🔴` المحسوبة حتمياً في البيانات، وعند ذكر مستوى تأكيد الاختراق أو الانعكاس سمِّه صراحةً بمسماه الدقيق («المقاومة الأولى» أو «متوسط EMA200») ولا تخلط رقم المقاومة برقم EMA200، وانقل رقم «ارتكاز» (نقطة الارتكاز) حرفياً من البيانات دون اختراعه من متوسط الدعم والمقاومة، ولا تصف سهماً بأنه «الوحيد فوق كل المتوسطات» أو «السهم الوحيد» إذا كان في البيانات أكثر من سهم واحد تنطبق عليه الصفة أو ذكرت أسهماً أخرى بجانبه في نفس السياق، ولا تجعل الهدف الأول مساوياً لسعر الدخول، ولا تكتب أبداً أي مسمى تقني إنجليزي.\n"
     "6. التزم باللغة العربية الواضحة وتنسيق تليجرام أنيق ومرتب مع الإيموجي المناسب للقراءة السريعة، واستخدم مصطلحات البحث الكمي والتعليمي دون وعود عوائد.\n"
-    "7. احرص على إكمال كل فكرة وجملة بدقة، ولا تترك أي فقرة أو نقطة مقطوعة أو غير مكتملة أبداً."
+    "7. احرص على إكمال كل فكرة وجملة بدقة، ولا تترك أي فقرة أو نقطة مقطوعة أو غير مكتملة أبداً، وإذا كانت المحفظة كبيرة (10 أسهم فأكثر) فاجعل عرض كل سهم مركزاً وموجزاً (سطرين كحد أقصى لكل سهم) لضمان اكتمال الرسالة وتوصيات الإدارة حتى النهاية."
 )
 
 
@@ -1198,7 +1198,7 @@ def _build_automation_snapshot_context(
             bb_l = r.get("bb_lower")
             atr_raw = r.get("atr_14")
             atr_f = float(atr_raw) if atr_raw is not None else 0.0
-            sup1 = float(bb_l) if (bb_l is not None and close_f * 0.65 <= float(bb_l) <= close_f * 0.997) else (round(max(close_f * 0.85, close_f - 1.5 * atr_f), 3) if close_f > 0 and atr_f > 0 else (round(close_f * 0.95, 3) if close_f > 0 else None))
+            sup1 = float(bb_l) if (bb_l is not None and close_f * 0.85 <= float(bb_l) <= close_f * 0.997) else (round(max(close_f * 0.85, close_f - 1.5 * atr_f), 3) if close_f > 0 and atr_f > 0 else (round(close_f * 0.95, 3) if close_f > 0 else None))
             res1 = float(bb_u) if (bb_u is not None and close_f * 1.003 < float(bb_u) <= close_f * 1.45) else (round(min(close_f * 1.45, close_f + 2.0 * atr_f), 3) if close_f > 0 and atr_f > 0 else (round(close_f * 1.05, 3) if close_f > 0 else None))
             sr_stop = open_stop_map.get(sym)
             stp = sr_stop if (sr_stop is not None and 0 < sr_stop < close_f) else (round(sup1 * 0.98, 3) if sup1 and sup1 > 0 else (round(max(close_f * 0.82, close_f - 2.0 * atr_f), 3) if close_f > 0 and atr_f > 0 else None))
@@ -1279,15 +1279,50 @@ def _build_automation_snapshot_context(
             prof = classify_company_profitability(fund_score=fs, eps=eps_f, net_income=ni_f)
             if prof.automation_badge_ar:
                 extra.append(prof.automation_badge_ar)
+            computed_fv: Optional[float] = None
+            if isinstance(fdata, dict) and fdata and close_f > 0:
+                try:
+                    from api.fair_value_engine import compute_unified_fair_value
+
+                    fv_res = compute_unified_fair_value(
+                        symbol=sym,
+                        close=close_f,
+                        fund_data=fdata,
+                        ind={
+                            "ema_200": ema200,
+                            "ema_50": ema50,
+                            "vwap_20": r.get("vwap_20"),
+                        },
+                        market=eff_mkt,
+                    )
+                    fv_val = float((fv_res or {}).get("fairValue") or 0.0)
+                    if fv_val > 0:
+                        computed_fv = round(fv_val, 3)
+                        fv_upside_pct = ((fv_val - close_f) / close_f) * 100.0
+                        fv_note = " [تقييم تحفظي لشركة خاسرة]" if (fv_res or {}).get("isLossMaking") else ""
+                        extra.append(f"القيمة العادلة: {fv_val:.2f} {row_curr} ({fv_upside_pct:+.1f}%){fv_note}")
+                except Exception:
+                    pass
             extra_str = (" | " + " | ".join(extra)) if extra else ""
             date_tag = f" [{r_date}]" if r_date else ""
             if sym and close_f > 0:
-                snapshot_stocks_by_sym[sym] = {
+                above_all_flag: Optional[bool] = None
+                if ema50 and ema200:
+                    above_all_flag = bool(
+                        close_f >= float(ema50)
+                        and close_f >= float(ema200)
+                        and (ema20 is None or close_f >= float(ema20))
+                    )
+                snap_entry: Dict[str, Any] = {
                     "symbol": sym,
                     "close": close_f,
                     "currency": row_curr,
                     "date": r_date,
+                    "above_all_emas": above_all_flag,
                 }
+                if computed_fv is not None:
+                    snap_entry["fair_value"] = computed_fv
+                snapshot_stocks_by_sym[sym] = snap_entry
             lines.append(
                 f"• {label}{date_tag}: آخر سعر مسجل {close} {row_curr} ({chg:+.2f}%) | RSI: {rsi:.1f}{ema20_part}{extra_str}"
             )
@@ -1304,16 +1339,44 @@ def _build_automation_snapshot_context(
                 lines.insert(1, f"📌 ملخص المتوسطات الحتمي: لا يوجد سهم في القائمة فوق {ema_set_lbl} معاً حالياً")
         sections.append("\n".join(lines))
 
-    # Build deterministic portfolio summary with exact winner/loser counts using live indicator closes
+    # Build deterministic portfolio summary with exact winner/loser counts, market value & weights
     if raw_port_positions:
         win_cnt = 0
         loss_cnt = 0
         flat_cnt = 0
         unpriced_cnt = 0
-        pos_detail_lines: List[str] = []
+        curr_totals: Dict[str, Dict[str, Any]] = {}
+        enriched_pos: List[Tuple[str, str, str, Any, float, Optional[float], Optional[float], Optional[float]]] = []
         for psym, pname, pos_curr, qty_raw, entry_f in raw_port_positions:
             snap_rec = snapshot_stocks_by_sym.get(psym)
             cur_px = float(snap_rec["close"]) if (snap_rec and snap_rec.get("close")) else None
+            try:
+                qty_f = float(qty_raw) if qty_raw is not None else 0.0
+            except (TypeError, ValueError):
+                qty_f = 0.0
+            pos_val = (qty_f * cur_px) if (cur_px is not None and qty_f > 0) else None
+            pos_cost = (qty_f * entry_f) if (entry_f > 0 and qty_f > 0) else None
+            if pos_val is not None:
+                bucket = curr_totals.setdefault(pos_curr, {"val": 0.0, "cost": 0.0, "priced": 0, "weights": []})
+                bucket["val"] += pos_val
+                bucket["priced"] += 1
+                bucket["weights"].append((psym, pos_val))
+                if pos_cost is not None:
+                    bucket["cost"] += pos_cost
+            enriched_pos.append((psym, pname, pos_curr, qty_raw, entry_f, cur_px, qty_f if qty_f > 0 else None, pos_val))
+
+        dom_curr = ""
+        dom_bucket: Optional[Dict[str, Any]] = None
+        if curr_totals:
+            dom_curr, dom_bucket = max(
+                curr_totals.items(),
+                key=lambda kv: (kv[1]["priced"], kv[1]["val"]),
+            )
+        dom_total_val = float(dom_bucket["val"]) if dom_bucket and dom_bucket["val"] > 0 else 0.0
+        dom_total_cost = float(dom_bucket["cost"]) if dom_bucket and dom_bucket["cost"] > 0 else 0.0
+
+        pos_detail_lines: List[str] = []
+        for psym, pname, pos_curr, qty_raw, entry_f, cur_px, _qty_f, pos_val in enriched_pos:
             pnl_tag = ""
             if cur_px is not None and entry_f > 0:
                 pnl_pct = ((cur_px - entry_f) / entry_f) * 100.0
@@ -1328,32 +1391,67 @@ def _build_automation_snapshot_context(
                     pnl_tag = f" | السعر الحالي {cur_px:g} {pos_curr} (تعادل 0.0% 🟡)"
             else:
                 unpriced_cnt += 1
+            val_tag = ""
+            if pos_val is not None:
+                c_total = float((curr_totals.get(pos_curr) or {}).get("val") or 0.0)
+                if c_total > 0:
+                    w_pct = (pos_val / c_total) * 100.0
+                    val_tag = f" | القيمة الحالية {pos_val:,.0f} {pos_curr} (وزن {w_pct:.1f}%)"
+                else:
+                    val_tag = f" | القيمة الحالية {pos_val:,.0f} {pos_curr}"
             pos_detail_lines.append(
-                f"• #{psym} ({pname}): الكمية {qty_raw or 'غير محددة'} | متوسط الشراء {entry_f or 0} {pos_curr}{pnl_tag}"
+                f"• #{psym} ({pname}): الكمية {qty_raw or 'غير محددة'} | متوسط الشراء {entry_f or 0} {pos_curr}{pnl_tag}{val_tag}"
             )
+
         summary_parts = [f"إجمالي {len(raw_port_positions)} سهم", f"رابح {win_cnt} ✅", f"خاسر {loss_cnt} 🔴"]
         if flat_cnt:
             summary_parts.append(f"تعادل {flat_cnt} 🟡")
         if unpriced_cnt:
             summary_parts.append(f"بلا مقارنة سعرية {unpriced_cnt}")
         port_header = f"💼 محفظة المشترك المسجلة حالياً ({' | '.join(summary_parts)} — التزم بهذا التصنيف الحتمي حرفياً):"
-        sections.insert(0, "\n".join([port_header] + pos_detail_lines))
+        port_block = [port_header]
+        if dom_total_val > 0 and dom_total_cost > 0:
+            total_pnl = dom_total_val - dom_total_cost
+            total_pnl_pct = (total_pnl / dom_total_cost) * 100.0
+            port_block.append(
+                f"📌 ملخص القيمة والأوزان: التكلفة الإجمالية ~{dom_total_cost:,.0f} {dom_curr} | "
+                f"القيمة السوقية الحالية ~{dom_total_val:,.0f} {dom_curr} "
+                f"(صافي {total_pnl:+,.0f} {dom_curr} / {total_pnl_pct:+.1f}%)"
+            )
+        if dom_bucket and dom_total_val > 0 and dom_bucket["weights"]:
+            top_sym, top_val = max(dom_bucket["weights"], key=lambda item: item[1])
+            top_weight = (top_val / dom_total_val) * 100.0
+            if top_weight >= 25.0:
+                port_block.append(
+                    f"⚠️ تنبيه تركّز رأسمالي: #{top_sym} يستحوذ على {top_weight:.1f}% من إجمالي قيمة المحفظة — "
+                    "راعِ وزن المركز في أولوية إدارة المخاطر."
+                )
+        port_block.extend(pos_detail_lines)
+        sections.insert(0, "\n".join(port_block))
 
     # 2b. Official Disclosures (SAUDI_SUPABASE also stores Tadawul disclosures in egx_disclosures; isolate non-EGX/non-TADAWUL markets)
     if all_symbols and eff_mkt in ("EGX", "TADAWUL") and any(k in combined_text for k in ("أخبار", "اخبار", "إفصاح", "افصاح", "توزيع", "مجاني", "مجانى", "رأس المال", "استحقاق")):
         disc_filter = ",".join(all_symbols[:30])
+        disc_limit = min(max(len(all_symbols) * 2, 6), 24)
         disc_rows = _market_supabase_request(
-            f"egx_disclosures?symbol=in.({disc_filter})&select=symbol,disclosure_date,title,sentiment&order=disclosure_date.desc&limit=6",
+            f"egx_disclosures?symbol=in.({disc_filter})&select=symbol,disclosure_date,title,sentiment&order=disclosure_date.desc&limit={disc_limit}",
             exchange=eff_mkt,
         ) or []
         if isinstance(disc_rows, list) and disc_rows:
             disc_lines = ["📢 أحدث الإفصاحات الرسمية المسجلة للأسهم المطلوبة:"]
+            per_sym_disc_count: Dict[str, int] = {}
             for d in disc_rows:
                 dsym = _strip_market_symbol_suffix(str(d.get("symbol") or ""))
                 ddate = str(d.get("disclosure_date") or "")[:10]
                 dtitle = str(d.get("title") or "").strip()[:160]
-                if dtitle:
-                    disc_lines.append(f"• #{dsym} [{ddate}]: {dtitle}")
+                if not dtitle:
+                    continue
+                if per_sym_disc_count.get(dsym, 0) >= 2:
+                    continue
+                per_sym_disc_count[dsym] = per_sym_disc_count.get(dsym, 0) + 1
+                disc_lines.append(f"• #{dsym} [{ddate}]: {dtitle}")
+                if len(disc_lines) >= 13:
+                    break
             if len(disc_lines) > 1:
                 sections.append("\n".join(disc_lines))
 
@@ -1398,8 +1496,10 @@ def _build_automation_snapshot_context(
                 rec_lines.append(" | ".join(parts_rec))
             sections.append("\n".join(rec_lines))
 
-    # 4. Wyckoff Accumulation & Breakout Scan Summary
-    if any(k in combined_text for k in ("وايكوف", "تجميع", "سيول", "موج", "اخترق", "اختراق", "نموذج", "اليوت", "إليوت", "ارتداد", "ايجاب", "إيجاب")):
+    # 4. Wyckoff Accumulation, Distribution & Trap Scan Summary
+    if any(k in combined_text for k in ("وايكوف", "تجميع", "سيول", "موج", "اخترق", "اختراق", "نموذج", "اليوت", "إليوت", "ارتداد", "ايجاب", "إيجاب", "مصائد", "مصيدة", "تصريف", "سبرينج", "محفظ")):
+        scan_sym_cols_rich = "symbol,scan_date,signal,wyckoff_phase,acc_score,dist_score,vol_ratio,consecutive_acc_days,consecutive_dist_days,rsi_14,change_pct"
+        scan_sym_cols_safe = "symbol,scan_date,signal,wyckoff_phase,acc_score,vol_ratio,consecutive_acc_days"
         if eff_mkt == "EGX":
             latest_scan_rows = _supabase_request(
                 "stock_scans_summary?select=scan_date&order=scan_date.desc&limit=1"
@@ -1410,9 +1510,16 @@ def _build_automation_snapshot_context(
                 else None
             )
             scan_date_filter = f"&scan_date=eq.{latest_scan_date}" if latest_scan_date else ""
-            acc_rows = _supabase_request(
-                f"stock_scans_summary?acc_score=gte.50{scan_date_filter}&wyckoff_phase=neq.distribution&select=symbol,scan_date,signal,wyckoff_phase,acc_score,vol_ratio,consecutive_acc_days,rsi_14,change_pct&order=acc_score.desc&limit=8"
-            ) or []
+            if all_symbols:
+                scan_sym_filter = ",".join(all_symbols[:30])
+                scan_lim = min(len(all_symbols) + 2, 32)
+                acc_rows = _supabase_request(
+                    f"stock_scans_summary?symbol=in.({scan_sym_filter}){scan_date_filter}&select={scan_sym_cols_rich}&limit={scan_lim}"
+                ) or []
+            else:
+                acc_rows = _supabase_request(
+                    f"stock_scans_summary?acc_score=gte.50{scan_date_filter}&wyckoff_phase=neq.distribution&select=symbol,scan_date,signal,wyckoff_phase,acc_score,vol_ratio,consecutive_acc_days,rsi_14,change_pct&order=acc_score.desc&limit=8"
+                ) or []
         else:
             exch_q = f"exchange=eq.{eff_mkt}&"
             latest_scan_rows = _market_supabase_request(
@@ -1431,35 +1538,75 @@ def _build_automation_snapshot_context(
                 else None
             )
             scan_date_filter = f"&scan_date=eq.{latest_scan_date}" if latest_scan_date else ""
-            acc_rows = _market_supabase_request(
-                f"stock_scans_summary?{exch_q}acc_score=gte.50{scan_date_filter}&wyckoff_phase=neq.distribution&select=symbol,scan_date,signal,wyckoff_phase,acc_score,vol_ratio,consecutive_acc_days,rsi_14,change_pct&order=acc_score.desc&limit=8",
-                exchange=eff_mkt,
-            )
-            if acc_rows is None:
+            if all_symbols:
+                scan_sym_filter = ",".join(all_symbols[:30])
+                scan_lim = min(len(all_symbols) + 2, 32)
                 acc_rows = _market_supabase_request(
-                    f"stock_scans_summary?{exch_q}acc_score=gte.50{scan_date_filter}&wyckoff_phase=neq.distribution&select=symbol,scan_date,signal,wyckoff_phase,acc_score,vol_ratio,consecutive_acc_days&order=acc_score.desc&limit=8",
+                    f"stock_scans_summary?{exch_q}symbol=in.({scan_sym_filter}){scan_date_filter}&select={scan_sym_cols_rich}&limit={scan_lim}",
                     exchange=eff_mkt,
-                ) or []
+                )
+                if acc_rows is None:
+                    acc_rows = _market_supabase_request(
+                        f"stock_scans_summary?{exch_q}symbol=in.({scan_sym_filter}){scan_date_filter}&select={scan_sym_cols_safe}&limit={scan_lim}",
+                        exchange=eff_mkt,
+                    ) or []
+            else:
+                acc_rows = _market_supabase_request(
+                    f"stock_scans_summary?{exch_q}acc_score=gte.50{scan_date_filter}&wyckoff_phase=neq.distribution&select=symbol,scan_date,signal,wyckoff_phase,acc_score,vol_ratio,consecutive_acc_days,rsi_14,change_pct&order=acc_score.desc&limit=8",
+                    exchange=eff_mkt,
+                )
+                if acc_rows is None:
+                    acc_rows = _market_supabase_request(
+                        f"stock_scans_summary?{exch_q}acc_score=gte.50{scan_date_filter}&wyckoff_phase=neq.distribution&select={scan_sym_cols_safe}&order=acc_score.desc&limit=8",
+                        exchange=eff_mkt,
+                    ) or []
         if isinstance(acc_rows, list) and acc_rows:
-            acc_lines = [f"🔍 نتائج مسح التجميع المؤسسي (وايكوف) والسيولة الذكية — {mkt_label_ar}:"]
+            wyckoff_scan_dates = sorted({str(a.get("scan_date") or "").strip() for a in acc_rows if a.get("scan_date")})
+            wyckoff_date_tag = f" [تاريخ مسح وايكوف: {wyckoff_scan_dates[-1]}]" if wyckoff_scan_dates else ""
+            acc_lines: List[str] = []
             for a in acc_rows:
                 asym = _strip_market_symbol_suffix(str(a.get("symbol") or ""))
                 aname = name_map.get(asym, asym)
+                phase_s = str(a.get("wyckoff_phase") or "")
+                phase_l = phase_s.lower()
+                sig_s = str(a.get("signal") or "")
+                sig_l = sig_s.lower()
+                acc_sc = float(a.get("acc_score") or 0.0)
+                dist_sc = float(a.get("dist_score") or 0.0)
+                vol_r = float(a.get("vol_ratio") or 1.0)
                 tail_parts = []
                 if a.get("rsi_14") is not None:
                     tail_parts.append(f"RSI={float(a['rsi_14']):.1f}")
                 if a.get("change_pct") is not None:
                     tail_parts.append(f"تغير={float(a['change_pct']):+.2f}%")
                 tail_str = (" | " + " | ".join(tail_parts)) if tail_parts else ""
+                is_dist = (phase_l == "distribution") or (dist_sc >= 60.0)
+                is_spring = ("spring" in phase_l) or ("spring" in sig_l)
+                if not is_dist and not is_spring and acc_sc < 50.0:
+                    continue
                 if asym and asym not in snapshot_stocks_by_sym:
                     snapshot_stocks_by_sym[asym] = {
                         "symbol": asym,
                         "currency": currency_for_symbol(asym, eff_mkt) or mkt_curr,
                     }
-                acc_lines.append(
-                    f"• #{asym} ({aname}): مرحلة وايكوف={a.get('wyckoff_phase')} | إشارة={a.get('signal')} | قوة التجميع={a.get('acc_score')}% | أيام تجميع متتالية={a.get('consecutive_acc_days')} | سيولة نسبية={float(a.get('vol_ratio') or 1.0):.2f}x{tail_str}"
-                )
-            sections.append("\n".join(acc_lines))
+                if is_dist:
+                    dist_days = a.get("consecutive_dist_days") or 0
+                    acc_lines.append(
+                        f"• #{asym} ({aname}): ⚠️ تحذير تصريف مؤسسي / مصيدة ثيران محتملة "
+                        f"(مرحلة={phase_s or 'distribution'} | تصريف={dist_sc:g}% | أيام تصريف متتالية={dist_days} | سيولة نسبية={vol_r:.2f}x{tail_str})"
+                    )
+                elif is_spring:
+                    acc_lines.append(
+                        f"• #{asym} ({aname}): 🟢 مصيدة دببة (Spring) / ارتداد ذكي "
+                        f"(مرحلة={phase_s or 'spring'} | قوة تجميع={acc_sc:g}% | سيولة نسبية={vol_r:.2f}x{tail_str})"
+                    )
+                else:
+                    acc_lines.append(
+                        f"• #{asym} ({aname}): مرحلة وايكوف={phase_s} | إشارة={sig_s} | قوة التجميع={a.get('acc_score')}% | أيام تجميع متتالية={a.get('consecutive_acc_days')} | سيولة نسبية={vol_r:.2f}x{tail_str}"
+                    )
+            if acc_lines:
+                header_scan = f"🔍 نتائج مسح التجميع والتصريف المؤسسي (وايكوف) والمصائد — {mkt_label_ar}{wyckoff_date_tag}:"
+                sections.append("\n".join([header_scan] + acc_lines))
 
     grounded_payloads = (
         [{"stocks": list(snapshot_stocks_by_sym.values())}] if snapshot_stocks_by_sym else []
@@ -1740,10 +1887,58 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
     if indicators_brief:
         user_content += f"\n\n{indicators_brief}"
 
-    def _finalize_and_cache_reply(raw_reply: str) -> str:
+    stock_cnt = sum(
+        len(p.get("stocks") or [])
+        for p in (snap_payloads if isinstance(snap_payloads, list) else [])
+        if isinstance(p, dict)
+    )
+    is_large_portfolio = bool(stock_cnt >= 10 or has_personal_data)
+    dyn_max_tokens = 6144 if is_large_portfolio else 4096
+    nv_max_tokens = 4096 if is_large_portfolio else 3200
+    ds_timeout = 65 if is_large_portfolio else 35
+    if is_large_portfolio:
+        user_content += (
+            "\n\n⚠️ تنسيق مختصر إلزامي للمحافظ الكبيرة: التزم بسطر إلى سطرين لكل سهم "
+            "(الحالة الفنية مع الوزن% والقيمة العادلة إن توفرت، الدعم/الوقف، والقرار المختصر). "
+            "يُمنع تكرار جدول ملخص طويل لجميع الأسهم في الخاتمة بعد تحليلها — اختم بـ 3 إلى 5 نقاط أولويات وتنفيذ وتنبيه التركّز الرأسمالي فقط لضمان اكتمال الرسالة بالكامل."
+        )
+
+    def _clean_truncated_reply(raw_text: str) -> str:
+        txt = str(raw_text or "").rstrip()
+        if not txt:
+            return txt
+        min_keep = max(20, int(len(txt) * 0.35))
+        lines = txt.splitlines()
+        while len(lines) > 1:
+            tail = lines[-1].strip()
+            # Keep only if last line clearly terminates a sentence/section and has balanced bold markers
+            ends_cleanly = bool(tail) and (
+                tail.endswith((".", "!", "؟", "✅", "🔴", "⚠️", ")", "]", "**"))
+            ) and (tail.count("**") % 2 == 0)
+            candidate = "\n".join(lines).rstrip()
+            if ends_cleanly and len(candidate) >= min_keep:
+                break
+            lines.pop()
+        cleaned = "\n".join(lines).rstrip()
+        if cleaned.count("**") % 2 == 1:
+            last_bold = cleaned.rfind("**")
+            if last_bold > min_keep:
+                cleaned = cleaned[:last_bold].rstrip()
+        if not cleaned or len(cleaned) < min_keep:
+            # Fallback to paragraph/sentence cut on raw string
+            for sep in ("\n\n", ".\n", ". ", "\n"):
+                idx = txt.rfind(sep)
+                if idx >= min_keep:
+                    cleaned = txt[:idx + (1 if sep.startswith(".") else 0)].rstrip()
+                    break
+            else:
+                cleaned = txt
+        return f"{cleaned}\n\n_(ملاحظة: تم اختصار بقية التفاصيل لضمان اكتمال الرسالة)_"
+
+    def _finalize_and_cache_reply(raw_reply: str, *, allow_cache: bool = True) -> str:
         _AUTO_METRICS_TLS.last_snapshot_payloads = snap_payloads
         guarded = _guard_automation_reply(raw_reply, market=target_exchange)
-        if snap_key and indicators_brief and guarded and "تعذر" not in guarded[:120]:
+        if allow_cache and snap_key and indicators_brief and guarded and "تعذر" not in guarded[:120]:
             _snap_cache_set(snap_key, guarded, snap_ttl)
             _AUTO_METRICS_TLS.last_cache_key = snap_key
             if is_public_snapshot and not _is_test_runtime():
@@ -1770,7 +1965,7 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
             {"role": "user", "content": user_content},
         ],
         "temperature": 0.3,
-        "max_tokens": 4096,
+        "max_tokens": dyn_max_tokens,
     }
 
     # 1. Primary engine: DeepSeek Chat with browser-standard User-Agent
@@ -1781,13 +1976,18 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
     }
     if requests is not None:
         try:
-            r = requests.post(DEEPSEEK_API_URL, headers=deepseek_headers, json=payload, timeout=35)
+            r = requests.post(DEEPSEEK_API_URL, headers=deepseek_headers, json=payload, timeout=ds_timeout)
             if r.status_code == 200:
                 res_data = r.json()
-                content = res_data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                choice0 = (res_data.get("choices") or [{}])[0]
+                content = (choice0.get("message") or {}).get("content", "").strip()
                 if content:
+                    was_trunc = choice0.get("finish_reason") == "length"
+                    if was_trunc:
+                        logger.warning("[AUTOMATIONS_WORKER] DeepSeek hit max_tokens=%s; cleaning truncated tail and skipping cache.", dyn_max_tokens)
+                        content = _clean_truncated_reply(content)
                     _record_automation_deepseek_usage(res_data.get("usage"))
-                    return _finalize_and_cache_reply(content)
+                    return _finalize_and_cache_reply(content, allow_cache=not was_trunc)
             logger.warning(f"[AUTOMATIONS_WORKER] DeepSeek returned HTTP {r.status_code}: {r.text[:200]}")
         except Exception as e:
             logger.warning(f"[AUTOMATIONS_WORKER] DeepSeek requests error: {e}")
@@ -1799,12 +1999,17 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=35) as resp:
+            with urllib.request.urlopen(req, timeout=ds_timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                content = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                choice0 = (data.get("choices") or [{}])[0]
+                content = (choice0.get("message") or {}).get("content", "").strip()
                 if content:
+                    was_trunc = choice0.get("finish_reason") == "length"
+                    if was_trunc:
+                        logger.warning("[AUTOMATIONS_WORKER] DeepSeek urllib hit max_tokens=%s; cleaning truncated tail and skipping cache.", dyn_max_tokens)
+                        content = _clean_truncated_reply(content)
                     _record_automation_deepseek_usage(data.get("usage"))
-                    return _finalize_and_cache_reply(content)
+                    return _finalize_and_cache_reply(content, allow_cache=not was_trunc)
         except Exception as e:
             logger.warning(f"[AUTOMATIONS_WORKER] DeepSeek urllib error: {e}")
 
@@ -1824,14 +2029,17 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
                     {"role": "user", "content": user_content},
                 ],
                 "temperature": 0.3,
-                "max_tokens": 3200,
+                "max_tokens": nv_max_tokens,
             }
             if requests is not None:
                 nv_resp = requests.post("https://integrate.api.nvidia.com/v1/chat/completions", headers=nv_headers, json=nv_payload, timeout=30)
                 if nv_resp.status_code == 200:
                     nv_data = nv_resp.json()
-                    content = nv_data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                    nv_choice0 = (nv_data.get("choices") or [{}])[0]
+                    content = (nv_choice0.get("message") or {}).get("content", "").strip()
                     if content:
+                        if nv_choice0.get("finish_reason") == "length":
+                            content = _clean_truncated_reply(content)
                         logger.info("[AUTOMATIONS_WORKER] Generated consultation via Nvidia Llama-3.3-70B fallback.")
                         return _guard_automation_reply(content, market=target_exchange)
                 logger.warning(f"[AUTOMATIONS_WORKER] Nvidia API returned HTTP {nv_resp.status_code}: {nv_resp.text[:200]}")

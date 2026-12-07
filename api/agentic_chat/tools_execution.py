@@ -5188,6 +5188,11 @@ def _sync_get_accumulation_stocks(
                 if stocks_sum:
                     acc_syms = [s["symbol"] for s in stocks_sum]
                     names_map = _fetch_saudi_names_map(sb_sa, acc_syms, exchange=eff_mkt)
+                    raw_vol_ratios = {
+                        r.get("symbol"): _safe_float(r.get("vol_ratio"))
+                        for r in sum_rows
+                        if r.get("symbol")
+                    }
                     ti_map: Dict[str, Dict[str, Any]] = {}
                     try:
                         ti_cols_str, order_col = _saudi_ti_select_and_order(sb_sa)
@@ -5207,6 +5212,7 @@ def _sync_get_accumulation_stocks(
                     except Exception:
                         pass
 
+                    has_temporal_gap_sa = False
                     for s in stocks_sum:
                         s_sym = s["symbol"]
                         ti = ti_map.get(s_sym, {})
@@ -5215,8 +5221,14 @@ def _sync_get_accumulation_stocks(
                         rsi = _safe_float(ti.get("rsi_14"))
                         bb_low = _safe_price(ti.get("bb_lower"))
                         bb_up = _safe_price(ti.get("bb_upper"))
-                        s1 = bb_low if bb_low else (_safe_price(close * 0.96) if close else None)
-                        r1 = bb_up if bb_up else (_safe_price(close * 1.05) if close else None)
+                        s1, r1, s2_san, r2_san = _sanitize_support_resistance_levels(
+                            close,
+                            bb_low,
+                            bb_up,
+                            bb_low=bb_low,
+                            bb_up=bb_up,
+                            atr=_safe_price(ti.get("atr_14")),
+                        )
                         if change_pct is not None and change_pct > 0 and rsi is not None and 45 <= rsi <= 68:
                             verdict = "🟢 إيجابي / فرصة جيدة"
                         elif (change_pct is not None and change_pct < -2) or (rsi is not None and rsi > 75):
@@ -5232,15 +5244,34 @@ def _sync_get_accumulation_stocks(
                             or s_sym
                         ).split(",")[0].strip()
 
+                        ti_date_sa = str(ti.get("date") or ti.get("updated_at") or "")[:10]
+                        scan_dt_sa = str(s.get("date") or "")[:10]
+                        if scan_dt_sa and ti_date_sa and scan_dt_sa < ti_date_sa:
+                            has_temporal_gap_sa = True
+                        ti_rvol_sa = _safe_float(ti.get("r_vol"))
+                        rv_sa_acc = resolve_intraday_r_vol(ti_rvol_sa, ti_date_sa, exchange=eff_mkt)
+                        eff_rvol_sa = (
+                            rv_sa_acc["effective_r_vol"]
+                            if rv_sa_acc["effective_r_vol"] is not None
+                            else raw_vol_ratios.get(s_sym)
+                        )
+
                         s["name"] = clean_name
                         s["name_ar"] = clean_name
                         s["close"] = close
                         s["change_pct"] = change_pct
                         s["rsi_14"] = rsi
+                        s["r_vol"] = eff_rvol_sa
+                        if rv_sa_acc["is_intraday_adjusted"] and rv_sa_acc.get("r_vol_note_ar"):
+                            s["r_vol_raw"] = rv_sa_acc["raw_r_vol"]
+                            s["r_vol_mode"] = rv_sa_acc["r_vol_mode"]
+                            s["r_vol_note_ar"] = rv_sa_acc["r_vol_note_ar"]
+                        s["wyckoff_scan_date"] = scan_dt_sa or None
+                        s["price_date"] = ti_date_sa or None
                         s["support_1"] = s1
                         s["resistance_1"] = r1
-                        s["support_2"] = _safe_price(s1 * 0.96) if s1 else None
-                        s["resistance_2"] = _safe_price(r1 * 1.05) if r1 else None
+                        s["support_2"] = s2_san
+                        s["resistance_2"] = r2_san
                         s["stop_loss"] = _safe_price(s1 * 0.98) if s1 else None
                         s["king_ai_score"] = _normalize_king_ai_score(ti.get("king_ai_score"))
                         s["verdict"] = verdict
@@ -5254,6 +5285,12 @@ def _sync_get_accumulation_stocks(
                         "stocks": stocks_sum,
                         "data_source": "stock_scans_summary",
                     }
+                    if has_temporal_gap_sa:
+                        out_sum["scan_temporal_note_ar"] = (
+                            "تنبيه توقيت: درجة التجميع (وايكوف) مأخوذة من مسح الإغلاق المكتمل (`wyckoff_scan_date`) "
+                            "بينما الأسعار والتغير وRSI والسيولة النسبية من جلسة التداول الأحدث (`price_date`) — "
+                            "اذكر التاريخين بوضوح ولا تخلط بينهما."
+                        )
                     if sharia_only:
                         out_sum["sharia_note"] = f"تصنيف الشريعة لأسهم {cfg.name_ar} قيد الإضافة؛ تم عرض أعلى أسهم التجميع المتاحة."
                     return out_sum
@@ -5369,17 +5406,20 @@ def _sync_get_accumulation_stocks(
             "wyckoff_phase": r.get("wyckoff_phase") or "تجميع مؤسسي (Accumulation)",
             "consecutive_acc_days": r.get("consecutive_acc_days") or 1,
             "date": r.get("scan_date"),
+            "wyckoff_scan_date": str(r.get("scan_date") or "")[:10] or None,
+            "r_vol": _safe_float(r.get("vol_ratio")),
             "is_sharia_compliant": is_sharia_compliant(sym, market="EGX"),
         })
         if len(stocks) >= 10:
             break
 
+    has_temporal_gap_egx = False
     acc_symbols = [s["symbol"] for s in stocks]
     if acc_symbols:
         try:
             res_ti = (
                 sb.from_("stock_technical_indicators")
-                .select("symbol,close,change_pct,rsi_14,bb_lower,bb_upper,king_ai_score,egx_ai_score,date")
+                .select("symbol,close,change_pct,rsi_14,r_vol,atr_14,bb_lower,bb_upper,king_ai_score,egx_ai_score,date")
                 .eq("exchange", "EGX")
                 .in_("symbol", acc_symbols)
                 .order("date", desc=True)
@@ -5399,8 +5439,14 @@ def _sync_get_accumulation_stocks(
                 rsi = _safe_float(ti.get("rsi_14"))
                 bb_low = _safe_price(ti.get("bb_lower"))
                 bb_up = _safe_price(ti.get("bb_upper"))
-                s1 = bb_low if bb_low else (_safe_price(close * 0.96) if close else None)
-                r1 = bb_up if bb_up else (_safe_price(close * 1.05) if close else None)
+                s1, r1, s2_san, r2_san = _sanitize_support_resistance_levels(
+                    close,
+                    bb_low,
+                    bb_up,
+                    bb_low=bb_low,
+                    bb_up=bb_up,
+                    atr=_safe_price(ti.get("atr_14")),
+                )
 
                 if change_pct is not None and change_pct > 0 and rsi is not None and 45 <= rsi <= 68:
                     verdict = "🟢 إيجابي / فرصة جيدة"
@@ -5412,15 +5458,32 @@ def _sync_get_accumulation_stocks(
                 stock_name_ar = _alias_name_for_symbol(s_sym, market="EGX")
                 clean_name = (stock_name_ar or s_sym).split(",")[0].strip()
 
+                ti_date_egx = str(ti.get("date") or "")[:10]
+                scan_dt_egx = str(s.get("wyckoff_scan_date") or "")[:10]
+                if scan_dt_egx and ti_date_egx and scan_dt_egx < ti_date_egx:
+                    has_temporal_gap_egx = True
+                rv_egx_acc = resolve_intraday_r_vol(_safe_float(ti.get("r_vol")), ti_date_egx, exchange="EGX")
+                eff_rvol_egx = (
+                    rv_egx_acc["effective_r_vol"]
+                    if rv_egx_acc["effective_r_vol"] is not None
+                    else s.get("r_vol")
+                )
+
                 s["name"] = clean_name
                 s["name_ar"] = clean_name
                 s["close"] = close
                 s["change_pct"] = change_pct
                 s["rsi_14"] = rsi
+                s["r_vol"] = eff_rvol_egx
+                if rv_egx_acc["is_intraday_adjusted"] and rv_egx_acc.get("r_vol_note_ar"):
+                    s["r_vol_raw"] = rv_egx_acc["raw_r_vol"]
+                    s["r_vol_mode"] = rv_egx_acc["r_vol_mode"]
+                    s["r_vol_note_ar"] = rv_egx_acc["r_vol_note_ar"]
+                s["price_date"] = ti_date_egx or None
                 s["support_1"] = s1
                 s["resistance_1"] = r1
-                s["support_2"] = _safe_price(s1 * 0.96) if s1 else None
-                s["resistance_2"] = _safe_price(r1 * 1.05) if r1 else None
+                s["support_2"] = s2_san
+                s["resistance_2"] = r2_san
                 s["stop_loss"] = _safe_price(s1 * 0.98) if s1 else None
                 s["king_ai_score"] = _normalize_king_ai_score(ti.get("king_ai_score"))
                 s["egx_ai_score"] = _normalize_king_ai_score(ti.get("egx_ai_score"))
@@ -5428,7 +5491,7 @@ def _sync_get_accumulation_stocks(
         except Exception:
             pass
 
-    return {
+    out_egx: Dict[str, Any] = {
         "status": "success",
         "market": ui_mkt,
         "exchange": "EGX",
@@ -5436,6 +5499,13 @@ def _sync_get_accumulation_stocks(
         "accumulation_stocks": stocks,
         "stocks": stocks,
     }
+    if has_temporal_gap_egx:
+        out_egx["scan_temporal_note_ar"] = (
+            "تنبيه توقيت: درجة التجميع (وايكوف) مأخوذة من مسح الإغلاق المكتمل (`wyckoff_scan_date`) "
+            "بينما الأسعار والتغير وRSI والسيولة النسبية من جلسة التداول الأحدث (`price_date`) — "
+            "اذكر التاريخين بوضوح ولا تخلط بينهما."
+        )
+    return out_egx
 
 
 async def execute_get_accumulation_stocks(
@@ -7191,7 +7261,7 @@ def _build_portfolio_view_payload(
         try:
             tech_res = (
                 sb.from_("stock_technical_indicators")
-                .select("symbol, exchange, close, change_pct, date, rsi_14, ema_50, ema_200, macd_histogram, bb_lower, bb_upper, r_vol, king_ai_score")
+                .select("symbol, exchange, close, change_pct, date, rsi_14, ema_50, ema_200, macd_histogram, bb_lower, bb_upper, atr_14, r_vol, king_ai_score")
                 .in_("symbol", egx_syms)
                 .order("date", desc=True)
                 .limit(max(len(egx_syms) * 5, 30))
@@ -7371,6 +7441,14 @@ def _build_portfolio_view_payload(
         is_negative_equity = bool(f_bvps is not None and f_bvps <= 0)
         is_sharia = is_sharia_compliant(s, market=mkt) if mkt in ("EGX", "TADAWUL") else None
 
+        sup_est, res_est, _, _ = _sanitize_support_resistance_levels(
+            last_price,
+            _safe_price(t_row.get("bb_lower")),
+            _safe_price(t_row.get("bb_upper")),
+            bb_low=_safe_price(t_row.get("bb_lower")),
+            bb_up=_safe_price(t_row.get("bb_upper")),
+            atr=_safe_price(t_row.get("atr_14")),
+        )
         pos_entry: Dict[str, Any] = {
             "id": p.get("id"),
             "symbol": s,
@@ -7389,8 +7467,8 @@ def _build_portfolio_view_payload(
             "ema_50": adj_ema50,
             "ema_200": adj_ema200,
             "macd_histogram": _safe_float(t_row.get("macd_histogram"), 4),
-            "support_est": _safe_price(t_row.get("bb_lower")),
-            "resistance_est": _safe_price(t_row.get("bb_upper")),
+            "support_est": sup_est,
+            "resistance_est": res_est,
             "r_vol": r_vol,
             **(
                 {

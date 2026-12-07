@@ -73,6 +73,51 @@ DEEPSEEK_CACHE_HIT_USD_PER_TOKEN = 0.028 / 1_000_000
 DEEPSEEK_CACHE_MISS_USD_PER_TOKEN = 0.28 / 1_000_000
 DEEPSEEK_OUTPUT_USD_PER_TOKEN = 0.42 / 1_000_000
 
+_BILLING_QUOTA_QUERY_RE = re.compile(
+    r"(?:كوت[ةه]|رسا[يئ]ل|رساله|رسالة|باقي\s+كام|فاضل\s+كام|متبقي|استهلكت|اشتراك|باقتي|اتوميشن|أتمت[ةه]|اتمت[ةه]|تجديد|سنوي|سنوى|باقة|باقه|مؤسس|سعر\s+(?:الاشتراك|الباقة|الباقه|التجديد|البرو|المؤسس)|عرض\s+(?:المؤسسين|السنوي|السنوى|الاشتراك)|quota)",
+    re.IGNORECASE,
+)
+
+
+def _build_user_billing_context_line(
+    user_id: Optional[str],
+    is_pro: bool,
+    remaining_quota: int,
+    quota_limit: int,
+) -> str:
+    """Build factual quota and personalized Founders renewal pricing system context."""
+    has_valid_quota = isinstance(quota_limit, int) and 0 < quota_limit < 900 and isinstance(remaining_quota, int)
+    quota_nums_str = (
+        f"الحد الأقصى={quota_limit} رسالة | المتبقي حالياً={max(remaining_quota, 0)} رسالة "
+        f"(المستهلك={max(quota_limit - max(remaining_quota, 0), 0)} رسالة)"
+        if has_valid_quota
+        else f"الحد الشهري={350 if is_pro else 10} رسالة"
+    )
+    base_line = (
+        f"بيانات كوتة واشتراك المستخدم الفعلية من النظام: حالة الحساب={'مشترك باقة مدفوعة نشطة (Pro / Chat Pro)' if is_pro else 'باقة مجانية (Free)'} | {quota_nums_str}. "
+        "حقيقة إلزامية: الكوتة موحدة على الحساب وتُخصم منها رسائل شات الموقع، وبوت التليجرام الخاص، والمهام المؤتمتة المجدولة (Scheduled Automations — كل تنفيذ مجدول يستهلك رسالة واحدة 1 من الكوتة الشهرية)."
+    )
+    if not user_id:
+        return base_line
+    try:
+        from api.payment_common import GRANDFATHER_GRACE_DAYS, eligibility_scope, plan_amount_egp
+
+        with eligibility_scope():
+            monthly = int(round(float(plan_amount_egp("pro", user_id=user_id))))
+            if 0 < monthly < 150:
+                price_6m = int(round(float(plan_amount_egp("pro", user_id=user_id, duration_months=6))))
+                price_1y = int(round(float(plan_amount_egp("pro", user_id=user_id, duration_months=12))))
+                base_line += (
+                    f" تسعير التجديد الخاص بهذا الحساب (عضو مؤسس مؤهّل): الباقة الشاملة Pro بسعر {monthly:,} ج.م/شهر، "
+                    f"و6 شهور بـ {price_6m:,} ج.م، وسنة كاملة بـ {price_1y:,} ج.م "
+                    "(معدل ثابت محفوظ للمؤسسين بدلاً من السعر الرسمي 150 ج.م/شهر و1,350 ج.م/سنة، "
+                    f"مع مهلة تجديد {int(GRANDFATHER_GRACE_DAYS)} يوماً بعد الانتهاء). "
+                    "عند سؤال المستخدم عن الاشتراك أو التجديد أو العرض السنوي، اذكر له تسعير المؤسس الخاص بحسابه بوضوح مع رابط [صفحة الأسعار والاشتراك](/pricing)."
+                )
+    except Exception as exc:
+        logger.warning("[BILLING_CTX] Failed resolving personalized pricing for %s: %s", user_id, exc)
+    return base_line
+
 
 def _new_usage_accumulator() -> Dict[str, Any]:
     return {
@@ -1364,6 +1409,7 @@ async def run_agentic_chat_stream(
             allow_recommendations=allow_recommendations,
             is_b2b=is_b2b,
             telegram_user_id=telegram_user_id,
+            is_group_context=eff_block_group_pf,
         ):
             yield ev
     finally:
@@ -1388,6 +1434,7 @@ async def _run_agentic_chat_stream_impl(
     allow_recommendations: bool = True,
     is_b2b: bool = False,
     telegram_user_id: Optional[int] = None,
+    is_group_context: bool = False,
 ):
     start_time = time.time()
     usage_acc = _new_usage_accumulator()
@@ -1466,14 +1513,41 @@ async def _run_agentic_chat_stream_impl(
     )
     formatted_messages.append({"role": "system", "content": date_context})
 
-    # Load and inject standing per-user rules / preferences (profiles.custom_ai_rules)
+    # Load verified per-customer standing (Web & Private Telegram only; never in B2B/groups)
+    from api.agentic_chat.customer_standing import (
+        format_customer_standing_system_prompt,
+        get_customer_standing,
+        invalidate_customer_standing_cache,
+        reply_has_personal_standing_leak,
+    )
+
+    standing_snap = None
     user_rules: Optional[str] = None
-    if user_id and user_id != "00000000-0000-0000-0000-000000000000":
+    if not is_b2b and not is_group_context:
+        standing_snap = get_customer_standing(user_id)
+        if standing_snap is not None:
+            user_rules = standing_snap.custom_ai_rules
+        standing_prompt = format_customer_standing_system_prompt(
+            snapshot=standing_snap,
+            is_pro=is_pro,
+            remaining_quota=remaining_quota,
+            quota_limit=quota_limit,
+            user_id=user_id,
+            telegram_user_id=telegram_user_id,
+            is_b2b=is_b2b,
+            is_group_context=is_group_context,
+        )
+        if standing_prompt:
+            formatted_messages.append({"role": "system", "content": standing_prompt})
+
+    # Load standing per-user rules / preferences (reuses standing_snap.custom_ai_rules when available)
+    if user_rules is None and standing_snap is None and user_id and user_id != "00000000-0000-0000-0000-000000000000":
         try:
             _init_supabase()
-            p_res = supabase.table("profiles").select("custom_ai_rules").eq("id", user_id).limit(1).execute()
-            if p_res and p_res.data:
-                user_rules = p_res.data[0].get("custom_ai_rules")
+            if supabase is not None:
+                p_res = supabase.table("profiles").select("custom_ai_rules").eq("id", user_id).limit(1).execute()
+                if p_res and isinstance(getattr(p_res, "data", None), list) and p_res.data:
+                    user_rules = p_res.data[0].get("custom_ai_rules")
         except Exception as e:
             logger.warning(f"[agentic_chat] Could not load custom_ai_rules: {e}")
 
@@ -1590,26 +1664,6 @@ async def _run_agentic_chat_stream_impl(
             "إذا تطابق التلميح تماماً مع مقصود المستخدم استخدم الرمز، أما إذا ذكر المستخدم أسماء شركات عربية غير واضحة أو ناقصة من التلميحات فاستدعِ أداة search_stocks أولاً للتحقق من الكود الرسمي ولا تخمّن أي كود من الذاكرة."
         )
         formatted_messages.append({"role": "system", "content": hints_text})
-
-    if message and re.search(
-        r"(?:كوت[ةه]|رسا[يئ]ل|رساله|رسالة|باقي\s+كام|فاضل\s+كام|متبقي|استهلكت|اشتراك|باقتي|اتوميشن|أتمت[ةه]|اتمت[ةه]|quota)",
-        message,
-        re.IGNORECASE,
-    ):
-        has_valid_quota = isinstance(quota_limit, int) and 0 < quota_limit < 900 and isinstance(remaining_quota, int)
-        quota_nums_str = (
-            f"الحد الأقصى={quota_limit} رسالة | المتبقي حالياً={max(remaining_quota, 0)} رسالة "
-            f"(المستهلك={max(quota_limit - max(remaining_quota, 0), 0)} رسالة)"
-            if has_valid_quota
-            else f"الحد الشهري={350 if is_pro else 10} رسالة"
-        )
-        formatted_messages.append({
-            "role": "system",
-            "content": (
-                f"بيانات كوتة واشتراك المستخدم الفعلية من النظام: حالة الحساب={'مشترك باقة مدفوعة نشطة (Pro / Chat Pro)' if is_pro else 'باقة مجانية (Free)'} | {quota_nums_str}. "
-                "حقيقة إلزامية: الكوتة موحدة على الحساب وتُخصم منها رسائل شات الموقع، وبوت التليجرام الخاص، والمهام المؤتمتة المجدولة (Scheduled Automations — كل تنفيذ مجدول يستهلك رسالة واحدة 1 من الكوتة الشهرية)."
-            ),
-        })
 
     # Append vision context and user message
     if vision_data:
@@ -2323,6 +2377,13 @@ async def _run_agentic_chat_stream_impl(
                 active_args_by_idx = {c_idx: c_args for c_idx, _, c_args in active_prepared_calls}
                 for (call_idx, fn_name, fn_args), r in zip(prepared_calls, tool_results):
                     eff_args = active_args_by_idx.get(call_idx, fn_args)
+                    if (
+                        user_id
+                        and fn_name in ("manage_portfolio", "manage_automations", "manage_user_preferences")
+                        and isinstance(r, dict)
+                        and r.get("status") != "error"
+                    ):
+                        invalidate_customer_standing_cache(user_id)
                     if isinstance(r, dict):
                         turn_tool_payloads.append(r)
                     if fn_name == "get_stock":
@@ -2759,6 +2820,7 @@ async def _run_agentic_chat_stream_impl(
             and is_cache_write_intent_safe(message, effective_key, market=effective_market)
             and not is_uncacheable_error_reply(accumulated_reply)
             and not (not allow_recommendations and is_recommendation_cache_key(effective_key))
+            and not reply_has_personal_standing_leak(accumulated_reply, standing_snap)
         ):
             saved_cache_key = effective_key
             try:
