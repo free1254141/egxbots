@@ -6,6 +6,7 @@ import urllib.request
 import urllib.error
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional
+from zoneinfo import ZoneInfo
 import dotenv
 
 _base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -14,6 +15,7 @@ if os.path.exists(_env_path):
     dotenv.load_dotenv(_env_path, override=False)
 dotenv.load_dotenv(os.path.join(_base_dir, ".env"), override=False)
 
+from api.perf_utils import BoundedTTLCache, SingleFlight
 from api.stock_ai import _init_supabase, supabase as _supabase
 from api.telegram_pro_invites import ensure_pro_invite, send_pro_welcome_to_user_telegram
 from api.support_chat import (
@@ -313,6 +315,225 @@ def tool_explain_founders_policy() -> Dict[str, Any]:
         ),
     }
 
+_SIGNALS_STATUS_CACHE = BoundedTTLCache(max_entries=4, default_ttl=300.0)
+_SIGNALS_STATUS_FLIGHT = SingleFlight()
+_BEAR_REGIMES = frozenset({"bear", "bearish", "panic", "stressed", "downtrend"})
+
+
+def _get_support_sb():
+    _init_supabase()
+    if _supabase is not None:
+        return _supabase
+    try:
+        from api import stock_ai
+
+        return getattr(stock_ai, "supabase", None)
+    except Exception:
+        return None
+
+
+def _fmt_cairo_iso(ts_str: Optional[str]) -> Optional[str]:
+    if not ts_str:
+        return None
+    try:
+        dt_val = datetime.fromisoformat(str(ts_str).replace("Z", "+00:00"))
+        if dt_val.tzinfo is None:
+            dt_val = dt_val.replace(tzinfo=timezone.utc)
+        return dt_val.astimezone(ZoneInfo("Africa/Cairo")).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return str(ts_str)[:16]
+
+
+def tool_get_platform_signals_status(exchange: str = "EGX") -> Dict[str, Any]:
+    """Return cached read-only live status of EGX market regime and the 15m intraday radar."""
+    exch = str(exchange or "EGX").strip().upper() or "EGX"
+    hit, cached = _SIGNALS_STATUS_CACHE.get(exch)
+    if hit and isinstance(cached, dict):
+        return cached
+
+    def _compute() -> Dict[str, Any]:
+        sb = _get_support_sb()
+        if sb is None:
+            return {"exchange": exch, "error": "Database not initialized"}
+
+        mkt_payload: Dict[str, Any] = {}
+        mkt_computed_at: Optional[str] = None
+        try:
+            mc_res = (
+                sb.table("market_cache")
+                .select("payload, computed_at")
+                .eq("cache_key", "market_status_Egypt")
+                .eq("country", "Egypt")
+                .limit(1)
+                .execute()
+            )
+            mc_rows = getattr(mc_res, "data", None) or []
+            if mc_rows and isinstance(mc_rows[0], dict):
+                mkt_computed_at = mc_rows[0].get("computed_at")
+                if isinstance(mc_rows[0].get("payload"), dict):
+                    mkt_payload = mc_rows[0]["payload"]
+        except Exception as e:
+            print(f"[SUPPORT_AI] market_cache status error: {e}")
+
+        bot_state: Dict[str, Any] = {}
+        bot_updated_at: Optional[str] = None
+        try:
+            bs_res = (
+                sb.table("bot_states")
+                .select("state, updated_at")
+                .eq("bot_id", "scanner_alerts")
+                .limit(1)
+                .execute()
+            )
+            bs_rows = getattr(bs_res, "data", None) or []
+            if bs_rows and isinstance(bs_rows[0], dict):
+                bot_updated_at = bs_rows[0].get("updated_at")
+                if isinstance(bs_rows[0].get("state"), dict):
+                    bot_state = bs_rows[0]["state"]
+        except Exception as e:
+            print(f"[SUPPORT_AI] bot_states scanner_alerts error: {e}")
+
+        sys1_open_count = 0
+        try:
+            sr_res = (
+                sb.table("scan_results")
+                .select("symbol, created_at")
+                .eq("exchange", exch)
+                .eq("is_public", True)
+                .eq("status", "open")
+                .limit(20)
+                .execute()
+            )
+            sys1_open_count = len(getattr(sr_res, "data", None) or [])
+        except Exception as e:
+            print(f"[SUPPORT_AI] scan_results open check error: {e}")
+
+        mkt_ctx = mkt_payload.get("market_context") if isinstance(mkt_payload.get("market_context"), dict) else {}
+        regime = str(mkt_ctx.get("regime") or mkt_payload.get("regime") or "unknown").strip().lower()
+        reject_buys = bool(
+            mkt_ctx.get("reject_buys") if mkt_ctx.get("reject_buys") is not None else mkt_payload.get("reject_buys")
+        )
+        market_stress = bool(mkt_ctx.get("market_stress"))
+        reasons = list(mkt_ctx.get("reasons") or [])
+        shield_active = bool(reject_buys or regime in _BEAR_REGIMES)
+
+        def _idx_brief(src: Any) -> Optional[Dict[str, Any]]:
+            if not isinstance(src, dict):
+                return None
+            return {
+                "date": src.get("date"),
+                "close": src.get("close"),
+                "sma20": src.get("sma20"),
+                "sma50": src.get("sma50"),
+                "above_sma20": src.get("above_sma20"),
+                "above_sma50": src.get("above_sma50"),
+                "return_20d_pct": src.get("return_20d_pct"),
+            }
+
+        egx30_brief = _idx_brief(mkt_ctx.get("egx30"))
+        egx100_brief = _idx_brief(mkt_ctx.get("egx100"))
+        breadth = mkt_ctx.get("breadth") if isinstance(mkt_ctx.get("breadth"), dict) else None
+
+        is_active = bool(bot_state.get("is_active", True)) if bot_state else True
+        last_scan = bot_state.get("last_scan") if isinstance(bot_state.get("last_scan"), dict) else {}
+        last_scan_ts = last_scan.get("timestamp") or bot_updated_at
+        last_scan_cairo = _fmt_cairo_iso(last_scan_ts)
+        total_scanned = int(last_scan.get("total_symbols_scanned") or 0)
+        alerts_dispatched = int(last_scan.get("alerts_dispatched") or 0)
+        scanner_healthy = bool(is_active and last_scan_ts)
+
+        raw_active = bot_state.get("active_signals") or []
+        active_signals = [
+            {
+                "symbol": s.get("symbol"),
+                "entry_date": s.get("entry_date"),
+                "scanner_type": s.get("scanner_type"),
+            }
+            for s in raw_active[:5]
+            if isinstance(s, dict) and s.get("symbol")
+        ]
+        active_count = len([s for s in raw_active if isinstance(s, dict) and s.get("symbol")])
+
+        raw_closed = [s for s in (bot_state.get("closed_signals") or []) if isinstance(s, dict)]
+        latest_closed = None
+        if raw_closed:
+            top_c = max(raw_closed, key=lambda s: (str(s.get("exit_date") or ""), str(s.get("entry_date") or "")))
+            latest_closed = {
+                "symbol": top_c.get("symbol"),
+                "entry_date": top_c.get("entry_date"),
+                "exit_date": top_c.get("exit_date"),
+                "exit_reason": top_c.get("exit_reason"),
+                "return_pct": top_c.get("return_pct"),
+            }
+
+        sent_today = bot_state.get("sent_today") if isinstance(bot_state.get("sent_today"), dict) else {}
+        sent_today_count = len(sent_today.get("sent_keys") or [])
+
+        if not is_active:
+            summary_ar = (
+                "محرك الرصد اللحظي متوقف مؤقتاً حالياً بأمر إداري (غير مرتبط بحساب العميل)، "
+                "وسيتم استئناف الإشارات بمجرد إعادة التفعيل من الإدارة."
+            )
+        elif shield_active and active_count == 0:
+            scan_part = (
+                f"يعمل محرك الرصد اللحظي بكامل طاقته ويفحص {total_scanned or 225} سهماً بانتظام "
+                f"(آخر مسح: {last_scan_cairo or 'اليوم'} بتوقيت القاهرة)، ولا يوجد أي عطل تقني."
+            )
+            idx_part = ""
+            if egx30_brief and egx100_brief and (egx30_brief.get("above_sma50") is False) and (egx100_brief.get("above_sma50") is False):
+                idx_part = " لأن مؤشري EGX30 وEGX100 يتداولان تحت المتوسط المتحرك 50 يوماً"
+            last_sig_part = (
+                f" آخر إشارة مسجلة كانت لـ {latest_closed['symbol']} بتاريخ {latest_closed['entry_date']}."
+                if latest_closed and latest_closed.get("entry_date")
+                else ""
+            )
+            summary_ar = (
+                f"{scan_part} التوقف مؤقت ومقصود على جميع المشتركين بدون استثناء بسبب تفعيل درع حماية السوق الهابط "
+                f"(حالة السوق: {regime}{idx_part})، والذي يوقف تلقائياً إشارات الشراء والزخم والاختراق لحماية رؤوس الأموال.{last_sig_part} "
+                "وبمجرد استعادة السوق للزخم الإيجابي وتجاوز المتوسطات ستصدر الإشارات تلقائياً للجميع."
+            )
+        elif not shield_active and (active_count > 0 or sent_today_count > 0):
+            summary_ar = (
+                f"محرك الرصد اللحظي نشط ويعمل بشكل طبيعي (آخر مسح: {last_scan_cairo or 'اليوم'} القاهرة)، "
+                f"ويوجد حالياً {active_count} إشارات مفتوحة ({sent_today_count} تنبيهات مسجلة اليوم). "
+                "يرجى مراجعة صفحة التوصيات في الموقع أو التحقق من ربط حساب التليجرام بقناة VIP."
+            )
+        else:
+            summary_ar = (
+                f"محرك الرصد اللحظي يعمل بانتظام ويفحص {total_scanned or 225} سهماً "
+                f"(آخر مسح: {last_scan_cairo or 'اليوم'} القاهرة، بدون أي عطل تقني)، "
+                "ولم يستوفِ أي سهم شروط الدخول الفنية الصارمة حتى الآن اليوم."
+            )
+
+        result: Dict[str, Any] = {
+            "exchange": exch,
+            "scanner_active": is_active,
+            "scanner_healthy": scanner_healthy,
+            "shield_active": shield_active,
+            "market_regime": regime,
+            "reject_buys": reject_buys,
+            "market_stress": market_stress,
+            "regime_reasons": reasons,
+            "market_updated_cairo": _fmt_cairo_iso(mkt_computed_at),
+            "egx30": egx30_brief,
+            "egx100": egx100_brief,
+            "breadth": breadth,
+            "last_scan_cairo": last_scan_cairo,
+            "total_symbols_scanned": total_scanned,
+            "last_scan_alerts_dispatched": alerts_dispatched,
+            "sent_today_count": sent_today_count,
+            "active_signals_count": active_count,
+            "active_signals": active_signals,
+            "latest_closed_signal": latest_closed,
+            "system1_open_count": sys1_open_count,
+            "status_summary_ar": summary_ar,
+        }
+        _SIGNALS_STATUS_CACHE.set(exch, result)
+        return result
+
+    return _SIGNALS_STATUS_FLIGHT.do(exch, _compute)
+
+
 # -------------------------------------------------------------------------
 # Tool Definitions Schema for DeepSeek Function Calling
 # -------------------------------------------------------------------------
@@ -400,6 +621,22 @@ SUPPORT_AI_TOOLS = [
             "description": "معرفة سياسة وقواعد باقة المؤسسين ومهلة التجديد (14 يوم) وكيفية التعامل مع الأسعار (50 ج.م و 100 ج.م).",
             "parameters": {"type": "object", "properties": {}}
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_platform_signals_status",
+            "description": "فحص الحالة الحية لمحرك الرصد اللحظي وحالة السوق (درع حماية السوق الهابط، آخر مسح، عدد الإشارات النشطة وآخر إشارة منتهية) للرد بدقة عندما يسأل العميل لماذا لم تنزل توصيات أو إشارات مؤخراً.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "exchange": {
+                        "type": "string",
+                        "description": "كود السوق (الافتراضي EGX)"
+                    }
+                }
+            }
+        }
     }
 ]
 
@@ -420,6 +657,8 @@ def execute_support_tool(name: str, args: Dict[str, Any]) -> str:
             return json.dumps(tool_get_pending_payment_orders(args.get("limit", 5)), ensure_ascii=False)
         elif name == "explain_founders_policy":
             return json.dumps(tool_explain_founders_policy(), ensure_ascii=False)
+        elif name == "get_platform_signals_status":
+            return json.dumps(tool_get_platform_signals_status(args.get("exchange", "EGX")), ensure_ascii=False)
         else:
             return json.dumps({"error": f"أداة غير معروفة: {name}"}, ensure_ascii=False)
     except Exception as exc:
@@ -460,10 +699,12 @@ SUPPORT_SYSTEM_PROMPT = """أنت "مساعد الدعم الفني الذكي �
   * تفعيل باقة Pro فوراً إذا ثبت دفع العميل أو طلب التفعيل (`activate_pro_subscription`).
   * توضيح سياسة المؤسسين (`explain_founders_policy`).
   * فحص طلبات الدفع المعلقة (`get_pending_payment_orders`).
+  * فحص الحالة الحية لمحرك الرصد اللحظي وحالة درع السوق الهابط (`get_platform_signals_status`).
 
 === 💬 أسلوب الرد والخيارات المقترحة ===
 - لهجة عربية راقية، مهذبة، واضحة ومباشرة.
 - مهم جداً في التنسيق: واجهة شات الدعم تعرض النص العادي (Plain Text) بدون محرك Markdown، لذلك يُمنع استخدام علامات Markdown مثل `**` أو `###` أو ``` — استخدم أسطراً مرقمة أو نقاطاً بسيطة (`1-` أو `•`) وعناوين واضحة بالإيموجي.
+- عندما يسأل العميل «لماذا لم تنزل توصيات / إشارات من الرصد اللحظي؟» أو يشتكي من عدم وصول تنبيهات منذ عدة جلسات: استدعِ حتماً أداة `get_platform_signals_status` (بجانب `get_user_subscription`) والتزم حرفياً بنتيجة `status_summary_ar` والأرقام الفعلية (آخر مسح، حالة السوق، وآخر إشارة). وإذا كانت `shield_active: true` و`active_signals_count: 0`: يُمنع منعاً باتاً أن تطلب من العميل سؤال بقية المشتركين أو التحقق هل تصل الإشارات لغيره؛ بل طمئنه بوضوح أن التوقف عام ومقصود على جميع المشتركين لحماية رأس المال بسبب درع السوق الهابط دون إعطاء أي تحليل أو نصيحة لأسهم فردية.
 - قدم حلولاً عملية وسريعة للمستخدم. إذا قمت بتفعيل حسابه، أكد له ذلك واذكر تاريخ الانتهاء ورابط VIP.
 - عند سؤال العميل عن "تايه في المنصة" أو "الأسهم اللي ضفتها مش بتسمع في الشات":
   * لا ترد بنصائح عامة غير مفيدة مثل "امسح الكاش" أو "افتح متصفح آخر".
