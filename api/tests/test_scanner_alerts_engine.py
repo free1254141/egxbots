@@ -602,3 +602,276 @@ def test_scanner_holds_stale_prior_day_entries_and_filters_runaway_live_gap(monk
     )
     assert [c["symbol"] for c in kept] == ["SKPC"]
 
+
+def test_live_overlay_intraday_volume_pacing_early_and_late_session():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from api.scanner_alerts_engine import _merge_live_egx_snapshot_into_latest
+
+    cairo_tz = ZoneInfo("Africa/Cairo")
+    base_universe = {
+        "LIQ1": {
+            "symbol": "LIQ1",
+            "close": 10.0,
+            "open": 10.0,
+            "high": 10.0,
+            "low": 10.0,
+            "change_pct": 0.0,
+            "volume": 100_000.0,
+            "vol_sma20": 1_000_000.0,
+            "r_vol": 0.1,
+            "rsi_14": 55.0,
+            "ema_20": 9.8,
+            "ema_50": 9.5,
+            "bb_upper": 10.6,
+        },
+        "THIN1": {
+            "symbol": "THIN1",
+            "close": 10.0,
+            "open": 10.0,
+            "high": 10.0,
+            "low": 10.0,
+            "change_pct": 0.0,
+            "volume": 10_000.0,
+            "vol_sma20": 200_000.0,
+            "r_vol": 0.05,
+            "rsi_14": 55.0,
+            "ema_20": 9.8,
+            "ema_50": 9.5,
+            "bb_upper": 10.6,
+        },
+    }
+    live_snap = {
+        "LIQ1": {
+            "close": 10.35,
+            "open": 10.05,
+            "high": 10.40,
+            "low": 10.00,
+            "change_pct": 3.5,
+            "volume": 500_000.0,
+            "rsi_14": 60.0,
+        },
+        "THIN1": {
+            "close": 10.30,
+            "open": 10.00,
+            "high": 10.35,
+            "low": 10.00,
+            "change_pct": 3.0,
+            "volume": 10_000.0,
+            "rsi_14": 58.0,
+        },
+    }
+
+    # 10:30 Cairo (elapsed=30m on Tuesday 2026-12-08): LIQ1 scales cleanly; THIN1 stays uninflated
+    merged_1030, matched = _merge_live_egx_snapshot_into_latest(
+        base_universe,
+        live_snap,
+        cairo_now=datetime(2026, 12, 8, 10, 30, tzinfo=cairo_tz),
+        today_str="2026-12-08",
+        is_trading_hours=True,
+    )
+    assert matched == 2
+    assert merged_1030["LIQ1"]["close"] == pytest.approx(10.35)
+    assert merged_1030["LIQ1"]["raw_r_vol"] == pytest.approx(0.5)
+    assert merged_1030["LIQ1"]["r_vol"] >= 2.0
+    assert merged_1030["LIQ1"]["r_vol_mode"] == "intraday_paced"
+    assert merged_1030["LIQ1"]["is_live_overlay"] is True
+
+    assert merged_1030["THIN1"]["raw_r_vol"] == pytest.approx(0.05)
+    assert merged_1030["THIN1"]["r_vol"] == pytest.approx(0.05)
+    assert merged_1030["THIN1"]["r_vol_mode"] == "eod"
+
+    eval_1030 = evaluate_scanner_candidates(merged_1030, exchange="EGX", market_downtrend=False)
+    assert [c["symbol"] for c in eval_1030["final_vol"]] == ["LIQ1"]
+    assert eval_1030["final_vol"][0]["close"] == pytest.approx(10.35)
+
+    # 10:05 Cairo (< 10m warmup): partial volume must NOT inflate
+    merged_1005, _ = _merge_live_egx_snapshot_into_latest(
+        base_universe,
+        live_snap,
+        cairo_now=datetime(2026, 12, 8, 10, 5, tzinfo=cairo_tz),
+        today_str="2026-12-08",
+        is_trading_hours=True,
+    )
+    assert merged_1005["LIQ1"]["r_vol"] == pytest.approx(0.5)
+    assert merged_1005["LIQ1"]["r_vol_mode"] == "eod"
+
+    # 14:25 Cairo (cum_frac >= 0.95): uses exact raw r_vol without inflation
+    late_snap = {"LIQ1": {**live_snap["LIQ1"], "volume": 1_500_000.0}}
+    merged_1425, _ = _merge_live_egx_snapshot_into_latest(
+        base_universe,
+        late_snap,
+        cairo_now=datetime(2026, 12, 8, 14, 25, tzinfo=cairo_tz),
+        today_str="2026-12-08",
+        is_trading_hours=True,
+    )
+    assert merged_1425["LIQ1"]["raw_r_vol"] == pytest.approx(1.5)
+    assert merged_1425["LIQ1"]["r_vol"] == pytest.approx(1.5)
+    assert merged_1425["LIQ1"]["r_vol_mode"] == "eod"
+
+
+def test_execute_scanner_uses_live_overlay_to_unblock_morning_and_filter_stale_unmatched(monkeypatch):
+    import api.scanner_alerts_engine as eng
+
+    monkeypatch.setattr(eng, "get_cairo_now", lambda: {
+        "day": 1, "hour": 10, "minute": 30, "is_trading_day": True, "is_trading_hours": True,
+        "time_str": "10:30", "date_str": "2026-12-08",
+    })
+    sent_texts = []
+    saved_states = []
+    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt: sent_texts.append(txt) or True)
+    monkeypatch.setattr(eng, "acquire_dispatch_slot", lambda **_kw: (True, "lock-live-1"))
+    monkeypatch.setattr(eng, "confirm_dispatch_slot", lambda *_a: None)
+    monkeypatch.setattr(
+        eng,
+        "supabase_upsert",
+        lambda table, payload, **_kw: saved_states.append((table, payload)) or True,
+    )
+    monkeypatch.setattr(eng, "_is_egx_market_downtrend", lambda: False)
+    monkeypatch.setattr(eng, "_load_egx_cross_system_open_symbols", lambda: set())
+    monkeypatch.setattr(
+        eng,
+        "_fetch_live_egx_quotes_map",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not make duplicate TV call")),
+    )
+    monkeypatch.setattr(
+        eng,
+        "_fetch_live_egx_market_snapshot",
+        lambda limit=350: {
+            "LIVE1": {
+                "close": 10.35,
+                "open": 10.05,
+                "high": 10.40,
+                "low": 10.00,
+                "change_pct": 3.5,
+                "volume": 500_000.0,
+                "rsi_14": 60.0,
+                "ema_20": 9.8,
+                "ema_50": 9.4,
+                "bb_upper": 10.6,
+                "tv_r_vol_10d": 0.5,
+            }
+        },
+    )
+
+    def _fake_get(endpoint, timeout=15):
+        if "order=date.desc" in endpoint:
+            return [{"date": "2026-12-07"}]
+        if "stock_technical_indicators" in endpoint:
+            return [
+                {
+                    "symbol": "LIVE1",
+                    "close": 10.00,
+                    "change_pct": 0.5,
+                    "volume": 900_000,
+                    "vol_sma20": 1_000_000,
+                    "r_vol": 0.9,
+                    "rsi_14": 54.0,
+                    "ema_20": 9.8,
+                    "ema_50": 9.4,
+                    "bb_upper": 10.6,
+                },
+                {
+                    "symbol": "STALE1",
+                    "close": 20.00,
+                    "change_pct": 3.5,
+                    "volume": 500_000,
+                    "vol_sma20": 100_000,
+                    "r_vol": 5.0,
+                    "rsi_14": 56.0,
+                    "ema_20": 19.0,
+                    "ema_50": 18.0,
+                    "bb_upper": 20.5,
+                },
+            ]
+        if "stock_prices" in endpoint:
+            return [
+                {"symbol": "LIVE1", "open": 9.95, "high": 10.05, "low": 9.90, "close": 10.00, "volume": 900_000},
+                {"symbol": "STALE1", "open": 19.50, "high": 20.10, "low": 19.40, "close": 20.00, "volume": 500_000},
+            ]
+        if "bot_states" in endpoint:
+            return [{"state": {"is_active": True, "market_hours_only": True, "active_signals": [], "closed_signals": []}}]
+        return []
+
+    monkeypatch.setattr(eng, "supabase_get", _fake_get)
+    res = eng.execute_scanner_alerts_native(force=False, force_dispatch=False)
+    assert res["ok"] is True
+    assert res["data_source"] == "tradingview_live_overlay"
+    assert res["live_overlay_count"] == 1
+    assert res["alerts_dispatched"] == 1
+    assert len(sent_texts) == 1
+    assert "#LIVE1" in sent_texts[0]
+    assert "#STALE1" not in sent_texts[0]
+
+    bot_payload = [p for tbl, p in saved_states if tbl == "bot_states"][-1]["state"]
+    assert bot_payload["last_scan"]["data_source"] == "tradingview_live_overlay"
+    assert bot_payload["last_scan"]["effective_as_of_date"] == "2026-12-08"
+    assert len(bot_payload["active_signals"]) == 1
+    assert bot_payload["active_signals"][0]["symbol"] == "LIVE1"
+    assert bot_payload["active_signals"][0]["entry_price"] == pytest.approx(10.35)
+    assert bot_payload["active_signals"][0]["entry_date"] == "2026-12-08"
+
+
+def test_live_overlay_still_blocks_runaway_open_spike(monkeypatch):
+    import api.scanner_alerts_engine as eng
+
+    monkeypatch.setattr(eng, "get_cairo_now", lambda: {
+        "day": 1, "hour": 10, "minute": 30, "is_trading_day": True, "is_trading_hours": True,
+        "time_str": "10:30", "date_str": "2026-12-08",
+    })
+    sent_texts = []
+    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt: sent_texts.append(txt) or True)
+    monkeypatch.setattr(eng, "acquire_dispatch_slot", lambda **_kw: (True, "lock-spike-1"))
+    monkeypatch.setattr(eng, "confirm_dispatch_slot", lambda *_a: None)
+    monkeypatch.setattr(eng, "supabase_upsert", lambda *_a, **_kw: True)
+    monkeypatch.setattr(eng, "_is_egx_market_downtrend", lambda: False)
+    monkeypatch.setattr(eng, "_load_egx_cross_system_open_symbols", lambda: set())
+    monkeypatch.setattr(
+        eng,
+        "_fetch_live_egx_market_snapshot",
+        lambda limit=350: {
+            "SPIKE1": {
+                "close": 10.65,
+                "open": 10.00,
+                "high": 10.70,
+                "low": 9.95,
+                "change_pct": 6.5,
+                "volume": 600_000.0,
+                "rsi_14": 62.0,
+                "ema_20": 9.8,
+                "ema_50": 9.4,
+                "bb_upper": 10.7,
+                "tv_r_vol_10d": 0.6,
+            }
+        },
+    )
+
+    def _fake_get(endpoint, timeout=15):
+        if "order=date.desc" in endpoint:
+            return [{"date": "2026-12-08"}]
+        if "stock_technical_indicators" in endpoint:
+            return [{
+                "symbol": "SPIKE1",
+                "close": 10.00,
+                "change_pct": 0.0,
+                "volume": 600_000,
+                "vol_sma20": 1_000_000,
+                "r_vol": 0.6,
+                "rsi_14": 54.0,
+                "ema_20": 9.8,
+                "ema_50": 9.4,
+                "bb_upper": 10.7,
+            }]
+        if "stock_prices" in endpoint:
+            return [{"symbol": "SPIKE1", "open": 10.00, "high": 10.10, "low": 9.95, "close": 10.00, "volume": 600_000}]
+        if "bot_states" in endpoint:
+            return [{"state": {"is_active": True, "market_hours_only": True, "active_signals": [], "closed_signals": []}}]
+        return []
+
+    monkeypatch.setattr(eng, "supabase_get", _fake_get)
+    res = eng.execute_scanner_alerts_native(force=False, force_dispatch=False)
+    assert res["ok"] is True
+    assert res["data_source"] == "tradingview_live_overlay"
+    assert res["alerts_dispatched"] == 0
+    assert sent_texts == []
+

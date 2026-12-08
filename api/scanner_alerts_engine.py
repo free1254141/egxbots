@@ -5,6 +5,8 @@ Evaluates EGX market breadth, volume surge, breakout, and RSI oversold bounces,
 manages active swing signal trade plans, and dispatches alerts to Telegram VIP Channel.
 """
 import os
+import sys
+import math
 import time
 import json
 import logging
@@ -17,6 +19,7 @@ from zoneinfo import ZoneInfo
 from typing import Dict, Any, List, Optional, Tuple, Set
 import hashlib
 
+from api.agentic_chat.intraday_volume import resolve_intraday_r_vol
 from api.recommendation_policy import (
     corporate_action_confirmed,
     corporate_action_rebase_factor,
@@ -1270,13 +1273,185 @@ def _load_egx_cross_system_open_symbols() -> Set[str]:
     return blocked
 
 
+def _safe_finite_float(val: Any, default: Optional[float] = None) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
+
+
+def _build_cairo_datetime(cairo: Dict[str, Any]) -> datetime:
+    """Build a Cairo-timezone-aware datetime from get_cairo_now() fields."""
+    date_str = str(cairo.get("date_str") or "")
+    hour = int(cairo.get("hour") or 0)
+    minute = int(cairo.get("minute") or 0)
+    try:
+        base_dt = datetime.strptime(date_str[:10], "%Y-%m-%d")
+        return datetime(base_dt.year, base_dt.month, base_dt.day, hour, minute, tzinfo=CAIRO_TZ)
+    except Exception:
+        return datetime.now(CAIRO_TZ)
+
+
+def _fetch_live_egx_market_snapshot(limit: int = 350) -> Dict[str, Dict[str, float]]:
+    """Fetch a single batch live EGX snapshot (price, OHLC, volume, RSI, MAs) from TradingView Screener."""
+    if "pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST"):
+        return {}
+    try:
+        from tradingview_screener import Query
+        q = (
+            Query()
+            .set_markets("egypt")
+            .select(
+                "name",
+                "close",
+                "open",
+                "high",
+                "low",
+                "change",
+                "volume",
+                "RSI",
+                "EMA20",
+                "EMA50",
+                "BB.upper",
+                "relative_volume_10d_calc",
+            )
+            .limit(max(50, int(limit)))
+        )
+        _, df = q.get_scanner_data()
+        if df is None or df.empty:
+            return {}
+        out: Dict[str, Dict[str, float]] = {}
+        for _, row in df.iterrows():
+            sym = _norm_scanner_symbol(row.get("name"))
+            if not sym:
+                continue
+            close_px = _safe_finite_float(row.get("close"))
+            if close_px is None or close_px <= 0:
+                continue
+            open_px = _safe_finite_float(row.get("open"), close_px)
+            high_px = _safe_finite_float(row.get("high"), close_px)
+            low_px = _safe_finite_float(row.get("low"), close_px)
+            if open_px is None or open_px <= 0:
+                open_px = close_px
+            if high_px is None or high_px <= 0:
+                high_px = close_px
+            if low_px is None or low_px <= 0:
+                low_px = close_px
+            change_pct = _safe_finite_float(row.get("change"), 0.0) or 0.0
+            volume = _safe_finite_float(row.get("volume"), 0.0) or 0.0
+            if volume < 0:
+                volume = 0.0
+            snap: Dict[str, float] = {
+                "close": close_px,
+                "open": open_px,
+                "high": max(high_px, close_px),
+                "low": min(low_px, close_px),
+                "change_pct": change_pct,
+                "volume": volume,
+                "ema_20": _safe_finite_float(row.get("EMA20"), 0.0) or 0.0,
+                "ema_50": _safe_finite_float(row.get("EMA50"), 0.0) or 0.0,
+                "bb_upper": _safe_finite_float(row.get("BB.upper"), 0.0) or 0.0,
+                "tv_r_vol_10d": _safe_finite_float(row.get("relative_volume_10d_calc"), 0.0) or 0.0,
+            }
+            rsi_val = _safe_finite_float(row.get("RSI"))
+            if rsi_val is not None and 0.0 < rsi_val < 100.0:
+                snap["rsi_14"] = rsi_val
+            out[sym] = snap
+        return out
+    except Exception as exc:
+        logger.warning(f"[SCANNER_PY] Live batch market snapshot skipped: {exc}")
+        return {}
+
+
+def _merge_live_egx_snapshot_into_latest(
+    latest_by_symbol: Dict[str, Dict[str, Any]],
+    live_snapshot: Dict[str, Dict[str, float]],
+    *,
+    cairo_now: Optional[datetime] = None,
+    today_str: Optional[str] = None,
+    is_trading_hours: bool = False,
+) -> Tuple[Dict[str, Dict[str, Any]], int]:
+    """Overlay live TradingView quotes/volume onto baseline DB indicators with Bayesian intraday volume pacing."""
+    now_dt = cairo_now or datetime.now(CAIRO_TZ)
+    eff_today = today_str or now_dt.strftime("%Y-%m-%d")
+    merged: Dict[str, Dict[str, Any]] = {}
+    matched_count = 0
+
+    for sym, base_row in (latest_by_symbol or {}).items():
+        row = dict(base_row)
+        snap = (live_snapshot or {}).get(sym)
+        if not snap or float(snap.get("close") or 0.0) <= 0:
+            row["is_live_overlay"] = False
+            merged[sym] = row
+            continue
+
+        matched_count += 1
+        live_close = float(snap["close"])
+        live_open = float(snap.get("open") or live_close)
+        live_high = float(snap.get("high") or live_close)
+        live_low = float(snap.get("low") or live_close)
+        live_change = float(snap.get("change_pct") or 0.0)
+        live_vol = float(snap.get("volume") or 0.0)
+
+        row["close"] = live_close
+        row["open"] = live_open if live_open > 0 else live_close
+        row["high"] = max(live_high, live_close)
+        row["low"] = min(live_low, live_close) if live_low > 0 else live_close
+        row["change_pct"] = live_change
+        row["volume"] = live_vol
+
+        live_rsi = _safe_finite_float(snap.get("rsi_14"))
+        if live_rsi is not None and 0.0 < live_rsi < 100.0:
+            row["rsi_14"] = live_rsi
+
+        if float(row.get("ema_20") or 0.0) <= 0 and float(snap.get("ema_20") or 0.0) > 0:
+            row["ema_20"] = float(snap["ema_20"])
+        if float(row.get("ema_50") or 0.0) <= 0 and float(snap.get("ema_50") or 0.0) > 0:
+            row["ema_50"] = float(snap["ema_50"])
+        if float(row.get("bb_upper") or 0.0) <= 0 and float(snap.get("bb_upper") or 0.0) > 0:
+            row["bb_upper"] = float(snap["bb_upper"])
+
+        vol_sma20 = float(row.get("vol_sma20") or 0.0)
+        tv_r_vol_10d = float(snap.get("tv_r_vol_10d") or 0.0)
+        if vol_sma20 > 0 and live_vol > 0:
+            raw_r_vol = round(live_vol / vol_sma20, 4)
+        elif tv_r_vol_10d > 0 and live_vol > 0:
+            raw_r_vol = round(tv_r_vol_10d, 4)
+        else:
+            raw_r_vol = 0.0
+
+        eff_r_vol = raw_r_vol
+        r_vol_mode = "eod"
+        if is_trading_hours and raw_r_vol >= 0.20 and live_vol >= 25_000:
+            paced = resolve_intraday_r_vol(
+                raw_r_vol,
+                eff_today,
+                exchange="EGX",
+                prev_r_vol=None,
+                now_dt=now_dt,
+            )
+            if paced.get("r_vol_mode") == "intraday_paced" and paced.get("effective_r_vol") is not None:
+                eff_r_vol = float(paced["effective_r_vol"])
+                r_vol_mode = "intraday_paced"
+
+        row["raw_r_vol"] = raw_r_vol
+        row["r_vol"] = eff_r_vol
+        row["r_vol_mode"] = r_vol_mode
+        row["is_live_overlay"] = True
+        merged[sym] = row
+
+    return merged, matched_count
+
+
 def _fetch_live_egx_quotes_map(symbols: List[str]) -> Dict[str, float]:
     """Fetch current EGX screen prices from TradingView screener for live runaway/gap checks."""
     clean_syms = sorted({_norm_scanner_symbol(s) for s in (symbols or []) if _norm_scanner_symbol(s)})
     if not clean_syms:
         return {}
-    import sys as _sys
-    if "pytest" in _sys.modules or os.getenv("PYTEST_CURRENT_TEST"):
+    if "pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST"):
         return {}
     try:
         from tradingview_screener import Query, Column
@@ -1407,6 +1582,30 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             "low": p_info.get("low", close_val),
         }
 
+    # Overlay live TradingView batch quotes & volume during trading hours (or forced scans)
+    live_snapshot: Dict[str, Dict[str, float]] = {}
+    live_overlay_count = 0
+    if cairo["is_trading_hours"] or force:
+        live_snapshot = _fetch_live_egx_market_snapshot()
+        if live_snapshot:
+            latest_by_symbol, live_overlay_count = _merge_live_egx_snapshot_into_latest(
+                latest_by_symbol,
+                live_snapshot,
+                cairo_now=_build_cairo_datetime(cairo),
+                today_str=cairo["date_str"],
+                is_trading_hours=bool(cairo["is_trading_hours"]),
+            )
+
+    min_live_required = 50 if len(latest_by_symbol) >= 80 else max(1, len(latest_by_symbol) // 2)
+    live_overlay_applied = bool(live_snapshot and live_overlay_count >= min_live_required)
+    effective_as_of_date = cairo["date_str"] if live_overlay_applied else as_of_date
+    data_source = "tradingview_live_overlay" if live_overlay_applied else "supabase_indicators"
+    if live_overlay_applied:
+        logger.info(
+            f"[SCANNER_PY] Live TradingView overlay active: {live_overlay_count}/{len(latest_by_symbol)} "
+            f"EGX symbols updated (db_date={as_of_date}, effective_date={effective_as_of_date})"
+        )
+
     # Load sent_today tracking
     sent_today = config.get("sent_today") or {}
     if sent_today.get("date") != cairo["date_str"]:
@@ -1418,14 +1617,21 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
 
     # Evaluate Scanners via shared helper (exact EGX rules + unified regime & cross-system dedup)
     allow_new_entries = bool(force or cairo["time_str"] < "14:25")
-    if allow_new_entries and not force and as_of_date != cairo["date_str"]:
+    if allow_new_entries and not force and effective_as_of_date != cairo["date_str"]:
         logger.info(
             f"[SCANNER_PY] Holding new intraday entries until today's sync completes "
             f"(indicators as_of_date={as_of_date} != cairo_today={cairo['date_str']})"
         )
         allow_new_entries = False
+
+    # Prevent unmatched stale prior-day rows from triggering fresh entries when unblocking via live overlay
+    if live_overlay_applied and as_of_date != cairo["date_str"]:
+        eval_universe = {sym: row for sym, row in latest_by_symbol.items() if row.get("is_live_overlay")}
+    else:
+        eval_universe = latest_by_symbol
+
     eval_res = evaluate_scanner_candidates(
-        latest_by_symbol,
+        eval_universe,
         sent_keys=sent_keys,
         force=force,
         limit_per_category=2,
@@ -1438,7 +1644,10 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
     final_os = eval_res["final_os"] if allow_new_entries else []
     if allow_new_entries and not force and (final_vol or final_bo or final_os):
         cand_syms = [c["symbol"] for c in (final_vol + final_bo + final_os) if c.get("symbol")]
-        live_quotes = _fetch_live_egx_quotes_map(cand_syms)
+        if live_overlay_applied:
+            live_quotes = {sym: float(live_snapshot[sym]["close"]) for sym in cand_syms if sym in live_snapshot}
+        else:
+            live_quotes = _fetch_live_egx_quotes_map(cand_syms)
         final_vol = _filter_runaway_live_gap_candidates(final_vol, live_quotes, latest_by_symbol)
         final_bo = _filter_runaway_live_gap_candidates(final_bo, live_quotes, latest_by_symbol)
         final_os = _filter_runaway_live_gap_candidates(final_os, live_quotes, latest_by_symbol)
@@ -1459,7 +1668,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
                 stock_ai.supabase,
                 current_active,
                 latest_by_symbol,
-                as_of_date=as_of_date,
+                as_of_date=effective_as_of_date,
                 action_date=cairo["date_str"],
                 exchange="EGX",
             )
@@ -1477,7 +1686,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
         final_vol=final_vol,
         final_bo=final_bo,
         final_os=final_os,
-        as_of_date=as_of_date,
+        as_of_date=effective_as_of_date,
         action_date=cairo["date_str"],
         action_time=cairo["time_str"],
         now_iso=datetime.now(timezone.utc).isoformat(),
@@ -1727,9 +1936,37 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
     duration_ms = int((time.time() - start_time) * 1000)
 
     stage_results = {
-        "volume_surge": [{"symbol": s["symbol"], "close": s["close"], "change_pct": s["change_pct"], "r_vol": s["r_vol"]} for s in final_vol],
-        "breakout": [{"symbol": s["symbol"], "close": s["close"], "change_pct": s["change_pct"], "r_vol": s["r_vol"]} for s in final_bo],
-        "rsi_oversold": [{"symbol": s["symbol"], "close": s["close"], "change_pct": s["change_pct"], "rsi_14": s["rsi_14"]} for s in final_os],
+        "volume_surge": [
+            {
+                "symbol": s["symbol"],
+                "close": s["close"],
+                "change_pct": s["change_pct"],
+                "r_vol": s["r_vol"],
+                **({"raw_r_vol": s["raw_r_vol"]} if s.get("raw_r_vol") is not None else {}),
+                **({"r_vol_mode": s["r_vol_mode"]} if s.get("r_vol_mode") else {}),
+            }
+            for s in final_vol
+        ],
+        "breakout": [
+            {
+                "symbol": s["symbol"],
+                "close": s["close"],
+                "change_pct": s["change_pct"],
+                "r_vol": s["r_vol"],
+                **({"raw_r_vol": s["raw_r_vol"]} if s.get("raw_r_vol") is not None else {}),
+                **({"r_vol_mode": s["r_vol_mode"]} if s.get("r_vol_mode") else {}),
+            }
+            for s in final_bo
+        ],
+        "rsi_oversold": [
+            {
+                "symbol": s["symbol"],
+                "close": s["close"],
+                "change_pct": s["change_pct"],
+                "rsi_14": s["rsi_14"],
+            }
+            for s in final_os
+        ],
         "disclosures": [],
     }
 
@@ -1737,6 +1974,9 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "duration_ms": duration_ms,
         "total_symbols_scanned": len(ind_rows),
+        "live_overlay_count": live_overlay_count,
+        "data_source": data_source,
+        "effective_as_of_date": effective_as_of_date,
         "stage_results": stage_results,
         "alerts_dispatched": alerts_dispatched,
         "runner": "python-huggingface",
@@ -1771,6 +2011,8 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
         "ok": True,
         "alerts_dispatched": alerts_dispatched,
         "duration_ms": duration_ms,
+        "data_source": data_source,
+        "live_overlay_count": live_overlay_count,
         "matches": {
             "volume_surge": len(final_vol),
             "breakout": len(final_bo),
