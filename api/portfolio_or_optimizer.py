@@ -1359,15 +1359,16 @@ def build_smart_dca_plan(
         "new_avg_price_t1": new_avg_t1,
         "new_avg_price_full": new_avg_full,
         "breakeven_reference_price": round(post_full_ref, dec),
+        "breakeven_pct_from_close": rally_from_cur_before,
         "rally_needed_from_current_before_pct": rally_from_cur_before,
         "rally_needed_before_pct": rally_before,
         "rally_needed_after_pct": rally_after,
         "rally_needed_after_t1_pct": rally_after_t1,
         "breakeven_note_ar": (
-            f"مقارنة عادلة من سعر تنفيذ الدفعة الأخيرة ({round(post_full_ref, dec)} {currency}): "
-            f"بدون تبريد تحتاج +{rally_before}% للعودة لمتوسط {round(old_avg, dec)}، "
-            f"وبعد التبريد الكامل تحتاج +{rally_after}% فقط للعودة لمتوسط {new_avg_full} "
-            "(لا يوجد تعادل فوري قبل تنفيذ الدفعة الثانية)."
+            f"من السعر الحالي ({round(cur_p, dec)} {currency}): بدون تبريد تحتاج صعود +{rally_from_cur_before}% للعودة لمتوسط {round(old_avg, dec)}. "
+            f"أما مقارنةً بسعر تنفيذ الدفعة الأخيرة ({round(post_full_ref, dec)} {currency}): "
+            f"فبدون تبريد تحتاج +{rally_before}% للعودة لمتوسط {round(old_avg, dec)}، "
+            f"وبعد التبريد الكامل تحتاج +{rally_after}% فقط للعودة لمتوسط {new_avg_full}."
         ),
         "prob_breakeven_10d_before_pct": prob_be_before,
         "prob_breakeven_10d_after_pct": prob_be_after,

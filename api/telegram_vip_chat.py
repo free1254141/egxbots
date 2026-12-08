@@ -2571,6 +2571,39 @@ def handle_vip_chat_update(data: Dict[str, Any], bot_token: str) -> bool:
             )
         return True
 
+    # Zero-quota handler for explicit Telegram language / UI language questions (avoids burning quota/repeating menus)
+    _lang_full_raw = " ".join((text or "").strip().lower().split())
+    if _lang_full_raw.startswith("/") and "@" in _lang_full_raw:
+        _lang_full_raw = _lang_full_raw.split("@", 1)[0]
+    _lang_norm = re.sub(r"[^\w\s/]", "", _lang_full_raw).strip()
+    _LANG_ENGLISH_QUERIES = frozenset({
+        "/language", "/lang", "/english", "language", "lang",
+        "english", "in english", "i want english", "i want everything in english",
+        "switch to english", "english please", "can you speak english",
+    })
+    _LANG_ARABIC_QUERIES = frozenset({"/arabic", "arabic", "عربي", "العربية", "لغة", "اللغة", "تغيير اللغة"})
+    if is_private and (_lang_norm in _LANG_ENGLISH_QUERIES or _lang_norm in _LANG_ARABIC_QUERIES):
+        if _lang_norm in _LANG_ARABIC_QUERIES:
+            lang_reply = (
+                "🌐 <b>لغة المحادثة تلقائية:</b> اكتب سؤالك بالعربية وسأرد عليك فوراً بالعربية.\n"
+                "مثال سريع: <code>حلل فوري</code> أو <code>أرامكو 2222</code>."
+            )
+        else:
+            lang_reply = (
+                "🌐 <b>Language is automatic:</b> just send any question in English and I will reply 100% in English.\n"
+                "Note: keyboard buttons stay in Arabic for now, while all chat replies follow your language.\n"
+                "Try asking: <code>Analyze COMI</code> or <code>Aramco 2222</code>."
+            )
+        send_vip_message(
+            bot_token=bot_token,
+            chat_id=chat_id,
+            text=lang_reply,
+            message_thread_id=thread_id,
+            reply_to_message_id=msg_id,
+            reply_markup=build_vip_chat_keyboard(is_private=True),
+        )
+        return True
+
     # Check if user has an active pending prompt mode (from clicking 🔍 حلل سهم, ⚖️ قارن سهمين, 🤖 اسأل أرتورو, or NPS follow-up)
     _pending_nps_score: Optional[int] = None
     with _DEDUP_LOCK:

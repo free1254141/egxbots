@@ -563,39 +563,66 @@ _KEEP_NULL_LLM_KEYS = frozenset({
 })
 
 
-def _compact_llm_value(val: Any, *, trim_diag: bool = False) -> Any:
+_BATCH_STRIP_TEXT_KEYS = frozenset({
+    "body", "raw_content", "summary_long", "full_text", "details_text",
+})
+_BATCH_STRIP_QUANT_KEYS = frozenset({
+    "bull_case", "bear_case", "conflict_resolution_ar", "learned_lesson_ar", "macro_correlations",
+})
+
+
+def _compact_llm_value(val: Any, *, trim_diag: bool = False, compact_batch: bool = False) -> Any:
     """Recursively remove UI-only payloads, redundant nulls, and bulky nested diagnosis arrays."""
     if isinstance(val, dict):
         out: Dict[str, Any] = {}
         for k, v in val.items():
             if k == "_ui_chart":
                 continue
+            if compact_batch and k in _BATCH_STRIP_TEXT_KEYS:
+                continue
             if v is None and k not in _KEEP_NULL_LLM_KEYS:
                 continue
             out_k = "distribution_strength" if k == "dist_score" else k
             if out_k in out and k != out_k:
                 continue
-            if trim_diag and k == "fundamental_diagnosis" and isinstance(v, dict):
-                diag_clean = _compact_llm_value(v, trim_diag=False)
+            if compact_batch and k in ("news", "recent_news", "disclosures", "recent_disclosures") and isinstance(v, list):
+                out[out_k] = [
+                    _compact_llm_value(item, trim_diag=trim_diag, compact_batch=True)
+                    for item in v[:1]
+                ]
+            elif compact_batch and k == "quant_intelligence" and isinstance(v, dict):
+                out[out_k] = _compact_llm_value(
+                    {qk: qv for qk, qv in v.items() if qk not in _BATCH_STRIP_QUANT_KEYS},
+                    trim_diag=False,
+                    compact_batch=False,
+                )
+            elif trim_diag and k == "fundamental_diagnosis" and isinstance(v, dict):
+                diag_clean = _compact_llm_value(v, trim_diag=False, compact_batch=compact_batch)
                 for list_k in ("strengths", "weaknesses", "risks", "details"):
                     if isinstance(diag_clean.get(list_k), list) and len(diag_clean[list_k]) > 2:
                         diag_clean[list_k] = diag_clean[list_k][:2]
                 out[out_k] = diag_clean
             else:
-                out[out_k] = _compact_llm_value(v, trim_diag=trim_diag)
+                out[out_k] = _compact_llm_value(v, trim_diag=trim_diag, compact_batch=compact_batch)
         return out
     if isinstance(val, list):
-        return [_compact_llm_value(item, trim_diag=trim_diag) for item in val]
+        return [_compact_llm_value(item, trim_diag=trim_diag, compact_batch=compact_batch) for item in val]
     return val
 
 
 def _strip_ui_only_fields_for_llm(result: Any) -> Any:
-    """Strip client-only chart payloads and redundant nulls before serializing tool output to the LLM."""
+    """Strip client-only chart payloads, redundant nulls, and batch bloat before LLM serialization."""
     if not isinstance(result, dict):
         return result
     stocks = result.get("stocks")
+    acc_stocks = result.get("accumulation_stocks")
+    batch_len = max(
+        len(stocks) if isinstance(stocks, list) else 0,
+        len(acc_stocks) if isinstance(acc_stocks, list) else 0,
+    )
     trim_diag = isinstance(stocks, list) and len(stocks) >= 5
-    return _compact_llm_value(result, trim_diag=trim_diag)
+    compact_batch = batch_len >= 4
+    return _compact_llm_value(result, trim_diag=trim_diag, compact_batch=compact_batch)
 
 
 def _normalize_sym_for_dedupe(raw_sym: Any) -> str:
@@ -1664,6 +1691,30 @@ async def _run_agentic_chat_stream_impl(
             "إذا تطابق التلميح تماماً مع مقصود المستخدم استخدم الرمز، أما إذا ذكر المستخدم أسماء شركات عربية غير واضحة أو ناقصة من التلميحات فاستدعِ أداة search_stocks أولاً للتحقق من الكود الرسمي ولا تخمّن أي كود من الذاكرة."
         )
         formatted_messages.append({"role": "system", "content": hints_text})
+
+    _lang_q_raw = str(message or "").strip()
+    _has_ar_chars = bool(re.search(r"[\u0600-\u06FF]", _lang_q_raw))
+    _en_tokens = re.findall(r"[A-Za-z]{2,}", _lang_q_raw)
+    _explicit_lang_ask = bool(
+        re.search(r"\b(?:language|lang|english|in\s+english|switch\s+to\s+english)\b", _lang_q_raw, re.IGNORECASE)
+    )
+    _en_prose_cue = bool(
+        re.search(
+            r"\b(?:language|lang|english|analyze|analysis|what|how|why|when|where|which|should|could|would|can|show|tell|give|want|need|please|help|hello|hi|buy|sell|hold|best|top|compare|price|levels|target|stop|news|fair|sharia|portfolio|stock|stocks|market|everything|report|summary)\b",
+            _lang_q_raw,
+            re.IGNORECASE,
+        )
+    )
+    if not _has_ar_chars and (_explicit_lang_ask or (_en_prose_cue and len(_en_tokens) >= 2) or len(_en_tokens) >= 4):
+        formatted_messages.append({
+            "role": "system",
+            "content": (
+                "ENGLISH LANGUAGE DIRECTIVE: The user wrote in English or asked for English. "
+                "Reply 100% in clear English (no Arabic prose). If the user simply asked about switching to English "
+                "('language', 'English', 'I want everything in English'), respond concisely in 2-3 English lines confirming "
+                "replies match their language and give 2 short examples ('Analyze COMI', 'Aramco 2222') — do NOT repeat long welcome menus."
+            ),
+        })
 
     # Append vision context and user message
     if vision_data:

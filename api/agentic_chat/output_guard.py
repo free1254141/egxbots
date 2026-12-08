@@ -199,7 +199,7 @@ def _norm_ar_guard(text: str) -> str:
 
 
 _BUY_INCREASE_CUES_RE = re.compile(
-    r"(?:زيادة|تعزيز|شراء|زود|تزود|اضف|اضافة|التعزيز|الزيادة|ادخل|دخول|شراء\s+اضافي|(?<![\u0621-\u064A])و?اشتر[ي]?(?![\u0621-\u064A]))"
+    r"(?:زيادة|تعزيز|شراء|زود|تزود|(?<![\u0621-\u064A])اضف(?![\u0621-\u064A])|(?<![\u0621-\u064A])(?:ال)?اضافة(?!\s+الي)|التعزيز|الزيادة|ادخل|دخول|شراء\s+اضافي|(?<![\u0621-\u064A])و?اشتر[ي]?(?![\u0621-\u064A]))"
 )
 _LOCAL_NEGATION_SCOPE_RE = re.compile(
     r"(?:^|[\s(«\"'،؛:\-/])(?:لا|لم|لن|ليس|ليست|مش|غير|عدم|بدون|دون|بلا|ممنوع|منع|يمنع|تمنع|امنع|"
@@ -214,7 +214,7 @@ _CLAUSE_HOLD_OR_NEGATION_RE = re.compile(
     r"احتفظ\s+ب[^\n]{0,160}(?:(?:دون|بدون|بلا)\s+(?:\S+\s+){0,2}(?:تعزيز|شراء|زيادة|اضافة)|فقط|ولا\s+تعزز|ولا\s+تزود))"
 )
 _STRONG_CLAUSE_DELIM_RE = re.compile(
-    r"\s*(?:[|؛;—–→]|->|\bبينما\b|\bاما\b|\bلكن\b|(?<!\d)(?<!\b[جرد])(?<!\bش)\.(?!\d)(?![مسإق]\b)\s+)\s*"
+    r"\s*(?:[|؛;—–→←]|->|=>|\bبينما\b|\bاما\b|\bلكن\b|(?<!\d)(?<!\b[جرد])(?<!\bش)\.(?!\d)(?![مسإق]\b)\s+)\s*"
 )
 _SELL_THEN_CONTRAST_BUY_RE = re.compile(
     r"((?:بيع|تصفية|تخارج|خروج)[^\n]{1,45}?)\s+(و(?:شراء|تعزيز|زيادة|اضافة)(?![\u0621-\u064A]))"
@@ -1019,6 +1019,13 @@ _BREAKOUT_SAME_TARGET_RE = re.compile(
     r"[^\n]{0,95}?(?:الهدف(?:\s+الأول)?|الأهداف)\s*:?\s*)"
     r"(?P<w1>\**)(?P<t1>\d[\d,]*(?:\.\d+)?)(?P=w1)\s*ثم\s+(?P<t2>(?:\**\d[\d,]*(?:\.\d+)?\**|امتداد))"
 )
+_ENTRY_LOWER_TARGET_RE = re.compile(
+    r"(?P<head>(?:استعادة|اختراق|تجاوز|إغلاق\s+فوق)\s+"
+    r"(?:(?:متوسط\s+)?(?:EMA\s*(?:20|50|200)|المقاومة(?:\s+الأولى)?)(?:\s+(?:عند|فوق))?\s*)?"
+    r"\(?\**(?P<entry>\d[\d,]*(?:\.\d+)?)\**\)?"
+    r"[^\n]{0,80}?(?:الهدف\s+الأول|الأهداف)\s*:?\s*)"
+    r"(?P<chain>\**\d[\d,]*(?:\.\d+)?\**(?:\s*(?:ثم|←|->|,|و)\s*\**\d[\d,]*(?:\.\d+)?\**){1,3})"
+)
 
 
 def _fix_inverted_level_ordering(text: str) -> Tuple[str, bool]:
@@ -1136,12 +1143,44 @@ def _fix_inverted_level_ordering(text: str) -> Tuple[str, bool]:
             return f"{head}{t2}"
         return m.group(0)
 
+    def _repl_entry_lower_target(m: re.Match) -> str:
+        nonlocal changed
+        head, entry_s, chain = m.group("head"), m.group("entry"), m.group("chain")
+        try:
+            entry_v = float(entry_s.replace(",", ""))
+        except (TypeError, ValueError):
+            return m.group(0)
+        if entry_v <= 0:
+            return m.group(0)
+        tol = max(entry_v * 0.002, 1e-4)
+        tokens = re.findall(r"\**\d[\d,]*(?:\.\d+)?\**", chain)
+        if len(tokens) < 2:
+            return m.group(0)
+        higher_tokens: List[str] = []
+        had_invalid = False
+        seen_vals: List[float] = []
+        for tok in tokens:
+            try:
+                v = float(tok.replace("*", "").replace(",", ""))
+            except (TypeError, ValueError):
+                return m.group(0)
+            if v <= entry_v + tol:
+                had_invalid = True
+            elif not any(abs(v - prev) <= tol for prev in seen_vals):
+                seen_vals.append(v)
+                higher_tokens.append(tok)
+        if had_invalid and higher_tokens:
+            changed = True
+            return f"{head}{' ثم '.join(higher_tokens)}"
+        return m.group(0)
+
     out = _INVERTED_BREAKDOWN_STOP_RE.sub(_repl_breakdown, text)
     out = _INVERTED_OPEN_BEFORE_STOP_RE.sub(_repl_open_before_stop, out)
     out = _INVERTED_BREAKDOWN_PAIR_RE.sub(_repl_breakdown_pair, out)
     out = _STOP_TO_HIGHER_SUPPORT_RE.sub(_repl_stop_sup, out)
     out = _RES_TO_LOWER_EMA_RE.sub(_repl_res_ema, out)
     out = _BREAKOUT_SAME_TARGET_RE.sub(_repl_breakout_same_target, out)
+    out = _ENTRY_LOWER_TARGET_RE.sub(_repl_entry_lower_target, out)
     return out, changed
 
 
@@ -1490,21 +1529,80 @@ _ONLY_STOCK_RE = re.compile(r"(?:السهم\s+الوحيد|الوحيد\s+في\s
 _ONLY_ABOVE_EMAS_RE = re.compile(
     r"(?:السهم\s+)?الوحيد[^\n]{0,45}(?:فوق(?:\s+كل)?\s+المتوسطات|فوق\s+(?:جميع\s+)?EMA|أعلى\s+(?:كل\s+)?المتوسطات)"
 )
+_ONLY_POSITIVE_FV_RE = re.compile(
+    r"(?:السهم\s+)?الوحيد[^\n]{0,45}(?:فارق\s+تقييمي\s+إيجابي|تقييم\s+إيجابي|قيمة\s+عادلة\s+أعلى|بخصم\s+عن\s+القيمة\s+العادلة)"
+)
+_TEXT_POS_FV_BLOCK_RE = re.compile(
+    r"\*\*#?(?P<sym>[A-Z0-9]{2,10})\b[^\n]{0,120}\n(?:[^\n]{0,180}\n){0,2}[^\n]{0,160}القيمة\s+العادلة\s+\d[\d,]*(?:\.\d+)?[^\n]{0,35}\(\+\d+(?:\.\d+)?%\)"
+)
 _ONLY_NEGATION_RE = re.compile(r"(?:ليس|ليست|غير\s+الوحيد|يُمنع|يمنع)")
+
+
+def _collect_positive_fv_symbols(tool_payloads: List[Dict[str, Any]], text: str) -> set:
+    """Collect distinct symbols whose fair value strictly exceeds price (> +0.5% upside)."""
+    pos_syms: set = set()
+    if isinstance(tool_payloads, list):
+        candidates: List[Dict[str, Any]] = []
+        for p in tool_payloads:
+            if not isinstance(p, dict):
+                continue
+            if p.get("symbol") or p.get("ticker"):
+                candidates.append(p)
+            for key in (
+                "stocks",
+                "holdings",
+                "results",
+                "recommendations",
+                "items",
+                "opportunities",
+                "accumulation_stocks",
+                "data",
+                "rows",
+                "positions",
+                "portfolio",
+            ):
+                val = p.get(key)
+                if isinstance(val, list):
+                    for item in val:
+                        if isinstance(item, dict):
+                            candidates.append(item)
+                elif isinstance(val, dict) and (val.get("symbol") or val.get("ticker")):
+                    candidates.append(val)
+        for row in candidates:
+            sym = str(row.get("symbol") or row.get("ticker") or "").strip().upper()
+            if not sym:
+                continue
+            up = _to_pos_float_guard(
+                row.get("valuation_upside_pct")
+                if row.get("valuation_upside_pct") is not None
+                else row.get("upside_pct")
+            )
+            if up is not None and up > 0.5:
+                pos_syms.add(sym)
+                continue
+            fv = _to_pos_float_guard(row.get("fair_value"))
+            close_f = _to_pos_float_guard(row.get("close") or row.get("last_price") or row.get("price"))
+            if fv and close_f and fv > close_f * 1.005:
+                pos_syms.add(sym)
+    for m_txt in _TEXT_POS_FV_BLOCK_RE.finditer(text or ""):
+        pos_syms.add(m_txt.group("sym").upper())
+    return pos_syms
 
 
 def _fix_contradictory_only_stock_claims(
     text: str, tool_payloads: List[Dict[str, Any]]
 ) -> Tuple[str, List[str]]:
-    """Rewrite self-contradictory or false 'السهم الوحيد' claims (Check F4a/F4b)."""
+    """Rewrite self-contradictory or false 'السهم الوحيد' claims (Check F4a/F4b/F4c)."""
     if not text:
         return text, []
 
     above_all_syms = _collect_above_all_emas_symbols(tool_payloads)
     multi_above_emas = len(above_all_syms) >= 2
+    multi_pos_fv = len(_collect_positive_fv_symbols(tool_payloads, text)) >= 2
     lines = text.splitlines()
     f4a_fixed = False
     f4b_fixed = False
+    f4c_fixed = False
 
     for idx, line in enumerate(lines):
         stripped = line.lstrip()
@@ -1536,6 +1634,16 @@ def _fix_contradictory_only_stock_claims(
                 updated = new_line
                 f4b_fixed = True
 
+        if multi_pos_fv and _ONLY_POSITIVE_FV_RE.search(updated):
+            new_line = re.sub(
+                r"(?:السهم\s+)?الوحيد(?=[^\n]{0,45}(?:فارق\s+تقييمي|تقييم\s+إيجابي|قيمة\s+عادلة|القيمة\s+العادلة))",
+                "من بين الأسهم",
+                updated,
+            )
+            if new_line != updated:
+                updated = new_line
+                f4c_fixed = True
+
         if updated != line:
             lines[idx] = updated
 
@@ -1544,6 +1652,8 @@ def _fix_contradictory_only_stock_claims(
         warnings.append("contradictory_only_stock_fixed")
     if f4b_fixed:
         warnings.append("false_only_above_emas_fixed")
+    if f4c_fixed:
+        warnings.append("false_only_positive_fv_fixed")
     return "\n".join(lines), warnings
 
 
