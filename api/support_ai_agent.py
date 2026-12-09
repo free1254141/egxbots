@@ -16,6 +16,7 @@ if os.path.exists(_env_path):
 dotenv.load_dotenv(os.path.join(_base_dir, ".env"), override=False)
 
 from api.perf_utils import BoundedTTLCache, SingleFlight
+from api.payment_common import GRANDFATHER_GRACE_DAYS
 from api.stock_ai import _init_supabase, supabase as _supabase
 from api.telegram_pro_invites import ensure_pro_invite, send_pro_welcome_to_user_telegram
 from api.support_chat import (
@@ -618,7 +619,7 @@ SUPPORT_AI_TOOLS = [
         "type": "function",
         "function": {
             "name": "explain_founders_policy",
-            "description": "معرفة سياسة وقواعد باقة المؤسسين ومهلة التجديد (14 يوم) وكيفية التعامل مع الأسعار (50 ج.م و 100 ج.م).",
+            "description": f"معرفة سياسة وقواعد باقة المؤسسين ومهلة التجديد ({GRANDFATHER_GRACE_DAYS} يوم) وكيفية التعامل مع الأسعار (50 ج.م و 100 ج.م).",
             "parameters": {"type": "object", "properties": {}}
         }
     },
