@@ -2191,8 +2191,15 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
                           </div>
 
                           {/* Execution guardrails published with the signal */}
-                          {(s.max_entry_price != null || s.is_late_session || s.is_extended_from_open) && (
+                          {(s.max_entry_price != null || s.is_late_session || s.is_extended_from_open || s.exit_mode === "runner") && (
                             <div className="flex flex-wrap gap-1.5 pt-1">
+                              {s.exit_mode === "runner" && (
+                                <span className="px-2 py-0.5 border-2 border-black bg-emerald-400 text-black text-[10px] font-black">
+                                  {s.t1_reached
+                                    ? (isAr ? "تم تأمين المركز — مطاردة الترند" : "Capital secured — trend runner")
+                                    : (isAr ? "مطاردة ترند حتى كسر EMA10" : "Trend runner until EMA10 breaks")}
+                                </span>
+                              )}
                               {s.max_entry_price != null && (
                                 <span className="px-2 py-0.5 border-2 border-black bg-[#FFE600] text-black text-[10px] font-black">
                                   {isAr

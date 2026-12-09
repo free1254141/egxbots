@@ -66,6 +66,13 @@ EXTENDED_FROM_OPEN_PCT = 3.0
 # below the open. Beyond +1% the edge disappears, so momentum entries are blocked there.
 MAX_DISTANCE_FROM_OPEN_PCT = 1.0
 
+# Exit style per scanner type. Only RSI mean-reversion rewarded trend riding on the
+# measured history (fixed +4% target: +1.47%/trade vs EMA10 trail: +4.83%, n=18),
+# while momentum signals gave their edge back when held. Runner mode therefore:
+# never closes at T1, protects capital once T1 prints, and trails until EMA10 breaks.
+EXIT_MODE_BY_TYPE = {"rsi_oversold": "runner"}
+TREND_MAX_SESSIONS = 15
+
 SCANNER_PROFILES = {
     "volume_surge": {
         "t1_pct": 4.5,
@@ -935,6 +942,7 @@ def step_scanner_lifecycle(
         target_1 = float(sig.get("target_1") or entry_price * 1.04)
         gapped_to_target = bar_open > 0 and bar_open >= target_1
 
+        is_runner = str(sig.get("exit_mode") or "") == "runner"
         if hit_stop and is_price_current and not gapped_to_target:
             if use_daily_ohlc and bar_open > 0 and bar_open <= effective_stop:
                 exit_price = round(min(bar_open, effective_stop), 3 if entry_price < 20 else 2)
@@ -963,6 +971,66 @@ def step_scanner_lifecycle(
             elif not is_be:
                 stopped_out_signals.append(updated_sig)
             current_closed.insert(0, updated_sig)
+        elif is_runner:
+            # Ride the trend: T1 is a capital-protection trigger, not an exit.
+            ema_ref = 0.0
+            if p:
+                ema_ref = float(p.get("ema_10") or 0.0) or float(p.get("ema_20") or 0.0)
+            t1_reached = bool(sig.get("t1_reached")) or highest_price >= target_1
+            if t1_reached:
+                updated_sig["t1_reached"] = True
+                updated_sig["stop_loss"] = max(float(updated_sig.get("stop_loss") or 0.0), entry_price)
+                updated_sig["stop_loss_pct"] = 0.0
+            # Oversold entries start below EMA10, so trailing only arms after the price
+            # reclaims the average; otherwise every trade would "break" it on day one.
+            ema_trail_active = bool(sig.get("ema_trail_active"))
+            if ema_ref > 0 and curr_price > ema_ref:
+                ema_trail_active = True
+            if ema_trail_active:
+                updated_sig["ema_trail_active"] = True
+            ema_break = bool(
+                ema_trail_active
+                and ema_ref > 0
+                and is_price_current
+                and as_of_date > entry_date
+                and curr_price < ema_ref
+            )
+            if ema_break:
+                exit_price = curr_price
+                realized_return = round(((exit_price - entry_price) / entry_price) * 100, 2)
+                updated_sig.update({
+                    "status": "target_hit" if realized_return > 0 else "expired",
+                    "exit_price": exit_price,
+                    "return_pct": realized_return,
+                    "exit_date": action_date,
+                    "exit_time": action_time,
+                    "exit_reason": (
+                        "إنهاء مطاردة الترند بكسر EMA10 بعد تأمين المركز 📉"
+                        if realized_return > 0
+                        else "كسر EMA10 قبل تحقيق ربح — إنهاء المطاردة 📉"
+                    ),
+                })
+                current_closed.insert(0, updated_sig)
+            elif updated_sig["sessions_count"] >= int(sig.get("max_sessions", TREND_MAX_SESSIONS)):
+                max_s = int(sig.get("max_sessions", TREND_MAX_SESSIONS))
+                exit_price = curr_price
+                realized_return = round(((exit_price - entry_price) / entry_price) * 100, 2)
+                updated_sig.update({
+                    "status": "target_hit" if realized_return > 0 else "expired",
+                    "exit_price": exit_price,
+                    "return_pct": realized_return,
+                    "exit_date": action_date,
+                    "exit_time": action_time,
+                    "exit_reason": (
+                        f"انتهاء أفق مطاردة الترند ({max_s} جلسة) بعائد {realized_return:+.1f}% ⏳"
+                    ),
+                })
+                current_closed.insert(0, updated_sig)
+            else:
+                if (causal_be_prev_only or intraday_live) and updated_sig.pop("be_armed_next", False):
+                    updated_sig["stop_loss"] = max(float(updated_sig.get("stop_loss", 0.0)), be_stop_floor)
+                    updated_sig["stop_loss_pct"] = 0.0
+                still_active_signals.append(updated_sig)
         elif highest_price >= target_1:
             exit_price = max(target_1, bar_open) if gapped_to_target else target_1
             realized_return = round(((exit_price - entry_price) / entry_price) * 100, 2)
@@ -1022,6 +1090,7 @@ def step_scanner_lifecycle(
                     else 0.0
                 )
                 is_late_session = action_time >= late_signal_cutoff
+                exit_mode = EXIT_MODE_BY_TYPE.get(scanner_type, "target")
                 new_sig = {
                     "id": f"{cand['symbol']}_{action_date}_{scanner_type}",
                     "symbol": cand["symbol"],
@@ -1053,7 +1122,10 @@ def step_scanner_lifecycle(
                     "max_gain_pct": 0.0,
                     "status": "active",
                     "sessions_count": 1,
-                    "max_sessions": plan["max_sessions"],
+                    "max_sessions": TREND_MAX_SESSIONS if exit_mode == "runner" else plan["max_sessions"],
+                    "exit_mode": exit_mode,
+                    "t1_reached": False,
+                    "ema_trail_active": False,
                     "data_delay_seconds": int(data_delay_seconds or 0),
                     "price_as_of": price_as_of,
                     "price_source": price_source,
@@ -1486,6 +1558,7 @@ def _fetch_live_egx_market_snapshot(
         "change",
         "volume",
         "RSI",
+        "EMA10",
         "EMA20",
         "EMA50",
         "BB.upper",
@@ -1567,6 +1640,7 @@ def _fetch_live_egx_market_snapshot(
                 "volume": volume,
                 "ema_20": _safe_finite_float(row.get("EMA20"), 0.0) or 0.0,
                 "ema_50": _safe_finite_float(row.get("EMA50"), 0.0) or 0.0,
+                "ema_10": _safe_finite_float(row.get("EMA10"), 0.0) or 0.0,
                 "bb_upper": _safe_finite_float(row.get("BB.upper"), 0.0) or 0.0,
                 "tv_r_vol_10d": _safe_finite_float(row.get("relative_volume_10d_calc"), 0.0) or 0.0,
             }
@@ -1627,6 +1701,9 @@ def _merge_live_egx_snapshot_into_latest(
             row["ema_20"] = float(snap["ema_20"])
         if float(row.get("ema_50") or 0.0) <= 0 and float(snap.get("ema_50") or 0.0) > 0:
             row["ema_50"] = float(snap["ema_50"])
+        # EMA10 is not stored in stock_technical_indicators; always take it from the feed.
+        if float(snap.get("ema_10") or 0.0) > 0:
+            row["ema_10"] = float(snap["ema_10"])
         if float(row.get("bb_upper") or 0.0) <= 0 and float(snap.get("bb_upper") or 0.0) > 0:
             row["bb_upper"] = float(snap["bb_upper"])
 
@@ -1736,6 +1813,7 @@ def _entry_guidance_lines(
     bar_open: float,
     *,
     is_late_session: bool,
+    exit_mode: str = "target",
 ) -> List[str]:
     """Execution guardrails published next to every fresh signal."""
     out: List[str] = [
@@ -1753,6 +1831,11 @@ def _entry_guidance_lines(
             )
     if is_late_session:
         out.append("   🌙 إشارة متأخرة: <b>للمتابعة في الجلسة القادمة</b> (لا تُنفَّذ قبل إغلاق اليوم)")
+    if exit_mode == "runner":
+        out.append(
+            f"   🏇 <b>مطاردة ترند:</b> لا تُغلق عند الهدف الأول — يُرفع الوقف للتعادل عند "
+            f"+2.5%، وتستمر حتى كسر <b>EMA10</b> (حتى {TREND_MAX_SESSIONS} جلسة)."
+        )
     return out
 
 
@@ -1828,6 +1911,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             "vol_sma20": vol_sma20_val,
             "r_vol": raw_r_vol,
             "rsi_14": float(r.get("rsi_14") or 50.0),
+            "ema_10": 0.0,
             "ema_20": float(r.get("ema_20") or 0.0),
             "ema_50": float(r.get("ema_50") or 0.0),
             "bb_upper": float(r.get("bb_upper") or 0.0),
@@ -2005,8 +2089,14 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
                         f"   • أعلى قمة وصلها السهم: <b>{peak_str}</b> (تم تأمين رأس المال بالكامل)"
                     )
                 else:
+                    runner_exit = str(s.get("exit_mode") or "") == "runner"
+                    headline = (
+                        "إنهاء مطاردة الترند بربح 🏁"
+                        if runner_exit
+                        else "تحقق الهدف الأول بنجاح! 🎉"
+                    )
                     hit_lines.append(
-                        f"✅ <b>#{s['symbol']}</b> — <b>تحقق الهدف الأول بنجاح! 🎉</b>\n"
+                        f"✅ <b>#{s['symbol']}</b> — <b>{headline}</b>\n"
                         f"   • سعر الدخول: <b>{entry_price:.2f} ج.م</b>  ←  الإغلاق: <b>{exit_price:.2f} ج.م</b>\n"
                         f"   • العائد المحقق: <b>{ret_str}</b>  (أعلى قمة: <b>{peak_str}</b>)"
                     )
@@ -2196,6 +2286,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
                     o["symbol"], float(o["close"]), p,
                     float((latest_by_symbol.get(o["symbol"]) or {}).get("open") or 0.0),
                     is_late_session=is_late_session,
+                    exit_mode=EXIT_MODE_BY_TYPE.get("rsi_oversold", "target"),
                 ))
             lines.append("")
 

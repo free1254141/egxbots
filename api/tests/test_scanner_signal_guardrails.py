@@ -182,6 +182,114 @@ def test_momentum_entries_are_blocked_above_one_percent_from_open():
     assert [c["symbol"] for c in res["final_os"]] == ["OS"]
 
 
+def test_rsi_runner_rides_the_trend_instead_of_closing_at_t1():
+    cand = {"symbol": "OS1", "close": 100.0, "change_pct": 2.0, "r_vol": 1.6, "rsi_14": 24.0}
+    active, closed, _, _ = step_scanner_lifecycle(
+        [], [], {"OS1": {"open": 99.0, "high": 100.0, "low": 99.0, "close": 100.0}},
+        final_vol=[], final_bo=[], final_os=[cand],
+        as_of_date="2026-12-09", action_date="2026-12-09", action_time="10:30",
+        now_iso="2026-12-09T08:30:00Z", intraday_live=True,
+    )
+    sig = active[0]
+    assert sig["exit_mode"] == "runner"
+    assert sig["max_sessions"] == eng.TREND_MAX_SESSIONS
+    assert sig["t1_reached"] is False
+
+    # T1 prints: the position must stay open and protect capital at entry.
+    active2, closed2, hits2, _ = step_scanner_lifecycle(
+        active, closed, {"OS1": {"open": 102.0, "high": 106.0, "low": 101.0, "close": 105.0, "ema_10": 95.0}},
+        final_vol=[], final_bo=[], final_os=[],
+        as_of_date="2026-12-10", action_date="2026-12-10", action_time="14:20",
+        now_iso="2026-12-10T12:20:00Z", intraday_live=True,
+    )
+    assert closed2 == [] and hits2 == []
+    assert active2[0]["t1_reached"] is True
+    # +0.5% profit lock (be_lock_pct) is the floor once the trade is in profit.
+    assert active2[0]["stop_loss"] == pytest.approx(100.5)
+    assert active2[0]["return_pct"] == pytest.approx(5.0)
+
+    # Close below EMA10 but above the protected stop -> trend exit.
+    active3, closed3, _, _ = step_scanner_lifecycle(
+        active2, closed2, {"OS1": {"open": 104.0, "high": 104.0, "low": 100.55, "close": 100.6, "ema_10": 101.0}},
+        final_vol=[], final_bo=[], final_os=[],
+        as_of_date="2026-12-11", action_date="2026-12-11", action_time="14:20",
+        now_iso="2026-12-11T12:20:00Z", intraday_live=True,
+    )
+    assert active3 == []
+    assert len(closed3) == 1
+    assert closed3[0]["exit_reason"].startswith("إنهاء مطاردة الترند")
+    assert closed3[0]["return_pct"] == pytest.approx(0.6)
+
+
+def test_runner_waits_for_ema_reclaim_before_trailing():
+    cand = {"symbol": "OS3", "close": 100.0, "change_pct": 2.0, "r_vol": 1.7, "rsi_14": 25.0}
+    active, closed, _, _ = step_scanner_lifecycle(
+        [], [], {"OS3": {"open": 99.0, "high": 100.0, "low": 99.0, "close": 100.0}},
+        final_vol=[], final_bo=[], final_os=[cand],
+        as_of_date="2026-12-09", action_date="2026-12-09", action_time="10:30",
+        now_iso="2026-12-09T08:30:00Z", intraday_live=True,
+    )
+    # Price is still below EMA10: this is not a trend break, the trade must stay open.
+    active2, closed2, _, _ = step_scanner_lifecycle(
+        active, closed, {"OS3": {"open": 100.2, "high": 101.0, "low": 100.6, "close": 100.8, "ema_10": 102.0}},
+        final_vol=[], final_bo=[], final_os=[],
+        as_of_date="2026-12-10", action_date="2026-12-10", action_time="14:20",
+        now_iso="2026-12-10T12:20:00Z", intraday_live=True,
+    )
+    assert closed2 == []
+    assert active2[0].get("ema_trail_active") is not True
+
+    # Reclaim EMA10 -> trailing arms.
+    active3, closed3, _, _ = step_scanner_lifecycle(
+        active2, closed2, {"OS3": {"open": 101.0, "high": 103.0, "low": 100.9, "close": 102.5, "ema_10": 102.0}},
+        final_vol=[], final_bo=[], final_os=[],
+        as_of_date="2026-12-11", action_date="2026-12-11", action_time="14:20",
+        now_iso="2026-12-11T12:20:00Z", intraday_live=True,
+    )
+    assert active3 and active3[0]["ema_trail_active"] is True
+
+    # Then lose EMA10 -> trend exit.
+    active4, closed4, _, _ = step_scanner_lifecycle(
+        active3, closed3, {"OS3": {"open": 102.0, "high": 102.2, "low": 101.2, "close": 101.5, "ema_10": 102.0}},
+        final_vol=[], final_bo=[], final_os=[],
+        as_of_date="2026-12-14", action_date="2026-12-14", action_time="14:20",
+        now_iso="2026-12-14T12:20:00Z", intraday_live=True,
+    )
+    assert active4 == []
+    assert closed4[0]["exit_reason"].startswith("إنهاء مطاردة الترند")
+
+
+def test_runner_falls_back_to_ema20_and_respects_its_15_session_horizon():
+    cand = {"symbol": "OS2", "close": 50.0, "change_pct": 2.0, "r_vol": 1.8, "rsi_14": 25.0}
+    active, closed, _, _ = step_scanner_lifecycle(
+        [], [], {"OS2": {"open": 49.5, "high": 50.0, "low": 49.5, "close": 50.0}},
+        final_vol=[], final_bo=[], final_os=[cand],
+        as_of_date="2026-11-01", action_date="2026-11-01", action_time="11:00",
+        now_iso="2026-11-01T09:00:00Z", intraday_live=True,
+    )
+    active[0]["sessions_count"] = 15
+    active2, closed2, _, _ = step_scanner_lifecycle(
+        active, closed, {"OS2": {"open": 60.0, "high": 62.0, "low": 59.0, "close": 61.0, "ema_10": 0.0, "ema_20": 55.0}},
+        final_vol=[], final_bo=[], final_os=[],
+        as_of_date="2026-11-19", action_date="2026-11-19", action_time="14:20",
+        now_iso="2026-11-19T12:20:00Z", intraday_live=True,
+    )
+    assert active2 == []
+    assert closed2[0]["exit_reason"].startswith("انتهاء أفق مطاردة الترند")
+
+
+def test_momentum_signals_keep_the_fixed_target_exit():
+    cand = {"symbol": "VS1", "close": 100.0, "change_pct": 3.0, "r_vol": 2.6, "rsi_14": 58.0}
+    active, _, _, _ = step_scanner_lifecycle(
+        [], [], {"VS1": {"open": 99.5, "high": 100.0, "low": 99.5, "close": 100.0}},
+        final_vol=[cand], final_bo=[], final_os=[],
+        as_of_date="2026-12-09", action_date="2026-12-09", action_time="11:00",
+        now_iso="2026-12-09T09:00:00Z", intraday_live=True,
+    )
+    assert active[0]["exit_mode"] == "target"
+    assert active[0]["max_sessions"] == 4
+
+
 def test_provider_delay_comes_from_update_mode():
     assert eng._tv_delay_seconds_from_update_mode("delayed_streaming_900") == 900
     assert eng._tv_delay_seconds_from_update_mode("delayed_streaming_15") == 15

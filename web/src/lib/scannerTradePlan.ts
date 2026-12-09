@@ -160,6 +160,9 @@ export interface TrackedScannerSignal {
   is_extended_from_open?: boolean;
   is_late_session?: boolean;
   session_note?: string;
+  /** "target" closes at T1; "runner" rides the trend until EMA10 breaks. */
+  exit_mode?: "target" | "runner";
+  t1_reached?: boolean;
   /** Derived rows without a confirmed exit must never be counted as wins. */
   is_unverified?: boolean;
 }
