@@ -1657,6 +1657,123 @@ def _fix_contradictory_only_stock_claims(
     return "\n".join(lines), warnings
 
 
+# ── Internal review/repair narration leak sanitizer ─────────────────────────
+# The planner/review policy occasionally bleeds its own instructions into the
+# final answer (e.g. "لكن لا وصف لأي منها بـ«الوحيد»" or "نُقلت الصفة لكل سهم
+# على حدة دون حصرها في سهم واحد"). These are internal meta notes, not user
+# content, and must never reach the customer.
+_INTERNAL_NARRATION_CUES = (
+    "نُقلت الصفة",
+    "نقلت الصفة",
+    "لا وصف لأي",
+    "دون حصرها في سهم واحد",
+    "دون حصرها في سهم",
+    "تم تصحيح الرد",
+    "تم تعديل الرد",
+    "أعدت صياغة",
+    "أُعيدت صياغة",
+    "وفق سياسة المراجعة",
+    "سياسة المراجعة",
+    "المراجعة الداخلية",
+    "كما هو مطلوب في التعليمات",
+)
+
+# Cues that are only meta when the same line also talks about the reply/text.
+_WEAK_NARRATION_CUES = (
+    "تم تصحيح الرد",
+    "تم تعديل الرد",
+    "أعدت صياغة",
+    "أُعيدت صياغة",
+    "وفق سياسة المراجعة",
+    "سياسة المراجعة",
+    "المراجعة الداخلية",
+    "كما هو مطلوب في التعليمات",
+)
+_SELF_REFERENCE_CUES = ("الرد", "الصياغة", "الإجابة", "النص")
+
+
+def _is_narration_line(line: str) -> bool:
+    if not line:
+        return False
+    if any(cue in line for cue in _WEAK_NARRATION_CUES):
+        return any(ref in line for ref in _SELF_REFERENCE_CUES)
+    return any(
+        cue in line
+        for cue in (
+            "نُقلت الصفة",
+            "نقلت الصفة",
+            "لا وصف لأي",
+            "دون حصرها في سهم واحد",
+            "دون حصرها في سهم",
+        )
+    )
+
+_INTERNAL_NARRATION_PATTERNS = (
+    re.compile(r"\s*[—–\-]\s*لكن\s+لا\s+وصف\s+لأي[^،.;\n]{0,80}[،.;]?"),
+    re.compile(r"\s*[—–\-]\s*نُقلت\s+الصفة[^)\n]{0,160}"),
+    re.compile(r"\s*[—–\-]\s*نقلت\s+الصفة[^)\n]{0,160}"),
+    re.compile(r"\s*[—–\-]\s*دون\s+حصرها\s+في\s+سهم\s+واحد"),
+    re.compile(r"\s*[—–\-]\s*(?:تم\s+(?:تصحيح|تعديل)\s+(?:الرد|الصياغة))[^.\n]{0,90}\.?"),
+    re.compile(r"\s*[—–\-]\s*(?:أعدت|أُعيدت)\s+صياغة[^.\n]{0,90}\.?"),
+    re.compile(r"\s*[—–\-]\s*وفق\s+سياسة\s+المراجعة[^.\n]{0,90}\.?"),
+    re.compile(r"\s*[—–\-]\s*المراجعة\s+الداخلية[^.\n]{0,90}\.?"),
+    re.compile(r"\s*[—–\-]\s*كما\s+هو\s+مطلوب\s+في\s+التعليمات[^.\n]{0,90}\.?"),
+    # Fallback when the cue is not dash-prefixed (e.g. inside a comma clause).
+    re.compile(r"،\s*لا\s+وصف\s+لأي[^،.;\n]{0,80}(?=[،.;])"),
+    re.compile(r"،\s*دون\s+حصرها\s+في\s+سهم\s+واحد"),
+)
+
+
+def _strip_internal_review_narration(text: str) -> Tuple[str, bool]:
+    """Remove leaked internal review/repair meta-commentary from the reply text."""
+    if not text or not any(cue in text for cue in _INTERNAL_NARRATION_CUES):
+        return text, False
+    changed = False
+    out_lines: List[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line
+        if _is_narration_line(line):
+            for pat in _INTERNAL_NARRATION_PATTERNS:
+                new_line = pat.sub("", line)
+                if new_line != line:
+                    line = new_line
+                    changed = True
+            # Tidy spacing/punctuation left behind by clause removal.
+            line = re.sub(r"\s+([،.;])", r"\1", line)
+            line = re.sub(r"[ \t]{2,}", " ", line).rstrip()
+            # If the line became an empty parenthetical/bullet, drop it.
+            if re.fullmatch(r"[\s*_\-•()]*", line):
+                changed = True
+                continue
+        out_lines.append(line)
+    if not changed:
+        return text, False
+    return "\n".join(out_lines), True
+
+
+_BROKEN_QUOTE_ASTERISKS_RE = re.compile(r"^>\s*\*{2,}\s*")
+
+
+def _fix_broken_quote_markdown(text: str) -> Tuple[str, bool]:
+    """Repair broken blockquotes such as `> **** - ...` that render literally."""
+    if not text or "****" not in text:
+        return text, False
+    changed = False
+    out_lines: List[str] = []
+    for line in text.splitlines():
+        if _BROKEN_QUOTE_ASTERISKS_RE.match(line):
+            new_line = _BROKEN_QUOTE_ASTERISKS_RE.sub("> ", line)
+            changed = True
+            if new_line.strip() in ("", ">"):
+                continue
+            out_lines.append(new_line)
+        else:
+            out_lines.append(line)
+    if not changed:
+        return text, False
+    return "\n".join(out_lines), True
+
+
 def verify_and_guard_reply(
     reply: str,
     tool_payloads: List[Dict[str, Any]],
@@ -1675,6 +1792,18 @@ def verify_and_guard_reply(
             "block_cache": False,
             "prepended_warning": False,
         }
+
+    # Check 0a: Broken blockquote markdown (`> **** - ...`) must render cleanly.
+    guarded, quote_fixed = _fix_broken_quote_markdown(guarded)
+    if quote_fixed:
+        warnings.append("broken_quote_markdown_fixed")
+        block_cache = True
+
+    # Check 0b: Internal review/repair narration must never reach the customer.
+    guarded, narration_stripped = _strip_internal_review_narration(guarded)
+    if narration_stripped:
+        warnings.append("internal_review_narration_stripped")
+        block_cache = True
 
     stale_stocks, fetched_currencies, missing_data = _collect_ground_truth(tool_payloads)
 

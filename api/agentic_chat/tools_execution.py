@@ -2823,7 +2823,6 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
     if egx_syms:
         sb = _get_sb()
 
-        levels_map: Dict[str, Dict[str, Any]] = {}
         by_sym: Dict[str, List[Dict[str, Any]]] = {}
         try:
             price_limit = min(max(len(egx_syms) * 120, 120), 2200)
@@ -2839,10 +2838,6 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
             for r in (res_prices.data or []):
                 s_sym = r.get("symbol")
                 by_sym.setdefault(s_sym, []).append(r)
-            for s_sym, sym_rows in by_sym.items():
-                lvl_clean = _compute_clean_ohlcv_levels(sym_rows)
-                if lvl_clean:
-                    levels_map[s_sym] = lvl_clean
         except Exception:
             pass
 
@@ -2868,7 +2863,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 sb.from_("stock_technical_indicators")
                 .select(
                     "symbol,date,close,change_pct,volume,r_vol,rsi_14,macd,macd_signal,macd_histogram,"
-                    "bb_upper,bb_lower,ema_50,ema_200,vwap_20,king_ai_score,egx_ai_score"
+                    "bb_upper,bb_lower,atr_14,ema_50,ema_200,vwap_20,king_ai_score,egx_ai_score"
                 )
                 .eq("exchange", "EGX")
                 .in_("symbol", egx_syms)
@@ -2996,19 +2991,20 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
             macd_hist = _safe_float(latest_tech.get("macd_histogram"), 4)
             dist_score = _safe_float(wyckoff_info.get("dist_score"))
 
-            lvl = levels_map.get(sym, {})
-            support_1, resistance_1, support_2, resistance_2 = _sanitize_support_resistance_levels(
-                close_price,
-                lvl.get("support_1"),
-                lvl.get("resistance_1"),
-                lvl.get("support_2"),
-                lvl.get("resistance_2"),
+            # Single shared level computation (same helper/inputs as get_stock_levels)
+            # so both tools always report identical S1/R1/S2/R2/stop for the same snapshot.
+            lvl = _compute_clean_ohlcv_levels(
+                by_sym.get(sym) or [],
                 bb_low=bb_low,
                 bb_up=bb_up,
                 atr=_safe_price(latest_tech.get("atr_14")),
             )
-            stop_loss = _safe_price(support_1 * 0.98) if support_1 else lvl.get("stop_loss")
-            entry_zone = f"{support_1} – {_safe_price(support_1 * 1.02)}" if support_1 else "غير محدد"
+            support_1 = lvl.get("support_1")
+            resistance_1 = lvl.get("resistance_1")
+            support_2 = lvl.get("support_2")
+            resistance_2 = lvl.get("resistance_2")
+            stop_loss = lvl.get("stop_loss")
+            entry_zone = lvl.get("entry_zone") or "غير محدد"
 
             verdict = _compute_stock_verdict(
                 close=close_price,
@@ -3799,7 +3795,7 @@ def _sync_get_stock_levels_for_market(
     if syms:
         try:
             ti_cols = (
-                "symbol,ema_50,ema_200,vwap_20,rsi_14,r_vol,king_ai_score"
+                "symbol,ema_50,ema_200,vwap_20,rsi_14,r_vol,bb_upper,bb_lower,atr_14,king_ai_score"
                 if exchange_code == "EGX"
                 else "symbol,ema_50,ema_200,vwap_20,rsi_14,r_vol"
             )
@@ -4314,45 +4310,79 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
     except Exception:
         pass
 
-    top_gainers = payload.get("top_gainers") or []
-    top_losers = payload.get("top_losers") or []
-    if not top_gainers:
+    # Every market stat below (index, breadth, movers) must describe the SAME
+    # snapshot date. Previously the movers fallback queried change_pct without
+    # a date filter, so it mixed 2026-10/11 rows into a "today" reply.
+    b_date = (
+        m_date
+        or payload.get("date")
+        or _get_latest_table_date(sb, "stock_technical_indicators", "date", "EGX")
+    )
+
+    top_gainers: List[Dict[str, Any]] = []
+    top_losers: List[Dict[str, Any]] = []
+    if b_date:
         try:
-            res_g = sb.from_("stock_technical_indicators").select("symbol,close,change_pct").eq("exchange", "EGX").order("change_pct", desc=True).limit(5).execute()
+            res_g = (
+                sb.from_("stock_technical_indicators")
+                .select("symbol,close,change_pct")
+                .eq("exchange", "EGX")
+                .eq("date", b_date)
+                .not_.is_("change_pct", "null")
+                .order("change_pct", desc=True)
+                .limit(5)
+                .execute()
+            )
             top_gainers = res_g.data or []
         except Exception:
             pass
-    if not top_losers:
         try:
-            res_l = sb.from_("stock_technical_indicators").select("symbol,close,change_pct").eq("exchange", "EGX").order("change_pct", desc=False).limit(5).execute()
+            res_l = (
+                sb.from_("stock_technical_indicators")
+                .select("symbol,close,change_pct")
+                .eq("exchange", "EGX")
+                .eq("date", b_date)
+                .not_.is_("change_pct", "null")
+                .order("change_pct", desc=False)
+                .limit(5)
+                .execute()
+            )
             top_losers = res_l.data or []
         except Exception:
             pass
+    if not top_gainers:
+        top_gainers = payload.get("top_gainers") or []
+    if not top_losers:
+        top_losers = payload.get("top_losers") or []
 
-    breadth = payload.get("breadth")
-    if not breadth:
+    breadth = None
+    if b_date:
         try:
-            b_date = m_date or payload.get("date") or _get_latest_table_date(sb, "stock_technical_indicators", "date", "EGX")
-            if b_date:
-                res_b = (
-                    sb.from_("stock_technical_indicators")
-                    .select("change_pct")
-                    .eq("exchange", "EGX")
-                    .eq("date", b_date)
-                    .not_.is_("change_pct", "null")
-                    .limit(350)
-                    .execute()
-                )
-                vals = [float(r["change_pct"]) for r in (res_b.data or []) if isinstance(r, dict) and r.get("change_pct") is not None]
-                if vals:
-                    breadth = {
-                        "advancing": sum(1 for v in vals if v > 0),
-                        "declining": sum(1 for v in vals if v < 0),
-                        "unchanged": sum(1 for v in vals if v == 0),
-                        "total_stocks": len(vals),
-                    }
+            res_b = (
+                sb.from_("stock_technical_indicators")
+                .select("change_pct")
+                .eq("exchange", "EGX")
+                .eq("date", b_date)
+                .not_.is_("change_pct", "null")
+                .limit(350)
+                .execute()
+            )
+            vals = [
+                float(r["change_pct"])
+                for r in (res_b.data or [])
+                if isinstance(r, dict) and r.get("change_pct") is not None
+            ]
+            if vals:
+                breadth = {
+                    "advancing": sum(1 for v in vals if v > 0),
+                    "declining": sum(1 for v in vals if v < 0),
+                    "unchanged": sum(1 for v in vals if v == 0),
+                    "total_stocks": len(vals),
+                }
         except Exception:
             breadth = None
+    if not breadth:
+        breadth = payload.get("breadth")
 
     res = {
         "status": "success",
@@ -4365,6 +4395,7 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
         "egx30_close": egx30_close or payload.get("egx30_close"),
         "egx30_change_pct": egx30_change_pct or payload.get("egx30_change_pct"),
         "date": m_date or payload.get("date"),
+        "breadth_date": b_date,
         "breadth": breadth,
         "breadth_summary": _summarize_breadth(breadth),
         "top_gainers": top_gainers,
