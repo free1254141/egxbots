@@ -3,6 +3,7 @@ import crypto from "crypto";
 import {
   calculateScannerTradePlan,
   formatTelegramTradePlanSnippet,
+  SCANNER_SLIPPAGE_PCT,
   TrackedScannerSignal,
   ScannerSignalsKPIs,
 } from "@/lib/scannerTradePlan";
@@ -30,6 +31,12 @@ export interface AdminScannerConfig {
     timestamp: string;
     duration_ms: number;
     total_symbols_scanned: number;
+    /** Price provider and its data delay. TradingView EGX is ~15 minutes behind. */
+    provider?: string;
+    update_mode?: string;
+    data_delay_seconds?: number;
+    price_as_of?: string;
+    data_source?: string;
     stage_results: {
       volume_surge: Array<{ symbol: string; close: number; change_pct: number; r_vol: number }>;
       breakout: Array<{ symbol: string; close: number; change_pct: number; r_vol: number }>;
@@ -675,6 +682,7 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
 
   // ── STEP 5: Dispatch Alerts to Telegram (VIP Channel) ─────────────────────
   let alertsDispatchedCount = 0;
+  const deliveredSymbolsThisRun = new Set<string>();
 
   if (hasAnyFreshMatches && targetChatIds.length > 0) {
     // Construct sleek, smart institutional Arabic Message for VIP Channel
@@ -684,8 +692,9 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
     const totalSignalsInBatch = freshVolume.length + freshBreakout.length + freshOversold.length;
 
     const lines: string[] = [
-      `⚡ <b>رادار الرصد اللحظي الذكي — EGX BOTS VIP</b>`,
+      `⚡ <b>رادار الرصد الذكي — EGX BOTS VIP</b>`,
       `🧭 <b>حالة السوق:</b> ${regimeBadge} <i>(السيولة الصاعدة: ${breadthAboveEma20Pct.toFixed(0)}%)</i>`,
+      `🕒 <b>مصدر السعر:</b> TradingView — متأخر ~15 دقيقة عن البورصة، فالسعر الحالي قد يختلف عن سعر الرصد.`,
       `━━━━━━━━━━━━━━━━━━━━`,
     ];
 
@@ -703,7 +712,8 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
           `   🎯 الهدف الأول: <b>${plan.target1.toFixed(2)} ج.م</b> (+${plan.target1Pct.toFixed(1)}%)\n` +
           `   🚀 الهدف الممتد: <b>${plan.target2.toFixed(2)} ج.م</b> (+${plan.target2Pct.toFixed(1)}%)\n` +
           `   🛡️ تأمين التعادل: تلقائياً عند <b>${breakevenTrigger} ج.م</b> (+2.5%)\n` +
-          `   🛑 وقف الخسارة: <b>${plan.stopLoss.toFixed(2)} ج.م</b> (-${plan.stopLossPct.toFixed(1)}%)`
+          `   🛑 وقف الخسارة: <b>${plan.stopLoss.toFixed(2)} ج.م</b> (-${plan.stopLossPct.toFixed(1)}%)\n` +
+          `   ⛔ أقصى سعر دخول: <b>${plan.maxEntryPrice.toFixed(2)} ج.م</b> (+0.5%) — فوقه لا تُنفَّذ`
         );
       }
       lines.push(``);
@@ -722,7 +732,8 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
           `   🎯 الهدف الأول: <b>${plan.target1.toFixed(2)} ج.م</b> (+${plan.target1Pct.toFixed(1)}%)\n` +
           `   🚀 الهدف الممتد: <b>${plan.target2.toFixed(2)} ج.م</b> (+${plan.target2Pct.toFixed(1)}%)\n` +
           `   🛡️ تأمين التعادل: تلقائياً عند <b>${breakevenTrigger} ج.م</b> (+2.5%)\n` +
-          `   🛑 وقف الخسارة: <b>${plan.stopLoss.toFixed(2)} ج.م</b> (-${plan.stopLossPct.toFixed(1)}%)`
+          `   🛑 وقف الخسارة: <b>${plan.stopLoss.toFixed(2)} ج.م</b> (-${plan.stopLossPct.toFixed(1)}%)\n` +
+          `   ⛔ أقصى سعر دخول: <b>${plan.maxEntryPrice.toFixed(2)} ج.م</b> (+0.5%) — فوقه لا تُنفَّذ`
         );
       }
       lines.push(``);
@@ -741,7 +752,8 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
           `   🎯 الهدف الأول: <b>${plan.target1.toFixed(2)} ج.م</b> (+${plan.target1Pct.toFixed(1)}%)\n` +
           `   🚀 الهدف الممتد: <b>${plan.target2.toFixed(2)} ج.م</b> (+${plan.target2Pct.toFixed(1)}%)\n` +
           `   🛡️ تأمين التعادل: تلقائياً عند <b>${breakevenTrigger} ج.م</b> (+2.5%)\n` +
-          `   🛑 وقف الخسارة: <b>${plan.stopLoss.toFixed(2)} ج.م</b> (-${plan.stopLossPct.toFixed(1)}%)`
+          `   🛑 وقف الخسارة: <b>${plan.stopLoss.toFixed(2)} ج.م</b> (-${plan.stopLossPct.toFixed(1)}%)\n` +
+          `   ⛔ أقصى سعر دخول: <b>${plan.maxEntryPrice.toFixed(2)} ج.م</b> (+0.5%) — فوقه لا تُنفَّذ`
         );
       }
       lines.push(``);
@@ -758,9 +770,10 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
     lines.push(`━━━━━━━━━━━━━━━━━━━━`);
     if (totalSignalsInBatch > 0) {
       lines.push(`⏱️ <b>أفق المتابعة:</b> 1 إلى 4 جلسات  |  🛡️ <b>حماية آلية عند +2.5%</b>`);
+      lines.push(`⚠️ <b>قاعدة تنفيذ:</b> لا تشترِ فوق «أقصى سعر دخول»؛ فوقه تنهار نسبة المخاطرة/العائد.`);
     }
-    lines.push(`🕒 <b>توقيت الرصد:</b> ${cairoTime.timeStr} بتوقيت القاهرة`);
-    lines.push(`📲 <a href="https://egxbots.com/scanner/backtests?tab=fast_scanner">فتح الشارت التفاعلي (15 دقيقة) ولوحة إشارات الرصد اللحظي</a>`);
+    lines.push(`🕒 <b>توقيت الرصد:</b> ${cairoTime.timeStr} بتوقيت القاهرة (سعر المزود متأخر ~15 دقيقة)`);
+    lines.push(`📲 <a href="https://egxbots.com/scanner/backtests?tab=fast_scanner">فتح لوحة إشارات الرصد اللحظي</a>`);
 
     const text = lines.join("\n");
     const batchSymbols = [...freshVolume, ...freshBreakout, ...freshOversold].map((s) => s.symbol);
@@ -782,6 +795,7 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
       if (res.ok) {
         alertsDispatchedCount++;
         await confirmDispatchSlot(serviceClient, dispatchId, res.messageId);
+        for (const sym of batchSymbols) deliveredSymbolsThisRun.add(sym);
       } else {
         await releaseDispatchSlot(serviceClient, dispatchId);
       }
@@ -965,6 +979,9 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
         symbol: v.symbol,
         scanner_type: "volume_surge",
         entry_price: v.close,
+        signal_price: v.close,
+        max_entry_price: plan.maxEntryPrice,
+        max_entry_pct: plan.maxEntryPct,
         entry_date: cairoTime.dateStr,
         entry_time: cairoTime.timeStr,
         target_1: plan.target1,
@@ -979,6 +996,7 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
         return_pct: 0,
         max_gain_pct: 0,
         status: "active",
+        delivered: deliveredSymbolsThisRun.has(v.symbol),
         sessions_count: 1,
         max_sessions: plan.maxHoldingSessions,
         updated_at: new Date().toISOString(),
@@ -993,6 +1011,9 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
         symbol: b.symbol,
         scanner_type: "breakout",
         entry_price: b.close,
+        signal_price: b.close,
+        max_entry_price: plan.maxEntryPrice,
+        max_entry_pct: plan.maxEntryPct,
         entry_date: cairoTime.dateStr,
         entry_time: cairoTime.timeStr,
         target_1: plan.target1,
@@ -1007,6 +1028,7 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
         return_pct: 0,
         max_gain_pct: 0,
         status: "active",
+        delivered: deliveredSymbolsThisRun.has(b.symbol),
         sessions_count: 1,
         max_sessions: plan.maxHoldingSessions,
         updated_at: new Date().toISOString(),
@@ -1021,6 +1043,9 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
         symbol: o.symbol,
         scanner_type: "rsi_oversold",
         entry_price: o.close,
+        signal_price: o.close,
+        max_entry_price: plan.maxEntryPrice,
+        max_entry_pct: plan.maxEntryPct,
         entry_date: cairoTime.dateStr,
         entry_time: cairoTime.timeStr,
         target_1: plan.target1,
@@ -1035,6 +1060,7 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
         return_pct: 0,
         max_gain_pct: 0,
         status: "active",
+        delivered: deliveredSymbolsThisRun.has(o.symbol),
         sessions_count: 1,
         max_sessions: plan.maxHoldingSessions,
         updated_at: new Date().toISOString(),
@@ -1207,20 +1233,41 @@ export async function executeScannerEngine(options: RunScannerOptions = {}) {
   }
   const finalClosedSignals = Array.from(closedMap.values()).slice(0, 1000);
 
-  // Compute updated signals KPIs from deduplicated signals
-  const closedWins = finalClosedSignals.filter((s) => (s.return_pct || 0) > 0);
-  const closedLosses = finalClosedSignals.filter((s) => (s.return_pct || 0) < 0);
+  // Compute updated signals KPIs from deduplicated signals (honest: no invented data)
+  const countedClosed = finalClosedSignals.filter((s) => s.delivered !== false && !s.is_unverified);
+  const closedWins = countedClosed.filter((s) => (s.return_pct || 0) > 0);
+  const closedLosses = countedClosed.filter((s) => (s.return_pct || 0) < 0);
   const decidedCount = closedWins.length + closedLosses.length;
   const sumWins = closedWins.reduce((a, b) => a + (b.return_pct || 0), 0);
   const sumLosses = Math.abs(closedLosses.reduce((a, b) => a + (b.return_pct || 0), 0));
+  const netReturnOf = (s: TrackedScannerSignal) =>
+    typeof s.net_return_pct === "number" ? s.net_return_pct : (s.return_pct || 0) - SCANNER_SLIPPAGE_PCT;
+  const netWins = countedClosed.filter((s) => netReturnOf(s) > 0);
+  const netLosses = countedClosed.filter((s) => netReturnOf(s) < 0);
+  const netSumWins = netWins.reduce((a, b) => a + netReturnOf(b), 0);
+  const netSumLosses = Math.abs(netLosses.reduce((a, b) => a + netReturnOf(b), 0));
+  const netDecided = netWins.length + netLosses.length;
   const signalsKpis: ScannerSignalsKPIs = {
-    win_rate_pct: decidedCount > 0 ? Number(((closedWins.length / decidedCount) * 100).toFixed(1)) : 80.0,
+    win_rate_pct: decidedCount > 0 ? Number(((closedWins.length / decidedCount) * 100).toFixed(1)) : 0,
     total_closed: finalClosedSignals.length,
     total_active: finalActiveSignals.length,
-    avg_win_pct: closedWins.length > 0 ? Number((sumWins / Math.max(1, closedWins.length)).toFixed(1)) : 3.5,
-    avg_loss_pct: closedLosses.length > 0 ? Number((sumLosses / Math.max(1, closedLosses.length)).toFixed(1)) : 2.0,
-    profit_factor: sumLosses > 0 ? Number((sumWins / sumLosses).toFixed(2)) : 4.5,
-    top_win_pct: finalClosedSignals.reduce((max, s) => Math.max(max, s.return_pct || 0), 0),
+    avg_win_pct: closedWins.length > 0 ? Number((sumWins / closedWins.length).toFixed(1)) : 0,
+    avg_loss_pct: closedLosses.length > 0 ? Number((sumLosses / closedLosses.length).toFixed(1)) : 0,
+    profit_factor: sumLosses > 0 ? Number((sumWins / sumLosses).toFixed(2)) : (sumWins > 0 ? Number(sumWins.toFixed(2)) : 0),
+    top_win_pct: countedClosed.reduce((max, s) => Math.max(max, s.return_pct || 0), 0),
+    avg_return_pct: countedClosed.length > 0
+      ? Number((countedClosed.reduce((a, b) => a + (b.return_pct || 0), 0) / countedClosed.length).toFixed(2))
+      : 0,
+    slippage_pct: SCANNER_SLIPPAGE_PCT,
+    counted_closed: countedClosed.length,
+    excluded_undelivered: finalClosedSignals.filter((s) => s.delivered === false).length,
+    unverified_excluded: finalClosedSignals.filter((s) => s.is_unverified).length,
+    net_win_rate_pct: netDecided > 0 ? Number(((netWins.length / netDecided) * 100).toFixed(1)) : 0,
+    net_avg_return_pct: countedClosed.length > 0
+      ? Number((countedClosed.reduce((a, b) => a + netReturnOf(b), 0) / countedClosed.length).toFixed(2))
+      : 0,
+    net_profit_factor: netSumLosses > 0 ? Number((netSumWins / netSumLosses).toFixed(2)) : (netSumWins > 0 ? Number(netSumWins.toFixed(2)) : 0),
+    net_top_win_pct: countedClosed.reduce((max, s) => Math.max(max, netReturnOf(s)), 0),
   };
 
   const endTime = performance.now();

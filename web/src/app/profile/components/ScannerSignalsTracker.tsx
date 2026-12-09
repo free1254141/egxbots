@@ -95,15 +95,16 @@ export default function ScannerSignalsTracker({
       return 0;
     };
 
-    const wins = sourceClosed.filter((s) => getRet(s) > 0 || s.status === "target_hit");
-    const losses = sourceClosed.filter((s) => getRet(s) < 0 && s.status !== "target_hit");
-    const winRate = totalClosed > 0 ? Number(((wins.length / totalClosed) * 100).toFixed(1)) : 80.0;
+    const wins = sourceClosed.filter((s) => getRet(s) > 0);
+    const losses = sourceClosed.filter((s) => getRet(s) < 0);
+    const decidedCount = wins.length + losses.length;
+    const winRate = decidedCount > 0 ? Number(((wins.length / decidedCount) * 100).toFixed(1)) : 0;
     const sumWins = wins.reduce((sum, s) => sum + Math.max(0, getRet(s)), 0);
     const sumLosses = Math.abs(losses.reduce((sum, s) => sum + Math.min(0, getRet(s)), 0));
-    const avgWin = wins.length > 0 ? Number((sumWins / wins.length).toFixed(1)) : 4.2;
-    const avgLoss = losses.length > 0 ? Number((sumLosses / losses.length).toFixed(1)) : 2.5;
-    const profitFactor = sumLosses > 0 ? Number((sumWins / sumLosses).toFixed(2)) : 3.2;
-    const topWin = sourceClosed.reduce((max, s) => Math.max(max, getRet(s), s.max_gain_pct || 0), 0);
+    const avgWin = wins.length > 0 ? Number((sumWins / wins.length).toFixed(1)) : 0;
+    const avgLoss = losses.length > 0 ? Number((sumLosses / losses.length).toFixed(1)) : 0;
+    const profitFactor = sumLosses > 0 ? Number((sumWins / sumLosses).toFixed(2)) : (sumWins > 0 ? Number(sumWins.toFixed(2)) : 0);
+    const topWin = sourceClosed.reduce((max, s) => Math.max(max, getRet(s)), 0);
     return {
       win_rate_pct: winRate,
       total_closed: totalClosed,

@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import pytest
 
 from api.tradingview_integration import _emit_observed_quote
 from api.smart_sync import SmartSync
@@ -42,3 +43,49 @@ def test_retained_history_does_not_become_new_observation(monkeypatch):
         return True, 'history already present'
     monkeypatch.setattr(syncer, 'sync_symbol_prices', sync)
     assert syncer.sync_exchange_prices('EGX', ['A.EGX'])['observed_quotes'] == {}
+
+
+def test_observation_reports_data_delay_only_for_intraday_bars():
+    today = datetime.now(ZoneInfo('Africa/Cairo')).date().isoformat()
+    intraday = []
+
+    def _emit(ts):
+        frame = pd.DataFrame([{'ts': ts, 'close': 12.5, 'volume': 400}])
+        _emit_observed_quote(frame, today, intraday.append, 'fixture')
+
+    # Daily bar (stamped at midnight) has no real trade time -> delay stays unknown.
+    _emit(today)
+    assert intraday[-1]['data_delay_seconds'] is None
+    assert intraday[-1]['price_as_of'] is None
+
+    # Intraday bar keeps its own timestamp so the delay is measurable and disclosed.
+    _emit(f"{today} 00:05:00")
+    assert isinstance(intraday[-1]['data_delay_seconds'], int)
+    assert intraday[-1]['data_delay_seconds'] >= 0
+    assert intraday[-1]['price_as_of'].endswith("+00:00")
+
+
+def test_verified_intraday_quote_publishes_max_entry_and_delay():
+    from api.short_swings_engine import _verified_intraday_quote
+
+    now = datetime(2026, 12, 9, 11, 30, tzinfo=ZoneInfo('Africa/Cairo'))
+    quote = {
+        'verified': True,
+        'price': 20.0,
+        'volume': 10_000,
+        'date': now.date().isoformat(),
+        'observed_at': (now.replace(minute=29)).isoformat(),
+        'data_delay_seconds': 870,
+        'price_as_of': '2026-12-09T09:15:00+00:00',
+    }
+    result = _verified_intraday_quote(quote, now)
+    assert result['entry_price'] == 20.0
+    assert result['data_delay_seconds'] == 870
+    assert result['price_as_of'] == '2026-12-09T09:15:00+00:00'
+    assert result['max_entry_price'] == pytest.approx(20.1)
+
+    # Missing provider metadata falls back to the documented 15-minute delay.
+    fallback = _verified_intraday_quote({**quote, 'data_delay_seconds': None, 'price_as_of': None}, now)
+    assert fallback['data_delay_seconds'] == 900
+    assert fallback['price_as_of'] is None
+

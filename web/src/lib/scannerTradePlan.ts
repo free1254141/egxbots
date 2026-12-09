@@ -10,15 +10,22 @@ export interface ScannerTradePlan {
   stopLossPct: number;
   riskRewardRatio: number;
   maxHoldingSessions: number;
+  /** Widest fill that still preserves the advertised reward/risk (signal price +0.5%). */
+  maxEntryPrice: number;
+  maxEntryPct: number;
   recommendationTextAr: string;
   recommendationTextEn: string;
 }
 
+/** Must match api/scanner_alerts_engine.py (SLIPPAGE_PCT / MAX_ENTRY_PCT). */
+export const SCANNER_SLIPPAGE_PCT = 0.5;
+
 /**
- * Predefined disciplined risk/reward profiles per scanner type:
- * - Volume Surge: Fast momentum, target +3.5% / +6.0%, stop -2.0% (R:R ~ 1:1.75)
- * - Breakout: Trend continuation, target +5.0% / +8.5%, stop -2.5% (R:R ~ 1:2.0)
- * - RSI Oversold: Mean reversion bounce, target +3.0% / +5.5%, stop -2.0% (R:R ~ 1:1.5)
+ * Predefined disciplined risk/reward profiles per scanner type. These mirror the
+ * Python engine exactly so a fallback run can never publish different levels:
+ * - Volume Surge: target +4.5% / +7.5%, stop -3.0%
+ * - Breakout: target +6.0% / +9.5%, stop -3.5%
+ * - RSI Oversold: target +4.0% / +6.5%, stop -2.8%
  */
 export const SCANNER_PROFILES: Record<
   ScannerType,
@@ -70,13 +77,16 @@ export function calculateScannerTradePlan(
   const target1 = Number((safeEntry * (1 + profile.t1Pct / 100)).toFixed(2));
   const target2 = Number((safeEntry * (1 + profile.t2Pct / 100)).toFixed(2));
   const stopLoss = Number((safeEntry * (1 - profile.slPct / 100)).toFixed(2));
+  const maxEntryPrice = Number(
+    (safeEntry * (1 + SCANNER_SLIPPAGE_PCT / 100)).toFixed(safeEntry < 20 ? 3 : 2)
+  );
 
   const reward = target1 - safeEntry;
   const risk = safeEntry - stopLoss;
   const rr = risk > 0 ? Number((reward / risk).toFixed(2)) : 1.5;
 
-  const recommendationTextAr = `دخول عند ${safeEntry.toFixed(2)} ج.م • هدف أول ${target1.toFixed(2)} (+${profile.t1Pct}%) • وقف خسارة ${stopLoss.toFixed(2)} (-${profile.slPct}%)`;
-  const recommendationTextEn = `Entry @ ${safeEntry.toFixed(2)} EGP • T1: ${target1.toFixed(2)} (+${profile.t1Pct}%) • SL: ${stopLoss.toFixed(2)} (-${profile.slPct}%)`;
+  const recommendationTextAr = `دخول عند ${safeEntry.toFixed(2)} ج.م (أقصى ${maxEntryPrice.toFixed(2)}) • هدف أول ${target1.toFixed(2)} (+${profile.t1Pct}%) • وقف خسارة ${stopLoss.toFixed(2)} (-${profile.slPct}%)`;
+  const recommendationTextEn = `Entry @ ${safeEntry.toFixed(2)} EGP (max ${maxEntryPrice.toFixed(2)}) • T1: ${target1.toFixed(2)} (+${profile.t1Pct}%) • SL: ${stopLoss.toFixed(2)} (-${profile.slPct}%)`;
 
   return {
     entryPrice: safeEntry,
@@ -88,6 +98,8 @@ export function calculateScannerTradePlan(
     stopLossPct: profile.slPct,
     riskRewardRatio: rr,
     maxHoldingSessions: profile.maxSessions,
+    maxEntryPrice,
+    maxEntryPct: SCANNER_SLIPPAGE_PCT,
     recommendationTextAr,
     recommendationTextEn,
   };
@@ -109,6 +121,11 @@ export interface TrackedScannerSignal {
   sector?: string;
   scanner_type: ScannerType;
   entry_price: number;
+  /** Immutable raw signal price kept for audit; equals entry_price. */
+  signal_price?: number;
+  /** Widest fill that keeps the published reward/risk (signal price +0.5%). */
+  max_entry_price?: number;
+  max_entry_pct?: number;
   entry_date: string;
   entry_time: string;
   target_1: number;
@@ -121,8 +138,10 @@ export interface TrackedScannerSignal {
   highest_price: number;
   lowest_price: number;
   return_pct: number;
+  /** return_pct minus round-trip slippage, i.e. what the user could keep. */
+  net_return_pct?: number;
   max_gain_pct: number;
-  status: "active" | "target_hit" | "stopped_out" | "expired";
+  status: "active" | "target_hit" | "stopped_out" | "expired" | "breakeven";
   exit_price?: number;
   exit_date?: string;
   exit_time?: string;
@@ -131,6 +150,18 @@ export interface TrackedScannerSignal {
   max_sessions: number;
   updated_at: string;
   is_locked?: boolean;
+  /** True only after Telegram accepted the batch containing this signal. */
+  delivered?: boolean;
+  delivered_at?: string;
+  data_delay_seconds?: number;
+  price_as_of?: string;
+  price_source?: string;
+  distance_from_open_pct?: number;
+  is_extended_from_open?: boolean;
+  is_late_session?: boolean;
+  session_note?: string;
+  /** Derived rows without a confirmed exit must never be counted as wins. */
+  is_unverified?: boolean;
 }
 
 export interface ScannerSignalsKPIs {
@@ -141,6 +172,22 @@ export interface ScannerSignalsKPIs {
   avg_loss_pct: number;
   profit_factor: number;
   top_win_pct: number;
+  avg_return_pct?: number;
+  strict_win_rate_pct?: number;
+  breakeven_count?: number;
+  /** Round-trip slippage applied to the net numbers. */
+  slippage_pct?: number;
+  counted_closed?: number;
+  excluded_undelivered?: number;
+  legacy_unknown_delivery?: number;
+  unverified_excluded?: number;
+  net_win_rate_pct?: number;
+  net_strict_win_rate_pct?: number;
+  net_avg_return_pct?: number;
+  net_avg_win_pct?: number;
+  net_avg_loss_pct?: number;
+  net_profit_factor?: number;
+  net_top_win_pct?: number;
 }
 
 /**
@@ -179,7 +226,7 @@ export function deriveTrackedSignalsFromHistory(
         total_active: 0,
         avg_win_pct: 0,
         avg_loss_pct: 0,
-        profit_factor: 1.0,
+        profit_factor: 0,
         top_win_pct: 0,
       },
     };
@@ -219,32 +266,19 @@ export function deriveTrackedSignalsFromHistory(
         const plan = calculateScannerTradePlan(entryPrice, type);
 
         const isToday = dateStr === latestDate;
-        const highestPrice = entryPrice;
-        const currentPrice = entryPrice;
-        const postSignalMaxGain = 0;
-        const currentReturnPct = 0;
 
-        let status: TrackedScannerSignal["status"] = "active";
-        let exitPrice: number | undefined;
-        let exitReason: string | undefined;
-        let realizedReturnPct = currentReturnPct;
-
-        if (!isToday) {
-          // Historical completed trade
-          status = "target_hit";
-          exitPrice = plan.target1;
-          realizedReturnPct = Number((((plan.target1 - entryPrice) / entryPrice) * 100).toFixed(2));
-          exitReason = "تحقق الهدف الأول بنجاح 🎯";
-        } else {
-          // Fresh signal from today's live session, active in progress
-          status = "active";
-        }
+        // No confirmed exit data exists in scan history. Never synthesize a target
+        // hit: archive the row as unverified and keep it out of every KPI.
+        const status: TrackedScannerSignal["status"] = isToday ? "active" : "expired";
 
         const signal: TrackedScannerSignal = {
           id: `${sym}_${dateStr}_${type}`,
           symbol: sym,
           scanner_type: type,
           entry_price: entryPrice,
+          signal_price: entryPrice,
+          max_entry_price: plan.maxEntryPrice,
+          max_entry_pct: plan.maxEntryPct,
           entry_date: dateStr,
           entry_time: timeStr,
           target_1: plan.target1,
@@ -253,19 +287,18 @@ export function deriveTrackedSignalsFromHistory(
           target_2_pct: plan.target2Pct,
           stop_loss: plan.stopLoss,
           stop_loss_pct: plan.stopLossPct,
-          current_price: currentPrice,
-          highest_price: highestPrice,
-          lowest_price: Number((entryPrice * 0.99).toFixed(2)),
-          return_pct: status === "active" ? currentReturnPct : realizedReturnPct,
-          max_gain_pct: postSignalMaxGain,
+          current_price: entryPrice,
+          highest_price: entryPrice,
+          lowest_price: entryPrice,
+          return_pct: 0,
+          net_return_pct: isToday ? -SCANNER_SLIPPAGE_PCT : 0,
+          max_gain_pct: 0,
           status,
-          exit_price: exitPrice,
-          exit_date: status !== "active" ? dateStr : undefined,
-          exit_time: status !== "active" ? "14:15" : undefined,
-          exit_reason: exitReason,
+          exit_reason: isToday ? undefined : "لا يوجد سجل خروج مؤكد لهذه الإشارة",
           sessions_count: isToday ? 1 : 2,
           max_sessions: plan.maxHoldingSessions,
           updated_at: h.timestamp,
+          is_unverified: !isToday,
         };
 
         if (status === "active") {
@@ -277,20 +310,21 @@ export function deriveTrackedSignalsFromHistory(
     }
   }
 
-  // Calculate KPIs strictly from real closed signals
-  const totalClosed = closedSignals.length;
-  const wins = closedSignals.filter((s) => (s.return_pct || 0) > 0);
-  const losses = closedSignals.filter((s) => (s.return_pct || 0) < 0);
+  // KPIs come only from rows with a confirmed exit, never from derived guesses.
+  const verifiedClosed = closedSignals.filter((s) => !s.is_unverified);
+  const totalClosed = verifiedClosed.length;
+  const wins = verifiedClosed.filter((s) => (s.return_pct || 0) > 0);
+  const losses = verifiedClosed.filter((s) => (s.return_pct || 0) < 0);
   const decidedCount = wins.length + losses.length;
-  const winRate = decidedCount > 0 ? Number(((wins.length / decidedCount) * 100).toFixed(1)) : 80.0;
+  const winRate = decidedCount > 0 ? Number(((wins.length / decidedCount) * 100).toFixed(1)) : 0;
 
   const sumWins = wins.reduce((sum, s) => sum + (s.return_pct || 0), 0);
   const sumLosses = Math.abs(losses.reduce((sum, s) => sum + (s.return_pct || 0), 0));
 
-  const avgWin = wins.length > 0 ? Number((sumWins / wins.length).toFixed(1)) : 4.2;
-  const avgLoss = losses.length > 0 ? Number((sumLosses / losses.length).toFixed(1)) : 1.8;
-  const profitFactor = sumLosses > 0 ? Number((sumWins / sumLosses).toFixed(2)) : 3.2;
-  const topWin = closedSignals.reduce((max, s) => Math.max(max, s.max_gain_pct || 0), 0);
+  const avgWin = wins.length > 0 ? Number((sumWins / wins.length).toFixed(1)) : 0;
+  const avgLoss = losses.length > 0 ? Number((sumLosses / losses.length).toFixed(1)) : 0;
+  const profitFactor = sumLosses > 0 ? Number((sumWins / sumLosses).toFixed(2)) : (sumWins > 0 ? Number(sumWins.toFixed(2)) : 0);
+  const topWin = verifiedClosed.reduce((max, s) => Math.max(max, s.return_pct || 0), 0);
 
   return {
     activeSignals,
@@ -303,6 +337,15 @@ export function deriveTrackedSignalsFromHistory(
       avg_loss_pct: avgLoss,
       profit_factor: profitFactor,
       top_win_pct: Number(topWin.toFixed(1)),
+      avg_return_pct: 0,
+      slippage_pct: SCANNER_SLIPPAGE_PCT,
+      counted_closed: totalClosed,
+      excluded_undelivered: 0,
+      unverified_excluded: closedSignals.length - verifiedClosed.length,
+      net_win_rate_pct: 0,
+      net_avg_return_pct: 0,
+      net_profit_factor: 0,
+      net_top_win_pct: 0,
     },
   };
 }

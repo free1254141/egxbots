@@ -71,12 +71,30 @@ def _get_sent_cache_state(sb, as_of_date: str) -> Dict[str, Any]:
     return empty_state
 
 
+def _intraday_delay_minutes(trades: List[Dict[str, Any]]) -> int:
+    values = []
+    for t in trades or []:
+        try:
+            value = int(t.get('data_delay_seconds'))
+            if value > 0:
+                values.append(value)
+        except (TypeError, ValueError):
+            continue
+    return max(1, int(round((max(values) if values else 900) / 60.0)))
+
+
 def build_vip_entry_message(trades: List[Dict[str, Any]], as_of_date: str, web_origin: str) -> str:
     if trades and all(t.get('entry_kind') == 'intraday_observed' for t in trades):
-        lines = ['⚡ *دخول مضاربة قصيرة أثناء الجلسة*', f'📅 `{as_of_date}`']
+        delay_minutes = _intraday_delay_minutes(trades)
+        lines = ['⚡ *دخول مضاربة قصيرة أثناء الجلسة*', f'📅 `{as_of_date}`',
+                 f'🕒 *تنبيه تأخير البيانات:* سعر المزود متأخر ~{delay_minutes} دقيقة عن البورصة، '
+                 'ووقت الرصد هو وقت قراءة السعر لا وقت الصفقة.']
         for trade in trades:
+            entry = float(trade['entry_price'])
+            max_entry = float(trade.get('max_entry_price') or entry * 1.005)
             lines.extend([f"🔹 *{trade.get('name_ar') or trade['symbol']}* (`{trade['symbol']}`)",
-                          f"• سعر الدخول المرصود: `{float(trade['entry_price']):.3f}` ج.م",
+                          f"• سعر الدخول المرصود: `{entry:.3f}` ج.م",
+                          f"• أقصى سعر دخول مقبول: `{max_entry:.3f}` ج.م (+0.5%) — فوقه تُلغى الصفقة",
                           f"• وقت الرصد: `{trade['observed_at']}`",
                           f"• الوقف المبدئي: `{float(trade.get('stop_loss') or 0):.3f}` ج.م",
                           '• المتابعة تبدأ من وقت الرصد؛ لا نستخدم أعلى أو أدنى اليوم السابق للرصد كتنفيذ.'])
@@ -86,6 +104,7 @@ def build_vip_entry_message(trades: List[Dict[str, Any]], as_of_date: str, web_o
     lines = [
         "⚡ *إشارات مضاربة قصيرة جديدة (نظام الزخم ⚡ PRO)*",
         f"📅 رُصدت بنهاية جلسة: `{as_of_date}` | 🎯 *التنفيذ: مع افتتاح جلسة الغد*",
+        "🕒 *نوع البيانات:* إغلاق جلسة مؤكد — لا تُبنى هذه الإشارة على سعر متأخر.",
         "━━━━━━━━━━━━━━━━━━━━",
         "تم رصد اختراق قواعد سعرية مع انفجار سيولة مؤسسية (>140%) جاهزة للدخول غداً:",
         ""
@@ -128,6 +147,8 @@ def build_free_entry_message(trades: List[Dict[str, Any]], as_of_date: str, web_
     if trades and all(t.get('entry_kind') == 'intraday_observed' for t in trades):
         return '\n'.join(['رصد فرص مضاربة قصيرة أثناء الجلسة', f'{as_of_date}',
                           'الدخول بسعر مرصود وقت إصدار الإشارة وليس بافتتاح سابق لها.',
+                          f"سعر المزود متأخر ~{_intraday_delay_minutes(trades)} دقيقة عن البورصة، "
+                          'ولا نطارد السعر فوق سعر الرصد.',
                           f'{web_origin}/scanner/backtests?tab=short_swings'])
     """Format masked teaser signals for the Free channel."""
     lines = [

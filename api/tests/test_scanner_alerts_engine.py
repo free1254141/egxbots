@@ -737,7 +737,7 @@ def test_execute_scanner_uses_live_overlay_to_unblock_morning_and_filter_stale_u
     monkeypatch.setattr(
         eng,
         "_fetch_live_egx_market_snapshot",
-        lambda limit=350: {
+        lambda limit=350, meta=None: {
             "LIVE1": {
                 "close": 10.35,
                 "open": 10.05,
@@ -796,20 +796,27 @@ def test_execute_scanner_uses_live_overlay_to_unblock_morning_and_filter_stale_u
     monkeypatch.setattr(eng, "supabase_get", _fake_get)
     res = eng.execute_scanner_alerts_native(force=False, force_dispatch=False)
     assert res["ok"] is True
-    assert res["data_source"] == "tradingview_live_overlay"
+    assert res["data_source"] == "tradingview_delayed_900"
     assert res["live_overlay_count"] == 1
     assert res["alerts_dispatched"] == 1
     assert len(sent_texts) == 1
     assert "#LIVE1" in sent_texts[0]
     assert "#STALE1" not in sent_texts[0]
+    # The channel must be told the price is delayed and where pursuing it stops.
+    assert "متأخر" in sent_texts[0]
+    assert "أقصى سعر دخول" in sent_texts[0]
+    assert "قاعدة تنفيذ" in sent_texts[0]
 
     bot_payload = [p for tbl, p in saved_states if tbl == "bot_states"][-1]["state"]
-    assert bot_payload["last_scan"]["data_source"] == "tradingview_live_overlay"
+    assert bot_payload["last_scan"]["data_source"] == "tradingview_delayed_900"
     assert bot_payload["last_scan"]["effective_as_of_date"] == "2026-12-08"
+    assert bot_payload["last_scan"]["data_delay_seconds"] == 900
     assert len(bot_payload["active_signals"]) == 1
     assert bot_payload["active_signals"][0]["symbol"] == "LIVE1"
     assert bot_payload["active_signals"][0]["entry_price"] == pytest.approx(10.35)
     assert bot_payload["active_signals"][0]["entry_date"] == "2026-12-08"
+    # The batch was delivered, so this signal is allowed to enter the KPIs.
+    assert bot_payload["active_signals"][0]["delivered"] is True
 
 
 def test_live_overlay_still_blocks_runaway_open_spike(monkeypatch):
@@ -829,7 +836,7 @@ def test_live_overlay_still_blocks_runaway_open_spike(monkeypatch):
     monkeypatch.setattr(
         eng,
         "_fetch_live_egx_market_snapshot",
-        lambda limit=350: {
+        lambda limit=350, meta=None: {
             "SPIKE1": {
                 "close": 10.65,
                 "open": 10.00,
@@ -871,7 +878,7 @@ def test_live_overlay_still_blocks_runaway_open_spike(monkeypatch):
     monkeypatch.setattr(eng, "supabase_get", _fake_get)
     res = eng.execute_scanner_alerts_native(force=False, force_dispatch=False)
     assert res["ok"] is True
-    assert res["data_source"] == "tradingview_live_overlay"
+    assert res["data_source"] == "tradingview_delayed_900"
     assert res["alerts_dispatched"] == 0
     assert sent_texts == []
 

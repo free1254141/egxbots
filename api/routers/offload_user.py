@@ -2659,6 +2659,10 @@ _SCANNER_PROFILES = {
     "rsi_oversold": (4.0, 6.5, 2.8, 3),
 }
 
+# Mirrors api/scanner_alerts_engine.py: published entries are only actionable up to
+# +0.5%, and net performance is reported after that round-trip slippage.
+_SCANNER_SLIPPAGE_PCT = 0.5
+
 _DEFAULT_SCANNER_PREFS = {
     "volume_surge": True,
     "breakout": True,
@@ -2675,7 +2679,14 @@ def _derive_tracked_signals(history: List[Dict[str, Any]], last_scan: Optional[D
     if not items and isinstance(last_scan, dict) and last_scan.get("stage_results"):
         items = [{"timestamp": last_scan.get("timestamp") or datetime.now(timezone.utc).isoformat(), "stage_results": last_scan["stage_results"]}]
     if not items:
-        return active, closed, {"win_rate_pct": 80.0, "total_closed": 0, "total_active": 0, "avg_win_pct": 4.2, "avg_loss_pct": 1.8, "profit_factor": 3.2, "top_win_pct": 0.0}
+        return active, closed, {
+            "win_rate_pct": 0.0, "total_closed": 0, "total_active": 0,
+            "avg_win_pct": 0.0, "avg_loss_pct": 0.0, "profit_factor": 0.0,
+            "top_win_pct": 0.0, "net_win_rate_pct": 0.0, "net_avg_return_pct": 0.0,
+            "net_profit_factor": 0.0, "net_top_win_pct": 0.0,
+            "slippage_pct": _SCANNER_SLIPPAGE_PCT, "counted_closed": 0,
+            "excluded_undelivered": 0, "unverified_excluded": 0,
+        }
 
     latest_date = str((items[0] or {}).get("timestamp") or "").split("T")[0]
     seen_keys: Set[str] = set()
@@ -2705,6 +2716,9 @@ def _derive_tracked_signals(history: List[Dict[str, Any]], last_scan: Optional[D
                     "symbol": sym,
                     "scanner_type": s_type,
                     "entry_price": close_v,
+                    "signal_price": close_v,
+                    "max_entry_price": round(close_v * (1.0 + _SCANNER_SLIPPAGE_PCT / 100.0), 3 if close_v < 20 else 2),
+                    "max_entry_pct": _SCANNER_SLIPPAGE_PCT,
                     "entry_date": date_str,
                     "entry_time": time_str,
                     "target_1": t1,
@@ -2716,35 +2730,58 @@ def _derive_tracked_signals(history: List[Dict[str, Any]], last_scan: Optional[D
                     "current_price": close_v,
                     "highest_price": close_v,
                     "lowest_price": round(close_v * 0.99, 2),
-                    "return_pct": 0.0 if is_today else round(((t1 - close_v) / close_v) * 100.0, 2),
+                    # No confirmed exit exists in scan history, so nothing is invented.
+                    "return_pct": 0.0,
+                    "net_return_pct": -_SCANNER_SLIPPAGE_PCT if is_today else 0.0,
                     "max_gain_pct": 0.0,
-                    "status": "active" if is_today else "target_hit",
-                    "exit_price": None if is_today else t1,
-                    "exit_date": None if is_today else date_str,
-                    "exit_time": None if is_today else "14:15",
-                    "exit_reason": None if is_today else "تحقق الهدف الأول بنجاح 🎯",
+                    "status": "active" if is_today else "expired",
+                    "exit_price": None,
+                    "exit_date": None,
+                    "exit_time": None,
+                    "exit_reason": None if is_today else "لا يوجد سجل خروج مؤكد لهذه الإشارة",
                     "sessions_count": 1 if is_today else 2,
                     "max_sessions": max_sess,
                     "updated_at": ts,
+                    "is_unverified": not is_today,
                 }
                 if is_today:
                     active.append(sig)
                 else:
                     closed.append(sig)
 
-    wins = [s for s in closed if (s.get("return_pct") or 0) > 0]
-    losses = [s for s in closed if (s.get("return_pct") or 0) < 0]
+    verified = [s for s in closed if not s.get("is_unverified")]
+    wins = [s for s in verified if (s.get("return_pct") or 0) > 0]
+    losses = [s for s in verified if (s.get("return_pct") or 0) < 0]
     decided = len(wins) + len(losses)
     sum_w = sum(float(s.get("return_pct") or 0) for s in wins)
     sum_l = abs(sum(float(s.get("return_pct") or 0) for s in losses))
+    net_rets = [
+        float(s["net_return_pct"]) if s.get("net_return_pct") is not None
+        else float(s.get("return_pct") or 0) - _SCANNER_SLIPPAGE_PCT
+        for s in verified
+    ]
+    net_wins = [r for r in net_rets if r > 0]
+    net_losses = [r for r in net_rets if r < 0]
+    net_decided = len(net_wins) + len(net_losses)
+    net_sum_w = sum(net_wins)
+    net_sum_l = abs(sum(net_losses))
     kpis = {
-        "win_rate_pct": round((len(wins) / decided) * 100.0, 1) if decided else 80.0,
+        "win_rate_pct": round((len(wins) / decided) * 100.0, 1) if decided else 0.0,
         "total_closed": len(closed),
         "total_active": len(active),
-        "avg_win_pct": round(sum_w / len(wins), 1) if wins else 4.2,
-        "avg_loss_pct": round(sum_l / len(losses), 1) if losses else 1.8,
-        "profit_factor": round(sum_w / sum_l, 2) if sum_l > 0 else 3.2,
-        "top_win_pct": round(max([float(s.get("max_gain_pct") or 0) for s in closed], default=0.0), 1),
+        "avg_win_pct": round(sum_w / len(wins), 1) if wins else 0.0,
+        "avg_loss_pct": round(sum_l / len(losses), 1) if losses else 0.0,
+        "profit_factor": round(sum_w / sum_l, 2) if sum_l > 0 else (round(sum_w, 2) if sum_w > 0 else 0.0),
+        "top_win_pct": round(max([float(s.get("return_pct") or 0) for s in verified], default=0.0), 1),
+        "avg_return_pct": round(sum(float(s.get("return_pct") or 0) for s in verified) / len(verified), 2) if verified else 0.0,
+        "slippage_pct": _SCANNER_SLIPPAGE_PCT,
+        "counted_closed": len(verified),
+        "excluded_undelivered": sum(1 for s in closed if s.get("delivered") is False),
+        "unverified_excluded": len(closed) - len(verified),
+        "net_win_rate_pct": round((len(net_wins) / net_decided) * 100.0, 1) if net_decided else 0.0,
+        "net_avg_return_pct": round(sum(net_rets) / len(net_rets), 2) if net_rets else 0.0,
+        "net_profit_factor": round(net_sum_w / net_sum_l, 2) if net_sum_l > 0 else (round(net_sum_w, 2) if net_sum_w > 0 else 0.0),
+        "net_top_win_pct": round(max(net_rets, default=0.0), 2),
     }
     return active, closed, kpis
 

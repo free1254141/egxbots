@@ -240,8 +240,22 @@ def _emit_observed_quote(frame, required_session, callback, source):
         price, volume = float(row['close']), float(row['volume'])
         if not math.isfinite(price) or not math.isfinite(volume) or price <= 0 or volume <= 0:
             return
+        # The provider feed is delayed, so the newest bar is not "now". Keep its own
+        # timestamp so downstream messages can disclose how old the price really is.
+        # A daily bar is stamped at session midnight; that is not a trade time, so the
+        # delay is left unknown and the provider default is disclosed instead.
+        bar_ts = pd.Timestamp(row['ts'])
+        if bar_ts.tzinfo is None:
+            bar_ts = bar_ts.tz_localize('UTC')
+        is_daily_bar = bar_ts.hour == 0 and bar_ts.minute == 0 and bar_ts.second == 0
+        data_delay_seconds = None
+        price_as_of = None
+        if not is_daily_bar:
+            data_delay_seconds = int(max(0, (observed_at - bar_ts.to_pydatetime()).total_seconds()))
+            price_as_of = bar_ts.isoformat()
         callback({'price': price, 'volume': volume, 'date': required_session,
-                  'observed_at': observed_at.isoformat(), 'verified': True, 'source': source})
+                  'observed_at': observed_at.isoformat(), 'verified': True, 'source': source,
+                  'price_as_of': price_as_of, 'data_delay_seconds': data_delay_seconds})
     except (ValueError, TypeError, KeyError):
         return
 

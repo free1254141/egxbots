@@ -43,6 +43,25 @@ BOT_STATE_KEY = "scanner_alerts"
 DEFAULT_VIP_CHANNEL_CHAT_ID = "-1003906516349"
 DEFAULT_FREE_CHANNEL_CHAT_ID = "-1002083067817_153"
 
+# TradingView's EGX feed reports update_mode=delayed_streaming_900 for every sampled
+# symbol, so the price shown is ~15 minutes behind the exchange. Never present it as
+# a tick-by-tick quote; disclose the delay next to every published entry.
+TV_PROVIDER = "tradingview_screener"
+TV_DATA_DELAY_SECONDS = 900
+TV_PRICE_SOURCE = "tradingview_delayed_900"
+
+# Execution realism: entries are published at the signal price but the user cannot
+# reliably fill there. 0.5% covers the observed bid/ask + reaction slippage, and it
+# is also the widest price that still preserves the advertised R:R.
+SLIPPAGE_PCT = 0.5
+MAX_ENTRY_PCT = 0.5
+
+# Signals fired after this Cairo time cannot realistically be acted on before the
+# close, so they are published as "watch next session" instead of fresh entries.
+LATE_SIGNAL_CUTOFF = "13:30"
+# A stock already this far above the day open is extended; warn instead of "enter now".
+EXTENDED_FROM_OPEN_PCT = 3.0
+
 SCANNER_PROFILES = {
     "volume_surge": {
         "t1_pct": 4.5,
@@ -241,11 +260,24 @@ def confirm_dispatch_slot(dispatch_id: Optional[str], message_id: Optional[int])
         return
     try:
         payload = {"p_dispatch_id": dispatch_id}
-        if message_id is not None:
+        # `True`/`False` are ints in Python; sending them would persist message_id=1.
+        # Only a real Telegram message id is meaningful here.
+        if message_id is not None and not isinstance(message_id, bool) and int(message_id) > 0:
             payload["p_message_id"] = int(message_id)
         supabase_rpc("confirm_scanner_dispatch", payload)
     except Exception as e:
         logger.warning(f"[SCANNER_LOCK] confirm_dispatch_slot error: {e}")
+
+
+def _message_id_of(send_result: Any) -> Optional[int]:
+    """Extract a real Telegram message id from send_telegram_alert's return value."""
+    if isinstance(send_result, bool) or send_result is None:
+        return None
+    try:
+        value = int(send_result)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
 
 
 def release_dispatch_slot(dispatch_id: Optional[str]):
@@ -259,7 +291,9 @@ def release_dispatch_slot(dispatch_id: Optional[str]):
         logger.warning(f"[SCANNER_LOCK] release_dispatch_slot error: {e}")
 
 
-def send_telegram_alert(chat_id: str, text: str, timeout: int = 15) -> bool:
+def send_telegram_alert(chat_id: str, text: str, timeout: int = 15) -> Any:
+    """Send a Telegram message. Returns True on success, the real message id when the
+    provider returns one, and False on failure. Callers must use `_message_id_of`."""
     if not chat_id:
         return False
 
@@ -347,9 +381,15 @@ def send_telegram_alert(chat_id: str, text: str, timeout: int = 15) -> bool:
 def calculate_trade_plan(close: float, scanner_type: str, exchange: str = "EGX") -> Dict[str, Any]:
     profiles = SAUDI_SCANNER_PROFILES if _is_saudi_exchange(exchange) else SCANNER_PROFILES
     prof = profiles.get(scanner_type, profiles["volume_surge"])
+    decimals = 3 if close < 20 else 2
     t1 = round(close * (1 + prof["t1_pct"] / 100.0), 2)
     t2 = round(close * (1 + prof["t2_pct"] / 100.0), 2)
     sl = round(close * (1 - prof["sl_pct"] / 100.0), 2)
+    # Widest fill that still keeps the advertised reward/risk intact. Levels are
+    # percentage-based (T1/SL are re-anchored to the user's actual fill), so paying
+    # up to +0.5% does not shrink the reward/risk ratio.
+    max_entry = round(close * (1 + MAX_ENTRY_PCT / 100.0), decimals)
+    rr = round(prof["t1_pct"] / max(0.1, prof["sl_pct"]), 2)
     return {
         "target_1": t1,
         "target_1_pct": prof["t1_pct"],
@@ -359,7 +399,13 @@ def calculate_trade_plan(close: float, scanner_type: str, exchange: str = "EGX")
         "stop_loss_pct": prof["sl_pct"],
         "max_sessions": prof["max_sessions"],
         "be_lock_pct": float(prof.get("be_lock_pct") or 0.0),
-        "risk_reward_ratio": round(prof["t1_pct"] / max(0.1, prof["sl_pct"]), 2),
+        "risk_reward_ratio": rr,
+        "max_entry_price": max_entry,
+        "max_entry_pct": MAX_ENTRY_PCT,
+        # Levels implied by filling at the max entry, keeping the same percentages.
+        "max_entry_stop_loss": round(max_entry * (1 - prof["sl_pct"] / 100.0), decimals),
+        "max_entry_target_1": round(max_entry * (1 + prof["t1_pct"] / 100.0), decimals),
+        "risk_reward_at_max_entry": rr,
     }
 
 def count_elapsed_sessions(entry_date: str, current_date: str) -> int:
@@ -706,6 +752,10 @@ def step_scanner_lifecycle(
     exchange: str = "EGX",
     confirmed_action_dates: Optional[Dict[str, List[str]]] = None,
     blocked_symbols: Optional[Set[str]] = None,
+    data_delay_seconds: int = TV_DATA_DELAY_SECONDS,
+    price_as_of: Optional[str] = None,
+    price_source: str = "unknown",
+    assume_delivered: bool = False,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Advance tracked scanner signals using exchange-calibrated breakeven, target, stop, and expiry rules."""
     is_saudi = _is_saudi_exchange(exchange)
@@ -751,6 +801,7 @@ def step_scanner_lifecycle(
             "highest_price": highest_price,
             "lowest_price": lowest_price,
             "return_pct": return_pct,
+            "net_return_pct": round(return_pct - SLIPPAGE_PCT, 2),
             "max_gain_pct": max(float(sig.get("max_gain_pct") or 0.0), max_gain_pct),
             "sessions_count": elapsed_sessions,
             "updated_at": now_iso,
@@ -951,11 +1002,23 @@ def step_scanner_lifecycle(
                 if _is_symbol_active_or_closed_today(cand["symbol"]):
                     continue
                 plan = calculate_trade_plan(cand["close"], scanner_type, exchange=exchange)
+                bar = latest_by_symbol.get(cand["symbol"]) or {}
+                bar_open = float(bar.get("open") or 0.0)
+                close_px = float(cand["close"] or 0.0)
+                dist_from_open = (
+                    round(((close_px - bar_open) / bar_open) * 100.0, 2)
+                    if bar_open > 0 and close_px > 0
+                    else 0.0
+                )
+                is_late_session = action_time >= LATE_SIGNAL_CUTOFF
                 new_sig = {
                     "id": f"{cand['symbol']}_{action_date}_{scanner_type}",
                     "symbol": cand["symbol"],
                     "scanner_type": scanner_type,
                     "entry_price": cand["close"],
+                    # Raw signal price is kept immutable for audit; entry_price is the
+                    # same number, and max_entry_price is what the user may actually pay.
+                    "signal_price": cand["close"],
                     "entry_date": action_date,
                     "entry_time": action_time,
                     "target_1": plan["target_1"],
@@ -964,19 +1027,38 @@ def step_scanner_lifecycle(
                     "target_2_pct": plan["target_2_pct"],
                     "stop_loss": plan["stop_loss"],
                     "stop_loss_pct": plan["stop_loss_pct"],
+                    "max_entry_price": plan["max_entry_price"],
+                    "max_entry_pct": plan["max_entry_pct"],
+                    "risk_reward_at_max_entry": plan["risk_reward_at_max_entry"],
+                    "distance_from_open_pct": dist_from_open,
+                    "is_extended_from_open": dist_from_open > EXTENDED_FROM_OPEN_PCT,
+                    "is_late_session": is_late_session,
+                    "session_note": "للمتابعة في الجلسة القادمة" if is_late_session else None,
                     "current_price": cand["close"],
                     "highest_price": cand["close"],
                     "lowest_price": cand["close"],
                     "return_pct": 0.0,
+                    "net_return_pct": round(-SLIPPAGE_PCT, 2),
                     "max_gain_pct": 0.0,
                     "status": "active",
                     "sessions_count": 1,
                     "max_sessions": plan["max_sessions"],
+                    "data_delay_seconds": int(data_delay_seconds or 0),
+                    "price_as_of": price_as_of,
+                    "price_source": price_source,
+                    "delivered": bool(assume_delivered),
+                    "delivered_at": now_iso if assume_delivered else None,
                     "updated_at": now_iso,
                 }
                 if plan.get("be_lock_pct", 0.0) > 0:
                     new_sig["be_lock_pct"] = plan["be_lock_pct"]
                 still_active_signals.append(new_sig)
+
+    # Net (post-slippage) return for every closed signal, including legacy rows.
+    # Gross `return_pct` stays untouched for audit.
+    for sig in current_closed:
+        if sig.get("return_pct") is not None:
+            sig["net_return_pct"] = round(float(sig.get("return_pct") or 0.0) - SLIPPAGE_PCT, 2)
 
     return still_active_signals, current_closed, hit_target_signals, stopped_out_signals
 
@@ -985,27 +1067,74 @@ def compute_scanner_signals_kpis(
     final_closed: List[Dict[str, Any]],
     final_active: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """Compute exact Fast Scanner portfolio KPIs matching EGX UI contract."""
-    closed_wins = [s for s in final_closed if float(s.get("return_pct") or 0.0) > 0]
-    closed_losses = [s for s in final_closed if float(s.get("return_pct") or 0.0) < 0]
-    sum_wins = sum(float(s.get("return_pct") or 0.0) for s in closed_wins)
-    sum_losses = abs(sum(float(s.get("return_pct") or 0.0) for s in closed_losses))
+    """Compute exact Fast Scanner portfolio KPIs matching EGX UI contract.
 
-    decided_count = len(closed_wins) + len(closed_losses)
-    breakeven_count = sum(1 for s in final_closed if float(s.get("return_pct") or 0.0) == 0.0)
-    win_rate = round((len(closed_wins) / decided_count) * 100, 1) if decided_count > 0 else 0.0
-    strict_win_rate = round((len(closed_wins) / len(final_closed)) * 100, 1) if final_closed else 0.0
-    profit_factor = round(sum_wins / sum_losses, 2) if sum_losses > 0 else (round(sum_wins, 2) if sum_wins > 0 else 0.0)
+    Two families of numbers are published:
+    - gross: raw signal price vs exit price (audit, comparable to the old UI);
+    - net: gross minus `SLIPPAGE_PCT` on every round trip (what a user could keep).
+
+    Signals that provably never reached the channel (`delivered is False`) are not
+    counted, so the published performance is not inflated by invisible signals.
+    """
+    counted = [s for s in final_closed if s.get("delivered") is not False]
+    excluded_undelivered = len(final_closed) - len(counted)
+    legacy_unknown = sum(1 for s in counted if s.get("delivered") is None)
+
+    def _rets(signals: List[Dict[str, Any]], net: bool) -> List[float]:
+        out: List[float] = []
+        for s in signals:
+            gross = float(s.get("return_pct") or 0.0)
+            if net:
+                explicit = s.get("net_return_pct")
+                out.append(float(explicit) if explicit is not None else gross - SLIPPAGE_PCT)
+            else:
+                out.append(gross)
+        return out
+
+    def _summarize(rets: List[float]) -> Dict[str, float]:
+        wins = [r for r in rets if r > 0]
+        losses = [r for r in rets if r < 0]
+        decided = len(wins) + len(losses)
+        sum_wins = sum(wins)
+        sum_losses = abs(sum(losses))
+        return {
+            "win_rate_pct": round((len(wins) / decided) * 100, 1) if decided > 0 else 0.0,
+            "strict_win_rate_pct": round((len(wins) / len(rets)) * 100, 1) if rets else 0.0,
+            "avg_return_pct": round(sum(rets) / len(rets), 2) if rets else 0.0,
+            "avg_win_pct": round(sum_wins / len(wins), 1) if wins else 0.0,
+            "avg_loss_pct": round(sum_losses / len(losses), 1) if losses else 0.0,
+            "profit_factor": round(sum_wins / sum_losses, 2) if sum_losses > 0 else (round(sum_wins, 2) if sum_wins > 0 else 0.0),
+            "top_win_pct": max(rets, default=0.0),
+        }
+
+    gross = _summarize(_rets(counted, net=False))
+    net = _summarize(_rets(counted, net=True))
+    breakeven_count = sum(1 for s in counted if float(s.get("return_pct") or 0.0) == 0.0)
+
     return {
-        "win_rate_pct": win_rate,
-        "strict_win_rate_pct": strict_win_rate,
+        # gross (audit) numbers
+        "win_rate_pct": gross["win_rate_pct"],
+        "strict_win_rate_pct": gross["strict_win_rate_pct"],
         "breakeven_count": breakeven_count,
         "total_closed": len(final_closed),
         "total_active": len(final_active),
-        "avg_win_pct": round(sum_wins / len(closed_wins), 1) if closed_wins else 0.0,
-        "avg_loss_pct": round(sum_losses / len(closed_losses), 1) if closed_losses else 0.0,
-        "profit_factor": profit_factor,
-        "top_win_pct": max((float(s.get("return_pct") or 0.0) for s in final_closed), default=0.0),
+        "avg_win_pct": gross["avg_win_pct"],
+        "avg_loss_pct": gross["avg_loss_pct"],
+        "profit_factor": gross["profit_factor"],
+        "top_win_pct": gross["top_win_pct"],
+        "avg_return_pct": gross["avg_return_pct"],
+        # net (realistic) numbers
+        "slippage_pct": SLIPPAGE_PCT,
+        "counted_closed": len(counted),
+        "excluded_undelivered": excluded_undelivered,
+        "legacy_unknown_delivery": legacy_unknown,
+        "net_win_rate_pct": net["win_rate_pct"],
+        "net_strict_win_rate_pct": net["strict_win_rate_pct"],
+        "net_avg_return_pct": net["avg_return_pct"],
+        "net_avg_win_pct": net["avg_win_pct"],
+        "net_avg_loss_pct": net["avg_loss_pct"],
+        "net_profit_factor": net["profit_factor"],
+        "net_top_win_pct": net["top_win_pct"],
     }
 
 
@@ -1154,6 +1283,8 @@ def run_scanner_alerts_simulation(
             causal_be_prev_only=causal_be_prev_only,
             exchange=ex_norm,
             confirmed_action_dates=confirmed_action_dates,
+            price_source="simulation",
+            assume_delivered=True,
         )
 
         last_stage_results = {
@@ -1295,34 +1426,106 @@ def _build_cairo_datetime(cairo: Dict[str, Any]) -> datetime:
         return datetime.now(CAIRO_TZ)
 
 
-def _fetch_live_egx_market_snapshot(limit: int = 350) -> Dict[str, Dict[str, float]]:
-    """Fetch a single batch live EGX snapshot (price, OHLC, volume, RSI, MAs) from TradingView Screener."""
+def _tv_delay_seconds_from_update_mode(update_mode: Any) -> int:
+    """Derive the documented delay from TradingView's `update_mode` field."""
+    match = re.search(r"_(\d+)\s*$", str(update_mode or "").strip())
+    if match:
+        try:
+            value = int(match.group(1))
+            if 0 < value <= 3600:
+                return value
+        except ValueError:
+            pass
+    return TV_DATA_DELAY_SECONDS
+
+
+def _tv_price_as_of(lp_time: Any, now_dt: datetime, delay_seconds: int) -> datetime:
+    """Best-effort timestamp of the last provider price update (UTC)."""
+    epoch = _safe_finite_float(lp_time)
+    if epoch and epoch > 0:
+        if epoch > 1e11:  # milliseconds
+            epoch = epoch / 1000.0
+        try:
+            candidate = datetime.fromtimestamp(epoch, tz=timezone.utc)
+            # Reject impossible clock skew; a feed can lag but cannot be in the future.
+            if candidate <= now_dt + timedelta(minutes=2):
+                return candidate
+        except (OverflowError, OSError, ValueError):
+            pass
+    return now_dt - timedelta(seconds=delay_seconds)
+
+
+def _fetch_live_egx_market_snapshot(
+    limit: int = 350,
+    meta: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Dict[str, float]]:
+    """Fetch a single batch live EGX snapshot (price, OHLC, volume, RSI, MAs) from TradingView Screener.
+
+    The EGX feed is delayed (`update_mode=delayed_streaming_900`), so the snapshot
+    also reports how old the price really is. Callers must disclose that delay.
+    """
     if "pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST"):
         return {}
+    base_columns = (
+        "name",
+        "close",
+        "open",
+        "high",
+        "low",
+        "change",
+        "volume",
+        "RSI",
+        "EMA20",
+        "EMA50",
+        "BB.upper",
+        "relative_volume_10d_calc",
+    )
+    delay_meta_columns = ("update_mode", "lp_time")
+    now_utc = datetime.now(timezone.utc)
     try:
         from tradingview_screener import Query
-        q = (
-            Query()
-            .set_markets("egypt")
-            .select(
-                "name",
-                "close",
-                "open",
-                "high",
-                "low",
-                "change",
-                "volume",
-                "RSI",
-                "EMA20",
-                "EMA50",
-                "BB.upper",
-                "relative_volume_10d_calc",
-            )
-            .limit(max(50, int(limit)))
-        )
-        _, df = q.get_scanner_data()
-        if df is None or df.empty:
-            return {}
+    except Exception as exc:
+        logger.warning(f"[SCANNER_PY] tradingview_screener unavailable: {exc}")
+        return {}
+
+    df = None
+    used_meta_columns = False
+    for columns in (base_columns + delay_meta_columns, base_columns):
+        try:
+            q = Query().set_markets("egypt").select(*columns).limit(max(50, int(limit)))
+            _, df = q.get_scanner_data()
+            used_meta_columns = columns is not base_columns
+            break
+        except Exception as exc:
+            logger.warning(f"[SCANNER_PY] Live batch market snapshot columns {len(columns)} skipped: {exc}")
+            df = None
+    if df is None or df.empty:
+        return {}
+
+    delay_seconds = TV_DATA_DELAY_SECONDS
+    update_mode = None
+    lp_time = None
+    if used_meta_columns and "update_mode" in df.columns:
+        modes = [m for m in df["update_mode"].dropna().unique().tolist() if str(m).strip()]
+        if modes:
+            update_mode = str(modes[0])
+            delay_seconds = _tv_delay_seconds_from_update_mode(update_mode)
+    if used_meta_columns and "lp_time" in df.columns:
+        lp_series = df["lp_time"].dropna()
+        if not lp_series.empty:
+            lp_time = _safe_finite_float(lp_series.max())
+
+    price_as_of = _tv_price_as_of(lp_time, now_utc, delay_seconds)
+    if meta is not None:
+        meta.update({
+            "provider": TV_PROVIDER,
+            "update_mode": update_mode or f"delayed_streaming_{delay_seconds}",
+            "data_delay_seconds": delay_seconds,
+            "price_as_of": price_as_of.isoformat(),
+            "delay_verified": used_meta_columns and update_mode is not None,
+        })
+
+    try:
         out: Dict[str, Dict[str, float]] = {}
         for _, row in df.iterrows():
             sym = _norm_scanner_symbol(row.get("name"))
@@ -1373,6 +1576,8 @@ def _merge_live_egx_snapshot_into_latest(
     cairo_now: Optional[datetime] = None,
     today_str: Optional[str] = None,
     is_trading_hours: bool = False,
+    data_delay_seconds: int = TV_DATA_DELAY_SECONDS,
+    price_as_of: Optional[str] = None,
 ) -> Tuple[Dict[str, Dict[str, Any]], int]:
     """Overlay live TradingView quotes/volume onto baseline DB indicators with Bayesian intraday volume pacing."""
     now_dt = cairo_now or datetime.now(CAIRO_TZ)
@@ -1441,6 +1646,8 @@ def _merge_live_egx_snapshot_into_latest(
         row["r_vol"] = eff_r_vol
         row["r_vol_mode"] = r_vol_mode
         row["is_live_overlay"] = True
+        row["data_delay_seconds"] = int(data_delay_seconds or 0)
+        row["price_as_of"] = price_as_of
         merged[sym] = row
 
     return merged, matched_count
@@ -1475,9 +1682,14 @@ def _filter_runaway_live_gap_candidates(
     cands: List[Dict[str, Any]],
     live_quotes: Dict[str, float],
     latest_by_symbol: Optional[Dict[str, Dict[str, Any]]] = None,
-    max_gap_pct: float = 3.0,
+    max_gap_pct: float = MAX_ENTRY_PCT,
 ) -> List[Dict[str, Any]]:
-    """Drop fresh scanner buy candidates whose live price already gapped > max_gap_pct above signal close."""
+    """Drop fresh candidates whose price already left the published max entry.
+
+    A signal is only useful if the user can still fill near the published price while
+    the advertised reward/risk holds. Anything more than `MAX_ENTRY_PCT` above the
+    signal price is no longer that trade, so it is not published as a fresh entry.
+    """
     if not cands:
         return []
     kept: List[Dict[str, Any]] = []
@@ -1490,16 +1702,47 @@ def _filter_runaway_live_gap_candidates(
         live_px = float(live_quotes.get(sym) or 0.0)
         if live_px > 0 and ((live_px - sig_close) / sig_close) * 100.0 > max_gap_pct:
             logger.info(
-                f"[SCANNER_PY] Skipping runaway-gap signal #{sym}: signal={sig_close:.2f} vs live={live_px:.2f} (>+{max_gap_pct:.1f}%)"
+                f"[SCANNER_PY] Skipping #{sym}: price already above max entry "
+                f"(signal={sig_close:.2f}, live={live_px:.2f}, limit=+{max_gap_pct:.1f}%)"
             )
             continue
         bar = symbol_map.get(sym) or {}
         bar_open = float(bar.get("open") or 0.0)
         if bar_open > 0 and sig_close > bar_open * 1.055:
-            # Avoid chasing late intraday vertical spikes (>+5.5% from open)
+            # Hard guard against publishing a vertical spike that is about to mean-revert.
+            logger.info(
+                f"[SCANNER_PY] Skipping #{sym}: +{((sig_close / bar_open) - 1) * 100:.1f}% above the day open"
+            )
             continue
         kept.append(cand)
     return kept
+
+
+def _entry_guidance_lines(
+    symbol: str,
+    signal_price: float,
+    plan: Dict[str, Any],
+    bar_open: float,
+    *,
+    is_late_session: bool,
+) -> List[str]:
+    """Execution guardrails published next to every fresh signal."""
+    out: List[str] = [
+        f"   ⛔ أقصى سعر دخول: <b>{plan['max_entry_price']:.2f} ج.م</b> "
+        f"(+{plan['max_entry_pct']:.1f}% فوق سعر الرصد، عائد/مخاطرة 1:{plan['risk_reward_at_max_entry']:.2f})",
+        f"   📐 لو دخلت عند الحد الأقصى: الوقف <b>{plan['max_entry_stop_loss']:.2f}</b> "
+        f"والهدف <b>{plan['max_entry_target_1']:.2f}</b> (نفس النسب من سعر تنفيذك)",
+    ]
+    if bar_open > 0 and signal_price > 0:
+        dist = ((signal_price / bar_open) - 1.0) * 100.0
+        if dist > EXTENDED_FROM_OPEN_PCT:
+            out.append(
+                f"   ⚠️ السهم ممتد <b>+{dist:.1f}%</b> عن افتتاح الجلسة — لا تطارده، "
+                f"انتظر ارتداداً إلى سعر الدخول"
+            )
+    if is_late_session:
+        out.append("   🌙 إشارة متأخرة: <b>للمتابعة في الجلسة القادمة</b> (لا تُنفَّذ قبل إغلاق اليوم)")
+    return out
 
 
 def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = False) -> Dict[str, Any]:
@@ -1584,9 +1827,10 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
 
     # Overlay live TradingView batch quotes & volume during trading hours (or forced scans)
     live_snapshot: Dict[str, Dict[str, float]] = {}
+    live_meta: Dict[str, Any] = {}
     live_overlay_count = 0
     if cairo["is_trading_hours"] or force:
-        live_snapshot = _fetch_live_egx_market_snapshot()
+        live_snapshot = _fetch_live_egx_market_snapshot(meta=live_meta)
         if live_snapshot:
             latest_by_symbol, live_overlay_count = _merge_live_egx_snapshot_into_latest(
                 latest_by_symbol,
@@ -1594,16 +1838,21 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
                 cairo_now=_build_cairo_datetime(cairo),
                 today_str=cairo["date_str"],
                 is_trading_hours=bool(cairo["is_trading_hours"]),
+                data_delay_seconds=int(live_meta.get("data_delay_seconds") or TV_DATA_DELAY_SECONDS),
+                price_as_of=live_meta.get("price_as_of"),
             )
 
     min_live_required = 50 if len(latest_by_symbol) >= 80 else max(1, len(latest_by_symbol) // 2)
     live_overlay_applied = bool(live_snapshot and live_overlay_count >= min_live_required)
     effective_as_of_date = cairo["date_str"] if live_overlay_applied else as_of_date
-    data_source = "tradingview_live_overlay" if live_overlay_applied else "supabase_indicators"
+    data_source = TV_PRICE_SOURCE if live_overlay_applied else "supabase_indicators"
+    data_delay_seconds = int(live_meta.get("data_delay_seconds") or TV_DATA_DELAY_SECONDS)
+    price_as_of = live_meta.get("price_as_of")
     if live_overlay_applied:
         logger.info(
             f"[SCANNER_PY] Live TradingView overlay active: {live_overlay_count}/{len(latest_by_symbol)} "
-            f"EGX symbols updated (db_date={as_of_date}, effective_date={effective_as_of_date})"
+            f"EGX symbols updated (db_date={as_of_date}, effective_date={effective_as_of_date}, "
+            f"delay={data_delay_seconds}s, price_as_of={price_as_of})"
         )
 
     # Load sent_today tracking
@@ -1696,6 +1945,9 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
         exchange="EGX",
         confirmed_action_dates=confirmed_action_dates,
         blocked_symbols=cross_open_syms,
+        data_delay_seconds=data_delay_seconds,
+        price_as_of=price_as_of,
+        price_source=data_source,
     )
 
     # Send Follow-Up Target Hit Alerts (VIP & Free channels)
@@ -1752,7 +2004,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             hit_lines.append("📲 <a href=\"https://egxbots.com/scanner/backtests?tab=fast_scanner\">عرض الشارت التفاعلي للإشارات المغلقة بلوحة الرصد اللحظي</a>")
             sent_hits_res = send_telegram_alert(vip_channel, "\n".join(hit_lines))
             if sent_hits_res:
-                confirm_dispatch_slot(lock_hits_id, sent_hits_res if isinstance(sent_hits_res, int) else None)
+                confirm_dispatch_slot(lock_hits_id, _message_id_of(sent_hits_res))
             else:
                 release_dispatch_slot(lock_hits_id)
         else:
@@ -1816,7 +2068,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             sl_lines.append("📲 <a href=\"https://egxbots.com/scanner/backtests?tab=fast_scanner\">مراجعة سجل الإشارات والشارت اللحظي بلوحة الرصد</a>")
             sent_stops_res = send_telegram_alert(vip_channel, "\n".join(sl_lines))
             if sent_stops_res:
-                confirm_dispatch_slot(lock_stops_id, sent_stops_res if isinstance(sent_stops_res, int) else None)
+                confirm_dispatch_slot(lock_stops_id, _message_id_of(sent_stops_res))
             else:
                 release_dispatch_slot(lock_stops_id)
         else:
@@ -1850,12 +2102,33 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
         else:
             regime_badge = "⚖️ توازن وتدوير سيولة (Balanced Rotation)"
 
+        delay_minutes = max(1, int(round(data_delay_seconds / 60.0)))
+        price_as_of_txt = ""
+        if price_as_of:
+            try:
+                price_as_of_txt = (
+                    datetime.fromisoformat(str(price_as_of).replace("Z", "+00:00"))
+                    .astimezone(CAIRO_TZ)
+                    .strftime("%H:%M")
+                )
+            except Exception:
+                price_as_of_txt = ""
+        is_late_session = cairo["time_str"] >= LATE_SIGNAL_CUTOFF
+
         lines = [
-            "⚡ <b>رادار التدفقات والسيولة اللحظي — EGX BOTS VIP</b>",
+            "⚡ <b>رادار التدفقات والسيولة — EGX BOTS VIP</b>",
             f"📊 <b>حالة السوق:</b> {regime_badge}",
             f"📈 الصاعد: <b>{positive_stocks}</b>  |  📉 الهابط: <b>{negative_stocks}</b>  |  ⚪ الثابت: <b>{neutral_stocks}</b>",
+            f"🕒 <b>مصدر السعر:</b> TradingView — متأخر ~{delay_minutes} دقيقة"
+            + (f" (آخر تحديث {price_as_of_txt} بتوقيت القاهرة)" if price_as_of_txt else ""),
             "━━━━━━━━━━━━━━━━━━━━",
         ]
+        if is_late_session:
+            lines.append(
+                f"🌙 <b>إشارات ما بعد {LATE_SIGNAL_CUTOFF}:</b> للمتابعة في الجلسة القادمة، "
+                "وليست دعوة دخول فوري قبل الإغلاق."
+            )
+            lines.append("")
 
         if final_vol:
             lines.append("🔥 <b>تدفق سيولة غير اعتيادية (High Relative Volume)</b>")
@@ -1869,6 +2142,11 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
                     f"   🚀 الهدف الممتد: <b>{p['target_2']:.2f} ج.م</b> (+{p['target_2_pct']:.1f}%)\n"
                     f"   🛑 وقف الخسارة: <b>{p['stop_loss']:.2f} ج.م</b> (-{p['stop_loss_pct']:.1f}%)"
                 )
+                lines.extend(_entry_guidance_lines(
+                    s["symbol"], float(s["close"]), p,
+                    float((latest_by_symbol.get(s["symbol"]) or {}).get("open") or 0.0),
+                    is_late_session=is_late_session,
+                ))
             lines.append("")
 
         if final_bo:
@@ -1883,6 +2161,11 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
                     f"   🚀 الهدف الممتد: <b>{p['target_2']:.2f} ج.م</b> (+{p['target_2_pct']:.1f}%)\n"
                     f"   🛑 وقف الخسارة: <b>{p['stop_loss']:.2f} ج.م</b> (-{p['stop_loss_pct']:.1f}%)"
                 )
+                lines.extend(_entry_guidance_lines(
+                    b["symbol"], float(b["close"]), p,
+                    float((latest_by_symbol.get(b["symbol"]) or {}).get("open") or 0.0),
+                    is_late_session=is_late_session,
+                ))
             lines.append("")
 
         if final_os:
@@ -1897,12 +2180,23 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
                     f"   🚀 الهدف الممتد: <b>{p['target_2']:.2f} ج.م</b> (+{p['target_2_pct']:.1f}%)\n"
                     f"   🛑 وقف الخسارة: <b>{p['stop_loss']:.2f} ج.م</b> (-{p['stop_loss_pct']:.1f}%)"
                 )
+                lines.extend(_entry_guidance_lines(
+                    o["symbol"], float(o["close"]), p,
+                    float((latest_by_symbol.get(o["symbol"]) or {}).get("open") or 0.0),
+                    is_late_session=is_late_session,
+                ))
             lines.append("")
 
         lines.append("━━━━━━━━━━━━━━━━━━━━")
-        lines.append("⚠️ <i>قاعدة تنفيذ: لا تطارد السهم إذا سبق سعر الشاشة سعر الرصد بأكثر من +2%.</i>")
-        lines.append(f"🕒 <b>توقيت الرصد:</b> {cairo['time_str']} بتوقيت القاهرة")
-        lines.append("📲 <a href=\"https://egxbots.com/scanner/backtests?tab=fast_scanner\">فتح شارت وإشارات الرصد اللحظي</a>")
+        lines.append(
+            "⚠️ <b>قاعدة تنفيذ:</b> لا تشترِ فوق «أقصى سعر دخول» — فوقه تنهار نسبة المخاطرة/العائد "
+            "التي بُني عليها الهدف والوقف."
+        )
+        lines.append(
+            f"🕒 <b>توقيت الرصد:</b> {cairo['time_str']} بتوقيت القاهرة — "
+            f"والسعر من مزود TradingView متأخر ~{delay_minutes} دقيقة، فقد يكون السعر الحالي مختلفاً."
+        )
+        lines.append("📲 <a href=\"https://egxbots.com/scanner/backtests?tab=fast_scanner\">فتح شارت وإشارات الرصد</a>")
 
         batch_symbols = [s["symbol"] for s in final_vol + final_bo + final_os]
         allowed_batch, lock_batch_id = acquire_dispatch_slot(
@@ -1918,7 +2212,20 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             sent_batch_res = send_telegram_alert(vip_channel, text)
             if sent_batch_res:
                 alerts_dispatched = 1
-                confirm_dispatch_slot(lock_batch_id, sent_batch_res if isinstance(sent_batch_res, int) else None)
+                batch_msg_id = _message_id_of(sent_batch_res)
+                confirm_dispatch_slot(lock_batch_id, batch_msg_id)
+                delivered_at = datetime.now(timezone.utc).isoformat()
+                batch_norm = {_norm_scanner_symbol(b) for b in batch_symbols}
+                for s in still_active_signals:
+                    if (
+                        s.get("entry_date") == cairo["date_str"]
+                        and _norm_scanner_symbol(s.get("symbol")) in batch_norm
+                    ):
+                        # Only signals that actually reached the channel count in KPIs.
+                        s["delivered"] = True
+                        s["delivered_at"] = delivered_at
+                        if batch_msg_id:
+                            s["delivered_message_id"] = batch_msg_id
                 for s in final_vol + final_bo + final_os:
                     sym = s["symbol"]
                     sent_keys.add(f"{sym}:volume_surge")
@@ -1976,6 +2283,10 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
         "total_symbols_scanned": len(ind_rows),
         "live_overlay_count": live_overlay_count,
         "data_source": data_source,
+        "provider": TV_PROVIDER,
+        "update_mode": live_meta.get("update_mode"),
+        "data_delay_seconds": data_delay_seconds,
+        "price_as_of": price_as_of,
         "effective_as_of_date": effective_as_of_date,
         "stage_results": stage_results,
         "alerts_dispatched": alerts_dispatched,
@@ -2012,6 +2323,10 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
         "alerts_dispatched": alerts_dispatched,
         "duration_ms": duration_ms,
         "data_source": data_source,
+        "provider": TV_PROVIDER,
+        "update_mode": live_meta.get("update_mode"),
+        "data_delay_seconds": data_delay_seconds,
+        "price_as_of": price_as_of,
         "live_overlay_count": live_overlay_count,
         "matches": {
             "volume_surge": len(final_vol),
@@ -2022,6 +2337,8 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             "active": len(final_active),
             "closed": len(final_closed),
             "win_rate": signals_kpis["win_rate_pct"],
+            "net_win_rate": signals_kpis.get("net_win_rate_pct"),
+            "net_avg_return_pct": signals_kpis.get("net_avg_return_pct"),
         },
         "runner": "python-native",
     }

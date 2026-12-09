@@ -70,6 +70,12 @@ TIER2_LOCK_PCT = 0.04
 TP_TARGET_PCT = 0.13
 MIN_BREADTH_DELTA5 = -0.02
 
+# The price provider lags the exchange by ~15 minutes. An intraday observation is
+# published with that delay disclosed plus a hard max entry so the user never chases
+# a stale print. 0.5% keeps the -4% initial risk / +13% target structure intact.
+PROVIDER_DATA_DELAY_SECONDS = 900
+MAX_INTRADAY_ENTRY_PCT = 0.5
+
 _SNAPSHOT_BOOTSTRAP_LOCK = threading.Lock()
 _SNAPSHOT_BOOTSTRAPPED = False
 _SAUDI_SNAPSHOT_BOOTSTRAPPED = False
@@ -587,7 +593,15 @@ def _verified_intraday_quote(quote, now_cairo, close_minutes: int = 870):
         age = (now_cairo - observed_cairo).total_seconds()
         if not 0 <= age <= 900:
             return None
-        return {'entry_price': price, 'observed_at': observed.isoformat()}
+        try:
+            data_delay_seconds = int(quote.get('data_delay_seconds'))
+        except (TypeError, ValueError):
+            data_delay_seconds = PROVIDER_DATA_DELAY_SECONDS
+        price_as_of = quote.get('price_as_of')
+        return {'entry_price': price, 'observed_at': observed.isoformat(),
+                'data_delay_seconds': max(0, data_delay_seconds),
+                'price_as_of': price_as_of,
+                'max_entry_price': round(price * (1 + MAX_INTRADAY_ENTRY_PCT / 100.0), 3)}
     except (ValueError, TypeError, OverflowError):
         return None
 
@@ -1229,6 +1243,9 @@ def compute_short_swings(
                 "pending": None,
                 "entry_kind": s.get('entry_kind'), "observed_at": s.get('observed_at'),
                 "entry_mode": 'intraday' if s.get('entry_kind') == 'intraday_observed' else None,
+                "data_delay_seconds": s.get('data_delay_seconds'),
+                "price_as_of": s.get('price_as_of'),
+                "max_entry_price": s.get('max_entry_price'),
                 "is_new_entry": s.get('entry_kind') == 'intraday_observed' and not s.get('published')
             }
 
@@ -1393,6 +1410,9 @@ def compute_short_swings(
             "published": bool(p.get('published')),
             "entry_kind": p.get('entry_kind'), "observed_at": p.get('observed_at'),
             "entry_mode": p.get('entry_mode'),
+            "data_delay_seconds": p.get('data_delay_seconds'),
+            "price_as_of": p.get('price_as_of'),
+            "max_entry_price": p.get('max_entry_price'),
             "is_new_entry": bool(p.get('is_new_entry')),
             "entry_price": round(p["entry_price"], 3),
             "current_price": round(curr_price, 3) if b else None,

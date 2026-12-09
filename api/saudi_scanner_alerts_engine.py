@@ -359,6 +359,15 @@ def execute_saudi_scanner_alerts_native(
         )
         if _send_saudi_vip_html("\n".join(lines), chat_id=chat_id, dry_run=dry_run).get("ok"):
             alerts_dispatched += 1
+            delivered_syms = {str(s.get("symbol") or "").upper() for s in new_signals if s.get("symbol")}
+            # Only signals that actually reached the channel may enter KPIs.
+            for active_sig in still_active:
+                if (
+                    active_sig.get("entry_date") == riyadh["date_str"]
+                    and str(active_sig.get("symbol") or "").upper() in delivered_syms
+                ):
+                    active_sig["delivered"] = True
+                    active_sig["delivered_at"] = now_iso
             for s in new_signals:
                 sym = s.get("symbol")
                 if sym:

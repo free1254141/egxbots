@@ -36,11 +36,11 @@ export async function reconcileStockQuote(client: any, symbol: string, snapshot:
                 date: null, quote_time: null, fetched_at: d.updated_at,
                 fetched_at_cairo: new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(d.updated_at)),
                 quote_source: 'tradingview', price_type: 'provider_quote', price_label: 'أحدث سعر متاح من المزود',
-                live_quote_available: true, provider_delay: 'unknown', from_cache: live.from_cache === true,
+                live_quote_available: true, provider_delay: 900, from_cache: live.from_cache === true,
                 market_session_open: sessionOpen, session_complete: false, final_close_confirmed: false,
                 indicators_date: null, indicators_source: 'tradingview', indicators_observed_at: d.updated_at,
                 indicators_stale: false, indicators_available: true,
-                limitations: ['وقت الجلب ليس وقت آخر صفقة؛ تأخير المزود غير موثق، وهذه ليست شهادة إغلاق نهائي.'] };
+                limitations: ['السعر من مزود بيانات متأخر نحو 15 دقيقة عن البورصة؛ وقت الجلب ليس وقت آخر صفقة، وهذه ليست شهادة إغلاق نهائي.'] };
         }
         liveFailure = live.error || 'تعذر جلب سعر جديد من المزود';
     }

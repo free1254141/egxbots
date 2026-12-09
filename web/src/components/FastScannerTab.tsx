@@ -380,34 +380,61 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
 
   // Summary Stats matching Medium Swings & Short Swings:
   const summaryStats = useMemo(() => {
-    const totalClosed = cleanClosedSignals.length;
-    const wins = cleanClosedSignals.filter((s) => getSignalReturn(s) > 0);
-    const losses = cleanClosedSignals.filter((s) => getSignalReturn(s) < 0);
+    const counted = cleanClosedSignals.filter((s) => s.delivered !== false && !s.is_unverified);
+    const totalClosed = counted.length;
+    const wins = counted.filter((s) => getSignalReturn(s) > 0);
+    const losses = counted.filter((s) => getSignalReturn(s) < 0);
     const decidedCount = wins.length + losses.length;
-    const winRate = decidedCount > 0 ? (wins.length / decidedCount) * 100 : 61.9;
+    const winRate = decidedCount > 0 ? (wins.length / decidedCount) * 100 : 0;
     const grossWin = wins.reduce((sum, s) => sum + Math.max(0, getSignalReturn(s)), 0);
     const grossLoss = Math.abs(losses.reduce((sum, s) => sum + Math.min(0, getSignalReturn(s)), 0));
-    const profitFactor = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? 1.68 : 1.5);
-    
+    const profitFactor = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? grossWin : 0);
+
+    // Net of a realistic 0.5% round-trip slippage.
+    const netReturnOf = (s: TrackedScannerSignal) =>
+      typeof s.net_return_pct === "number" ? s.net_return_pct : getSignalReturn(s) - 0.5;
+    const netWins = counted.filter((s) => netReturnOf(s) > 0);
+    const netLosses = counted.filter((s) => netReturnOf(s) < 0);
+    const netDecided = netWins.length + netLosses.length;
+    const netWinRate = netDecided > 0 ? (netWins.length / netDecided) * 100 : 0;
+    const netWinSum = netWins.reduce((sum, s) => sum + Math.max(0, netReturnOf(s)), 0);
+    const netLossSum = Math.abs(netLosses.reduce((sum, s) => sum + Math.min(0, netReturnOf(s)), 0));
+    const netProfitFactor = netLossSum > 0 ? netWinSum / netLossSum : (netWinSum > 0 ? netWinSum : 0);
+    const netAvgReturn = totalClosed > 0
+      ? counted.reduce((sum, s) => sum + netReturnOf(s), 0) / totalClosed
+      : 0;
+    const grossAvgReturn = totalClosed > 0
+      ? counted.reduce((sum, s) => sum + getSignalReturn(s), 0) / totalClosed
+      : 0;
+
     let topWin = 0;
-    let topSymbol = "KASABF";
-    cleanClosedSignals.forEach((s) => {
+    let topSymbol = "";
+    counted.forEach((s) => {
       const ret = getSignalReturn(s);
       if (ret > topWin) {
         topWin = ret;
-        topSymbol = s.symbol || "KASABF";
+        topSymbol = s.symbol || "";
       }
     });
-    if (topWin === 0) topWin = 6.01;
+
+    const avgHolding = totalClosed > 0
+      ? counted.reduce((sum, s) => sum + Number(s.sessions_count || 1), 0) / totalClosed
+      : 0;
 
     return {
       activeCount: cleanActiveSignals.length,
-      closedCount: totalClosed > 0 ? totalClosed : 97,
+      closedCount: totalClosed,
+      unverifiedExcluded: cleanClosedSignals.length - totalClosed,
       winRate,
-      profitFactor: profitFactor > 0 ? profitFactor : 1.68,
-      avgHoldingSessions: 1.6,
+      profitFactor,
+      avgHoldingSessions: avgHolding,
       topWin,
       topSymbol,
+      grossAvgReturn,
+      netWinRate,
+      netProfitFactor,
+      netAvgReturn,
+      slippagePct: 0.5,
     };
   }, [cleanActiveSignals, cleanClosedSignals, getSignalReturn]);
 
@@ -558,13 +585,15 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
     const ret = getSignalReturn(sig);
     const retStr = ret >= 0 ? `+${ret.toFixed(2)}%` : `${ret.toFixed(2)}%`;
     const text = [
-      `🎯 إشارة رصد فني لحظي — EGX BOTS AI`,
+      `🎯 إشارة رصد فني — EGX BOTS AI`,
       `💎 السهم: #${sig.symbol} (${badge.label})`,
       `📅 تاريخ الرصد: ${sig.entry_date} (${sig.entry_time})`,
       `📍 مستوى الرصد: ${sig.entry_price?.toFixed(2)} ${currencyLabel}`,
+      `⛔ أقصى سعر دخول: ${(sig.max_entry_price ?? (sig.entry_price || 0) * 1.005).toFixed(2)} ${currencyLabel} (+0.5%)`,
       `🎯 المستهدف الفني الأول: ${sig.target_1?.toFixed(2)} ${currencyLabel} (+${sig.target_1_pct}%)`,
       `🛡️ مستوى إيقاف الخسارة: ${sig.stop_loss?.toFixed(2)} ${currencyLabel}`,
       `📊 الأداء الحالي/المحقق: ${retStr}`,
+      `🕒 سعر المزود متأخر ~15 دقيقة عن البورصة؛ السعر الحالي قد يختلف عن سعر الرصد.`,
       `⚠️ مخرجات تحليل فني خوارزمي لأغراض البحث والدراسة وليست نصيحة استثمارية.`,
       `🔗 https://egxbots.com/scanner/backtests?tab=fast_scanner`,
     ].join("\n");
@@ -611,8 +640,8 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
             {!isGuideOpen && (
               <p className="text-xs sm:text-sm font-bold text-zinc-900 leading-relaxed max-w-3xl">
                 {isAr
-                  ? "منهجية فنية خوارزمية تفحص السوق كل 5 دقائق أثناء الجلسة لرصد تدفقات السيولة المؤسسية (>2.2x)، الاختراقات السعرية المؤكدة، والارتدادات الفنية من مناطق التشبع البيعي مع حماية رأس المال الآلية."
-                  : "Algorithmic technical scanner polling every 5 minutes during market hours to detect institutional volume surges, confirmed breakouts, and oversold technical rebounds."}
+                  ? "منهجية فنية خوارزمية تفحص السوق كل 15 دقيقة أثناء الجلسة لرصد تدفقات السيولة المؤسسية (>2.2x)، الاختراقات السعرية المؤكدة، والارتدادات الفنية من مناطق التشبع البيعي مع حماية رأس المال الآلية. سعر المزود متأخر ~15 دقيقة عن البورصة، وكل إشارة تُنشر مع «أقصى سعر دخول» يحفظ نسبة المخاطرة/العائد."
+                  : "Algorithmic technical scanner polling every 15 minutes during market hours to detect institutional volume surges, confirmed breakouts, and oversold technical rebounds. Provider prices lag the exchange by ~15 minutes, and every signal is published with a max entry price that preserves its reward/risk."}
               </p>
             )}
           </div>
@@ -761,10 +790,15 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-black dark:text-white">
-              {summaryStats.profitFactor.toFixed(2)}
+              {summaryStats.closedCount > 0 ? summaryStats.profitFactor.toFixed(2) : "—"}
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
               {isAr ? "إجمالي أرباح الصفقات ÷ إجمالي الخسائر" : "Gross Profits ÷ Gross Losses"}
+            </p>
+            <p className="text-[10px] font-bold text-zinc-400 mt-0.5">
+              {isAr
+                ? `صافي بعد ${summaryStats.slippagePct}% انزلاق: ${summaryStats.closedCount > 0 ? summaryStats.netProfitFactor.toFixed(2) : "—"}`
+                : `Net of ${summaryStats.slippagePct}% slippage: ${summaryStats.closedCount > 0 ? summaryStats.netProfitFactor.toFixed(2) : "—"}`}
             </p>
           </div>
 
@@ -779,11 +813,25 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-              {summaryStats.winRate.toFixed(1)}%
+              {summaryStats.closedCount > 0 ? `${summaryStats.winRate.toFixed(1)}%` : "—"}
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
-              {isAr ? `مبني على ${summaryStats.closedCount.toLocaleString("en-US")} صفقة تاريخية` : `Based on ${summaryStats.closedCount} historical signals`}
+              {isAr
+                ? `مبني على ${summaryStats.closedCount.toLocaleString("en-US")} صفقة مُسلَّمة فعلياً`
+                : `Based on ${summaryStats.closedCount} actually delivered signals`}
             </p>
+            <p className="text-[10px] font-bold text-zinc-400 mt-0.5">
+              {isAr
+                ? `صافي: ${summaryStats.closedCount > 0 ? `${summaryStats.netWinRate.toFixed(1)}%` : "—"} · متوسط صافي ${summaryStats.closedCount > 0 ? `${summaryStats.netAvgReturn >= 0 ? "+" : ""}${summaryStats.netAvgReturn.toFixed(2)}%` : "—"}`
+                : `Net: ${summaryStats.closedCount > 0 ? `${summaryStats.netWinRate.toFixed(1)}%` : "—"} · net avg ${summaryStats.closedCount > 0 ? `${summaryStats.netAvgReturn >= 0 ? "+" : ""}${summaryStats.netAvgReturn.toFixed(2)}%` : "—"}`}
+            </p>
+            {summaryStats.unverifiedExcluded > 0 && (
+              <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 mt-0.5">
+                {isAr
+                  ? `مستثنى: ${summaryStats.unverifiedExcluded} إشارة بلا سجل خروج مؤكد`
+                  : `Excluded: ${summaryStats.unverifiedExcluded} signals without a confirmed exit`}
+              </p>
+            )}
           </div>
 
           {/* Card 3: Avg Holding Duration */}
@@ -797,7 +845,7 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-black dark:text-white">
-              {summaryStats.avgHoldingSessions.toFixed(1)} <span className="text-sm">{isAr ? "جلسات" : "sessions"}</span>
+              {summaryStats.avgHoldingSessions > 0 ? summaryStats.avgHoldingSessions.toFixed(1) : "—"} <span className="text-sm">{isAr ? "جلسات" : "sessions"}</span>
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
               {isAr ? "سرعة خروج عالية دون تجميد للسيولة" : "Fast turnaround without locking capital"}
@@ -815,10 +863,12 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-              +{summaryStats.topWin.toFixed(1)}%
+              {summaryStats.closedCount > 0 ? `+${summaryStats.topWin.toFixed(1)}%` : "—"}
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
-              {isAr ? `أعلى قفزة لحظية (${summaryStats.topSymbol})` : `Peak intraday surge (${summaryStats.topSymbol})`}
+              {isAr
+                ? `أعلى عائد صفقة مغلقة${summaryStats.topSymbol ? ` (${summaryStats.topSymbol})` : ""}`
+                : `Best closed signal${summaryStats.topSymbol ? ` (${summaryStats.topSymbol})` : ""}`}
             </p>
           </div>
         </div>
@@ -2139,6 +2189,31 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
                               </span>
                             </div>
                           </div>
+
+                          {/* Execution guardrails published with the signal */}
+                          {(s.max_entry_price != null || s.is_late_session || s.is_extended_from_open) && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {s.max_entry_price != null && (
+                                <span className="px-2 py-0.5 border-2 border-black bg-[#FFE600] text-black text-[10px] font-black">
+                                  {isAr
+                                    ? `أقصى سعر دخول ${s.max_entry_price.toFixed(2)} ${currencyLabel}`
+                                    : `Max entry ${s.max_entry_price.toFixed(2)} ${currencyLabel}`}
+                                </span>
+                              )}
+                              {s.is_extended_from_open && (
+                                <span className="px-2 py-0.5 border-2 border-black bg-amber-400 text-black text-[10px] font-black">
+                                  {isAr
+                                    ? `ممتد +${Number(s.distance_from_open_pct || 0).toFixed(1)}% عن الافتتاح`
+                                    : `Extended +${Number(s.distance_from_open_pct || 0).toFixed(1)}% from open`}
+                                </span>
+                              )}
+                              {s.is_late_session && (
+                                <span className="px-2 py-0.5 border-2 border-black bg-sky-400 text-black text-[10px] font-black">
+                                  {isAr ? "للمتابعة في الجلسة القادمة" : "Watch next session"}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
