@@ -173,8 +173,8 @@ def test_evaluate_scanner_candidates_quality_filters_and_sniper_regime():
         "HOTTOP": {"open": 48.0, "close": 50.0, "change_pct": 4.0, "volume": 100000, "r_vol": 3.0, "rsi_14": 86.0, "ema_20": 44.0, "bb_upper": 49.0},
         "PARABOL": {"open": 45.0, "close": 50.0, "change_pct": 9.8, "volume": 100000, "r_vol": 3.5, "rsi_14": 68.0, "ema_20": 43.0, "bb_upper": 49.0},
         "THIN": {"open": 2.0, "close": 2.10, "change_pct": 3.5, "volume": 60000, "r_vol": 3.0, "rsi_14": 58.0, "ema_20": 2.0, "bb_upper": 2.2},
-        "GOOD1": {"open": 48.5, "close": 50.0, "change_pct": 3.1, "volume": 100000, "r_vol": 2.8, "rsi_14": 60.0, "ema_20": 47.0, "bb_upper": 51.0},
-        "GOOD2": {"open": 29.0, "close": 30.0, "change_pct": 3.2, "volume": 100000, "r_vol": 2.5, "rsi_14": 61.0, "ema_20": 28.0, "bb_upper": 31.0},
+        "GOOD1": {"open": 49.6, "close": 50.0, "change_pct": 3.1, "volume": 100000, "r_vol": 2.8, "rsi_14": 60.0, "ema_20": 47.0, "bb_upper": 51.0},
+        "GOOD2": {"open": 29.75, "close": 30.0, "change_pct": 3.2, "volume": 100000, "r_vol": 2.5, "rsi_14": 61.0, "ema_20": 28.0, "bb_upper": 31.0},
         # Weak-breadth drag stocks so breadth < 30% triggers Sniper Mode (max 1 per category)
         "DRAG1": {"open": 10.0, "close": 9.8, "change_pct": -2.0, "volume": 100000, "r_vol": 1.0, "rsi_14": 40.0, "ema_20": 11.0, "bb_upper": 12.0},
         "DRAG2": {"open": 10.0, "close": 9.7, "change_pct": -3.0, "volume": 100000, "r_vol": 1.0, "rsi_14": 40.0, "ema_20": 11.0, "bb_upper": 12.0},
@@ -391,9 +391,9 @@ def test_scanner_egx_breakout_hardening_regime_gate_and_cross_system_dedup():
         "WICKBO": {"open": 48.0, "high": 53.0, "low": 47.5, "close": 50.0, "change_pct": 3.5, "volume": 120_000, "r_vol": 2.5, "rsi_14": 60.0, "ema_20": 48.0, "ema_50": 46.0, "bb_upper": 49.5},
         "EXTBO": {"open": 55.0, "high": 57.5, "low": 54.8, "close": 57.0, "change_pct": 4.0, "volume": 120_000, "r_vol": 2.5, "rsi_14": 68.0, "ema_20": 49.0, "ema_50": 45.0, "bb_upper": 56.0},
         "DUPVOL": {"open": 48.5, "high": 50.2, "low": 48.4, "close": 50.0, "change_pct": 3.1, "volume": 150_000, "r_vol": 3.8, "rsi_14": 60.0, "ema_20": 48.0, "ema_50": 46.0, "bb_upper": 51.0},
-        "GOODVOL1": {"open": 48.5, "high": 50.2, "low": 48.4, "close": 50.0, "change_pct": 3.1, "volume": 150_000, "r_vol": 3.4, "rsi_14": 60.0, "ema_20": 48.0, "ema_50": 46.0, "bb_upper": 55.0},
-        "GOODVOL2": {"open": 29.0, "high": 30.1, "low": 28.9, "close": 30.0, "change_pct": 3.0, "volume": 150_000, "r_vol": 3.0, "rsi_14": 58.0, "ema_20": 28.5, "ema_50": 27.0, "bb_upper": 33.0},
-        "VALIDBO": {"open": 39.0, "high": 40.2, "low": 38.8, "close": 40.0, "change_pct": 3.2, "volume": 120_000, "r_vol": 2.3, "rsi_14": 61.0, "ema_20": 38.5, "ema_50": 36.0, "bb_upper": 39.5},
+        "GOODVOL1": {"open": 49.6, "high": 50.2, "low": 48.4, "close": 50.0, "change_pct": 3.1, "volume": 150_000, "r_vol": 3.4, "rsi_14": 60.0, "ema_20": 48.0, "ema_50": 46.0, "bb_upper": 55.0},
+        "GOODVOL2": {"open": 29.75, "high": 30.1, "low": 28.9, "close": 30.0, "change_pct": 3.0, "volume": 150_000, "r_vol": 3.0, "rsi_14": 58.0, "ema_20": 28.5, "ema_50": 27.0, "bb_upper": 33.0},
+        "VALIDBO": {"open": 39.7, "high": 40.2, "low": 38.8, "close": 40.0, "change_pct": 3.2, "volume": 120_000, "r_vol": 2.3, "rsi_14": 61.0, "ema_20": 38.5, "ema_50": 36.0, "bb_upper": 39.5},
         "DEEPOS": {"open": 19.6, "high": 20.1, "low": 19.5, "close": 20.0, "change_pct": 2.0, "volume": 100_000, "r_vol": 1.6, "rsi_14": 23.0, "ema_20": 21.5, "ema_50": 23.0, "bb_upper": 23.0},
     }
     res_healthy = evaluate_scanner_candidates(rows, force=True, limit_per_category=2, exchange="EGX", blocked_symbols={"DUPVOL.CA"})
@@ -644,7 +644,7 @@ def test_live_overlay_intraday_volume_pacing_early_and_late_session():
     live_snap = {
         "LIQ1": {
             "close": 10.35,
-            "open": 10.05,
+            "open": 10.30,
             "high": 10.40,
             "low": 10.00,
             "change_pct": 3.5,
@@ -740,7 +740,7 @@ def test_execute_scanner_uses_live_overlay_to_unblock_morning_and_filter_stale_u
         lambda limit=350, meta=None: {
             "LIVE1": {
                 "close": 10.35,
-                "open": 10.05,
+                "open": 10.30,
                 "high": 10.40,
                 "low": 10.00,
                 "change_pct": 3.5,

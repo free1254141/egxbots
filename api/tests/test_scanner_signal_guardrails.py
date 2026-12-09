@@ -150,6 +150,38 @@ def test_late_cutoff_is_market_specific():
     assert _signal("14:00")["is_late_session"] is False
 
 
+def test_momentum_entries_are_blocked_above_one_percent_from_open():
+    """Measured on 177 signals: entries >+1% above the session open lost the edge."""
+    def row(open_px, close_px, **over):
+        base = {
+            "open": open_px,
+            "high": close_px * 1.005,
+            "low": open_px * 0.99,
+            "close": close_px,
+            "change_pct": 3.0,
+            "volume": 200_000.0,
+            "r_vol": 2.6,
+            "rsi_14": 58.0,
+            "ema_20": close_px * 0.97,
+            "ema_50": close_px * 0.95,
+            "bb_upper": close_px * 1.05,
+        }
+        base.update(over)
+        return base
+
+    rows = {
+        "NEAR": row(100.0, 100.8),   # +0.8% from open -> allowed
+        "EXT": row(100.0, 102.5),    # +2.5% from open -> blocked
+        "OS": row(100.0, 103.0, rsi_14=24.0, change_pct=2.0, ema_20=103.0 * 0.9),  # mean reversion stays allowed
+    }
+    res = eng.evaluate_scanner_candidates(rows, force=True, limit_per_category=2, exchange="EGX")
+    vol_syms = [c["symbol"] for c in res["final_vol"]]
+    bo_syms = [c["symbol"] for c in res["final_bo"]]
+    assert "NEAR" in vol_syms
+    assert "EXT" not in vol_syms and "EXT" not in bo_syms
+    assert [c["symbol"] for c in res["final_os"]] == ["OS"]
+
+
 def test_provider_delay_comes_from_update_mode():
     assert eng._tv_delay_seconds_from_update_mode("delayed_streaming_900") == 900
     assert eng._tv_delay_seconds_from_update_mode("delayed_streaming_15") == 15

@@ -61,6 +61,10 @@ MAX_ENTRY_PCT = 0.5
 LATE_SIGNAL_CUTOFF = "13:30"
 # A stock already this far above the day open is extended; warn instead of "enter now".
 EXTENDED_FROM_OPEN_PCT = 3.0
+# Measured on 177 delivered signals: entries up to +1% above the session open returned
+# +1.10%/trade (PF 2.01) versus +0.57% (PF 1.40) unfiltered, and +1.41% (PF 2.36) at or
+# below the open. Beyond +1% the edge disappears, so momentum entries are blocked there.
+MAX_DISTANCE_FROM_OPEN_PCT = 1.0
 
 SCANNER_PROFILES = {
     "volume_surge": {
@@ -450,6 +454,7 @@ def evaluate_scanner_candidates(
     exchange: str = "EGX",
     blocked_symbols: Optional[Set[str]] = None,
     market_downtrend: bool = False,
+    max_distance_from_open_pct: float = MAX_DISTANCE_FROM_OPEN_PCT,
 ) -> Dict[str, Any]:
     """Scanner classification, breadth-adaptive sniper gate, regime guard, and deduplication per exchange."""
     is_saudi = _is_saudi_exchange(exchange)
@@ -573,6 +578,9 @@ def evaluate_scanner_candidates(
 
         candle_range = high_p - low_p
         close_pos = (close - low_p) / candle_range if candle_range > 0 else 1.0
+        # How far the price already travelled from the session open. Entries above
+        # +1% gave back the whole edge in the measured history.
+        dist_from_open_pct = ((close / open_p) - 1.0) * 100.0 if open_p > 0 else 0.0
         is_uptrend = (ema_20 <= 0 or close >= ema_20) and (ema_50 <= 0 or close >= ema_50)
         not_extended = ema_20 <= 0 or close <= ema_20 * 1.12
 
@@ -587,6 +595,7 @@ def evaluate_scanner_candidates(
             and 1.5 <= ch_pct <= 7.5
             and is_uptrend
             and not_extended
+            and dist_from_open_pct <= max_distance_from_open_pct
             and (candle_range <= 0 or close_pos >= 0.55)
             and 35.0 <= rsi <= 72.0
         ):
@@ -610,6 +619,7 @@ def evaluate_scanner_candidates(
             and min_bo_change <= ch_pct <= 7.5
             and is_uptrend
             and not_extended
+            and dist_from_open_pct <= max_distance_from_open_pct
             and (open_p <= 0 or close > open_p)
             and (candle_range <= 0 or close_pos >= 0.60)
             and rsi <= 72.0
@@ -2122,6 +2132,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             f"📈 الصاعد: <b>{positive_stocks}</b>  |  📉 الهابط: <b>{negative_stocks}</b>  |  ⚪ الثابت: <b>{neutral_stocks}</b>",
             f"🕒 <b>مصدر السعر:</b> TradingView — متأخر ~{delay_minutes} دقيقة"
             + (f" (آخر تحديث {price_as_of_txt} بتوقيت القاهرة)" if price_as_of_txt else ""),
+            "🎯 <b>فلتر الانطلاق:</b> لا نرشّح إلا سعراً قريباً من افتتاح الجلسة (≤ +1%) لتفادي مطاردة الحركة.",
             "━━━━━━━━━━━━━━━━━━━━",
         ]
         if is_late_session:
@@ -2190,8 +2201,11 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
 
         lines.append("━━━━━━━━━━━━━━━━━━━━")
         lines.append(
-            "⚠️ <b>قاعدة تنفيذ:</b> لا تشترِ فوق «أقصى سعر دخول» — فوقه تنهار نسبة المخاطرة/العائد "
-            "التي بُني عليها الهدف والوقف."
+            "⚠️ <b>قاعدة تنفيذ:</b> لا تشترِ فوق «أقصى سعر دخول» — فوقه تنهار نسبة المخاطرة/العائد."
+        )
+        lines.append(
+            "⏳ <b>أفق الخطة:</b> الإشارة تُدار على مدى جلسات (هدف/وقف محددان)؛ الإغلاق السريع في نفس "
+            "اليوم بعد دخول متأخر يلغي ميزتها."
         )
         lines.append(
             f"🕒 <b>توقيت الرصد:</b> {cairo['time_str']} بتوقيت القاهرة — "

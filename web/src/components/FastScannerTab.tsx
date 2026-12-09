@@ -640,8 +640,8 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
             {!isGuideOpen && (
               <p className="text-xs sm:text-sm font-bold text-zinc-900 leading-relaxed max-w-3xl">
                 {isAr
-                  ? "منهجية فنية خوارزمية تفحص السوق كل 5 دقائق أثناء الجلسة لرصد تدفقات السيولة المؤسسية (>2.2x)، الاختراقات السعرية المؤكدة، والارتدادات الفنية من مناطق التشبع البيعي مع حماية رأس المال الآلية. سعر المزود نفسه متأخر ~15 دقيقة عن البورصة، وكل إشارة تُنشر مع «أقصى سعر دخول» يحفظ نسبة المخاطرة/العائد."
-                  : "Algorithmic technical scanner polling every 5 minutes during market hours to detect institutional volume surges, confirmed breakouts, and oversold technical rebounds. The provider itself lags the exchange by ~15 minutes, and every signal is published with a max entry price that preserves its reward/risk."}
+                  ? "منهجية فنية خوارزمية تفحص السوق كل 5 دقائق أثناء الجلسة لرصد تدفقات السيولة المؤسسية (>2.2x)، الاختراقات السعرية المؤكدة، والارتدادات الفنية من مناطق التشبع البيعي مع حماية رأس المال الآلية. لا نرشّح إلا السهم القريب من افتتاح جلسته (≤ +1%)، وسعر المزود نفسه متأخر ~15 دقيقة، وكل إشارة تُنشر مع «أقصى سعر دخول» يحفظ نسبة المخاطرة/العائد."
+                  : "Algorithmic technical scanner polling every 5 minutes during market hours to detect institutional volume surges, confirmed breakouts, and oversold technical rebounds. Only stocks still within +1% of the session open are eligible, the provider itself lags ~15 minutes, and every signal is published with a max entry price that preserves its reward/risk."}
               </p>
             )}
           </div>
