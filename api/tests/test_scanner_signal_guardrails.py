@@ -127,6 +127,29 @@ def test_morning_signal_is_not_labelled_late():
     assert sig["is_extended_from_open"] is False
 
 
+def test_late_cutoff_is_market_specific():
+    """EGX closes 14:35 (cutoff 13:30); Tadawul closes 15:00, so 13:45 is still tradable."""
+    def _signal(cutoff):
+        active, _, _, _ = step_scanner_lifecycle(
+            [],
+            [],
+            {"COMI": {"symbol": "COMI", "close": 101.0, "open": 100.0}},
+            final_vol=[_cand("COMI", 101.0)],
+            final_bo=[],
+            final_os=[],
+            as_of_date="2026-12-09",
+            action_date="2026-12-09",
+            action_time="13:45",
+            now_iso="2026-12-09T11:45:00Z",
+            intraday_live=True,
+            late_signal_cutoff=cutoff,
+        )
+        return active[0]
+
+    assert _signal("13:30")["is_late_session"] is True
+    assert _signal("14:00")["is_late_session"] is False
+
+
 def test_provider_delay_comes_from_update_mode():
     assert eng._tv_delay_seconds_from_update_mode("delayed_streaming_900") == 900
     assert eng._tv_delay_seconds_from_update_mode("delayed_streaming_15") == 15

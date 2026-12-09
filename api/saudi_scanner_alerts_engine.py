@@ -17,6 +17,8 @@ from zoneinfo import ZoneInfo
 from api.saudi_trading_calendar import is_saudi_session
 from api.scanner_alerts_engine import (
     SAUDI_SCANNER_PROFILES,
+    TV_DATA_DELAY_SECONDS,
+    TV_PRICE_SOURCE,
     calculate_trade_plan,
     compute_scanner_signals_kpis,
     evaluate_scanner_candidates,
@@ -291,6 +293,11 @@ def execute_saudi_scanner_alerts_native(
         exchange="TADAWUL",
         confirmed_action_dates=confirmed_action_dates,
         blocked_symbols=cross_open_syms,
+        data_delay_seconds=TV_DATA_DELAY_SECONDS,
+        price_source=TV_PRICE_SOURCE,
+        # Tadawul closes at 15:00 Riyadh; 14:00 leaves the same ~60-minute buffer
+        # that 13:30 gives the EGX session.
+        late_signal_cutoff="14:00",
     )
 
     newly_hit_targets = [s for s in hit_target_signals if s.get("exit_date") == riyadh["date_str"]]
@@ -340,21 +347,32 @@ def execute_saudi_scanner_alerts_native(
 
     if new_signals:
         lines = [
-            "🇸🇦 ⚡ <b>رادار المضاربة اللحظية — تداول VIP</b>",
+            "🇸🇦 ⚡ <b>رادار المضاربة — تداول VIP</b>",
             f"📅 <code>{as_of_date} {riyadh['time_str']} الرياض</code>",
+            "🕒 <b>مصدر السعر:</b> TradingView — متأخر ~15 دقيقة عن تداول، فالسعر الحالي قد يختلف.",
             "━━━━━━━━━━━━━━━━━━━━",
         ]
         for s in new_signals:
-            lines.extend(
-                [
-                    f"🔹 <b>{s['symbol']}</b> ({s['title_ar']}) — سيولة نسبية <b>{s['r_vol']}x</b>",
-                    f"   💵 الدخول: <b>{s['entry_price']:.2f} ر.س</b> | 🎯 هدف 1: {s['target_1']:.2f} | هدف 2: {s['target_2']:.2f} | 🛑 وقف: {s['stop_loss']:.2f} ر.س",
-                ]
+            plan = calculate_trade_plan(float(s["entry_price"]), s.get("scanner_type") or "volume_surge", exchange="TADAWUL")
+            lines.append(
+                f"🔹 <b>{s['symbol']}</b> ({s['title_ar']}) — سيولة نسبية <b>{s['r_vol']}x</b>"
             )
+            lines.append(
+                f"   💵 الدخول: <b>{s['entry_price']:.2f} ر.س</b> | 🎯 هدف 1: {s['target_1']:.2f} | هدف 2: {s['target_2']:.2f} | 🛑 وقف: {s['stop_loss']:.2f} ر.س"
+            )
+            lines.append(
+                f"   ⛔ أقصى سعر دخول: <b>{plan['max_entry_price']:.2f} ر.س</b> (+0.5%) — فوقه لا تُنفَّذ"
+            )
+            if s.get("is_extended_from_open"):
+                lines.append(
+                    f"   ⚠️ ممتد +{float(s.get('distance_from_open_pct') or 0):.1f}% عن الافتتاح — لا تطارده"
+                )
+            if s.get("is_late_session"):
+                lines.append("   🌙 إشارة متأخرة: <b>للمتابعة في الجلسة القادمة</b>")
         lines.extend(
             [
                 "\n━━━━━━━━━━━━━━━━━━━━",
-                f"📲 <a href=\"{origin}/scanner/backtests?market=sa&tab=fast_scanner\">فتح الرادار اللحظي للسوق السعودي</a>",
+                f"📲 <a href=\"{origin}/scanner/backtests?market=sa&tab=fast_scanner\">فتح رادار السوق السعودي</a>",
             ]
         )
         if _send_saudi_vip_html("\n".join(lines), chat_id=chat_id, dry_run=dry_run).get("ok"):

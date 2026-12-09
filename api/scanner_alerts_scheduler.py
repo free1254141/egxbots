@@ -1,7 +1,8 @@
 """
 Scanner Alerts Scheduler — background thread in FastAPI.
-Monitors EGX market hours (Sun-Thu 10:00 - 14:35 Cairo time)
-and triggers the scanner alerts pipeline at the configured interval (e.g. every 15 minutes).
+Monitors EGX market hours (Sun-Thu 10:00 - 14:35 Cairo time) and runs the scanner
+every 5 minutes so the 15-minute provider delay is not compounded by our own loop.
+Tadawul runs on a 15-minute loop because its indicators refresh only twice a day.
 Features thread-level concurrency locks and cooldown guards to prevent duplicate execution.
 """
 import os
@@ -19,6 +20,15 @@ _last_run_timestamp: float = 0.0
 _scan_lock = threading.Lock()
 _saudi_last_run_timestamp: float = 0.0
 _saudi_scan_lock = threading.Lock()
+
+# The EGX provider feed already lags ~15 minutes (update_mode=delayed_streaming_900).
+# The scan loop is the only latency we control, so it runs every 5 minutes: worst-case
+# observation-to-alert lag drops from ~30 minutes (15 provider + 15 loop) to ~20.
+EGX_SCAN_INTERVAL_SECONDS = 5 * 60
+EGX_SCAN_COOLDOWN_SECONDS = 4 * 60
+# Tadawul refreshes fundamentals/indicators only in its morning/midday jobs, so the
+# 15-minute loop is enough there; prices still sync on every scan.
+SAUDI_SCAN_INTERVAL_SECONDS = 15 * 60
 
 def _get_cairo_time() -> dt.datetime:
     try:
@@ -63,9 +73,10 @@ def _trigger_scanner_job(force: bool = False, force_dispatch: bool = False) -> D
 
     try:
         now = time.time()
-        # Cooldown: Minimum 10 minutes (600s) between successive scans unless force_dispatch is explicitly requested
-        if not force_dispatch and (now - _last_run_timestamp < 600):
-            print(f"[SCANNER_SCHEDULER] Cooldown active (elapsed: {int(now - _last_run_timestamp)}s < 600s). Skipping.")
+        # Minimum gap between scans. Kept just under the 5-minute loop interval so a
+        # slow scan cannot push the next one a full cycle later.
+        if not force_dispatch and (now - _last_run_timestamp < EGX_SCAN_COOLDOWN_SECONDS):
+            print(f"[SCANNER_SCHEDULER] Cooldown active (elapsed: {int(now - _last_run_timestamp)}s < {EGX_SCAN_COOLDOWN_SECONDS}s). Skipping.")
             return {"ok": True, "skipped": True, "reason": "cooldown_active"}
 
         _last_run_timestamp = now
@@ -142,12 +153,9 @@ def _worker_loop():
         try:
             cairo_now = _get_cairo_time()
             if _is_market_session(cairo_now):
-                # Default interval: 15 minutes (900 seconds)
-                interval_seconds = 15 * 60
-                
                 # Check how much time passed since last run
                 elapsed = time.time() - _last_run_timestamp
-                if elapsed >= interval_seconds:
+                if elapsed >= EGX_SCAN_INTERVAL_SECONDS:
                     print(f"[SCANNER_SCHEDULER] EGX session active ({cairo_now.strftime('%H:%M:%S')} Cairo). Triggering scanner...")
                     _trigger_scanner_job()
 
@@ -158,7 +166,7 @@ def _worker_loop():
                 and _is_saudi_market_session(riyadh_now)
             ):
                 saudi_elapsed = time.time() - _saudi_last_run_timestamp
-                if saudi_elapsed >= 15 * 60:
+                if saudi_elapsed >= SAUDI_SCAN_INTERVAL_SECONDS:
                     print(f"[SCANNER_SCHEDULER] Tadawul session active ({riyadh_now.strftime('%H:%M:%S')} Riyadh). Triggering Saudi scanner...")
                     threading.Thread(
                         target=_trigger_saudi_scanner_job,

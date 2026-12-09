@@ -756,6 +756,7 @@ def step_scanner_lifecycle(
     price_as_of: Optional[str] = None,
     price_source: str = "unknown",
     assume_delivered: bool = False,
+    late_signal_cutoff: str = LATE_SIGNAL_CUTOFF,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Advance tracked scanner signals using exchange-calibrated breakeven, target, stop, and expiry rules."""
     is_saudi = _is_saudi_exchange(exchange)
@@ -1010,7 +1011,7 @@ def step_scanner_lifecycle(
                     if bar_open > 0 and close_px > 0
                     else 0.0
                 )
-                is_late_session = action_time >= LATE_SIGNAL_CUTOFF
+                is_late_session = action_time >= late_signal_cutoff
                 new_sig = {
                     "id": f"{cand['symbol']}_{action_date}_{scanner_type}",
                     "symbol": cand["symbol"],
