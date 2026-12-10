@@ -246,6 +246,7 @@ export default function ChatWidget() {
     }, [foundersEndsAt]);
     const [trialEligibleModal, setTrialEligibleModal] = useState<boolean>(false);
     const [telegramLinkedModal, setTelegramLinkedModal] = useState<boolean>(false);
+    const [trialExpiredModal, setTrialExpiredModal] = useState<boolean>(false);
     const [trialStartingModal, setTrialStartingModal] = useState<boolean>(false);
     const [dismissedActivationTip, setDismissedActivationTip] = useState<boolean>(false);
 
@@ -361,6 +362,12 @@ export default function ChatWidget() {
                 if (data.plan?.telegram_linked !== undefined) {
                     setTelegramLinkedModal(Boolean(data.plan.telegram_linked));
                 }
+                const trialEndsMs = data.plan?.trial_expires_at
+                    ? new Date(String(data.plan.trial_expires_at)).getTime()
+                    : NaN;
+                setTrialExpiredModal(
+                    data.plan?.is_pro !== true && Number.isFinite(trialEndsMs) && trialEndsMs < Date.now()
+                );
             })
             .catch(() => {});
 
@@ -1836,9 +1843,11 @@ export default function ChatWidget() {
                         {/* Title & Description */}
                         <div className="space-y-2">
                             <h3 className="text-xl sm:text-2xl font-black text-black dark:text-white leading-tight">
-                                {remainingQuota <= 0
-                                    ? `لقد استهلكت باقتك المجانية (${quotaLimit || 10}/${quotaLimit || 10})`
-                                    : "ميزة حصرية لمشتركي باقة Pro 👑"}
+                                {trialExpiredModal
+                                    ? "انتهت تجربتك المجانية 👑"
+                                    : remainingQuota <= 0
+                                        ? `لقد استهلكت باقتك المجانية (${quotaLimit || 10}/${quotaLimit || 10})`
+                                        : "ميزة حصرية لمشتركي باقة Pro 👑"}
                             </h3>
                             {foundersIsOpen && foundersCountdown && foundersCountdown !== "00:00:00" && (
                                 <div className="p-3 bg-amber-300 border-2 border-black text-black text-xs font-bold shadow-[2px_2px_0_0_#000]">
@@ -1846,7 +1855,9 @@ export default function ChatWidget() {
                                 </div>
                             )}
                             <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-300 font-medium leading-relaxed">
-                                تريد تحليلاً غير محدود لمحفظتك وتوصيات الأسهم لحظة بلحظة؟ انضم الآن لقناة الـ VIP واحصل على جميع مميزات Pro بدون قيود.
+                                {trialExpiredModal
+                                    ? "كانت تجربتك المجانية 3 أيام على باقة Pro، وبياناتك ومحفظتك محفوظة. رجّع Pro دلوقتي وكمّل من نفس النقطة."
+                                    : "تريد تحليلاً غير محدود لمحفظتك وتوصيات الأسهم لحظة بلحظة؟ انضم الآن لقناة الـ VIP واحصل على جميع مميزات Pro بدون قيود."}
                             </p>
                         </div>
 
@@ -1893,11 +1904,19 @@ export default function ChatWidget() {
                                 onClick={() => {
                                     setShowUpgradeModal(false);
                                     setIsOpen(false);
-                                    router.push("/pricing?plan=pro");
+                                    router.push(
+                                        trialExpiredModal
+                                            ? "/pricing?plan=pro&from=trial_expired"
+                                            : "/pricing?plan=pro"
+                                    );
                                 }}
                                 className="w-full py-3 px-4 bg-[#FFE600] hover:bg-yellow-300 text-black font-black text-sm border-3 border-black shadow-[4px_4px_0_0_#000] active:translate-x-0.5 active:translate-y-0.5 transition-all flex items-center justify-center gap-2 cursor-pointer"
                             >
-                                <span>اشترك الآن في باقة Pro (350 رسالة/شهر + VIP) ⚡</span>
+                                <span>
+                                    {trialExpiredModal
+                                        ? "رجّع باقة Pro وكمّل من نفس النقطة ⚡"
+                                        : "اشترك الآن في باقة Pro (350 رسالة/شهر + VIP) ⚡"}
+                                </span>
                                 <span>←</span>
                             </button>
 
