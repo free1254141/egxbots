@@ -11,6 +11,7 @@ import {
   Loader2,
   CheckCircle2,
   ExternalLink,
+  Crown,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -26,6 +27,8 @@ import { fetchUserQuotaCached, invalidateUserQuotaCache } from "@/lib/user-quota
 import { broadcastEntitlements } from "@/lib/entitlements";
 import { getTrialDeviceFingerprint, notifyTrialActivationError } from "@/lib/device-fingerprint";
 
+const TRIAL_EXPIRED_DISMISS_KEY = "egxbots_trial_expired_prompt_dismissed_v1";
+
 export default function TrialWelcomePrompt() {
   const { user } = useAuth();
   const { language } = useLanguage();
@@ -37,6 +40,7 @@ export default function TrialWelcomePrompt() {
   const [dismissed, setDismissed] = useState<boolean>(true);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [telegramUnlinked, setTelegramUnlinked] = useState<boolean>(false);
+  const [expiredTrial, setExpiredTrial] = useState<boolean>(false);
 
   useEffect(() => {
     if (!user) {
@@ -56,11 +60,16 @@ export default function TrialWelcomePrompt() {
     // This cuts /api/subscription/trial & /api/user/quota calls from N (one per
     // page navigation) down to 1 (once per tab open), saving ~95% of invocations
     // and dramatically reducing Supabase Egress bandwidth.
-    const SESSION_KEY = "egxbots_trial_status_v2";
+    const SESSION_KEY = "egxbots_trial_status_v3";
     try {
       const cached = sessionStorage.getItem(SESSION_KEY);
       if (cached) {
-        const parsed = JSON.parse(cached) as { eligible: boolean; telegramUnlinked: boolean; ts: number };
+        const parsed = JSON.parse(cached) as {
+          eligible: boolean;
+          telegramUnlinked: boolean;
+          expiredTrial?: boolean;
+          ts: number;
+        };
         // Honour cache for up to 5 minutes (matches server-side Cache-Control max-age)
         if (parsed.ts && Date.now() - parsed.ts < 5 * 60 * 1000) {
           if (parsed.eligible) {
@@ -70,6 +79,12 @@ export default function TrialWelcomePrompt() {
             const tgDismissed = localStorage.getItem("egxbots_tg_prompt_dismissed_v1");
             if (!tgDismissed || Number(tgDismissed) < Date.now()) {
               setTelegramUnlinked(true);
+              setDismissed(false);
+            }
+          } else if (parsed.expiredTrial) {
+            const expiredDismissed = localStorage.getItem(TRIAL_EXPIRED_DISMISS_KEY);
+            if (!expiredDismissed || Number(expiredDismissed) < Date.now()) {
+              setExpiredTrial(true);
               setDismissed(false);
             }
           }
@@ -95,16 +110,37 @@ export default function TrialWelcomePrompt() {
           } catch { /* ignore */ }
         } else {
           setEligible(false);
-          const isProOrTrial = Boolean(quota?.plan?.is_pro || quota?.plan?.is_trial);
+          const isPro = quota?.plan?.is_pro === true;
+          const isProOrTrial = Boolean(isPro || quota?.plan?.is_trial);
           const tgLinked = Boolean(quota?.plan?.telegram_linked);
-          const tgUnlinked = isProOrTrial && !tgLinked;
+          const trialEndsMs = quota?.plan?.trial_expires_at
+            ? new Date(String(quota.plan.trial_expires_at)).getTime()
+            : NaN;
+          // A lapsed trial keeps "is_trial" true while its subscription row is
+          // still marked trialing, which used to fall through to an empty card.
+          const trialExpired = Number.isFinite(trialEndsMs) && trialEndsMs < Date.now() && !isPro;
+          const tgUnlinked = isProOrTrial && !tgLinked && !trialExpired;
           try {
-            sessionStorage.setItem(SESSION_KEY, JSON.stringify({ eligible: false, telegramUnlinked: tgUnlinked, ts: Date.now() }));
+            sessionStorage.setItem(
+              SESSION_KEY,
+              JSON.stringify({
+                eligible: false,
+                telegramUnlinked: tgUnlinked,
+                expiredTrial: trialExpired,
+                ts: Date.now(),
+              })
+            );
           } catch { /* ignore */ }
           if (tgUnlinked) {
             const tgDismissed = localStorage.getItem("egxbots_tg_prompt_dismissed_v1");
             if (!tgDismissed || Number(tgDismissed) < Date.now()) {
               setTelegramUnlinked(true);
+              setDismissed(false);
+            }
+          } else if (trialExpired) {
+            const expiredDismissed = localStorage.getItem(TRIAL_EXPIRED_DISMISS_KEY);
+            if (!expiredDismissed || Number(expiredDismissed) < Date.now()) {
+              setExpiredTrial(true);
               setDismissed(false);
             }
           }
@@ -163,12 +199,17 @@ export default function TrialWelcomePrompt() {
     setDismissed(true);
     if (telegramUnlinked) {
       localStorage.setItem("egxbots_tg_prompt_dismissed_v1", (Date.now() + 24 * 3600 * 1000).toString());
+    } else if (expiredTrial) {
+      localStorage.setItem(TRIAL_EXPIRED_DISMISS_KEY, (Date.now() + 24 * 3600 * 1000).toString());
     } else {
       localStorage.setItem("egxbots_trial_prompt_dismissed_v1", (Date.now() + 24 * 3600 * 1000).toString());
     }
   };
 
-  if (dismissed || !user) return null;
+  // Never render the floating shell without content: an expired trial with a
+  // linked Telegram account used to produce an empty card.
+  const hasPromptContent = eligible || telegramUnlinked || expiredTrial;
+  if (dismissed || !user || !hasPromptContent) return null;
 
   return (
     <>
@@ -269,7 +310,7 @@ export default function TrialWelcomePrompt() {
                   rel={user?.id ? "noopener noreferrer" : undefined}
                   onClick={() => {
                     try {
-                      sessionStorage.removeItem("egxbots_trial_status_v2");
+                      sessionStorage.removeItem("egxbots_trial_status_v3");
                     } catch { /* ignore */ }
                     if (user?.id) invalidateUserQuotaCache(user.id);
                     setDismissed(true);
@@ -279,6 +320,41 @@ export default function TrialWelcomePrompt() {
                   <BellRing className="w-3.5 h-3.5" />
                   <span>{isAr ? "ربط تليجرام الآن (ثانية واحدة) 💬" : "Link Telegram Now 💬"}</span>
                 </a>
+              </div>
+            </div>
+          ) : expiredTrial ? (
+            /* Expired Trial Upgrade Mode */
+            <div className="space-y-3 pe-6">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded-full bg-amber-400 text-black text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
+                  <Crown className="w-3 h-3 text-black fill-black" />
+                  <span>{isAr ? "فترتك التجريبية خلصت" : "TRIAL ENDED"}</span>
+                </span>
+                <span className="text-[11px] font-bold text-emerald-400">
+                  {isAr ? "حسابك وأدواتك لسه موجودين" : "Your data is safe"}
+                </span>
+              </div>
+
+              <div>
+                <h4 className="text-sm sm:text-base font-black text-white leading-tight">
+                  {isAr ? "كمّل من نفس النقطة بباقة Pro 👑" : "Continue where you left off with Pro"}
+                </h4>
+                <p className="text-xs text-zinc-300 mt-1 leading-relaxed">
+                  {isAr
+                    ? "المحفظة وقراءات الأسهم محفوظة. فعّل Pro وارجع للماسح الفني ومساعد ARTORO وتنبيهات تليجرام فوراً."
+                    : "Your portfolio and saved analysis are intact. Reactivate Pro to unlock the live scanner, ARTORO and Telegram alerts again."}
+                </p>
+              </div>
+
+              <div className="pt-1">
+                <Link
+                  href="/pricing?plan=pro&from=trial_expired"
+                  onClick={handleDismiss}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs uppercase tracking-wider transition-all cursor-pointer shadow-md shadow-emerald-500/30"
+                >
+                  <Crown className="w-3.5 h-3.5" />
+                  <span>{isAr ? "اشترك في Pro الآن ⚡" : "Reactivate Pro ⚡"}</span>
+                </Link>
               </div>
             </div>
           ) : null}

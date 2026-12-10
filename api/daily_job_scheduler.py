@@ -133,6 +133,19 @@ def _now_cairo() -> datetime:
         return datetime.utcnow() + timedelta(hours=3)
 
 
+# Renewal reminders and cart rescue are not time-critical; a 03:00 Cairo send
+# only burns trust and deliverability. Time-critical funnels (checkout nudge,
+# trial welcome) are handled inside marketing_lifecycle and are not gated here.
+SEND_WINDOW_START_HOUR = 10  # Cairo, inclusive
+SEND_WINDOW_END_HOUR = 20    # Cairo, exclusive
+
+
+def _cairo_send_window_open(now: Optional[datetime] = None) -> bool:
+    """True inside the 10:00-20:00 Cairo window used for user-facing sends."""
+    cairo_now = now or _now_cairo()
+    return SEND_WINDOW_START_HOUR <= cairo_now.hour < SEND_WINDOW_END_HOUR
+
+
 def _now_riyadh() -> datetime:
     try:
         from zoneinfo import ZoneInfo
@@ -752,7 +765,7 @@ def _scheduler_worker():
                     print(f"[DAILY-JOB-SCHEDULER] VIP revocation check failed: {revoke_err}")
                 _last_vip_revocation_at = now_monotonic
 
-            if now_monotonic - _last_subscription_reminders_at >= subscription_reminders_interval:
+            if now_monotonic - _last_subscription_reminders_at >= subscription_reminders_interval and _cairo_send_window_open():
                 try:
                     try:
                         from api.jobs.telegram_subscription_reminders import run_subscription_reminders
@@ -791,7 +804,7 @@ def _scheduler_worker():
                     print(f"[DAILY-JOB-SCHEDULER] EasyKash reconcile failed: {reconcile_err}")
                 _last_easykash_reconcile_at = now_monotonic
 
-            if abandoned_recovery_interval > 0 and now_monotonic - _last_abandoned_recovery_at >= abandoned_recovery_interval:
+            if abandoned_recovery_interval > 0 and now_monotonic - _last_abandoned_recovery_at >= abandoned_recovery_interval and _cairo_send_window_open():
                 try:
                     from jobs.send_failed_payment_recovery import run_recovery_outreach
                     result = run_recovery_outreach()

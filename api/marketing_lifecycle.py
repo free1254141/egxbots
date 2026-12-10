@@ -48,6 +48,41 @@ MARKETING_EMAIL_FROM = (
 MARKETING_DAILY_EMAIL_CAP = int(os.getenv("MARKETING_DAILY_EMAIL_CAP", "90"))
 APP_URL = os.getenv("NEXT_PUBLIC_APP_URL", "https://egxbots.com").rstrip("/")
 
+# Cold outreach (winback, expired trials, risk teasers, abandoned carts) must not
+# land at 03:00 Cairo time. Time-critical funnel steps - trial welcome, the
+# 15-minute checkout nudge and the 30-minute signup nudge - deliberately bypass
+# this window because delaying them destroys their purpose.
+SEND_WINDOW_START_HOUR = 10  # Cairo, inclusive
+SEND_WINDOW_END_HOUR = 20    # Cairo, exclusive
+
+try:
+    from zoneinfo import ZoneInfo
+
+    _CAIRO_TZ = ZoneInfo("Africa/Cairo")
+except Exception:  # pragma: no cover - tzdata missing on stripped runtimes
+    _CAIRO_TZ = timezone(timedelta(hours=2))
+
+
+def in_cairo_send_window(now: Optional[datetime] = None) -> bool:
+    """Return True inside the 10:00-20:00 Cairo window for user-facing sends."""
+    now_utc = now or datetime.now(timezone.utc)
+    try:
+        cairo_hour = now_utc.astimezone(_CAIRO_TZ).hour
+    except Exception:
+        cairo_hour = (now_utc.hour + 2) % 24
+    return SEND_WINDOW_START_HOUR <= cairo_hour < SEND_WINDOW_END_HOUR
+
+
+def trial_nudges_enabled() -> bool:
+    """Mid-trial day-1/day-2 nudges default ON.
+
+    They were previously opt-in, and an unset HF variable silently stopped
+    every nudge after 2026-11-17. Explicit opt-out: MARKETING_TRIAL_NUDGES_ENABLED=0.
+    """
+    flag = os.getenv("MARKETING_TRIAL_NUDGES_ENABLED", "").strip().lower()
+    return flag not in ("0", "false", "no", "off")
+
+
 UNSUB_SECRET = (
     os.getenv("SUPABASE_JWT_SECRET")
     or os.getenv("RESEND_API_KEY")
@@ -827,7 +862,7 @@ def process_trial_expiring() -> int:
                         "نتمنى أن تكون قد استفدت من أدوات التحليل الفني ومساعد ARTORO ومؤشرات السيولة الفورية وكاشف المصائد خلال الأيام الماضية."
                     )
                 paragraphs.append(_build_tiers_summary_html(pro_price, founder_tier, lock_deadline))
-                cta_url = f"{APP_URL}/pricing?from=trial_expiring"
+                cta_url = f"{APP_URL}/pricing?plan=pro&from=trial_expiring"
 
                 message_id = str(uuid.uuid4())
                 html = _build_email_html(subject, greeting, paragraphs, cta_text, cta_url, uid, user_email, "trial_expiring", message_id)
@@ -851,7 +886,7 @@ def process_trial_expiring() -> int:
                         tg_text = (
                             f"⏳ <b>تذكير سريع:</b> تجربتك المجانية في EGX BOTS تنتهي خلال أقل من 24 ساعة.\n"
                             f"أرسلنا لك على الإيميل ملخص رحلتك{sym_note} + تفاصيل الباقات (تبدأ من 100 ج.م والشاملة {pro_price} ج.م عبر EasyKash).\n"
-                            f"🔗 <a href=\"{APP_URL}/pricing?from=trial_expiring_tg\">تفعيل اشتراكك الآن</a>\n"
+                            f"🔗 <a href=\"{APP_URL}/pricing?plan=pro&from=trial_expiring_tg\">تفعيل اشتراكك الآن</a>\n"
                             "<i>⚠️ أدوات تحليلية للبحث الشخصي وليست نصيحة استثمارية.</i>"
                         )
                         _send_telegram_onboarding_nudge(tg_chat_id, tg_text)
@@ -861,6 +896,149 @@ def process_trial_expiring() -> int:
 
     except Exception as e:
         print(f"[MARKETING] Error in process_trial_expiring: {e}")
+
+    return sent_count
+
+
+def process_trial_expired_winback() -> int:
+    """Win back trials that ended 24-72 hours ago and were never paid.
+
+    ``trial_expiring`` fires once, 24h *before* the end, and nothing followed it:
+    a lapsed trial simply went silent even though it is the largest funnel leak.
+    This campaign re-opens the conversation with the direct upgrade path
+    (``/pricing?plan=pro``) and records ``trial_expired`` so a user is never
+    contacted twice within 30 days.
+    """
+    if not supabase or not in_cairo_send_window():
+        return 0
+
+    sent_count = 0
+    now = datetime.now(timezone.utc)
+    window_start = (now - timedelta(hours=72)).isoformat()
+    window_end = (now - timedelta(hours=24)).isoformat()
+
+    try:
+        res = (
+            supabase.table("subscription_trials")
+            .select("user_id, expires_at")
+            .gte("expires_at", window_start)
+            .lte("expires_at", window_end)
+            .limit(20)
+            .execute()
+        )
+        trials = res.data or []
+
+        for trial in trials:
+            try:
+                uid = trial.get("user_id")
+                if not uid:
+                    continue
+                if _trial_already_paid(uid):
+                    continue
+                if has_recent_message(uid, "trial_expired", cooldown_days=30):
+                    continue
+
+                profile_res = (
+                    supabase.table("profiles")
+                    .select("display_name, username, telegram_chat_id")
+                    .eq("id", uid)
+                    .maybe_single()
+                    .execute()
+                )
+                profile = profile_res.data or {}
+                display_name = profile.get("display_name") or profile.get("username") or "صديقنا العزيز"
+                tg_chat_id = profile.get("telegram_chat_id")
+
+                user_email = get_user_email(uid)
+                email_ok = bool(
+                    user_email and "@" in user_email and not is_user_unsubscribed(uid, user_email)
+                )
+                if not email_ok and not tg_chat_id:
+                    continue
+
+                pro_price, founder_tier, lock_deadline = _resolve_user_pro_offer(uid)
+                highlights = _fetch_user_journey_highlights(uid)
+                top_sym = (highlights.get("top_symbols") or [None])[0]
+                cta_url = f"{APP_URL}/pricing?plan=pro&from=trial_expired"
+                message_id = str(uuid.uuid4())
+                email_sent = False
+                telegram_sent = False
+
+                if email_ok:
+                    if founder_tier in (50, 100):
+                        subject = f"⏰ تجربتك خلصت — سعرك كمؤسس لسه محفوظ ({pro_price} ج.م/شهر) | EGX BOTS"
+                        cta_text = f"ارجع لباقة Pro بسعر المؤسسين ({pro_price} ج.م/شهر)"
+                    else:
+                        subject = f"⏰ تجربتك خلصت — كمّل تحليلاتك على EGX BOTS (الشاملة {pro_price} ج.م/شهر)"
+                        cta_text = "ارجع لباقة Pro دلوقتي"
+
+                    greeting = f"أهلاً {display_name} ⚡"
+                    paragraphs = [
+                        "فترتك التجريبية المجانية خلصت، لكن كل حاجة عملتها على حسابك لسه محفوظة: "
+                        "المحفظة، قراءات الأسهم، وتنبيهاتك."
+                        + (
+                            f" متابعتك لسهم <strong>{_html.escape(top_sym)}</strong> مستنياك."
+                            if top_sym
+                            else ""
+                        ),
+                        "باقة Pro بترجّعلك الماسح الفني اللحظي ومساعد ARTORO وتنبيهات تليجرام — "
+                        "تقدر تكمّل من نفس النقطة في أقل من دقيقة.",
+                    ]
+                    paragraphs.append(_build_tiers_summary_html(pro_price, founder_tier, lock_deadline))
+                    html = _build_email_html(
+                        subject,
+                        greeting,
+                        paragraphs,
+                        cta_text,
+                        cta_url,
+                        uid,
+                        user_email,
+                        "trial_expired",
+                        message_id,
+                    )
+                    send_info: dict = {}
+                    if send_resend_email(user_email, subject, html, send_info):
+                        email_sent = True
+                        record_marketing_message(
+                            uid,
+                            user_email,
+                            "trial_expired",
+                            {
+                                "expires_at": trial.get("expires_at"),
+                                "top_symbol": top_sym,
+                                "channel": "email",
+                            },
+                            message_id,
+                            send_info.get("provider_message_id"),
+                        )
+
+                if tg_chat_id:
+                    tg_text = (
+                        "⏰ <b>تجربتك المجانية خلصت</b> — لكن حسابك وأدواتك لسه في مكانهم.\n"
+                        "باقة Pro الشاملة بترجّعلك الماسح الفني ومساعد ARTORO وتنبيهات تليجرام "
+                        f"(تبدأ من 100 ج.م والشاملة {pro_price} ج.م عبر EasyKash).\n"
+                        f'🔗 <a href="{cta_url}">ارجع لباقة Pro دلوقتي</a>\n'
+                        "<i>⚠️ أدوات تحليلية للبحث الشخصي وليست نصيحة استثمارية.</i>"
+                    )
+                    telegram_sent = _send_telegram_onboarding_nudge(tg_chat_id, tg_text)
+                    if telegram_sent and not email_sent:
+                        # Log the Telegram-only delivery so the 30-day cooldown
+                        # still applies when the email attempt failed.
+                        record_marketing_message(
+                            uid,
+                            user_email or "",
+                            "trial_expired",
+                            {"expires_at": trial.get("expires_at"), "channel": "telegram"},
+                            str(uuid.uuid4()),
+                        )
+
+                if email_sent or telegram_sent:
+                    sent_count += 1
+            except Exception as trial_err:
+                print(f"[MARKETING] Error in expired-trial winback for {trial.get('user_id')}: {trial_err}")
+                continue
+    except Exception as e:
+        print(f"[MARKETING] Error in process_trial_expired_winback: {e}")
 
     return sent_count
 
@@ -1730,16 +1908,22 @@ def run_marketing_lifecycle() -> Dict[str, Any]:
         return {"status": "capped", "sent_today": daily_count}
 
     print(f"[MARKETING] Starting marketing lifecycle run. (Sent today: {daily_count}/{MARKETING_DAILY_EMAIL_CAP})")
+    send_window_open = in_cairo_send_window()
     signup_nudge = process_signup_telegram_nudge()
     pro_48h_onboarding = process_pro_48h_onboarding()
     fast_checkout = process_fast_checkout_nudge_15m()
-    abandoned = process_abandoned_checkouts()
+    # Cold outreach only leaves inside the Cairo daytime window.
+    abandoned = process_abandoned_checkouts() if send_window_open else 0
     welcome = process_trial_welcome()
-    nudges_enabled = os.getenv("MARKETING_TRIAL_NUDGES_ENABLED", "").strip().lower() in ("1", "true", "yes")
+    # Trial nudges used to be behind an unset HF variable, which silently killed
+    # every mid-trial reminder after 2026-11-17. Default ON: opt out explicitly
+    # with MARKETING_TRIAL_NUDGES_ENABLED=0.
+    nudges_enabled = trial_nudges_enabled()
     day1 = process_trial_day1() if nudges_enabled else 0
     day2 = process_trial_day2() if nudges_enabled else 0
     trials = process_trial_expiring()
-    portfolio_teaser = process_portfolio_risk_teaser()
+    expired_winback = process_trial_expired_winback() if send_window_open else 0
+    portfolio_teaser = process_portfolio_risk_teaser() if send_window_open else 0
     final_48h_sent = 0
     pro_micro_nps_sent = 0
     try:
@@ -1749,12 +1933,14 @@ def run_marketing_lifecycle() -> Dict[str, Any]:
         print(f"[MARKETING] Micro-NPS warning: {nps_err}")
 
     total_sent = (
-        signup_nudge + pro_48h_onboarding + fast_checkout + abandoned + welcome + day1 + day2 + trials + portfolio_teaser
+        signup_nudge + pro_48h_onboarding + fast_checkout + abandoned + welcome + day1 + day2
+        + trials + expired_winback + portfolio_teaser
     )
     print(f"[MARKETING] Lifecycle run finished. Sent: {total_sent} "
           f"(Signup TG nudge: {signup_nudge}, Pro 48h onboarding: {pro_48h_onboarding}, Fast 15m checkout: {fast_checkout}, "
           f"Abandoned: {abandoned}, Trial welcome: {welcome}, Trial day1: {day1}, Day2: {day2}, "
-          f"Trials expiring: {trials}, Portfolio teaser: {portfolio_teaser}, Micro-NPS: {pro_micro_nps_sent})")
+          f"Trials expiring: {trials}, Expired winback: {expired_winback}, Portfolio teaser: {portfolio_teaser}, "
+          f"Micro-NPS: {pro_micro_nps_sent}, send_window_open: {send_window_open})")
     return {
         "status": "ok",
         "signup_tg_nudge_sent": signup_nudge,
@@ -1765,6 +1951,7 @@ def run_marketing_lifecycle() -> Dict[str, Any]:
         "trial_day1_sent": day1,
         "trial_day2_sent": day2,
         "trials_sent": trials,
+        "trial_expired_sent": expired_winback,
         "portfolio_teaser_sent": portfolio_teaser,
         "final_48h_sent": final_48h_sent,
         "pro_micro_nps_sent": pro_micro_nps_sent,
@@ -1786,4 +1973,5 @@ class MarketingLifecycleEngine:
     process_trial_day1 = staticmethod(process_trial_day1)
     process_trial_day2 = staticmethod(process_trial_day2)
     process_trials = staticmethod(process_trial_expiring)
+    process_trial_expired_winback = staticmethod(process_trial_expired_winback)
 
