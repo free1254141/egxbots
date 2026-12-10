@@ -26,6 +26,7 @@ import { consumeTrialAutostart, prepareTrialAutostart, clearTrialAutostart, TRIA
 import { fetchUserQuotaCached, invalidateUserQuotaCache } from "@/lib/user-quota-client";
 import { getTrialDeviceFingerprint, notifyTrialActivationError } from "@/lib/device-fingerprint";
 import { hfPublicFetch } from "@/lib/hf-browser-client";
+import { compressAndResizeImage } from "@/lib/ai/image-utils";
 
 function ArtoroBrandMark({ size = "header" }: { size?: "header" | "launcher" | "hero" }) {
     return (
@@ -810,39 +811,6 @@ export default function ChatWidget() {
         lastBottomSigRef.current = tailSig;
         bottomRef.current?.scrollIntoView({ behavior: "smooth" });
     }, [messages, isOpen, isLoading, isUserScrolledUp]);
-
-    async function compressAndResizeImage(base64Str: string, maxDim = 1600, quality = 0.85): Promise<string> {
-        return new Promise((resolve) => {
-            const img = new Image();
-            img.onload = () => {
-                let width = img.width;
-                let height = img.height;
-                if (width > maxDim || height > maxDim) {
-                    if (width > height) {
-                        height = Math.round((height * maxDim) / width);
-                        width = maxDim;
-                    } else {
-                        width = Math.round((width * maxDim) / height);
-                        height = maxDim;
-                    }
-                }
-                const canvas = document.createElement("canvas");
-                canvas.width = width;
-                canvas.height = height;
-                const ctx = canvas.getContext("2d");
-                if (!ctx) {
-                    resolve(base64Str);
-                    return;
-                }
-                ctx.fillStyle = "#ffffff";
-                ctx.fillRect(0, 0, width, height);
-                ctx.drawImage(img, 0, 0, width, height);
-                resolve(canvas.toDataURL("image/jpeg", quality));
-            };
-            img.onerror = () => resolve(base64Str);
-            img.src = base64Str;
-        });
-    }
 
     const handleImageSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
         const activePro = isPro || (typeof window !== "undefined" && localStorage.getItem("egx_chat_pro_active") === "true");

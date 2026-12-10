@@ -39,6 +39,7 @@ from api.agentic_chat.auth_guard import filter_output, strip_dsml
 from api.agentic_chat.output_guard import verify_and_guard_reply
 from api.agentic_chat.vision import (
     analyze_image,
+    prepare_image_data_url,
     reconcile_vision_with_market,
     safe_image_evidence_reply,
     safe_portfolio_image_reply,
@@ -1336,6 +1337,32 @@ def _is_unambiguous_standalone_input(msg: Optional[str], market: str = "EGX") ->
     return False
 
 
+def vision_fallback_text(valid_count: int, blank_count: int, unreadable_count: int) -> str:
+    """Deterministic reply when an attachment produced no usable analysis.
+
+    Keeping this pure makes the blank/corrupt-image branches testable without
+    spinning up the whole streaming pipeline.
+    """
+    if not valid_count and blank_count:
+        return (
+            "الصورة وصلت فاضية بالكامل (ملف أبيض من غير أي بيانات) — يعني التحويل للملف حصل غلط قبل الرفع، ومش مشكلة في محتوى الصورة نفسها. "
+            "ارفع الصورة تاني من زر 📎 وجرّب، ولو استمرت فاضية ابعتلي نسخة تانية منها (أو سكرين شوت جديد) وأنا أقراها فورًا."
+        )
+    if not valid_count and unreadable_count:
+        return (
+            "المرفق وصلني كملف مش مقروء (تالف أو صيغة غير مدعومة). "
+            "جرّب ترفعه بصيغة JPG أو PNG أو خد سكرين شوت جديد وأنا أقراه فورًا."
+        )
+    if blank_count:
+        return (
+            "بعض الصور المرفقة وصلت فاضية بالكامل، والصورة/الصور السليمة مش فيها بيانات كفاية للتحليل. "
+            "ارفع نسخة أوضح من الصورة اللي عايز تحليلها وأنا أكمّل معاك."
+        )
+    return (
+        "وصلت الصورة إلى الشات، لكن تعذّر تحليلها بخدمة قراءة الصور حالياً. لذلك لم أستخرج منها رموزاً أو أرقاماً، ولم أعتمد على صورة أو بيانات سابقة. جرّب إعادة إرفاقها لاحقاً."
+    )
+
+
 def parse_dsml_tool_calls(text: str) -> List[Dict[str, Any]]:
     """
     Parse DeepSeek internal DSML tool invocations if emitted in message content:
@@ -1617,8 +1644,31 @@ async def _run_agentic_chat_stream_impl(
     history_end_idx = len(formatted_messages)
 
     # 1. Vision Analysis Pipeline (Ported 1:1 from legacy Vercel system)
-    valid_images = [img for img in (images or []) if img and isinstance(img, str) and img.strip()]
+    raw_images = [img for img in (images or []) if img and isinstance(img, str) and img.strip()]
+    valid_images: List[str] = []
+    blank_images = 0
+    unreadable_images = 0
+    for raw_img in raw_images:
+        prepared, reason = None, None
+        try:
+            prepared, reason = prepare_image_data_url(raw_img)
+        except Exception as prep_ex:  # noqa: BLE001
+            logger.warning(f"[agentic_chat] image prepare error: {prep_ex}")
+        if prepared:
+            valid_images.append(prepared)
+        elif reason == "blank_image":
+            blank_images += 1
+        else:
+            unreadable_images += 1
+    if blank_images or unreadable_images:
+        logger.warning(
+            "[agentic_chat] attachments ignored: %s blank, %s unreadable (of %s)",
+            blank_images,
+            unreadable_images,
+            len(raw_images),
+        )
     vision_data = None
+    vision_err = None
     if valid_images:
         yield f"data: {json.dumps({'type': 'status', 'status': 'vision', 'step_id': 'understand', 'message': 'قراءة الصورة مع حفظ درجة الثقة وحدودها...'}, ensure_ascii=False)}\n\n"
         try:
@@ -1640,35 +1690,50 @@ async def _run_agentic_chat_stream_impl(
                 logger.warning(f"[agentic_chat] Reconcile error: {rec_ex}")
 
             # Send vision result events to client immediately
+            if blank_images:
+                vision_data.setdefault("uncertainties", []).append(
+                    "تم تجاهل صورة وصلت فاضية بالكامل (بدون أي بيانات مرئية) ولم تُستخدم في التحليل."
+                )
+            if unreadable_images:
+                vision_data.setdefault("uncertainties", []).append(
+                    "تعذّر فتح صورة مرفقة (ملف تالف أو صيغة غير مدعومة) وتم تجاهلها."
+                )
             yield f"data: {json.dumps({'type': 'vision_result', 'data': vision_data}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'vision', 'data': vision_data}, ensure_ascii=False)}\n\n"
-        else:
-            # Fallback when vision cannot extract anything from the image
-            fallback_text = "وصلت الصورة إلى الشات، لكن تعذّر تحليلها بخدمة قراءة الصور حالياً. لذلك لم أستخرج منها رموزاً أو أرقاماً، ولم أعتمد على صورة أو بيانات سابقة. جرّب إعادة إرفاقها لاحقاً."
-            words = fallback_text.split(" ")
-            for i in range(0, len(words), 4):
-                chunk = " ".join(words[i : i + 4]) + " "
-                yield f"data: {json.dumps({'type': 'token', 'token': chunk}, ensure_ascii=False)}\n\n"
-                await asyncio.sleep(0.015)
 
-            total_lat = int((time.time() - start_time) * 1000)
-            done_ev = {
-                "type": "done",
-                "reply": fallback_text,
-                "session_id": session_id,
-                "suggested_buttons": ["تحليل سهم معين", "أقوى الأسهم اليوم"],
-                "tables": [],
-                "latency_ms": total_lat,
-                "is_pro": is_pro,
-                "remaining_quota": remaining_quota,
-                "quota_limit": quota_limit,
-                "vision": None,
-                "vision_error": vision_err or "vision_analysis_failed",
-                "usage": _finalize_usage_cost(usage_acc, cached=False),
-            }
-            yield f"data: {json.dumps(done_ev, ensure_ascii=False)}\n\n"
-            yield "data: [DONE]\n\n"
-            return
+    # Attachments were sent but nothing usable came back: answer deterministically
+    # instead of letting the model guess from a blank or corrupt file.
+    if not vision_data and raw_images:
+        fallback_text = vision_fallback_text(
+            valid_count=len(valid_images),
+            blank_count=blank_images,
+            unreadable_count=unreadable_images,
+        )
+        words = fallback_text.split(" ")
+        for i in range(0, len(words), 4):
+            chunk = " ".join(words[i : i + 4]) + " "
+            yield f"data: {json.dumps({'type': 'token', 'token': chunk}, ensure_ascii=False)}\n\n"
+            await asyncio.sleep(0.015)
+
+        total_lat = int((time.time() - start_time) * 1000)
+        done_ev = {
+            "type": "done",
+            "reply": fallback_text,
+            "session_id": session_id,
+            "suggested_buttons": ["تحليل سهم معين", "أقوى الأسهم اليوم"],
+            "tables": [],
+            "latency_ms": total_lat,
+            "is_pro": is_pro,
+            "remaining_quota": remaining_quota,
+            "quota_limit": quota_limit,
+            "vision": None,
+            "vision_error": vision_err
+            or ("blank_image" if (blank_images and not valid_images) else "vision_analysis_failed"),
+            "usage": _finalize_usage_cost(usage_acc, cached=False),
+        }
+        yield f"data: {json.dumps(done_ev, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
+        return
 
     # Inject symbol hints if detected in user message, context, or vision
     hints = known_symbol_hints(message)

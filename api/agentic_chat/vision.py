@@ -7,6 +7,8 @@ OCR decimal correction, market quote reconciliation, and deterministic fallbacks
 """
 
 import asyncio
+import base64
+import io
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -52,6 +54,102 @@ Rules:
 VISION_TIMEOUT_SECONDS = 30.0
 MAX_VISION_TOTAL_TIME_SECONDS = 50.0
 VISION_MAX_OUTPUT_TOKENS = 3000
+
+
+def is_blank_data_image(image_url: str, max_base64_chars: int = 8_000_000) -> bool:
+    """Return True for an uploaded image whose pixels are uniformly white.
+
+    Some clients render the attachment through a canvas before the bitmap is
+    decoded, which silently produces an all-white JPEG that fits in a few KB.
+    The vision model then answers "the image is empty", so we catch it here and
+    tell the user to re-attach instead of analysing a blank rectangle.
+    """
+    if not isinstance(image_url, str) or not image_url.startswith("data:image"):
+        return False
+    if len(image_url) > max_base64_chars:
+        return False
+    try:
+        _header, b64 = image_url.split(",", 1)
+    except ValueError:
+        return False
+    try:
+        raw = base64.b64decode(b64, validate=False)
+        from PIL import Image, ImageStat
+
+        with Image.open(io.BytesIO(raw)) as img:
+            gray = img.convert("L")
+            width, height = gray.size
+            if width < 32 or height < 32:
+                return False
+            step = max(1, min(width, height) // 64)
+            sample = gray.resize((max(1, width // step), max(1, height // step)))
+            stat = ImageStat.Stat(sample)
+            return stat.mean[0] >= 250.0 and stat.stddev[0] <= 1.5
+    except Exception:
+        return False
+
+
+MAX_VISION_IMAGE_SIDE = 1600
+MAX_VISION_SOURCE_PIXELS = 60_000_000
+
+
+def prepare_image_data_url(
+    image_url: str,
+    max_side: int = MAX_VISION_IMAGE_SIDE,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Normalise an attached image before sending it to the vision model.
+
+    Returns ``(data_url, None)`` on success, or ``(None, reason)`` where reason is
+    ``blank_image``, ``invalid_image`` or ``undecodable_image``. Remote http(s)
+    URLs are passed through untouched.
+
+    Phone screenshots are often partially written (missing JPEG EOI marker) and
+    some clients upload an all-white canvas. Decoding here with Pillow — which
+    tolerates truncated JPEGs — guarantees the model receives a clean, bounded
+    image instead of a blank rectangle or an oversized payload.
+    """
+    if not isinstance(image_url, str) or not image_url.strip():
+        return None, "invalid_image"
+    if not image_url.startswith("data:image"):
+        return image_url, None
+    try:
+        _header, b64 = image_url.split(",", 1)
+    except ValueError:
+        return None, "invalid_image"
+    try:
+        raw = base64.b64decode(b64, validate=False)
+    except Exception:
+        return None, "invalid_image"
+    if not raw:
+        return None, "invalid_image"
+
+    try:
+        from PIL import Image, ImageFile, ImageOps, ImageStat
+
+        ImageFile.LOAD_TRUNCATED_IMAGES = True
+        with Image.open(io.BytesIO(raw)) as opened:
+            img = ImageOps.exif_transpose(opened).convert("RGB")
+        width, height = img.size
+        if width < 8 or height < 8:
+            return None, "invalid_image"
+        if width * height > MAX_VISION_SOURCE_PIXELS:
+            ratio = (MAX_VISION_SOURCE_PIXELS / float(width * height)) ** 0.5
+            img = img.resize((max(1, int(width * ratio)), max(1, int(height * ratio))), Image.LANCZOS)
+            width, height = img.size
+        if max(width, height) > max_side:
+            ratio = max_side / float(max(width, height))
+            img = img.resize((max(1, int(width * ratio)), max(1, int(height * ratio))), Image.LANCZOS)
+
+        stat = ImageStat.Stat(img.convert("L"))
+        if stat.mean[0] >= 250.0 and stat.stddev[0] <= 1.5:
+            return None, "blank_image"
+
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85, optimize=True)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode(), None
+    except Exception as exc:
+        logger.warning(f"[VISION] image normalisation failed: {type(exc).__name__}")
+        return None, "undecodable_image"
 
 
 def coerce_number_or_null(value: Any) -> Optional[float]:
