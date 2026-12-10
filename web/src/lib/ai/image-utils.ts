@@ -42,6 +42,34 @@ function loadImageElement(src: string): Promise<HTMLImageElement | null> {
     });
 }
 
+/** `createImageBitmap` decodes off the main thread and is far more reliable than onload. */
+function dataUrlToBlob(dataUrl: string): Blob | null {
+    try {
+        const comma = dataUrl.indexOf(",");
+        if (comma < 0) return null;
+        const header = dataUrl.slice(0, comma);
+        const b64 = dataUrl.slice(comma + 1);
+        const mime = /data:([^;]+)/.exec(header)?.[1] || "image/jpeg";
+        const binary = atob(b64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+        return new Blob([bytes], { type: mime });
+    } catch {
+        return null;
+    }
+}
+
+async function decodeToBitmap(dataUrl: string): Promise<ImageBitmap | null> {
+    if (typeof createImageBitmap !== "function" || typeof Blob !== "function") return null;
+    const blob = dataUrlToBlob(dataUrl);
+    if (!blob) return null;
+    try {
+        return await withTimeout(createImageBitmap(blob), DECODE_TIMEOUT_MS);
+    } catch {
+        return null;
+    }
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
     return new Promise((resolve) => {
         let settled = false;
@@ -105,18 +133,24 @@ export async function compressAndResizeImage(
 ): Promise<string> {
     if (!base64Str || typeof base64Str !== "string") return base64Str;
 
-    const img = await loadImageElement(base64Str);
-    if (!img) return base64Str;
+    // Prefer createImageBitmap: it resolves only with a fully decoded bitmap, so
+    // the canvas draw can never be a silent no-op.
+    const bitmap = await decodeToBitmap(base64Str);
+    let source: CanvasImageSource | null = bitmap;
+    let width = bitmap?.width || 0;
+    let height = bitmap?.height || 0;
 
-    // Wait for the bitmap (bounded). Without this the draw below can be a no-op
-    // and the model receives a white rectangle.
-    if (typeof img.decode === "function") {
-        await withTimeout(img.decode(), DECODE_TIMEOUT_MS);
+    if (!source) {
+        const img = await loadImageElement(base64Str);
+        if (!img) return base64Str;
+        if (typeof img.decode === "function") {
+            await withTimeout(img.decode(), DECODE_TIMEOUT_MS);
+        }
+        width = img.naturalWidth || img.width;
+        height = img.naturalHeight || img.height;
+        if (!width || !height) return base64Str;
+        source = img;
     }
-
-    let width = img.naturalWidth || img.width;
-    let height = img.naturalHeight || img.height;
-    if (!width || !height) return base64Str;
 
     let targetWidth = width;
     let targetHeight = height;
@@ -139,9 +173,11 @@ export async function compressAndResizeImage(
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, targetWidth, targetHeight);
     try {
-        ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+        ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
     } catch {
         return base64Str;
+    } finally {
+        if (bitmap && typeof bitmap.close === "function") bitmap.close();
     }
 
     // A blank canvas means the bitmap was still not ready: keep the original and

@@ -20,6 +20,7 @@ from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from api.agentic_chat.pipeline import run_agentic_chat_stream, _build_tools_stage_label
+from api.agentic_chat.vision import prepare_image_data_url
 from api.agentic_chat.tools_execution import _normalize_market_code, _ui_market_label
 from api.agentic_chat.auth_guard import (
     get_authenticated_user,
@@ -660,7 +661,26 @@ async def chat_stream_endpoint(
     accept_header = accept if isinstance(accept, str) else (request.headers.get("accept", "") or "")
     wants_streaming = body.stream is not False or "text/event-stream" in accept_header
 
-    primary_image_url = body.images[0] if (body.images and len(body.images) > 0 and body.images[0]) else None
+    # The browser's canvas can silently produce a blank JPEG (or an upload can be
+    # truncated in transit). Normalise once here with a real decoder, then use the
+    # repaired image everywhere: for vision, for the stored history row (so the
+    # bubble can never render white) and for the client echo.
+    prepared_images: List[str] = []
+    for _raw_img in (body.images or []):
+        if not (isinstance(_raw_img, str) and _raw_img.strip()):
+            continue
+        _prepared, _reason = prepare_image_data_url(_raw_img)
+        if _prepared:
+            prepared_images.append(_prepared)
+        elif _reason == "blank_image":
+            logger.warning("[agentic_chat] dropping blank attachment for session %s", session_id)
+
+    primary_image_url = prepared_images[0] if prepared_images else None
+    # If every attachment was unusable, hand the raw payloads to the pipeline so it
+    # can reply with the deterministic blank/corrupt-image message.
+    pipeline_images = prepared_images or [
+        img for img in (body.images or []) if isinstance(img, str) and img.strip()
+    ]
 
     if wants_streaming:
         # Wrap generator to intercept final reply and persist messages in background
@@ -674,10 +694,13 @@ async def chat_stream_endpoint(
             guard_warnings: Optional[List[str]] = None
             status_events: List[Dict[str, Any]] = []
             t_req_start = time.time()
+            if prepared_images:
+                # Replace the bubble preview with the repaired image the model saw.
+                yield f"data: {json.dumps({'type': 'image_urls', 'image_urls': prepared_images}, ensure_ascii=False)}\n\n"
             async for sse_chunk in run_agentic_chat_stream(
                 message=user_msg,
                 history=body.history,
-                images=body.images,
+                images=pipeline_images,
                 session_id=session_id,
                 user_id=verified_user_id,
                 model=model,
@@ -770,7 +793,7 @@ async def chat_stream_endpoint(
         async for sse_chunk in run_agentic_chat_stream(
             message=user_msg,
             history=body.history,
-            images=body.images,
+            images=pipeline_images,
             session_id=session_id,
             user_id=verified_user_id,
             model=model,
@@ -851,6 +874,7 @@ async def chat_stream_endpoint(
             "cached": was_cached,
             "cache_key": used_cache_key,
             "usage": usage_stats,
+            "image_urls": prepared_images,
         })
 
 
