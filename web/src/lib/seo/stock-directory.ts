@@ -8,6 +8,7 @@ import {
 import { DAILY_CACHE_TAGS } from '@/lib/cache/daily';
 import { normalizeStockDirectory } from './sitemap-entries';
 import { POPULAR_TASI_STOCKS, SAUDI_STOCK_NAMES_AR, isSaudiSymbol } from '@/lib/saudi-stocks';
+import { GCC_STOCK_NAMES, getGccStockInfo } from '@/lib/gcc-stocks';
 import { fetchHfPublicJson } from '@/lib/hf-public-read';
 
 export interface TasiStockDirectoryEntry {
@@ -153,7 +154,7 @@ export const getPublicTasiStockDirectoryWeekly = unstable_cache(
     { revalidate: 604800 }
 );
 
-const GCC_METALS_EXCHANGES = ['DFM', 'ADX', 'QSE', 'COMMODITIES'] as const;
+const GCC_METALS_EXCHANGES = ['DFM', 'ADX', 'QSE', 'KUWAIT', 'BAHRAIN', 'OMAN', 'COMMODITIES'] as const;
 
 async function fetchGccMetalsDirectoryUncached(tags?: string[]): Promise<TasiStockDirectoryEntry[]> {
     const hf = await fetchHfPublicJson<{ stocks?: GccMarketStockRow[] }>(
@@ -182,7 +183,7 @@ async function fetchGccMetalsDirectoryUncached(tags?: string[]): Promise<TasiSto
             bySym.set(sym, {
                 symbol: sym,
                 name: String(row?.name || sym).trim(),
-                nameAr: row?.name_ar ? String(row.name_ar).trim() : undefined,
+                nameAr: row?.name_ar ? String(row.name_ar).trim() : (GCC_STOCK_NAMES[sym]?.name_ar ?? undefined),
                 sector: String(row?.sector || '').trim(),
                 marketCap: null,
                 ...(row?.updated_at ? { updatedAt: String(row.updated_at) } : {}),
