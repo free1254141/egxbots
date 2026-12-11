@@ -207,17 +207,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${baseUrl}/scanner/backtests?market=tasi`, changeFrequency: 'daily', priority: 0.85 },
     { url: `${baseUrl}/markets/uae`, changeFrequency: 'daily', priority: 0.90 },
     { url: `${baseUrl}/markets/qatar`, changeFrequency: 'daily', priority: 0.90 },
-    { url: `${baseUrl}/markets/kuwait`, changeFrequency: 'daily', priority: 0.85 },
-    { url: `${baseUrl}/markets/bahrain`, changeFrequency: 'daily', priority: 0.85 },
-    { url: `${baseUrl}/markets/oman`, changeFrequency: 'daily', priority: 0.85 },
     { url: `${baseUrl}/markets/gold-silver`, changeFrequency: 'daily', priority: 0.90 },
     { url: `${baseUrl}/dividends`, changeFrequency: 'daily', priority: 0.90 },
     { url: `${baseUrl}/dividends/tasi`, changeFrequency: 'daily', priority: 0.90 },
     { url: `${baseUrl}/dividends/uae`, changeFrequency: 'daily', priority: 0.90 },
     { url: `${baseUrl}/dividends/qatar`, changeFrequency: 'daily', priority: 0.90 },
-    { url: `${baseUrl}/dividends/kuwait`, changeFrequency: 'daily', priority: 0.85 },
-    { url: `${baseUrl}/dividends/bahrain`, changeFrequency: 'daily', priority: 0.85 },
-    { url: `${baseUrl}/dividends/oman`, changeFrequency: 'daily', priority: 0.85 },
   ];
 
   const [stocks, tasiStocks, gccMetals] = await Promise.all([

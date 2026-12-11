@@ -30,8 +30,7 @@ export function canonicalSitemap(entries: MetadataRoute.Sitemap): MetadataRoute.
     for (const entry of entries) {
         let url: URL;
         try { url = new URL(entry.url); } catch { continue; }
-        const gccMarkets = ['tasi','uae','qatar','kuwait','bahrain','oman','gcc'];
-        if (url.origin !== 'https://egxbots.com' || (url.search && !gccMarkets.includes(url.search.replace('?market=',''))) || url.hash) continue;
+        if (url.origin !== 'https://egxbots.com' || (url.search && url.search !== '?market=tasi') || url.hash) continue;
         const previous = pages.get(entry.url);
         if (!previous) pages.set(entry.url, entry);
         else if (entry.lastModified && (!previous.lastModified || new Date(entry.lastModified) > new Date(previous.lastModified)))
