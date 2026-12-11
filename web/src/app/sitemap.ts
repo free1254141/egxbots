@@ -142,21 +142,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       priority: 0.95,
     },
     {
-      url: `${baseUrl}/blogs/best-kuwait-boursa-stock-analysis-ai-guide`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/bahrain-bse-sharia-stocks-ai-analysis-guide`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/oman-msx-stock-analysis-ai-guide`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
       url: `${baseUrl}/news`,
       changeFrequency: 'hourly',
       priority: 0.8,

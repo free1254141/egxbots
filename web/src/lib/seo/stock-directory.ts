@@ -154,7 +154,7 @@ export const getPublicTasiStockDirectoryWeekly = unstable_cache(
     { revalidate: 604800 }
 );
 
-const GCC_METALS_EXCHANGES = ['DFM', 'ADX', 'QSE', 'KUWAIT', 'BAHRAIN', 'OMAN', 'COMMODITIES'] as const;
+const GCC_METALS_EXCHANGES = ['DFM', 'ADX', 'QSE', 'COMMODITIES'] as const;
 
 async function fetchGccMetalsDirectoryUncached(tags?: string[]): Promise<TasiStockDirectoryEntry[]> {
     const hf = await fetchHfPublicJson<{ stocks?: GccMarketStockRow[] }>(
