@@ -1026,10 +1026,12 @@ def process_trial_expired_winback() -> int:
                         # still applies when the email attempt failed.
                         record_marketing_message(
                             uid,
-                            user_email or "",
+                            user_email or f"tg:{tg_chat_id}",
                             "trial_expired",
                             {"expires_at": trial.get("expires_at"), "channel": "telegram"},
                             str(uuid.uuid4()),
+                            None,
+                            channel="telegram",
                         )
 
                 if email_sent or telegram_sent:
