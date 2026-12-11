@@ -74,13 +74,40 @@ def in_cairo_send_window(now: Optional[datetime] = None) -> bool:
 
 
 def trial_nudges_enabled() -> bool:
-    """Mid-trial day-1/day-2 nudges default ON.
+    """Mid-trial day-1/day-2 nudges are opt-in and default OFF.
 
-    They were previously opt-in, and an unset HF variable silently stopped
-    every nudge after 2026-11-17. Explicit opt-out: MARKETING_TRIAL_NUDGES_ENABLED=0.
+    They ran for months with single-digit open rates and no measurable
+    conversion lift: of the 33 accounts that paid in the last 90 days, 18
+    (55%) never received any marketing email and only 7 ever opened one.
+    Sending them by default just burns the Resend quota, so explicit enable
+    is required: MARKETING_TRIAL_NUDGES_ENABLED=1.
     """
     flag = os.getenv("MARKETING_TRIAL_NUDGES_ENABLED", "").strip().lower()
-    return flag not in ("0", "false", "no", "off")
+    return flag in ("1", "true", "yes", "on")
+
+
+def _recent_email_engagement(uid: str, days: int = 90) -> bool:
+    """True when the user opened a marketing email in the last ``days`` days.
+
+    Used to spend Resend quota only on recipients who actually open our mail;
+    everyone else is reached on Telegram, which costs nothing.
+    """
+    if not supabase or not uid:
+        return False
+    try:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        res = (
+            supabase.table("marketing_events")
+            .select("id")
+            .eq("user_id", uid)
+            .eq("event_type", "opened")
+            .gte("created_at", cutoff)
+            .limit(1)
+            .execute()
+        )
+        return bool(res.data)
+    except Exception:
+        return False
 
 
 UNSUB_SECRET = (
@@ -949,10 +976,19 @@ def process_trial_expired_winback() -> int:
                 display_name = profile.get("display_name") or profile.get("username") or "صديقنا العزيز"
                 tg_chat_id = profile.get("telegram_chat_id")
 
-                user_email = get_user_email(uid)
-                email_ok = bool(
-                    user_email and "@" in user_email and not is_user_unsubscribed(uid, user_email)
-                )
+                # Email costs Resend quota and 69% of all marketing emails are
+                # never opened, so only write to users who opened recently.
+                # Everyone else gets the free Telegram message, and we skip the
+                # email lookup entirely for them.
+                user_email = None
+                email_ok = False
+                if _recent_email_engagement(uid):
+                    user_email = get_user_email(uid)
+                    email_ok = bool(
+                        user_email
+                        and "@" in user_email
+                        and not is_user_unsubscribed(uid, user_email)
+                    )
                 if not email_ok and not tg_chat_id:
                     continue
 
@@ -1917,9 +1953,8 @@ def run_marketing_lifecycle() -> Dict[str, Any]:
     # Cold outreach only leaves inside the Cairo daytime window.
     abandoned = process_abandoned_checkouts() if send_window_open else 0
     welcome = process_trial_welcome()
-    # Trial nudges used to be behind an unset HF variable, which silently killed
-    # every mid-trial reminder after 2026-11-17. Default ON: opt out explicitly
-    # with MARKETING_TRIAL_NUDGES_ENABLED=0.
+    # Mid-trial nudges stay opt-in: measured email engagement is too low to
+    # justify the Resend spend. Enable explicitly with MARKETING_TRIAL_NUDGES_ENABLED=1.
     nudges_enabled = trial_nudges_enabled()
     day1 = process_trial_day1() if nudges_enabled else 0
     day2 = process_trial_day2() if nudges_enabled else 0

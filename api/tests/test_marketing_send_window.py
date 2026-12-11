@@ -1,10 +1,10 @@
 """Regression tests for the trial-funnel messaging fixes.
 
-Covers two bugs found while diagnosing the flat trial-to-paid conversion:
-* day-1/day-2 trial nudges were opt-in, so an unset HF variable silently
-  disabled every mid-trial reminder after 2026-11-17;
-* cold outreach (expired trials, abandoned carts, winback) could be delivered
-  in the middle of the Cairo night.
+Covers two decisions found while diagnosing the flat trial-to-paid conversion:
+* day-1/day-2 trial nudges stay opt-in: email engagement is too low to justify
+  spending the Resend quota on them by default;
+* cold outreach (expired trials, abandoned carts, winback) must not be
+  delivered in the middle of the Cairo night.
 """
 
 from datetime import datetime, timezone
@@ -32,18 +32,23 @@ def test_send_window_is_closed_overnight():
     assert ml.in_cairo_send_window(_utc(22, 0)) is False
 
 
-def test_trial_nudges_default_to_enabled(monkeypatch):
+def test_trial_nudges_default_to_disabled(monkeypatch):
     monkeypatch.delenv("MARKETING_TRIAL_NUDGES_ENABLED", raising=False)
-    assert ml.trial_nudges_enabled() is True
+    assert ml.trial_nudges_enabled() is False
 
-    monkeypatch.setenv("MARKETING_TRIAL_NUDGES_ENABLED", "true")
-    assert ml.trial_nudges_enabled() is True
+    monkeypatch.setenv("MARKETING_TRIAL_NUDGES_ENABLED", "0")
+    assert ml.trial_nudges_enabled() is False
 
 
-def test_trial_nudges_can_be_disabled_explicitly(monkeypatch):
-    for value in ("0", "false", "NO", " off "):
+def test_trial_nudges_can_be_enabled_explicitly(monkeypatch):
+    for value in ("1", "true", "YES", " on "):
         monkeypatch.setenv("MARKETING_TRIAL_NUDGES_ENABLED", value)
-        assert ml.trial_nudges_enabled() is False
+        assert ml.trial_nudges_enabled() is True
+
+
+def test_email_engagement_helper_is_safe_without_supabase(monkeypatch):
+    monkeypatch.setattr(ml, "supabase", None)
+    assert ml._recent_email_engagement("00000000-0000-0000-0000-000000000000") is False
 
 
 def test_expired_winback_skips_outside_window(monkeypatch):
