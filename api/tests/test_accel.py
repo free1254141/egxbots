@@ -7,7 +7,7 @@ if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
 
 # Add the project root to python path
-sys.path.append(r"C:\Users\MR__CODER__\Desktop\stokscan_AI")
+sys.path.append(r"E:\stokscan_AI")
 
 from api.acceleration_score import (
     calculate_acceleration_score,

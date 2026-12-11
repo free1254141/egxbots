@@ -1,5 +1,5 @@
 import sys, os, time, json
-sys.path.insert(0, r'c:\Users\MR__CODER__\Desktop\stokscan_AI')
+sys.path.insert(0, r'E:\stokscan_AI')
 sys.stdout.reconfigure(encoding='utf-8')
 from datetime import datetime, timezone
 from api.stock_ai import supabase

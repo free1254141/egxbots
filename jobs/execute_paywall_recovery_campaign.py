@@ -12,7 +12,7 @@ import requests
 from datetime import datetime, timezone
 
 sys.stdout.reconfigure(encoding='utf-8')
-ROOT_DIR = "c:\\Users\\MR__CODER__\\Desktop\\stokscan_AI"
+ROOT_DIR = "E:\\stokscan_AI"
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 

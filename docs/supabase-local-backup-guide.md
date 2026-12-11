@@ -9,7 +9,7 @@
 1. **مستودع GitHub الحالي عام (`Public`)**:
    - المستودع المرتبط بالمشروع (`https://github.com/free1254141/egxbots.git`) مضبوط حالياً على `"visibility": "public"`.
    - **يُمنع منعاً باتاً** رفع مجلد `backups/` أو أي ملف `.sql` أو `.sql.gz` أو `.dump` أو `.jsonl.gz` إلى GitHub.
-   - تم تأمين ذلك في ملف [`.gitignore`](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/.gitignore) بإضافة `backups/`، `*.sql.gz`، و `*.dump`.
+   - تم تأمين ذلك في ملف [`.gitignore`](file:///e:/stokscan_AI/.gitignore) بإضافة `backups/`، `*.sql.gz`، و `*.dump`.
 2. **حماية موارد Supabase (Strict Resource Guard)**:
    - لا تقم بتشغيل النسخ الاحتياطي الكامل (`--mode full`) داخل حلقات تكرارية أو مهام خلفية متقاربة لأن جدول `public.stock_prices` وحده يحتوي على أكثر من **111,000 صف**.
    - إذا كنت تحتاج فقط إلى أخذ نسخة سريعة قبل تعديل يخص المستخدمين أو الاشتراكات أو المحافظ، استخدم الوضع السريع (`--mode core`).
@@ -19,11 +19,11 @@
 ## 📂 2. هيكل ومكان النسخ الاحتياطية على الجهاز
 
 يتم حفظ جميع النسخ الاحتياطية محلياً داخل المجلد:
-`c:\Users\MR__CODER__\Desktop\stokscan_AI\backups\` (أو `backups/` في جذر المشروع).
+`E:\stokscan_AI\backups\` (أو `backups/` في جذر المشروع).
 
 ### الملفات المرجعية الثابتة داخل `backups/`:
-- [`backups/latest_backup.json`](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/backups/latest_backup.json): مؤشر سريع يوضح مسار أحدث نسخة احتياطية تم أخذها، تاريخها، عدد الجداول، إجمالي الصفوف، وحجم الملف وبصمة `SHA-256`.
-- [`backups/latest_schema_snapshot.json`](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/backups/latest_schema_snapshot.json): نسخة مخزنة من تعريفات الـ Schema الكاملة (`DDL`) والـ Functions والـ Views والـ Triggers والـ RLS Policies الخاصة بمشروع Supabase (`gfcmaxbtscmizsakarvc` - PostgreSQL 17).
+- [`backups/latest_backup.json`](file:///e:/stokscan_AI/backups/latest_backup.json): مؤشر سريع يوضح مسار أحدث نسخة احتياطية تم أخذها، تاريخها، عدد الجداول، إجمالي الصفوف، وحجم الملف وبصمة `SHA-256`.
+- [`backups/latest_schema_snapshot.json`](file:///e:/stokscan_AI/backups/latest_schema_snapshot.json): نسخة مخزنة من تعريفات الـ Schema الكاملة (`DDL`) والـ Functions والـ Views والـ Triggers والـ RLS Policies الخاصة بمشروع Supabase (`gfcmaxbtscmizsakarvc` - PostgreSQL 17).
 
 ### محتويات كل مجلد نسخة احتياطية (`backups/supabase_full_YYYY-MM-DD_HHMMSS/`):
 1. **`full_backup.sql`**:
@@ -47,7 +47,7 @@
 ## 🛠️ 3. كيفية تشغيل النسخ الاحتياطي (للـ Agents والمطورين)
 
 تم بناء الأداة الرسمية في:
-[`scripts/backup_supabase_local.py`](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/scripts/backup_supabase_local.py)
+[`scripts/backup_supabase_local.py`](file:///e:/stokscan_AI/scripts/backup_supabase_local.py)
 
 ### أ) أخذ نسخة احتياطية كاملة (Full Backup - تشمل أسعار الأسهم التاريخية والفحوصات):
 ```powershell

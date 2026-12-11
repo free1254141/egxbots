@@ -671,7 +671,7 @@ describe("Deterministic response fallback", () => {
 
     it("strips environment_details from compound and streamed responses", () => {
         const { sanitizeReply } = require("../ai/sanitizer");
-        const leaked = "رد طبيعي\n<environment_details>\nCurrent time: 2026-08-08T21:59:15+03:00\nWorking directory: C:\\Users\\MR__CODER__\\Desktop\\stokscan_AI\nWorkspace root folder: C:\\Users\\MR__CODER__\\Desktop\\stokscan_AI\n</environment_details>";
+        const leaked = "رد طبيعي\n<environment_details>\nCurrent time: 2026-08-08T21:59:15+03:00\nWorking directory: E:\\stokscan_AI\nWorkspace root folder: E:\\stokscan_AI\n</environment_details>";
         const cleaned = sanitizeReply(leaked);
         expect(cleaned).toContain("رد طبيعي");
         expect(cleaned).not.toContain("environment_details");

@@ -81,7 +81,7 @@
 | **Hugging Face** | خادم بايثون (FastAPI)، محرك AI Chat الوكيلي، بوت التليجرام، ومهام نهاية اليوم | `weeasdwee/AI_BOT` (Docker) |
 | **Resend & ImprovMX** | إرسال الإيميلات الموثقة (DKIM/SPF) واستقبال الردود | سحابي |
 
-للتفاصيل التشغيلية وسجل التحسينات القياسي راجع: [resource-usage-review-2026-10-05.md](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/docs/resource-usage-review-2026-10-05.md).
+للتفاصيل التشغيلية وسجل التحسينات القياسي راجع: [resource-usage-review-2026-10-05.md](file:///e:/stokscan_AI/docs/resource-usage-review-2026-10-05.md).
 
 ## المراجع المعمارية المكملة
 - [VERCEL_ZERO_CPU_ARCHITECTURE.md](VERCEL_ZERO_CPU_ARCHITECTURE.md): معمارية تصفير استهلاك Vercel (إعادة التوجيه الطرفي، ISR أسبوعي، وإبطال التاجات).
