@@ -1604,6 +1604,17 @@ async def _run_agentic_chat_stream_impl(
     )
     formatted_messages.append({"role": "system", "content": date_context})
 
+    # Dated EGX events (short selling launch / CBE meeting / sell-off) so the model
+    # explains them from facts instead of guessing. Other markets get nothing.
+    try:
+        from api.agentic_chat.market_events import build_market_events_context
+
+        events_ctx = build_market_events_context(market=ui_exch)
+        if events_ctx:
+            formatted_messages.append({"role": "system", "content": events_ctx})
+    except Exception as events_err:
+        logger.debug(f"[agentic_chat] market events context skipped: {events_err}")
+
     # Load verified per-customer standing (Web & Private Telegram only; never in B2B/groups)
     from api.agentic_chat.customer_standing import (
         format_customer_standing_system_prompt,

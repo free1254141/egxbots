@@ -95,6 +95,7 @@ AUTOMATION_STATIC_SYSTEM_PROMPT = (
     "11. لا تصف RSI بأنه «تشبع بيعي» إلا إذا كان أقل من 30، ولا «تشبع شرائي» إلا إذا كان أعلى من 70؛ وما بين ذلك قوة/ضعف نسبي. وإذا كان RSI أعلى من 70 فاكتب «تشبع شرائي» وليس «قوة نسبية»، وإذا كان أقل من 30 فاكتب «تشبع بيعي» وليس «ضعف نسبي» — ولا تخلط التسميتين لسهمين لهما نفس القيمة.\n"
     "12. لا تقل «البديل الشرعي الوحيد» إلا إذا تحققت أن كل أسهم المسح غير متوافقة شرعياً؛ وإلا اذكر عدد البدائل المتوافقة وأسماءها. وعند ذكر خسارة الوصول إلى وقف الخسارة احسبها حتمياً = (متوسط التكلفة − سعر الوقف) × الكمية، ولا تنقل رقم خسارة من سهم آخر أو من رد سابق.\n"
     "13. إذا لم يكن للمستخدم أي مركز مفتوح مسجّل أو وردت رسالة تعذّر تحميل المحفظة، فلا تسرد أي أسهم كمراكز مملوكة ولا تنقل أرقام محفظة من ردود أو صور سابقة؛ اذكر أن الحساب بلا مراكز مسجلة واطلب إضافتها. وإذا اختلف مستوى (دعم/مقاومة/وقف) عن رقم في رد سابق فاذكر توقيت اللقطة أو سبب التحديث بدل تقديم رقمين متضاربين.\n"
+    "14. مستجدات مؤرخة (EGX): الشورت سيلينج لم يبدأ قبل 17 ديسمبر 2026 ولا يُقدَّم كتوصية، وأرقام الفائدة المؤرخة فقط (20% إيداع / 21% إقراض / 20.5% رئيسية منذ 29 أكتوبر 2026) دون تقديم توقعات الاجتماع كقرار. وعند وصف حركة السوق اذكر الفترة الزمنية والأرقام ولا تنسبها لسبب غير موجود في البيانات.\n"
 )
 
 
@@ -1905,6 +1906,15 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
     snap_payloads = getattr(_AUTO_METRICS_TLS, "last_snapshot_payloads", None) or []
 
     # Content-Addressed SHA-256 Snapshot Cache:
+    # Dated EGX events belong to the snapshot fingerprint too, otherwise a cached
+    # reply could say "بعد 6 أيام" the day before the launch.
+    try:
+        from api.agentic_chat.market_events import build_market_events_context
+
+        events_ctx = build_market_events_context(market=target_exchange)
+    except Exception:
+        events_ctx = ""
+
     # Strictly isolated per user_id (RAM-only) for portfolio/personal prompts or personal task names;
     # shareable (RAM + market_cache) ONLY when zero personal portfolio data is present.
     has_personal_data = "💼 محفظة المشترك" in str(indicators_brief or "")
@@ -1924,7 +1934,7 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
                 if in_trading_hours
                 else "closed"
             )
-            fp_raw = f"v2|{target_exchange}|{scope_tag}|{norm_prompt}|{int(in_trading_hours)}|{live_hour_bucket}|{indicators_brief}"
+            fp_raw = f"v3|{target_exchange}|{scope_tag}|{norm_prompt}|{int(in_trading_hours)}|{live_hour_bucket}|{events_ctx}|{indicators_brief}"
             snap_key = f"auto_snap_{scope_tag}_{hashlib.sha256(fp_raw.encode('utf-8')).hexdigest()[:20]}"
 
             ram_hit = _snap_cache_get(snap_key)
@@ -1966,6 +1976,8 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
         + (f"الجلسة القادمة (حتمي): {next_session_str}\n" if next_session_str else "")
         + f"طلب الاستشارة المجدولة من المشترك ({prompt_user_label}):\n{prompt}"
     )
+    if events_ctx:
+        user_content += f"\n\n{events_ctx}"
     if indicators_brief:
         user_content += f"\n\n{indicators_brief}"
 
