@@ -3533,50 +3533,48 @@ def _extract_client_ip(request: Request) -> Optional[str]:
 
 
 def _check_trial_abuse(sb: Any, user_id: str, email: Optional[str], tg_chat_id: Optional[str], ip_hash: Optional[str], device_hash: Optional[str]) -> Dict[str, Any]:
-    if _is_disposable_email(email):
-        return {"blocked": True, "error": "DISPOSABLE_EMAIL_NOT_ALLOWED", "message": "التجربة المجانية غير متاحة لعناوين البريد الإلكتروني المؤقتة"}
+    """Decide whether this activation may proceed.
 
+    Policy (2026-12-11): only a repeated IP blocks a trial. Email aliases,
+    shared Telegram accounts and family devices are still recorded in
+    ``trial_abuse_guards`` for auditing, but they never reject a user -- the
+    Telegram gate was turning away real customers.
+    """
     canonical = _normalize_canonical_email(email)
-    now_dt = datetime.now(timezone.utc)
-    thirty_days_ago = now_dt - timedelta(days=30)
-    fourteen_days_ago = now_dt - timedelta(days=14)
+    if not ip_hash:
+        return {"blocked": False, "canonical_email": canonical}
 
-    if tg_chat_id:
-        p_rows = getattr(sb.table("profiles").select("id").eq("telegram_chat_id", tg_chat_id).neq("id", user_id).limit(10).execute(), "data", None) or []
-        ev_rows = getattr(sb.table("user_activity_events").select("user_id").eq("event_name", "telegram_linked").contains("metadata", {"telegram_chat_id": tg_chat_id}).neq("user_id", user_id).limit(20).execute(), "data", None) or []
-        siblings = list({str(r.get("id") or r.get("user_id") or "") for r in [*p_rows, *ev_rows] if (r.get("id") or r.get("user_id"))})
-        if siblings:
-            tg_tr = getattr(sb.table("subscription_trials").select("user_id").in_("user_id", siblings).limit(1).execute(), "data", None) or []
-            if tg_tr:
-                return {"blocked": True, "error": "TRIAL_ABUSE_TELEGRAM", "message": "حساب تليجرام المرتبط استخدم الفترة التجريبية مسبقاً على حساب آخر"}
+    try:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
+        rows = getattr(
+            sb.table("trial_abuse_guards")
+            .select("user_id")
+            .eq("ip_hash", ip_hash)
+            .neq("user_id", user_id)
+            .gt("created_at", cutoff)
+            .limit(1)
+            .execute(),
+            "data",
+            None,
+        ) or []
+    except Exception as exc:
+        print(f"[trial] ip guard lookup failed: {exc}")
+        rows = []
 
-    ev_res = (
-        sb.table("user_activity_events")
-        .select("user_id,metadata,created_at")
-        .eq("event_name", "trial_started")
-        .order("created_at", desc=True)
-        .limit(2000)
-        .execute()
-    )
-    ip_users: Set[str] = set()
-    for row in getattr(ev_res, "data", None) or []:
-        if not row or row.get("user_id") == user_id:
-            continue
-        meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-        created_dt = _parse_dt(row.get("created_at"))
-        if canonical and meta.get("canonical_email") == canonical:
-            return {"blocked": True, "error": "TRIAL_ABUSE_EMAIL", "message": "تم استخدام الفترة التجريبية مسبقاً لهذا البريد الإلكتروني"}
-        if tg_chat_id and meta.get("telegram_chat_id") == tg_chat_id:
-            return {"blocked": True, "error": "TRIAL_ABUSE_TELEGRAM", "message": "حساب تليجرام المرتبط استخدم الفترة التجريبية مسبقاً على حساب آخر"}
-        if device_hash and meta.get("device_hash") == device_hash and created_dt and created_dt >= thirty_days_ago:
-            return {"blocked": True, "error": "TRIAL_ABUSE_DEVICE", "message": "تم تفعيل فترة تجريبية على هذا الجهاز مسبقاً خلال آخر 30 يوماً"}
-        if ip_hash and meta.get("ip_hash") == ip_hash and created_dt and created_dt >= fourteen_days_ago and row.get("user_id"):
-            ip_users.add(str(row["user_id"]))
-
-    if len(ip_users) >= 2:
-        return {"blocked": True, "error": "TRIAL_ABUSE_IP", "message": "تم تجاوز الحد المسموح للفترات التجريبية من هذه الشبكة"}
+    if rows:
+        return {"blocked": True, "error": "TRIAL_ABUSE_IP", "message": "تم استخدام الفترة التجريبية مسبقاً من نفس الشبكة"}
 
     return {"blocked": False, "canonical_email": canonical}
+
+
+def _log_trial_event(sb: Any, uid: str, event_name: str, metadata: Dict[str, Any]) -> None:
+    """Best-effort trial funnel telemetry; a logging failure never breaks activation."""
+    try:
+        sb.table("user_activity_events").insert(
+            {"user_id": uid, "event_name": event_name, "path": "/pricing", "metadata": metadata}
+        ).execute()
+    except Exception as exc:
+        print(f"[trial] could not record {event_name}: {exc}")
 
 
 @router.get("/api/subscription/trial")
@@ -3622,6 +3620,19 @@ def get_subscription_trial(request: Request):
         dev_h = _hash_trial_signal(request.headers.get("x-device-fp"))
         abuse = _check_trial_abuse(sb, uid, viewer.get("email"), tg_id, ip_h, dev_h)
         if abuse["blocked"]:
+            _log_trial_event(
+                sb,
+                uid,
+                "trial_activation_failed",
+                {
+                    "reason": abuse["error"],
+                    "message": abuse["message"],
+                    "stage": "eligibility",
+                    "telegram_linked": bool(tg_id),
+                    "ip_hash": ip_h,
+                    "device_hash": dev_h,
+                },
+            )
             return JSONResponse({"ok": True, "eligible": False, "has_used_trial": True, "reason": abuse["message"]}, headers=_PRIVATE_NO_STORE)
 
         return JSONResponse(
@@ -3647,19 +3658,36 @@ async def post_subscription_trial(request: Request):
         body = {}
     variant = "B" if body.get("variant") == "B" else "A"
     raw_dev = (body.get("device_fp") if isinstance(body.get("device_fp"), str) else "") or (request.headers.get("x-device-fp") or "")
+    ip_h = _hash_trial_signal(_extract_client_ip(request))
+    dev_h = _hash_trial_signal(raw_dev)
 
     ord_rows = getattr(sb.table("local_payment_orders").select("id").eq("user_id", uid).eq("status", "approved").limit(1).execute(), "data", None) or []
     fnd_rows = getattr(sb.table("founders_offer_members").select("user_id").eq("user_id", uid).limit(1).execute(), "data", None) or []
     prof_row = _select_one(sb.table("profiles").select("telegram_chat_id").eq("id", uid)) or {}
+    tg_id = str(prof_row.get("telegram_chat_id") or "").strip() or None
     if ord_rows or fnd_rows:
+        _log_trial_event(
+            sb,
+            uid,
+            "trial_activation_failed",
+            {"reason": "PREVIOUS_SUBSCRIBER", "telegram_linked": bool(tg_id), "ip_hash": ip_h, "device_hash": dev_h},
+        )
         return JSONResponse({"ok": False, "error": "PREVIOUS_SUBSCRIBER", "message": "التجربة المجانية متاحة فقط للمشتركين الجدد الذين لم يسبق لهم الاشتراك"}, status_code=400, headers=_PRIVATE_NO_STORE)
 
-    tg_id = str(prof_row.get("telegram_chat_id") or "").strip() or None
-
-    ip_h = _hash_trial_signal(_extract_client_ip(request))
-    dev_h = _hash_trial_signal(raw_dev)
     abuse = _check_trial_abuse(sb, uid, viewer.get("email"), tg_id, ip_h, dev_h)
     if abuse["blocked"]:
+        _log_trial_event(
+            sb,
+            uid,
+            "trial_activation_failed",
+            {
+                "reason": abuse["error"],
+                "message": abuse["message"],
+                "telegram_linked": bool(tg_id),
+                "ip_hash": ip_h,
+                "device_hash": dev_h,
+            },
+        )
         return JSONResponse({"ok": False, "error": abuse["error"], "message": abuse["message"]}, status_code=403, headers=_PRIVATE_NO_STORE)
 
     # Telegram linking is optional (mirrors web/src/app/api/subscription/trial/route.ts):
@@ -3676,9 +3704,27 @@ async def post_subscription_trial(request: Request):
         if isinstance(first_arg, dict) and "success" in first_arg:
             rpc_data = first_arg
         else:
+            _log_trial_event(
+                sb,
+                uid,
+                "trial_activation_failed",
+                {"reason": "RPC_UNAVAILABLE", "error": str(exc)[:300], "telegram_linked": bool(tg_id), "ip_hash": ip_h, "device_hash": dev_h},
+            )
             return JSONResponse({"ok": False, "error": "Trial activation temporarily unavailable"}, status_code=503, headers=_PRIVATE_NO_STORE)
 
     if not isinstance(rpc_data, dict) or not rpc_data.get("success"):
+        _log_trial_event(
+            sb,
+            uid,
+            "trial_activation_failed",
+            {
+                "reason": (rpc_data or {}).get("error") or "RPC_REJECTED",
+                "message": (rpc_data or {}).get("message"),
+                "telegram_linked": bool(tg_id),
+                "ip_hash": ip_h,
+                "device_hash": dev_h,
+            },
+        )
         return JSONResponse({"ok": False, "error": (rpc_data or {}).get("error"), "message": (rpc_data or {}).get("message")}, status_code=400, headers=_PRIVATE_NO_STORE)
 
     _VIEWER_PLAN_CACHE.delete(uid)
@@ -3693,17 +3739,19 @@ async def post_subscription_trial(request: Request):
         _QUOTA_CACHE.delete(uid)
     except Exception:
         pass
-    try:
-        sb.table("user_activity_events").insert(
-            {
-                "user_id": uid,
-                "event_name": "trial_started",
-                "path": "/pricing",
-                "metadata": {"variant": variant, "source": "trial_activation", "canonical_email": abuse["canonical_email"], "ip_hash": ip_h, "device_hash": dev_h, "telegram_chat_id": tg_id},
-            }
-        ).execute()
-    except Exception:
-        pass
+    _log_trial_event(
+        sb,
+        uid,
+        "trial_started",
+        {
+            "variant": variant,
+            "source": "trial_activation",
+            "canonical_email": abuse["canonical_email"],
+            "ip_hash": ip_h,
+            "device_hash": dev_h,
+            "telegram_chat_id": tg_id,
+        },
+    )
 
     invite_link: Optional[str] = None
     telegram_sent = False

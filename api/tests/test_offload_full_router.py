@@ -641,13 +641,12 @@ def test_backtests_rejects_admin_spoof_and_payments_founders():
         assert bt.status_code == 200
         assert [row["id"] for row in bt.json()] == ["pub-1"]
 
-        # Telegram linking is OPTIONAL now (2026-12 funnel fix): an unlinked user
-        # starts the trial directly; anti-abuse still runs before activation.
+        # Telegram linking is OPTIONAL and never blocks activation (2026-12-11),
+        # even if the same Telegram account was used on another account before.
         tr_no_tg = client.post("/api/subscription/trial", json={})
         assert tr_no_tg.status_code == 200
         assert tr_no_tg.json()["success"] is True
 
-        # Once Telegram is linked on the user's profile, trial still activates cleanly
         db.tables["profiles"] = [{"id": "u1", "telegram_chat_id": "99887766"}]
         db.tables["subscription_trials"] = []
         tr_with_tg = client.post("/api/subscription/trial", json={})
@@ -655,31 +654,50 @@ def test_backtests_rejects_admin_spoof_and_payments_founders():
         assert tr_with_tg.json()["success"] is True
         db.tables["profiles"] = []
 
-        # Disposable email trial is still rejected (403)
+        # Disposable email and a reused canonical email are no longer rejection reasons.
         with mock.patch(
             "api.routers.offload_user.resolve_verified_viewer",
             return_value={"authenticated": True, "pro": False, "user_id": "u_disp", "email": "test@mailinator.com"},
         ):
             tr_disp = client.post("/api/subscription/trial", json={})
-            assert tr_disp.status_code == 403
-            assert tr_disp.json()["error"] == "DISPOSABLE_EMAIL_NOT_ALLOWED"
+            assert tr_disp.status_code == 200
 
-        # A prior trial with the same canonical email remains blocked even
-        # when the account has no Telegram link.
         db.tables["subscription_trials"] = []
         db.tables["user_activity_events"] = [{
             "user_id": "u_previous",
             "event_name": "trial_started",
             "created_at": datetime.now(timezone.utc).isoformat(),
-            "metadata": {"canonical_email": "repeat@example.com"},
+            "metadata": {"canonical_email": "repeat@example.com", "telegram_chat_id": "555"},
         }]
         with mock.patch(
             "api.routers.offload_user.resolve_verified_viewer",
             return_value={"authenticated": True, "pro": False, "user_id": "u_repeat", "email": "repeat@example.com"},
         ):
             repeated = client.post("/api/subscription/trial", json={})
-            assert repeated.status_code == 403
-            assert repeated.json()["error"] == "TRIAL_ABUSE_EMAIL"
+            assert repeated.status_code == 200
+
+        # The only rejection reason left: the same IP already started a trial.
+        db.tables["trial_abuse_guards"] = [{
+            "user_id": "u_other",
+            "ip_hash": offload_user._hash_trial_signal("testclient"),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }]
+        with mock.patch(
+            "api.routers.offload_user.resolve_verified_viewer",
+            return_value={"authenticated": True, "pro": False, "user_id": "u_ip", "email": "ip@example.com"},
+        ):
+            blocked_ip = client.post("/api/subscription/trial", json={})
+            assert blocked_ip.status_code == 403
+            assert blocked_ip.json()["error"] == "TRIAL_ABUSE_IP"
+
+        # Rejected attempts are recorded so the funnel can be audited.
+        failed_reasons = [
+            (row.get("metadata") or {}).get("reason")
+            for row in db.tables.get("user_activity_events", [])
+            if row.get("event_name") == "trial_activation_failed"
+        ]
+        assert "TRIAL_ABUSE_IP" in failed_reasons
+        db.tables["trial_abuse_guards"] = []
 
         with mock.patch(
             "api.easykash_payments.payment_config",

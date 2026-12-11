@@ -5,7 +5,6 @@ import { invalidateViewerPlanCache } from "@/lib/supabase/viewer-context";
 import {
   extractClientIp,
   hashTrialSignal,
-  isDisposableEmail,
   normalizeCanonicalEmail,
 } from "@/lib/trial-anti-abuse";
 import {
@@ -35,111 +34,51 @@ type AbuseCheckResult =
   | { blocked: true; error: string; message: string };
 
 async function checkTrialAbuse(client: any, input: AbuseCheckInput): Promise<AbuseCheckResult> {
-  if (isDisposableEmail(input.email)) {
-    return {
-      blocked: true,
-      error: "DISPOSABLE_EMAIL_NOT_ALLOWED",
-      message: "التجربة المجانية غير متاحة لعناوين البريد الإلكتروني المؤقتة",
-    };
-  }
-
+  // Policy (2026-12-11): only a repeated IP blocks a trial. Email aliases,
+  // shared Telegram accounts and family devices are recorded in
+  // trial_abuse_guards for auditing but must never reject a legitimate user.
   const canonicalEmail = normalizeCanonicalEmail(input.email);
-  const thirtyDaysAgoMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
-  const fourteenDaysAgoMs = Date.now() - 14 * 24 * 60 * 60 * 1000;
+  if (!input.ipHash) return { blocked: false, canonicalEmail };
 
-  // 1. Check active profiles & permanent telegram_linked audit trail across accounts
-  if (input.telegramChatId) {
-    const [{ data: sameTgProfiles }, { data: tgLinkEvents }] = await Promise.all([
-      client
-        .from("profiles")
-        .select("id")
-        .eq("telegram_chat_id", input.telegramChatId)
-        .neq("id", input.userId)
-        .limit(10),
-      client
-        .from("user_activity_events")
-        .select("user_id")
-        .eq("event_name", "telegram_linked")
-        .contains("metadata", { telegram_chat_id: input.telegramChatId })
-        .neq("user_id", input.userId)
-        .limit(20),
-    ]);
+  try {
+    const cutoff = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+    const { data } = await client
+      .from("trial_abuse_guards")
+      .select("user_id")
+      .eq("ip_hash", input.ipHash)
+      .neq("user_id", input.userId)
+      .gt("created_at", cutoff)
+      .limit(1);
 
-    const siblingIds = Array.from(
-      new Set<string>(
-        [...(sameTgProfiles || []), ...(tgLinkEvents || [])]
-          .map((p: any) => String(p?.id || p?.user_id || ""))
-          .filter(Boolean)
-      )
-    );
-    if (siblingIds.length > 0) {
-      const { data: tgTrials } = await client
-        .from("subscription_trials")
-        .select("user_id")
-        .in("user_id", siblingIds)
-        .limit(1);
-      if (tgTrials && tgTrials.length > 0) {
-        return {
-          blocked: true,
-          error: "TRIAL_ABUSE_TELEGRAM",
-          message: "حساب تليجرام المرتبط استخدم الفترة التجريبية مسبقاً على حساب آخر",
-        };
-      }
-    }
-  }
-
-  // 2. Check all historical server-logged trial_started events
-  const { data: trialEvents } = await client
-    .from("user_activity_events")
-    .select("user_id, metadata, created_at")
-    .eq("event_name", "trial_started")
-    .order("created_at", { ascending: false })
-    .limit(2000);
-
-  const ipUserIds = new Set<string>();
-  for (const row of trialEvents || []) {
-    if (!row || row.user_id === input.userId) continue;
-    const meta = (row.metadata && typeof row.metadata === "object" ? row.metadata : {}) as Record<string, any>;
-    const createdAtMs = row.created_at ? new Date(row.created_at).getTime() : 0;
-
-    if (canonicalEmail && meta.canonical_email === canonicalEmail) {
+    if (data && data.length > 0) {
       return {
         blocked: true,
-        error: "TRIAL_ABUSE_EMAIL",
-        message: "تم استخدام الفترة التجريبية مسبقاً لهذا البريد الإلكتروني",
+        error: "TRIAL_ABUSE_IP",
+        message: "تم استخدام الفترة التجريبية مسبقاً من نفس الشبكة",
       };
     }
-
-    if (input.telegramChatId && meta.telegram_chat_id === input.telegramChatId) {
-      return {
-        blocked: true,
-        error: "TRIAL_ABUSE_TELEGRAM",
-        message: "حساب تليجرام المرتبط استخدم الفترة التجريبية مسبقاً على حساب آخر",
-      };
-    }
-
-    if (input.deviceHash && meta.device_hash === input.deviceHash && createdAtMs >= thirtyDaysAgoMs) {
-      return {
-        blocked: true,
-        error: "TRIAL_ABUSE_DEVICE",
-        message: "تم تفعيل فترة تجريبية على هذا الجهاز مسبقاً خلال آخر 30 يوماً",
-      };
-    }
-
-    if (input.ipHash && meta.ip_hash === input.ipHash && createdAtMs >= fourteenDaysAgoMs && row.user_id) {
-      ipUserIds.add(String(row.user_id));
-    }
+  } catch {
+    // A failed guard lookup must not take the activation down.
   }
-
-  if (ipUserIds.size >= 2) {
-    return {
-      blocked: true,
-      error: "TRIAL_ABUSE_IP",
-      message: "تم تجاوز الحد المسموح للفترات التجريبية من هذه الشبكة",
-    };
-  }
-
   return { blocked: false, canonicalEmail };
+}
+
+async function logTrialEvent(
+  client: any,
+  userId: string,
+  eventName: string,
+  metadata: Record<string, unknown>
+): Promise<void> {
+  try {
+    await client.from("user_activity_events").insert({
+      user_id: userId,
+      event_name: eventName,
+      path: "/pricing",
+      metadata,
+    });
+  } catch (err) {
+    console.warn(`[api/subscription/trial] ${eventName} log skipped:`, err);
+  }
 }
 
 export async function GET(request: Request) {
@@ -256,6 +195,14 @@ export async function GET(request: Request) {
     });
 
     if (abuse.blocked) {
+      await logTrialEvent(client, user.id, "trial_activation_failed", {
+        reason: abuse.error,
+        message: abuse.message,
+        stage: "eligibility",
+        telegram_linked: Boolean(telegramChatId),
+        ip_hash: ipHash,
+        device_hash: deviceHash,
+      });
       return NextResponse.json(
         {
           ok: true,
@@ -316,6 +263,9 @@ export async function POST(request: Request) {
       request.headers.get("x-device-fp")?.trim() ||
       null;
 
+    const ipHash = hashTrialSignal(extractClientIp(request));
+    const deviceHash = hashTrialSignal(rawDeviceFp);
+
     // Reject previous paid subscribers / founders and read optional Telegram link.
     const [{ data: approvedOrders }, { data: founderMember }, { data: profileRow }] = await Promise.all([
       client
@@ -336,17 +286,20 @@ export async function POST(request: Request) {
         .maybeSingle(),
     ]);
 
+    const telegramChatId = profileRow?.telegram_chat_id ? String(profileRow.telegram_chat_id).trim() : null;
+
     if ((approvedOrders && approvedOrders.length > 0) || (founderMember && founderMember.length > 0)) {
+      await logTrialEvent(client, user.id, "trial_activation_failed", {
+        reason: "PREVIOUS_SUBSCRIBER",
+        telegram_linked: Boolean(telegramChatId),
+        ip_hash: ipHash,
+        device_hash: deviceHash,
+      });
       return NextResponse.json(
         { ok: false, error: "PREVIOUS_SUBSCRIBER", message: "التجربة المجانية متاحة فقط للمشتركين الجدد الذين لم يسبق لهم الاشتراك" },
         { status: 400 }
       );
     }
-
-    const telegramChatId = profileRow?.telegram_chat_id ? String(profileRow.telegram_chat_id).trim() : null;
-
-    const ipHash = hashTrialSignal(extractClientIp(request));
-    const deviceHash = hashTrialSignal(rawDeviceFp);
 
     const abuse = await checkTrialAbuse(client, {
       userId: user.id,
@@ -357,15 +310,22 @@ export async function POST(request: Request) {
     });
 
     if (abuse.blocked) {
+      await logTrialEvent(client, user.id, "trial_activation_failed", {
+        reason: abuse.error,
+        message: abuse.message,
+        telegram_linked: Boolean(telegramChatId),
+        ip_hash: ipHash,
+        device_hash: deviceHash,
+      });
       return NextResponse.json(
         { ok: false, error: abuse.error, message: abuse.message },
         { status: 403 }
       );
     }
 
-    // Telegram linking is optional: email / device / IP anti-abuse checks above
-    // already prevent repeat trials. Requiring Telegram before the trial was
-    // measured as the single biggest drop-off in the activation funnel.
+    // Telegram linking is optional: only a repeated IP blocks activation.
+    // Requiring Telegram before the trial was measured as the single biggest
+    // drop-off in the activation funnel.
 
     // Activation must stay inside the guarded database transaction. Do not fall
     // back to the legacy overload or independent table writes.
@@ -379,6 +339,13 @@ export async function POST(request: Request) {
 
     if (error) {
       console.error("[api/subscription/trial] RPC error:", error);
+      await logTrialEvent(client, user.id, "trial_activation_failed", {
+        reason: "RPC_UNAVAILABLE",
+        error: String(error.message || error).slice(0, 300),
+        telegram_linked: Boolean(telegramChatId),
+        ip_hash: ipHash,
+        device_hash: deviceHash,
+      });
       return NextResponse.json(
         { ok: false, error: error.message || "Failed to start trial" },
         { status: 503 }
@@ -386,6 +353,13 @@ export async function POST(request: Request) {
     }
 
     if (!rpcData?.success) {
+      await logTrialEvent(client, user.id, "trial_activation_failed", {
+        reason: rpcData?.error || "RPC_REJECTED",
+        message: rpcData?.message,
+        telegram_linked: Boolean(telegramChatId),
+        ip_hash: ipHash,
+        device_hash: deviceHash,
+      });
       return NextResponse.json(
         { ok: false, error: rpcData?.error, message: rpcData?.message },
         { status: 400 }
@@ -409,24 +383,15 @@ export async function POST(request: Request) {
       // ignore
     }
 
-    // Activation telemetry powers the trial funnel AND anti-abuse window checks.
-    try {
-      await client.from("user_activity_events").insert({
-        user_id: user.id,
-        event_name: "trial_started",
-        path: "/pricing",
-        metadata: {
-          variant,
-          source: "trial_activation",
-          canonical_email: abuse.canonicalEmail,
-          ip_hash: ipHash,
-          device_hash: deviceHash,
-          telegram_chat_id: telegramChatId,
-        },
-      });
-    } catch (logError) {
-      console.warn("[api/subscription/trial] trial_started log skipped:", logError);
-    }
+    // Activation telemetry powers the trial funnel and the IP-only guard.
+    await logTrialEvent(client, user.id, "trial_started", {
+      variant,
+      source: "trial_activation",
+      canonical_email: abuse.canonicalEmail,
+      ip_hash: ipHash,
+      device_hash: deviceHash,
+      telegram_chat_id: telegramChatId,
+    });
 
     // Provision or reuse Telegram VIP invite link and dispatch instant welcome message
     let inviteLink: string | null = null;
