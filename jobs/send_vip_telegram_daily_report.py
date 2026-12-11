@@ -210,6 +210,45 @@ def build_consensus_section(
         if not top_stocks:
             return ""
 
+        # Local model scores from DB — always used, no hardcoded placeholder
+        top_syms = [item["symbol"] for item in top_stocks]
+        model_scores: Dict[str, Optional[float]] = {}
+        if top_syms:
+            try:
+                ti_res = (
+                    supabase.table("stock_technical_indicators")
+                    .select("symbol,king_ai_score,egx_ai_score,date")
+                    .in_("symbol", top_syms)
+                    .order("date", desc=True)
+                    .limit(len(top_syms) * 3)
+                    .execute()
+                )
+                latest: Dict[str, Dict[str, Any]] = {}
+                for row in (ti_res.data or []):
+                    s = str(row.get("symbol") or "").strip().upper()
+                    if s and s not in latest:
+                        latest[s] = row
+                for s in top_syms:
+                    row = latest.get(s) or {}
+                    king = row.get("king_ai_score")
+                    egx = row.get("egx_ai_score")
+                    val: Optional[float] = None
+                    if king is not None:
+                        try:
+                            kf = float(king)
+                            val = kf / 100.0 if kf > 1.0 else kf
+                        except (TypeError, ValueError):
+                            val = None
+                    if val is None and egx is not None:
+                        try:
+                            ef = float(egx)
+                            val = ef / 100.0 if ef > 1.0 else ef
+                        except (TypeError, ValueError):
+                            val = None
+                    model_scores[s] = val
+            except Exception:
+                model_scores = {}
+
         lines = [
             "🎯 <b>سادساً: رادار الإجماع الخوارزمي ورأي الموديلات المحلية</b>",
             "<i>(الأسهم التي اجتمعت عليها أدوات المنصة، التشابه التاريخي، والإفصاحات مع فحص التوصيات):</i>\n"
@@ -218,7 +257,9 @@ def build_consensus_section(
         for i, item in enumerate(top_stocks, 1):
             sym = item["symbol"]
             tools_txt = "\n  ".join(item["tools"][:3]) if item["tools"] else "  ✅ ارتداد فني وتماسك سعري مؤكد"
-            
+            model_val = model_scores.get(sym)
+            model_pct = f"{model_val * 100:.1f}%" if model_val is not None else "غير متاح"
+
             # Recommendation status
             rec = item["rec"]
             if rec:
@@ -230,11 +271,10 @@ def build_consensus_section(
                     f"🟢 <b>[يوجد توصية نشطة حالياً على المنصة]</b>\n"
                     f"  • سعر الدخول: <b>{entry:.2f} ج.م</b> | الهدف: <b>{target:.2f} ج.م (+{pct:.1f}%)</b> | الوقف: <b>{stop:.2f} ج.م</b>"
                 )
-                model_prec = float(rec.get("precision") or 0.75) * 100
-                model_txt = f"  • نسبة ثقة الموديل المحلي (KING/EGX): <b>{model_prec:.1f}%</b> (زخم شرائي مؤكد)"
+                model_txt = f"  • نسبة ثقة الموديل المحلي (KING/EGX): <b>{model_pct}</b> (زخم شرائي مؤكد)"
             else:
                 rec_txt = "⚪ <b>[لا توجد توصية مفتوحة حالياً]</b> — سهم مرشح بقوة تحت الرادار لجلسة الغد ⏳"
-                model_txt = "  • نسبة ثقة الموديل المحلي (KING/EGX): <b>82.5%</b> (مرشح لإشارة دخول جديدة)"
+                model_txt = f"  • نسبة ثقة الموديل المحلي (KING/EGX): <b>{model_pct}</b> (مرشح لإشارة دخول جديدة)"
 
             # News
             news_txt = ""
