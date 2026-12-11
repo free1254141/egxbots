@@ -1045,9 +1045,21 @@ def optimize_portfolio_or(
     hold_rows = [r for r in allocations if r.get("action") == "HOLD"]
     total_sell_val = round(sum(float(r.get("tradeValue") or 0.0) for r in sell_rows), 2)
     total_buy_val = round(sum(float(r.get("tradeValue") or 0.0) for r in buy_rows), 2)
+    # Deterministic share counts and weighted average prices so the reply never
+    # has to divide rounded numbers by hand (avoids 80.05 vs 80.01 drift).
+    buy_shares_total = int(sum(abs(int(r.get("deltaShares") or 0)) for r in buy_rows))
+    sell_shares_total = int(sum(abs(int(r.get("deltaShares") or 0)) for r in sell_rows))
+    avg_buy_price = round(total_buy_val / buy_shares_total, 4) if buy_shares_total > 0 else None
+    avg_sell_price = round(total_sell_val / sell_shares_total, 4) if sell_shares_total > 0 else None
     net_cash_delta = round(total_sell_val - total_buy_val, 2)
     leftover_r = round(leftover_cash, 2)
     net_cash_after_fees = round(leftover_cash - est_fees, 2)
+    budget_reconcile_ar = (
+        f"مطابقة الميزانية حتمياً: رأس المال المتاح {round(capital, 2):,.2f} = "
+        f"قيمة المشتريات {total_buy_val:,.2f} + كاش غير مستثمر {leftover_r:,.2f}؛ "
+        f"وبعد عمولة تقديرية {est_fees:,.2f} يصبح الكاش الصافي {net_cash_after_fees:,.2f}. "
+        f"(الفرق بين الميزانية والمشتريات ليس خطأً — هو الكاش المتبقي/هامش الأمان.)"
+    )
     fee_buffer_note = (
         f"تنبيه عمولة التنفيذ: الكاش المتبقي قبل العمولة ({leftover_r:,.2f}) أقل من العمولة التقديرية ({est_fees:,.2f}) "
         "— يُنصح بتخفيف سهم واحد من أوامر الشراء لتغطية عمولة السمسرة دون مكشوف."
@@ -1084,6 +1096,8 @@ def optimize_portfolio_or(
         "investedAmount": round(float(np.sum(actual_vals)), 2),
         "leftoverCash": leftover_r,
         "leftoverCashPct": round((leftover_cash / capital) * 100.0, 1),
+        "cashAfterFees": net_cash_after_fees,
+        "budgetReconciliationAr": budget_reconcile_ar,
         "estimatedFees": est_fees,
         "feeRatePct": round(fee_rate * 100.0, 3),
         "historyOverlapDays": common_dates,
@@ -1097,15 +1111,22 @@ def optimize_portfolio_or(
             "holdSymbols": [r["symbol"] for r in hold_rows],
             "totalSellValue": total_sell_val,
             "totalBuyValue": total_buy_val,
+            "totalSellShares": sell_shares_total,
+            "totalBuyShares": buy_shares_total,
+            "avgSellPrice": avg_sell_price,
+            "avgBuyPrice": avg_buy_price,
             "netCashDelta": net_cash_delta,
             "estimatedFees": est_fees,
             "leftoverCash": leftover_r,
             "netCashAfterFees": net_cash_after_fees,
+            "budgetReconciliationAr": budget_reconcile_ar,
             **({"feeBufferNoteAr": fee_buffer_note} if fee_buffer_note else {}),
             "exactSummaryAr": (
                 f"إجمالي المبيعات المحسوب حتمياً ({len(sell_rows)} أسهم): {total_sell_val:,.2f} | "
                 f"إجمالي المشتريات المحسوب حتمياً ({len(buy_rows)} أسهم): {total_buy_val:,.2f} | "
-                f"العمولة التقديرية: {est_fees:,.2f} | الكاش المتبقي: {leftover_r:,.2f}"
+                f"العمولة التقديرية: {est_fees:,.2f} | "
+                f"الكاش المتبقي بعد العمولة: {net_cash_after_fees:,.2f} "
+                f"(قبل العمولة: {leftover_r:,.2f})"
             ),
         },
         "constraints": {

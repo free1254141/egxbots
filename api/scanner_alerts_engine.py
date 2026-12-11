@@ -66,6 +66,13 @@ EXTENDED_FROM_OPEN_PCT = 3.0
 # below the open. Beyond +1% the edge disappears, so momentum entries are blocked there.
 MAX_DISTANCE_FROM_OPEN_PCT = 1.0
 
+# Measured on 169 delivered scanner signals (2026-11-01..2026-12-03, net of the
+# 0.5% slippage): momentum entries already >5% (volume) / >8% (breakout) above
+# EMA20 gave the edge back. Tightening the old 12% cap lifted volume_surge
+# PF 1.00 -> 1.65 (n 76 -> 35) and breakout PF 0.75 -> 1.65 (n 55 -> 23).
+MAX_DIST_FROM_EMA20_PCT_VOL = 5.0
+MAX_DIST_FROM_EMA20_PCT_BO = 8.0
+
 # Exit style per scanner type. Only RSI mean-reversion rewarded trend riding on the
 # measured history (fixed +4% target: +1.47%/trade vs EMA10 trail: +4.83%, n=18),
 # while momentum signals gave their edge back when held. Runner mode therefore:
@@ -589,7 +596,8 @@ def evaluate_scanner_candidates(
         # +1% gave back the whole edge in the measured history.
         dist_from_open_pct = ((close / open_p) - 1.0) * 100.0 if open_p > 0 else 0.0
         is_uptrend = (ema_20 <= 0 or close >= ema_20) and (ema_50 <= 0 or close >= ema_50)
-        not_extended = ema_20 <= 0 or close <= ema_20 * 1.12
+        not_extended_vol = ema_20 <= 0 or close <= ema_20 * (1.0 + MAX_DIST_FROM_EMA20_PCT_VOL / 100.0)
+        not_extended_bo = ema_20 <= 0 or close <= ema_20 * (1.0 + MAX_DIST_FROM_EMA20_PCT_BO / 100.0)
 
         # 1. Volume Surge (disabled in confirmed market downtrend; requires uptrend & solid candle close)
         min_vol_rvol = 2.0 if is_market_healthy else 2.2
@@ -601,7 +609,7 @@ def evaluate_scanner_candidates(
             and turnover >= min_vol_turnover
             and 1.5 <= ch_pct <= 7.5
             and is_uptrend
-            and not_extended
+            and not_extended_vol
             and dist_from_open_pct <= max_distance_from_open_pct
             and (candle_range <= 0 or close_pos >= 0.55)
             and 35.0 <= rsi <= 72.0
@@ -625,7 +633,7 @@ def evaluate_scanner_candidates(
             and turnover >= 500_000.0
             and min_bo_change <= ch_pct <= 7.5
             and is_uptrend
-            and not_extended
+            and not_extended_bo
             and dist_from_open_pct <= max_distance_from_open_pct
             and (open_p <= 0 or close > open_p)
             and (candle_range <= 0 or close_pos >= 0.60)

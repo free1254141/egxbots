@@ -16,6 +16,57 @@ export default function Footer() {
     return null;
   }
 
+  // Keep per-stock ISR pages (/stocks/[symbol]) ultra-light (~3.5 KB instead of ~43 KB)
+  // while preserving the full directory & ecosystem footer on landing/index pages.
+  const isCompactStockFooter = Boolean(pathname?.startsWith("/stocks/") && pathname !== "/stocks");
+  if (isCompactStockFooter) {
+    const compactLinks = [
+      { href: "/stocks", label: t("nav.stocks") },
+      { href: "/disclosures", label: isAr ? "رادار الإفصاحات" : "Disclosures" },
+      { href: "/fair-value", label: isAr ? "السعر العادل" : "Fair Value" },
+      { href: "/sharia", label: isAr ? "الأسهم الحلال" : "Sharia" },
+      { href: "/scanner/technical", label: t("nav.scanner.tech") },
+      { href: "/markets", label: isAr ? "الأسواق" : "Markets" },
+      { href: "/blogs", label: t("footer.blogs") },
+      { href: "/pricing", label: t("footer.pricing") },
+      { href: "/faq", label: t("footer.faq") },
+      { href: "/disclaimer", label: t("footer.disclaimer") },
+      { href: "/legal-status", label: t("footer.legal_status") },
+      { href: "/refund", label: t("footer.refund") },
+    ];
+    return (
+      <footer className="app-footer-surface relative overflow-hidden w-full py-8 mt-14">
+        <div className="mx-auto max-w-5xl px-4 sm:px-6 space-y-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <h3 className="text-lg font-black dark:text-white light:text-gray-900 italic tracking-tighter uppercase">
+                {t("app.title")}
+              </h3>
+              <p className="text-xs text-zinc-500 max-w-md mt-1">{t("footer.tagline")}</p>
+            </div>
+            <nav className="flex flex-wrap gap-x-4 gap-y-2 text-xs font-bold text-zinc-600 dark:text-zinc-400">
+              {compactLinks.map((item) => (
+                <Link key={item.href} href={item.href} prefetch={false} className="hover:text-amber-500 transition-colors">
+                  {item.label}
+                </Link>
+              ))}
+            </nav>
+          </div>
+          <div className="border-t border-white/5 light:border-gray-300 pt-4 flex flex-col sm:flex-row justify-between items-center gap-2 text-[10px] font-bold text-zinc-500">
+            <p className="uppercase tracking-widest">{t("footer.copyright")}</p>
+            <span className="inline-flex items-center gap-1.5">
+              <Lock className="w-3 h-3 text-emerald-500" />
+              {isSaudi ? (isAr ? "مدفوعات مشفرة عبر PayPal و EasyKash" : "Secured by PayPal & EasyKash") : (isAr ? "بوابة الدفع مؤمنة بواسطة EasyKash" : "Payments securely powered by EasyKash")}
+            </span>
+          </div>
+          <p className="text-[9px] font-bold text-zinc-700 dark:text-zinc-600 text-center uppercase tracking-widest leading-relaxed">
+            {t("home.footer.disclaimer")}
+          </p>
+        </div>
+      </footer>
+    );
+  }
+
   return (
     <footer className="app-footer-surface relative overflow-hidden w-full py-12 mt-20">
       {/* Left-side Hanging Palestine Watermelon Pennant (0% -> 75% of footer height, aligned with Header left side) */}
@@ -106,48 +157,11 @@ export default function Footer() {
             <clipPath id="footerPennantBottomClip">
               <polygon points="0,0 128,0 128,10 64,56 0,10" />
             </clipPath>
+            <pattern id="footerKeffiyehFringe" width="5" height="90" patternUnits="userSpaceOnUse">
+              <line x1="2.5" y1="0" x2="2.5" y2="90" stroke="#E2E8F0" strokeWidth="2.4" />
+            </pattern>
           </defs>
-          <g stroke="#E2E8F0" strokeWidth="2.4" strokeLinecap="round">
-            <line x1="3" y1="12" x2="3" y2="36" />
-            <line x1="8" y1="16" x2="8" y2="40" />
-            <line x1="13" y1="19" x2="13" y2="43" />
-            <line x1="18" y1="23" x2="18" y2="47" />
-            <line x1="23" y1="26" x2="23" y2="50" />
-            <line x1="28" y1="30" x2="28" y2="54" />
-            <line x1="33" y1="34" x2="33" y2="58" />
-            <line x1="38" y1="37" x2="38" y2="61" />
-            <line x1="43" y1="41" x2="43" y2="65" />
-            <line x1="48" y1="44" x2="48" y2="68" />
-            <line x1="53" y1="48" x2="53" y2="72" />
-            <line x1="58" y1="52" x2="58" y2="76" />
-            <line x1="64" y1="55" x2="64" y2="80" />
-            <line x1="70" y1="52" x2="70" y2="76" />
-            <line x1="75" y1="48" x2="75" y2="72" />
-            <line x1="80" y1="44" x2="80" y2="68" />
-            <line x1="85" y1="41" x2="85" y2="65" />
-            <line x1="90" y1="37" x2="90" y2="61" />
-            <line x1="95" y1="34" x2="95" y2="58" />
-            <line x1="100" y1="30" x2="100" y2="54" />
-            <line x1="105" y1="26" x2="105" y2="50" />
-            <line x1="110" y1="23" x2="110" y2="47" />
-            <line x1="115" y1="19" x2="115" y2="43" />
-            <line x1="120" y1="16" x2="120" y2="40" />
-            <line x1="125" y1="12" x2="125" y2="36" />
-          </g>
-          <g stroke="#94A3B8" strokeWidth="1" strokeLinecap="round" opacity="0.65">
-            <line x1="5.5" y1="14" x2="5.5" y2="34" />
-            <line x1="15.5" y1="21" x2="15.5" y2="41" />
-            <line x1="25.5" y1="28" x2="25.5" y2="48" />
-            <line x1="35.5" y1="35" x2="35.5" y2="55" />
-            <line x1="45.5" y1="43" x2="45.5" y2="63" />
-            <line x1="55.5" y1="50" x2="55.5" y2="70" />
-            <line x1="72.5" y1="50" x2="72.5" y2="70" />
-            <line x1="82.5" y1="43" x2="82.5" y2="63" />
-            <line x1="92.5" y1="35" x2="92.5" y2="55" />
-            <line x1="102.5" y1="28" x2="102.5" y2="48" />
-            <line x1="112.5" y1="21" x2="112.5" y2="41" />
-            <line x1="122.5" y1="14" x2="122.5" y2="34" />
-          </g>
+          <polygon points="0,10 64,56 128,10 128,36 64,80 0,36" fill="url(#footerKeffiyehFringe)" />
           <g clipPath="url(#footerPennantBottomClip)">
             <rect x="0" y="0" width="43" height="60" fill="#15803D" />
             <rect x="43" y="0" width="42" height="60" fill="#F8FAFC" />

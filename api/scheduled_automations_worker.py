@@ -88,7 +88,13 @@ AUTOMATION_STATIC_SYSTEM_PROMPT = (
     "4. التزم بحالة الجلسة المذكورة في مقدمة رسالة المستخدم فقط: إذا كانت الجلسة مفتوحة لا تكتب أن الوقت خارج ساعات التداول، وإذا كانت مغلقة أو عطلة فقدّم رؤية استباقية واستعداداً للجلسة القادمة.\n"
     "5. اختم دائماً بنصيحة إدارة مخاطر ذكية مبنية على مستوى الدعم ووقف الخسارة الحقيقي المرفق في البيانات (لا تثبّت نسبة عشوائية 2.5%-3.5% بل انقل `وقف محسوب` أو مستوى الدعم الفعلي)، والتزم تماماً بعلامات `فوق EMA ✅` أو `تحت EMA 🔴` المحسوبة حتمياً في البيانات، وعند ذكر مستوى تأكيد الاختراق أو الانعكاس سمِّه صراحةً بمسماه الدقيق («المقاومة الأولى» أو «متوسط EMA200») ولا تخلط رقم المقاومة برقم EMA200، وانقل رقم «ارتكاز» (نقطة الارتكاز) حرفياً من البيانات دون اختراعه من متوسط الدعم والمقاومة، ولا تصف سهماً بأنه «الوحيد فوق كل المتوسطات» أو «السهم الوحيد» إذا كان في البيانات أكثر من سهم واحد تنطبق عليه الصفة أو ذكرت أسهماً أخرى بجانبه في نفس السياق، ولا تجعل الهدف الأول مساوياً لسعر الدخول، ولا تكتب أبداً أي مسمى تقني إنجليزي.\n"
     "6. التزم باللغة العربية الواضحة وتنسيق تليجرام أنيق ومرتب مع الإيموجي المناسب للقراءة السريعة، واستخدم مصطلحات البحث الكمي والتعليمي دون وعود عوائد.\n"
-    "7. احرص على إكمال كل فكرة وجملة بدقة، ولا تترك أي فقرة أو نقطة مقطوعة أو غير مكتملة أبداً، وإذا كانت المحفظة كبيرة (10 أسهم فأكثر) فاجعل عرض كل سهم مركزاً وموجزاً (سطرين كحد أقصى لكل سهم) لضمان اكتمال الرسالة وتوصيات الإدارة حتى النهاية."
+    "7. احرص على إكمال كل فكرة وجملة بدقة، ولا تترك أي فقرة أو نقطة مقطوعة أو غير مكتملة أبداً، وإذا كانت المحفظة كبيرة (10 أسهم فأكثر) فاجعل عرض كل سهم مركزاً وموجزاً (سطرين كحد أقصى لكل سهم) لضمان اكتمال الرسالة وتوصيات الإدارة حتى النهاية.\n"
+    "8. إذا ورد في مقدمة رسالة المستخدم سطر «الجلسة القادمة (حتمي)» فاعتمد يومه وتاريخه حرفياً، ولا تكتب أن الجلسة القادمة يوم الأحد إلا إذا كان هذا هو اليوم المذكور في السطر.\n"
+    "9. إذا طلب المستخدم «سكور شامل» أو «أعلى سكور» أو «درجة» فاذكر الرقم الرقمي لكل سهم صراحةً من حقل «سكور شامل» في البيانات (مثال: 72/100 — B)، واذكر التصنيف كما ورد؛ ولا تستبدله بترتيب بدون أرقام. وإذا لم يظهر الحقل لسهم ما فقل إنه غير متاح لذلك السهم فقط.\n"
+    "10. لا تصف دعماً أو مقاومة بأنه «قريب» إلا إذا كانت المسافة عن السعر ≤ 3%، ولا تقل «أعلى ارتفاع اليوم» إلا إذا كان رقم السهم هو الأعلى فعلاً في مسح السوق الكامل؛ وإلا قل «الأعلى في هذه القائمة».\n"
+    "11. لا تصف RSI بأنه «تشبع بيعي» إلا إذا كان أقل من 30، ولا «تشبع شرائي» إلا إذا كان أعلى من 70؛ وما بين ذلك قوة/ضعف نسبي. وإذا كان RSI أعلى من 70 فاكتب «تشبع شرائي» وليس «قوة نسبية»، وإذا كان أقل من 30 فاكتب «تشبع بيعي» وليس «ضعف نسبي» — ولا تخلط التسميتين لسهمين لهما نفس القيمة.\n"
+    "12. لا تقل «البديل الشرعي الوحيد» إلا إذا تحققت أن كل أسهم المسح غير متوافقة شرعياً؛ وإلا اذكر عدد البدائل المتوافقة وأسماءها. وعند ذكر خسارة الوصول إلى وقف الخسارة احسبها حتمياً = (متوسط التكلفة − سعر الوقف) × الكمية، ولا تنقل رقم خسارة من سهم آخر أو من رد سابق.\n"
+    "13. إذا لم يكن للمستخدم أي مركز مفتوح مسجّل أو وردت رسالة تعذّر تحميل المحفظة، فلا تسرد أي أسهم كمراكز مملوكة ولا تنقل أرقام محفظة من ردود أو صور سابقة؛ اذكر أن الحساب بلا مراكز مسجلة واطلب إضافتها. وإذا اختلف مستوى (دعم/مقاومة/وقف) عن رقم في رد سابق فاذكر توقيت اللقطة أو سبب التحديث بدل تقديم رقمين متضاربين.\n"
 )
 
 
@@ -999,7 +1005,7 @@ def _build_automation_snapshot_context(
         if all_symbols:
             sym_filter = ",".join(all_symbols[:30])
             raw_rows = _supabase_request(
-                f"stock_technical_indicators?symbol=in.({sym_filter})&select=symbol,date,close,change_pct,volume,r_vol,rsi_14,ema_20,ema_50,ema_200,macd,macd_signal,bb_upper,bb_lower,atr_14,vwap_20,cmf_20,egx_ai_score,divergence_summary&order=date.desc&limit=90"
+                f"stock_technical_indicators?symbol=in.({sym_filter})&select=symbol,date,close,change_pct,volume,r_vol,rsi_14,ema_20,ema_50,ema_200,macd,macd_signal,bb_upper,bb_lower,atr_14,vwap_20,cmf_20,egx_ai_score,king_ai_score,divergence_summary&order=date.desc&limit=90"
             ) or []
             rows: List[Dict[str, Any]] = []
             seen_syms: set[str] = set()
@@ -1020,11 +1026,11 @@ def _build_automation_snapshot_context(
             ti_date_filter = f"&date=eq.{latest_ti_date}" if latest_ti_date else ""
             ti_limit = 15 if any(k in combined_text for k in ("15", "١٥", "خمسه عشر", "خمسة عشر", "12", "١٢")) else 10
             rows = _supabase_request(
-                f"stock_technical_indicators?exchange=eq.EGX{ti_date_filter}&change_pct=gt.0&rsi_14=gte.45&rsi_14=lte.75&select=symbol,date,close,change_pct,volume,r_vol,rsi_14,ema_20,ema_50,ema_200,macd,macd_signal,bb_upper,bb_lower,atr_14,vwap_20,cmf_20,egx_ai_score,divergence_summary&order=egx_ai_score.desc.nullslast,r_vol.desc.nullslast&limit={ti_limit}"
+                f"stock_technical_indicators?exchange=eq.EGX{ti_date_filter}&change_pct=gt.0&rsi_14=gte.45&rsi_14=lte.75&select=symbol,date,close,change_pct,volume,r_vol,rsi_14,ema_20,ema_50,ema_200,macd,macd_signal,bb_upper,bb_lower,atr_14,vwap_20,cmf_20,egx_ai_score,king_ai_score,divergence_summary&order=egx_ai_score.desc.nullslast,r_vol.desc.nullslast&limit={ti_limit}"
             ) or []
             if not rows:
                 rows = _supabase_request(
-                    f"stock_technical_indicators?exchange=eq.EGX{ti_date_filter}&select=symbol,date,close,change_pct,volume,r_vol,rsi_14,ema_20,ema_50,ema_200,bb_upper,bb_lower,atr_14,vwap_20,egx_ai_score&order=volume.desc&limit={ti_limit}"
+                    f"stock_technical_indicators?exchange=eq.EGX{ti_date_filter}&select=symbol,date,close,change_pct,volume,r_vol,rsi_14,ema_20,ema_50,ema_200,bb_upper,bb_lower,atr_14,vwap_20,egx_ai_score,king_ai_score&order=volume.desc&limit={ti_limit}"
                 ) or []
     else:
         gcc_rich_cols = (
@@ -1085,10 +1091,25 @@ def _build_automation_snapshot_context(
     open_stop_map: Dict[str, float] = {}
     pivot_map: Dict[str, float] = {}
     ema20_backfill_map: Dict[str, float] = {}
+    wyckoff_score_map: Dict[str, Dict[str, Any]] = {}
     if isinstance(rows, list) and rows:
         row_syms = [_strip_market_symbol_suffix(str(r.get("symbol") or "")) for r in rows if r.get("symbol")][:30]
         if row_syms:
             sym_in = ",".join(row_syms)
+            # Wyckoff accumulation fields feed the composite score (5th axis). One
+            # bounded query per automation run, newest row per symbol only.
+            try:
+                sc_rows = _supabase_request(
+                    f"stock_scans_summary?symbol=in.({sym_in})&select=symbol,scan_date,acc_score,"
+                    f"consecutive_acc_days,wyckoff_phase&order=scan_date.desc&limit={len(row_syms) * 3 + 5}"
+                ) or []
+                for scr in (sc_rows if isinstance(sc_rows, list) else []):
+                    if isinstance(scr, dict) and scr.get("symbol"):
+                        sc_sym = _strip_market_symbol_suffix(str(scr["symbol"]))
+                        if sc_sym and sc_sym not in wyckoff_score_map:
+                            wyckoff_score_map[sc_sym] = scr
+            except Exception:
+                pass
             f_rows = _market_supabase_request(
                 f"stock_fundamentals?exchange=eq.{eff_mkt}&symbol=in.({sym_in})&select=symbol,fund_score,data&limit={len(row_syms) + 2}",
                 exchange=eff_mkt,
@@ -1275,6 +1296,43 @@ def _build_automation_snapshot_context(
             fs = fr.get("fund_score")
             fdata = fr.get("data") if isinstance(fr.get("data"), dict) else {}
             eps_f = fdata.get("eps")
+            pe_f = fdata.get("trailingPE") or fdata.get("pe_ratio")
+            if pe_f is None and eps_f is not None and float(eps_f or 0) > 0 and close_f > 0:
+                # Same fallback the stock tool uses so both paths score identically.
+                pe_f = round(close_f / float(eps_f), 2)
+            wyck_row = wyckoff_score_map.get(sym) or {}
+            composite: Optional[Dict[str, Any]] = None
+            try:
+                from api.sharia_stocks import is_sharia_compliant
+                from api.stock_scoring import calculate_stock_composite_score
+
+                composite_res = calculate_stock_composite_score(
+                    {
+                        "close": close_f,
+                        "rsi_14": rsi,
+                        "macd": r.get("macd"),
+                        "macd_signal": r.get("macd_signal"),
+                        "ema_50": ema50,
+                        "ema_200": ema200,
+                        # EGX rows carry egx_ai_score; GCC rows carry king_ai_score.
+                        "king_ai_score": r.get("king_ai_score") or r.get("egx_ai_score"),
+                        "r_vol": rvol,
+                        "acc_score": wyck_row.get("acc_score"),
+                        "consecutive_acc_days": wyck_row.get("consecutive_acc_days"),
+                        "pe_ratio": pe_f,
+                        "eps": eps_f,
+                        "is_sharia_compliant": (
+                            is_sharia_compliant(sym, market="EGX") if eff_mkt == "EGX" else None
+                        ),
+                    }
+                )
+                composite = composite_res.as_dict()
+                extra.append(
+                    f"سكور شامل: {composite_res.total_score}/100 "
+                    f"({composite_res.grade} — {composite_res.verdict_label})"
+                )
+            except Exception:
+                composite = None
             ni_f = fdata.get("netIncome") if fdata.get("netIncome") is not None else fdata.get("net_income")
             prof = classify_company_profitability(fund_score=fs, eps=eps_f, net_income=ni_f)
             if prof.automation_badge_ar:
@@ -1284,6 +1342,13 @@ def _build_automation_snapshot_context(
                 try:
                     from api.fair_value_engine import compute_unified_fair_value
 
+                    sector_pe = sector_pb = None
+                    try:
+                        from api.agentic_chat.tools_execution import _resolve_cached_sector_multiples
+
+                        sector_pe, sector_pb = _resolve_cached_sector_multiples(sym, eff_mkt)
+                    except Exception:
+                        pass
                     fv_res = compute_unified_fair_value(
                         symbol=sym,
                         close=close_f,
@@ -1293,6 +1358,8 @@ def _build_automation_snapshot_context(
                             "ema_50": ema50,
                             "vwap_20": r.get("vwap_20"),
                         },
+                        sector_median_pe=sector_pe,
+                        sector_median_pb=sector_pb,
                         market=eff_mkt,
                     )
                     fv_val = float((fv_res or {}).get("fairValue") or 0.0)
@@ -1322,6 +1389,8 @@ def _build_automation_snapshot_context(
                 }
                 if computed_fv is not None:
                     snap_entry["fair_value"] = computed_fv
+                if composite:
+                    snap_entry.update(composite)
                 snapshot_stocks_by_sym[sym] = snap_entry
             lines.append(
                 f"• {label}{date_tag}: آخر سعر مسجل {close} {row_curr} ({chg:+.2f}%) | RSI: {rsi:.1f}{ema20_part}{extra_str}"
@@ -1763,6 +1832,7 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
         return "أهلاً بك! تعذر الاتصال بمحرك الذكاء الاصطناعي حالياً لعدم توفر المفتاح. برجاء المراجعة مع الدعم الفني."
 
     arabic_days = ("الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
+    next_session_str = ""
     if target_exchange == "EGX":
         now_cairo = dt.datetime.now(ZoneInfo("Africa/Cairo"))
         try:
@@ -1782,6 +1852,17 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
         )
         mkt_name_ar = "البورصة المصرية"
         cache_country = "Egypt"
+        try:
+            from api.egx_trading_calendar import next_egx_session
+
+            next_d = next_egx_session(now_cairo)
+            next_day_ar = arabic_days[next_d.weekday()]
+            next_session_str = (
+                f"{next_day_ar} {next_d.isoformat()} 10:00 القاهرة — اعتمد هذا التاريخ حرفياً، "
+                "ولا تستنتج أن الجلسة القادمة يوم الأحد إلا إذا كان هو اليوم المذكور."
+            )
+        except Exception:
+            next_session_str = ""
     else:
         try:
             from api.agentic_chat.intraday_volume import get_exchange_session_state
@@ -1882,7 +1963,8 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
     user_content = (
         f"السوق المستهدف: {mkt_name_ar} ({target_exchange})\n"
         f"حالة الجلسة الآن: {session_status_str}\n"
-        f"طلب الاستشارة المجدولة من المشترك ({prompt_user_label}):\n{prompt}"
+        + (f"الجلسة القادمة (حتمي): {next_session_str}\n" if next_session_str else "")
+        + f"طلب الاستشارة المجدولة من المشترك ({prompt_user_label}):\n{prompt}"
     )
     if indicators_brief:
         user_content += f"\n\n{indicators_brief}"

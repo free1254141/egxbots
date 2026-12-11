@@ -925,18 +925,54 @@ export async function executeStructuredTools(
                             name: stocksMap.get(r.symbol) || r.symbol
                         }));
 
+                        // The scan snapshot may be a day older than the live technical
+                        // indicators. Never present the scan row's change_pct as today's
+                        // move: overlay the latest TI row and keep both dates explicit.
+                        const scanSymbolList = Array.from(new Set(stocksWithNames.map((r: any) => r.symbol)));
+                        const latestTech = new Map<string, any>();
+                        if (scanSymbolList.length > 0) {
+                            try {
+                                const { data: techRows } = await supabase
+                                    .from("stock_technical_indicators")
+                                    .select("symbol,date,close,change_pct,rsi_14,volume,r_vol")
+                                    .in("symbol", scanSymbolList)
+                                    .order("date", { ascending: false })
+                                    .limit(scanSymbolList.length * 3);
+                                (techRows || []).forEach((row: any) => {
+                                    if (row?.symbol && !latestTech.has(row.symbol)) latestTech.set(row.symbol, row);
+                                });
+                            } catch {
+                                // Fall back to the scan snapshot; the dates remain explicit below.
+                            }
+                        }
+                        const enrichedStocks = stocksWithNames.map((r: any) => {
+                            const tech = latestTech.get(r.symbol);
+                            if (!tech) return { ...r, price_date: r.scan_date ?? null };
+                            return {
+                                ...r,
+                                close: tech.close ?? r.close,
+                                change_pct: tech.change_pct ?? r.change_pct,
+                                rsi_14: tech.rsi_14 ?? r.rsi_14,
+                                volume: tech.volume ?? r.volume,
+                                r_vol: tech.r_vol ?? r.vol_ratio,
+                                price_date: tech.date ?? null,
+                                scan_date: r.scan_date ?? maxDate,
+                            };
+                        });
+
                         const staleNote = isStale ? ` (أحدث مسح مسجل — يُرجى الإشارة للتاريخ)` : "";
-                        const finalStocks = stocksWithNames;
+                        const finalStocks = enrichedStocks;
                         if (displayedStocks.length > 0) {
                             textParts.push(`\n [بيانات مسح ${directionAr} بتاريخ ${maxDate}${staleNote}]:\n`);
-                            displayedStocks.forEach((r: any, idx: number) => {
+                            enrichedStocks.forEach((r: any, idx: number) => {
                                 const name = stocksMap.get(r.symbol) || r.symbol;
                                 const changeStr = r.change_pct == null ? "غير متاح" : `${Number(r.change_pct) >= 0 ? "+" : ""}${Number(r.change_pct).toFixed(2)}%`;
                                 const consecutiveDays = Number(r[consecutiveField] || 0);
                                 const consecStr = consecutiveDays > 1 ? ` | ${directionAr} لـ ${consecutiveDays} أيام متتالية` : "";
                                 const accScoreStr = r.acc_score != null ? `${r.acc_score}` : "غير متاحة";
                                 const distScoreStr = r.dist_score != null ? `${r.dist_score}` : "غير متاحة";
-                                textParts.push(`• ${idx + 1}. سهم ${r.symbol} (${name}): درجة التجميع (acc_score) = ${accScoreStr}/100 | درجة التصريف (dist_score) = ${distScoreStr}/100 | نسبة الحجم = ${r.vol_ratio}x | التغير = ${changeStr}${consecStr} | Wyckoff: ${r.wyckoff_phase || "N/A"}`);
+                                const priceDateStr = r.price_date ? ` | تاريخ السعر = ${r.price_date}` : "";
+                                textParts.push(`• ${idx + 1}. سهم ${r.symbol} (${name}): درجة التجميع (acc_score) = ${accScoreStr}/100 | درجة التصريف (dist_score) = ${distScoreStr}/100 | نسبة الحجم = ${r.vol_ratio}x | التغير = ${changeStr}${consecStr}${priceDateStr} | Wyckoff: ${r.wyckoff_phase || "N/A"}`);
                             });
                         }
                         results.push({

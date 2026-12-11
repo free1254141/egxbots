@@ -311,6 +311,69 @@ export default async function StockDetailPage({ params }: PageProps) {
       ? canonical.name_en
       : String(fund.name || fund.Name || symbol));
 
+  const compactFundData = fundRow?.data && typeof fundRow.data === "object"
+    ? {
+        name: fund.name,
+        Name: fund.Name,
+        name_ar: fund.name_ar,
+        sector: fund.sector,
+        Sector: fund.Sector,
+        industry: fund.industry,
+        country: fund.country,
+        CountryName: fund.CountryName,
+        currency: fund.currency,
+        CurrencyCode: fund.CurrencyCode,
+        financialCurrency: fund.financialCurrency,
+        exchange: fund.exchange,
+        marketCap: fund.marketCap,
+        market_cap: fund.market_cap,
+        MarketCapitalization: fund.MarketCapitalization,
+        peRatio: fund.peRatio,
+        pe_ratio: fund.pe_ratio,
+        forwardPe: fund.forwardPe,
+        forward_pe: fund.forward_pe,
+        pbRatio: fund.pbRatio,
+        pb_ratio: fund.pb_ratio,
+        eps: fund.eps,
+        trailing_eps: fund.trailing_eps,
+        bookValuePerShare: fund.bookValuePerShare,
+        book_value_per_share: fund.book_value_per_share,
+        book_value: fund.book_value,
+        bvps: fund.bvps,
+        netIncome: fund.netIncome,
+        net_income: fund.net_income,
+        roe: fund.roe,
+        dividendYield: fund.dividendYield,
+        beta: fund.beta,
+        high52: fund.high52,
+        low52: fund.low52,
+        totalShares: fund.totalShares,
+        sharesOutstanding: fund.sharesOutstanding,
+        shares_outstanding: fund.shares_outstanding,
+        logoUrl: fund.logoUrl,
+        ...(typeof (fund.description || fund.Description) === "string"
+          ? { description: String(fund.description || fund.Description).slice(0, 360) }
+          : {}),
+      }
+    : undefined;
+  const compactFundRow = fundRow
+    ? {
+        symbol: fundRow.symbol,
+        exchange: fundRow.exchange,
+        updated_at: fundRow.updated_at,
+        ...(compactFundData ? { data: compactFundData } : {}),
+      }
+    : null;
+  const compactDisclosures = recentDisclosures.slice(0, 3).map((d: any) => ({
+    id: d.id,
+    symbol: d.symbol,
+    disclosure_type: d.disclosure_type,
+    disclosure_date: d.disclosure_date,
+    title: d.title,
+    sentiment: d.sentiment,
+    ...(d.ai_summary ? { ai_summary: String(d.ai_summary).slice(0, 220) } : {}),
+  }));
+
   const related = bundle.related ?? selectStockLinks(
     isGccPage
       ? await getPublicGccMetalsDirectoryWeekly().catch(() => [])
@@ -334,10 +397,10 @@ export default async function StockDetailPage({ params }: PageProps) {
   const pivotR2 = hasPivot ? pivotP + (lpHigh - lpLow) : 0;
   const pivotS2 = hasPivot ? pivotP - (lpHigh - lpLow) : 0;
   const rsiVal = Number((latestTech as any)?.rsi_14);
-  const rsiText = Number.isFinite(rsiVal) && rsiVal > 0 ? `، كما يسجل مؤشر القوة النسبية RSI(14) قراءة ${rsiVal.toFixed(1)}` : "";
-  const latestDisc = recentDisclosures[0];
+  const rsiText = Number.isFinite(rsiVal) && rsiVal > 0 ? `، RSI(14): ${rsiVal.toFixed(1)}` : "";
+  const latestDisc = compactDisclosures[0];
 
-  // Complete Schema.org Breadcrumbs + WebPage + FinancialProduct + FAQPage for Google & AI Engines (GEO)
+  // Compact Schema.org Breadcrumbs + WebPage + FinancialProduct + FAQPage for Google & GEO
   const structuredDataGraph = {
     "@context": "https://schema.org",
     "@graph": [
@@ -356,21 +419,18 @@ export default async function StockDetailPage({ params }: PageProps) {
       },
       {
         "@type": "WebPage",
-        "name": `سعر وتحليل سهم ${nameAr} (${symbol}) في ${marketLabelAr}`,
-        "alternateName": `${nameEn} (${symbol}) Stock Analysis`,
+        "name": `سعر وتحليل سهم ${nameAr} (${symbol})`,
         "url": `https://egxbots.com/stocks/${canonicalSlug}`,
         ...(priceDate ? { dateModified: priceDate } : {}),
-        "description": `بيانات فنية وسعر إغلاق سهم ${nameAr} (${symbol} - ${nameEn}) في ${marketLabelAr} مع تقييمات الذكاء الاصطناعي ومستويات الدعم والمقاومة.`,
+        "description": `سعر إغلاق ومستويات الدعم والمقاومة والتحليل الفني لسهم ${nameAr} (${symbol}) في ${marketLabelAr}.`,
         "publisher": { "@type": "Organization", "name": "EGX BOTS", "url": "https://egxbots.com" }
       },
       ...(Number.isFinite(lastPriceVal) && lastPriceVal > 0 ? [{
         "@type": "FinancialProduct",
         "name": `سهم ${nameAr} (${symbol})`,
-        "alternateName": `${nameEn} (${symbol})`,
         "tickerSymbol": symbol,
         "exchange": exchange,
         "currency": currencyCode,
-        "description": `سهم ${nameAr} (${nameEn}) المتداول في ${marketLabelAr} تحت رمز ${symbol}.`,
         "offers": {
           "@type": "Offer",
           "price": lastPriceVal,
@@ -383,12 +443,12 @@ export default async function StockDetailPage({ params }: PageProps) {
         "mainEntity": [
           {
             "@type": "Question",
-            "name": `ما هو سعر سهم ${nameAr} (${symbol}) اليوم في ${marketLabelAr}؟`,
+            "name": `ما هو سعر سهم ${nameAr} (${symbol}) اليوم؟`,
             "acceptedAnswer": {
               "@type": "Answer",
               "text": Number.isFinite(lastPriceVal) && lastPriceVal > 0
-                ? `بلغ آخر سعر إغلاق مسجل لسهم ${nameAr} (${symbol}) ما قيمته ${lastPriceVal} ${currencyNameAr} ${priceDate ? `بتاريخ ${priceDate}` : ''}.`
-                : `يمكنك الاطلاع على أحدث سعر إغلاق وبيانات التداول لسهم ${nameAr} (${symbol}) مباشرة عبر منصة EGX BOTS.`
+                ? `آخر إغلاق لسهم ${nameAr} (${symbol}): ${lastPriceVal} ${currencyNameAr}${priceDate ? ` (${priceDate})` : ''}.`
+                : `تابع آخر سعر إغلاق لسهم ${nameAr} (${symbol}) على EGX BOTS.`
             }
           },
           {
@@ -397,24 +457,24 @@ export default async function StockDetailPage({ params }: PageProps) {
             "acceptedAnswer": {
               "@type": "Answer",
               "text": hasPivot
-                ? `تقع نقطة الارتكاز المحورية (P) لسهم ${nameAr} (${symbol}) عند ${pivotP.toFixed(2)} ${currencyNameAr}، وتقع مستويات الدعم عند ${pivotS1.toFixed(2)} (S1) و ${pivotS2.toFixed(2)} (S2)، بينما تقع مستويات المقاومة عند ${pivotR1.toFixed(2)} (R1) و ${pivotR2.toFixed(2)} (R2)${rsiText}.`
-                : `تعتمد منصة EGX BOTS على خوارزميات التحليل الفني الكمي لحساب مستويات الدعم والمقاومة المحورية (Pivot Points S1, S2, R1, R2) ومؤشرات الزخم RSI و MACD لسهم ${nameAr} (${symbol}) بشكل يومي بعد إغلاق الجلسة.`
+                ? `الارتكاز ${pivotP.toFixed(2)} ${currencyNameAr}، الدعم S1: ${pivotS1.toFixed(2)} وS2: ${pivotS2.toFixed(2)}، المقاومة R1: ${pivotR1.toFixed(2)} وR2: ${pivotR2.toFixed(2)}${rsiText}.`
+                : `تحسب EGX BOTS مستويات Pivot S1/S2/R1/R2 ومؤشرات RSI وMACD لسهم ${nameAr} (${symbol}) بعد كل جلسة.`
             }
           },
           {
             "@type": "Question",
-            "name": `كيف يتم حساب السعر العادل وتقييم الذكاء الاصطناعي لسهم ${nameAr} (${symbol})؟`,
+            "name": `كيف يُحسب السعر العادل لسهم ${nameAr} (${symbol})؟`,
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": `يتم حساب التقييم الكمي AI Score ومؤشر السعر العادل لسهم ${nameAr} (${symbol}) عبر دمج مضاعفات الربحية والقيمة الدفترية مع مؤشرات السيولة التاريخية دون أي تحيز بشري، لأغراض البحث والدراسة الإحصائية.`
+              "text": `عبر دمج مضاعفات الربحية والقيمة الدفترية والسيولة التاريخية إحصائياً لأغراض البحث والدراسة.`
             }
           },
           ...(latestDisc ? [{
             "@type": "Question",
-            "name": `ما هي أحدث أخبار وإفصاحات سهم ${nameAr} (${symbol})؟`,
+            "name": `ما أحدث إفصاح لسهم ${nameAr} (${symbol})؟`,
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": `أحدث إفصاح مسجل لسهم ${nameAr} (${symbol}) بتاريخ ${String(latestDisc.disclosure_date || '').slice(0, 10)}: ${latestDisc.title || ''}${latestDisc.ai_summary ? ` — ${latestDisc.ai_summary}` : ''}`
+              "text": `${String(latestDisc.disclosure_date || '').slice(0, 10)}: ${latestDisc.title || ''}${latestDisc.ai_summary ? ` — ${latestDisc.ai_summary}` : ''}`
             }
           }] : [])
         ]
@@ -433,12 +493,12 @@ export default async function StockDetailPage({ params }: PageProps) {
         symbol={symbol}
         exchange={exchange}
         market={isGccPage ? (snapshotExchange === "QSE" ? "qatar" : "uae") : isSaudi ? "tasi" : "egx"}
-        fundamentals={fundRow}
+        fundamentals={compactFundRow}
         latestPrice={latestPrice}
         latestTech={latestTech}
         historicalPrices={historicalPrices}
         latestScan={latestScan}
-        recentDisclosures={recentDisclosures}
+        recentDisclosures={compactDisclosures}
         relatedStocks={related.stocks}
         relatedBasis={related.basis}
       />

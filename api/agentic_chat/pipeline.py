@@ -129,6 +129,9 @@ def _new_usage_accumulator() -> Dict[str, Any]:
         "prompt_cache_hit_tokens": 0,
         "prompt_cache_miss_tokens": 0,
         "tools_used": [],
+        # Wall-clock split so latency regressions can be attributed (LLM vs tools).
+        "llm_ms": 0,
+        "tool_ms": 0,
     }
 
 
@@ -185,6 +188,8 @@ def _finalize_usage_cost(acc: Dict[str, Any], cached: bool = False) -> Dict[str,
         "prefix_cache_hit_pct": prefix_cache_hit_pct,
         "cost_usd": cost_usd,
         "tools_used": list(acc.get("tools_used") or []),
+        "llm_ms": int(acc.get("llm_ms") or 0),
+        "tool_ms": int(acc.get("tool_ms") or 0),
         "vip_response_cached": bool(cached),
     }
 
@@ -571,6 +576,35 @@ _BATCH_STRIP_QUANT_KEYS = frozenset({
     "bull_case", "bear_case", "conflict_resolution_ar", "learned_lesson_ar", "macro_correlations",
 })
 
+# Raw OHLCV-like row lists add thousands of tokens to the prompt without giving the
+# model anything it cannot get from the pre-computed indicators. Keep a short tail
+# so any qualitative read still has context, and never let a tool blow the budget.
+_LLM_MAX_SERIES_ROWS = 40
+_LLM_SERIES_DATE_KEYS = ("date", "d", "day", "time")
+_LLM_SERIES_CLOSE_KEYS = ("close", "c", "price", "last")
+
+
+def _looks_like_price_series(val: Any) -> bool:
+    """True when a list of dicts looks like dated OHLCV/price candles."""
+    if not isinstance(val, list) or len(val) <= _LLM_MAX_SERIES_ROWS:
+        return False
+    sample = [item for item in val[:5] if isinstance(item, dict)]
+    if len(sample) < 3:
+        return False
+    for item in sample:
+        has_date = any(k in item for k in _LLM_SERIES_DATE_KEYS)
+        has_close = any(k in item for k in _LLM_SERIES_CLOSE_KEYS)
+        if not (has_date and has_close):
+            return False
+    return True
+
+
+def _cap_llm_price_series(val: Any) -> Any:
+    """Trim oversized candle lists to their newest ``_LLM_MAX_SERIES_ROWS`` rows."""
+    if _looks_like_price_series(val):
+        return val[-_LLM_MAX_SERIES_ROWS:]
+    return val
+
 
 def _compact_llm_value(val: Any, *, trim_diag: bool = False, compact_batch: bool = False) -> Any:
     """Recursively remove UI-only payloads, redundant nulls, and bulky nested diagnosis arrays."""
@@ -607,7 +641,10 @@ def _compact_llm_value(val: Any, *, trim_diag: bool = False, compact_batch: bool
                 out[out_k] = _compact_llm_value(v, trim_diag=trim_diag, compact_batch=compact_batch)
         return out
     if isinstance(val, list):
-        return [_compact_llm_value(item, trim_diag=trim_diag, compact_batch=compact_batch) for item in val]
+        return [
+            _compact_llm_value(item, trim_diag=trim_diag, compact_batch=compact_batch)
+            for item in _cap_llm_price_series(val)
+        ]
     return val
 
 
@@ -1966,6 +2003,7 @@ async def _run_agentic_chat_stream_impl(
             return_exceptions=True,
         )
         t_tools = time.time() - t_tools_start
+        usage_acc["tool_ms"] = int(usage_acc.get("tool_ms") or 0) + int(t_tools * 1000)
         logger.info(f"[agentic_chat] Single-Stock Fast-Track ({fast_sym}, fin={is_financials_fast}): Tools({len(fast_tool_specs)})={t_tools:.2f}s (skipped Round 1 LLM)")
         fast_ctx_payload: Dict[str, Any] = {}
         for (t_name, _), r in zip(fast_tool_specs, fast_results):
@@ -2090,6 +2128,7 @@ async def _run_agentic_chat_stream_impl(
             return_exceptions=True,
         )
         t_tools = time.time() - t_tools_start
+        usage_acc["tool_ms"] = int(usage_acc.get("tool_ms") or 0) + int(t_tools * 1000)
         logger.info(f"[agentic_chat] Canonical Preset Fast-Track ({candidate_cache_key}): Tools({len(preset_tool_specs)})={t_tools:.2f}s (skipped Round 1 LLM)")
         preset_ctx_payload: Dict[str, Any] = {}
         for (t_name, _), r in zip(preset_tool_specs, preset_results):
@@ -2488,6 +2527,8 @@ async def _run_agentic_chat_stream_impl(
                         for i in range(len(prepared_calls))
                     ]
                 t_tools = time.time() - t_tools_start
+                usage_acc["llm_ms"] = int(usage_acc.get("llm_ms") or 0) + int(t_turn1 * 1000)
+                usage_acc["tool_ms"] = int(usage_acc.get("tool_ms") or 0) + int(t_tools * 1000)
                 logger.info(f"[agentic_chat] Phase timing: Turn{round_count}={t_turn1:.2f}s, Tools({len(tool_calls)})={t_tools:.2f}s")
 
                 active_args_by_idx = {c_idx: c_args for c_idx, _, c_args in active_prepared_calls}
@@ -2624,6 +2665,9 @@ async def _run_agentic_chat_stream_impl(
 
                 if synth_resp is not None and synth_resp.status_code == 200:
                     synth_json = synth_resp.json()
+                    usage_acc["llm_ms"] = int(usage_acc.get("llm_ms") or 0) + int(
+                        (time.time() - t_turn2_start) * 1000
+                    )
                     _accumulate_deepseek_usage(usage_acc, synth_json.get("usage"))
                     synth_content = synth_json.get("choices", [{}])[0].get("message", {}).get("content", "")
                     if synth_content:

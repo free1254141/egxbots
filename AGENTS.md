@@ -21,6 +21,12 @@ These instructions apply to the entire repository, including AI assistants, revi
 - Distinguish local UI timers and active-stream keepalives from database/network polling before proposing their removal.
 - Preserve error, security and operational audit logging. Do not disable logging, change database log settings or remove useful evidence merely to reduce usage.
 
+## Scanner strategies (`api/scanner_alerts_engine.py`)
+
+- Before changing scanner entry filters, exits, profiles or the `rsi_oversold` runner mode, read `docs/scanner-signal-integrity-2026-12-09.md` and `docs/scanner-strategy-fix-2026-12-10.md`.
+- Measure any change on delivered signals (net of `SLIPPAGE_PCT`) using causal features only (no entry-day look-ahead), and document before/after, sample size, and the in-sample limitation.
+- Run `python -m pytest api/tests -k scanner -q` and the scanner-specific test file. Do not change the profitable `rsi_oversold` strategy to "fix" a losing one without separate evidence.
+
 ## AI tools, verification and deployments
 
 - Use deterministic checks and fixtures before paid/live LLM, image, video, search or inference calls. Reuse an existing approved asset/report; do not regenerate it just to verify publishing.

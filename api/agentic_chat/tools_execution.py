@@ -3016,6 +3016,42 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 acc_score=acc_score,
                 dist_score=dist_score,
             )
+            composite_payload: Dict[str, Any] = {}
+            sym_prices_egx = by_sym.get(sym, []) if "by_sym" in locals() else []
+            rv_info = resolve_intraday_r_vol(
+                _safe_float(latest_tech.get("r_vol")),
+                latest_tech.get("date"),
+                exchange="EGX",
+                ohlcv_rows=sym_prices_egx,
+            )
+            try:
+                from api.stock_scoring import calculate_stock_composite_score
+
+                comp = calculate_stock_composite_score(
+                    {
+                        "close": close_price,
+                        "rsi_14": rsi,
+                        "macd": _safe_float(latest_tech.get("macd"), 4),
+                        "macd_signal": _safe_float(latest_tech.get("macd_signal"), 4),
+                        "ema_50": ema_50,
+                        "ema_200": ema_200,
+                        "king_ai_score": king_score,
+                        "r_vol": rv_info["effective_r_vol"],
+                        "acc_score": acc_score,
+                        "consecutive_acc_days": wyckoff_info.get("consecutive_acc_days"),
+                        "pe_ratio": fundamentals.get("pe_ratio"),
+                        "eps": fundamentals.get("eps"),
+                        "is_sharia_compliant": sharia,
+                    }
+                )
+                composite_payload = {
+                    "composite_score": comp.total_score,
+                    "composite_grade": comp.grade,
+                    "composite_verdict": comp.verdict_label,
+                    "composite_breakdown": comp.summary_ar,
+                }
+            except Exception:
+                composite_payload = {}
             sym_currency = _reg_currency_for_symbol(sym, "EGX")
             ctx_metrics = _compute_stock_context_metrics(
                 close=close_price,
@@ -3028,14 +3064,6 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 support_2=support_2,
                 resistance_2=resistance_2,
                 currency=sym_currency,
-            )
-
-            sym_prices_egx = by_sym.get(sym, []) if "by_sym" in locals() else []
-            rv_info = resolve_intraday_r_vol(
-                _safe_float(latest_tech.get("r_vol")),
-                latest_tech.get("date"),
-                exchange="EGX",
-                ohlcv_rows=sym_prices_egx,
             )
 
             egx_item: Dict[str, Any] = {
@@ -3100,6 +3128,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 ),
                 **ctx_metrics,
                 **fundamentals,
+                **composite_payload,
             }
             if is_unlisted_egx:
                 egx_item["data_status"] = "not_found_in_egx"
@@ -4780,6 +4809,27 @@ def _momentum_scan_intraday_fallback(
     return merged, fallback_note
 
 
+def _annotate_stale_quotes(results: List[Dict[str, Any]], exchange: str = "EGX") -> None:
+    """Mark rows whose quote date is older than the current Cairo session date."""
+    if str(exchange or "").upper() != "EGX" or not results:
+        return
+    now_cairo = datetime.now(CAIRO_TZ)
+    # Before the 10:00 open, yesterday's close is the expected latest data.
+    if now_cairo.weekday() not in (6, 0, 1, 2, 3) or (now_cairo.hour * 60 + now_cairo.minute) < 600:
+        return
+    today_iso = now_cairo.date().isoformat()
+    for row in results:
+        if not isinstance(row, dict):
+            continue
+        quote_date = str(row.get("price_date") or row.get("date") or "")[:10]
+        if quote_date and quote_date < today_iso:
+            row["quote_date"] = quote_date
+            row["quote_is_stale"] = True
+            row["quote_stale_note_ar"] = (
+                f"بيانات هذا السهم بتاريخ {quote_date} — لم تُحدَّث لجلسة {today_iso}."
+            )
+
+
 def _sync_get_technical_scan(
     preset: str,
     sharia_only: bool = False,
@@ -5109,6 +5159,7 @@ def _sync_get_technical_scan(
         if len(results) >= 10:
             break
 
+    _annotate_stale_quotes(results, "EGX")
     egx_scan_out: Dict[str, Any] = {
         "status": "success",
         "market": ui_mkt,
@@ -5522,6 +5573,7 @@ def _sync_get_accumulation_stocks(
         except Exception:
             pass
 
+    _annotate_stale_quotes(stocks, "EGX")
     out_egx: Dict[str, Any] = {
         "status": "success",
         "market": ui_mkt,
@@ -7259,6 +7311,19 @@ def _build_portfolio_view_payload(
             "watchlist_count": len(watchlist_only),
             "watchlist_positions": watchlist_only,
             "cash_balance": round(cash, 2),
+            "portfolio_is_empty": True,
+            "portfolio_note_ar": (
+                "⚠️ حقيقة حتمية من قاعدة البيانات: لا يوجد أي مركز مفتوح مسجّل لهذا الحساب الآن "
+                f"(positions_count = 0، watchlist_count = {len(watchlist_only)}، الكاش المتاح = {round(cash, 2):,.2f}). "
+                "يُمنع سرد أي أسهم كمراكز مملوكة أو نقل أرقام محفظة من صورة/رد سابق؛ "
+                "اذكر أن الحساب بلا مراكز مسجلة، وابنِ أي خطة على الكاش فقط، واطلب إضافة الصفقات "
+                "(أو إرسال كشف المحفظة) لتسجيلها أولاً."
+                + (
+                    " الأسهم الموجودة هي قائمة متابعة بدون كمية/تكلفة، وليست مراكز مملوكة."
+                    if watchlist_only
+                    else ""
+                )
+            ),
             "totals": {
                 "positions_count": 0,
                 "cost_basis": 0.0,
@@ -7703,6 +7768,19 @@ def _build_portfolio_view_payload(
     }
     if totals_by_market:
         res_payload["totals_by_market"] = totals_by_market
+    if not enriched:
+        res_payload["portfolio_is_empty"] = True
+        res_payload["portfolio_note_ar"] = (
+            "⚠️ حقيقة حتمية من قاعدة البيانات: لا يوجد أي مركز مفتوح مسجّل لهذا الحساب الآن "
+            f"(positions_count = 0، watchlist_count = {len(watchlist_only)}، الكاش المتاح = {round(cash, 2):,.2f}). "
+            "يُمنع سرد أي أسهم كمراكز مملوكة أو نقل أرقام محفظة من صورة/رد سابق؛ "
+            "اذكر أن الحساب بلا مراكز مسجلة، وابنِ أي خطة على الكاش فقط، واطلب إضافة الصفقات "
+            "(أو إرسال كشف المحفظة) لتسجيلها أولاً."
+        )
+        if watchlist_only:
+            res_payload["portfolio_note_ar"] += (
+                " الأسهم الموجودة هي قائمة متابعة بدون كمية/تكلفة، وليست مراكز مملوكة."
+            )
     if enriched:
         exit_cash_r = round(exit_cash_freed, 2)
         trim_cash_r = round(trim_cash_freed, 2)

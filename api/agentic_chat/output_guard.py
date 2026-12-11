@@ -1774,6 +1774,138 @@ def _fix_broken_quote_markdown(text: str) -> Tuple[str, bool]:
     return "\n".join(out_lines), True
 
 
+# A direct RSI reading only: "RSI 37.4", "RSI = 37.4", "RSI (14): 37.4".
+# Threshold phrasings ("RSI فوق 70", "RSI>70") are NOT readings and must not be
+# parsed as one — doing so flipped the label on lines whose real value was valid.
+_RSI_VALUE_RE = re.compile(
+    r"RSI\s*(?:\(\s*14\s*\))?\s*(?:عند|عندما|هو|تبلغ|=|:|：)?\s*(\d{1,3}(?:\.\d+)?)"
+)
+# "ليس تشبع بيعي", "دون تشبع شرائي", "لا تشبع بيعي" are already correct statements.
+_RSI_NEGATION_BEFORE_RE = re.compile(r"(?:ليس|ليست|دون|غير|بدون|بلا|لا)\s*$")
+# Non-threshold labels used where the threshold label is mandatory.
+_RSI_STRENGTH_RE = re.compile(r"قوة\s+نسبية(?:\s+(?:مرتفعة|عالية|قوية|واضحة))?")
+_RSI_WEAKNESS_RE = re.compile(r"ضعف\s+نسبي(?:\s+(?:حاد|واضح|شديد))?")
+# Lines that compare two tickers can carry a label that belongs to the other
+# stock, so the directional rewrite must skip them.
+_TICKER_LIKE_RE = re.compile(r"\b[A-Z]{3,5}\b")
+_TECH_ACRONYMS = {
+    "RSI", "EMA", "MACD", "VWAP", "ATR", "CMF", "ADX", "CCI", "ROC",
+    "OBV", "SMA", "BB", "EGX", "TASI", "QSE", "DFM", "USD", "EGP", "IPO",
+    "SMC", "AI",
+}
+
+
+def _align_rsi_label(line: str, pattern: str, replacement: str) -> Tuple[str, bool]:
+    """Replace a misused label unless it is already negated in the sentence."""
+    changed = False
+
+    def _sub(match: "re.Match[str]") -> str:
+        nonlocal changed
+        before = line[max(0, match.start() - 14):match.start()]
+        if _RSI_NEGATION_BEFORE_RE.search(before):
+            return match.group(0)
+        changed = True
+        return replacement
+
+    new_line = re.sub(pattern, _sub, line)
+    return new_line, changed
+
+
+def _fix_rsi_extreme_labels(text: str) -> Tuple[str, bool]:
+    """RSI < 30 is oversold and RSI > 70 is overbought; correct labels both ways.
+
+    The replacement is a plain noun phrase (no nested parentheses) so that
+    sentences such as "RSI 67.0 | قوة نسبية (دون تشبع شرائي)" stay readable, and
+    negated labels are left untouched. The threshold is enforced symmetrically:
+    a line with RSI > 70 may not call it "قوة نسبية", and RSI < 30 may not call
+    it "ضعف نسبي".
+    """
+    if not text or not any(
+        token in text
+        for token in ("تشبع بيعي", "تشبع شرائي", "قوة نسبية", "ضعف نسبي")
+    ):
+        return text, False
+    changed = False
+    out_lines: List[str] = []
+    for line in text.splitlines():
+        has_overbought = "تشبع شرائي" in line
+        has_oversold = "تشبع بيعي" in line
+        has_strength = "قوة نسبية" in line
+        has_weakness = "ضعف نسبي" in line
+        if (
+            has_overbought
+            or has_oversold
+            or ((has_strength or has_weakness) and "تشبع" not in line)
+        ):
+            m = _RSI_VALUE_RE.search(line)
+            val: Optional[float] = None
+            if m:
+                try:
+                    parsed = float(m.group(1))
+                except (TypeError, ValueError):
+                    parsed = None
+                if parsed is not None and 0.0 <= parsed <= 100.0:
+                    val = parsed
+            if val is not None:
+                tickers = set(_TICKER_LIKE_RE.findall(line)) - _TECH_ACRONYMS
+                compares_two_symbols = len(tickers) >= 2
+                if has_oversold and val >= 30.0:
+                    line, fixed = _align_rsi_label(
+                        line, r"تشبع\s+بيعي(?:\s+حاد)?(?:\s+واضح)?", "ضعف نسبي"
+                    )
+                    changed = changed or fixed
+                if has_overbought and val <= 70.0:
+                    line, fixed = _align_rsi_label(
+                        line, r"تشبع\s+شرائي(?:\s+حاد)?(?:\s+واضح)?", "قوة نسبية"
+                    )
+                    changed = changed or fixed
+                if (
+                    val > 70.0
+                    and has_strength
+                    and not has_overbought
+                    and not compares_two_symbols
+                ):
+                    line, fixed = _align_rsi_label(
+                        line, _RSI_STRENGTH_RE.pattern, "تشبع شرائي"
+                    )
+                    changed = changed or fixed
+                if (
+                    val < 30.0
+                    and has_weakness
+                    and not has_oversold
+                    and not compares_two_symbols
+                ):
+                    line, fixed = _align_rsi_label(
+                        line, _RSI_WEAKNESS_RE.pattern, "تشبع بيعي"
+                    )
+                    changed = changed or fixed
+        out_lines.append(line)
+    if not changed:
+        return text, False
+    return "\n".join(out_lines), True
+
+
+def _has_stale_quote_payload(tool_payloads: List[Dict[str, Any]]) -> bool:
+    """Return True when any tool payload explicitly marks an old quote date."""
+
+    def _visit(node: Any, depth: int) -> bool:
+        if depth > 4:
+            return False
+        if isinstance(node, list):
+            return any(_visit(item, depth + 1) for item in node)
+        if not isinstance(node, dict):
+            return False
+        if node.get("quote_is_stale") is True or node.get("quote_stale_note_ar"):
+            return True
+        return any(
+            _visit(value, depth + 1)
+            for value in node.values()
+            if isinstance(value, (dict, list))
+        )
+
+    return any(_visit(payload, 0) for payload in (tool_payloads or []))
+
+
 def verify_and_guard_reply(
     reply: str,
     tool_payloads: List[Dict[str, Any]],
@@ -1804,6 +1936,25 @@ def verify_and_guard_reply(
     if narration_stripped:
         warnings.append("internal_review_narration_stripped")
         block_cache = True
+
+    # Check 0c: RSI extreme labels must respect the <30 / >70 thresholds.
+    guarded, rsi_labels_fixed = _fix_rsi_extreme_labels(guarded)
+    if rsi_labels_fixed:
+        warnings.append("rsi_extreme_label_fixed")
+        block_cache = True
+
+    # Check 0d: Stale quotes must be labelled, never presented as today's move.
+    if _has_stale_quote_payload(tool_payloads) and not re.search(
+        r"(?:آخر\s+إغلاق|تاريخ\s+أقدم|غير\s+محدث|غير\s+محدّث|لم\s+تُحدَّث|حداثة)",
+        guarded,
+    ):
+        guarded = (
+            "> ⚠️ تنبيه حداثة: بعض الأسعار/التغيرات في هذا الرد بتاريخ سابق لجلسة اليوم "
+            "وليست لحظية — راجع تاريخ كل سهم.\n\n" + guarded
+        )
+        warnings.append("stale_quote_note_injected")
+        block_cache = True
+        prepended_warning = True
 
     stale_stocks, fetched_currencies, missing_data = _collect_ground_truth(tool_payloads)
 

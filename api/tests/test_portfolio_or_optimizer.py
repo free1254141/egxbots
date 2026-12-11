@@ -155,6 +155,33 @@ def test_integer_knapsack_allocator_respects_budget_and_computes_rebalance_delta
     assert res["metricsAfter"]["annualVolatilityPct"] < res["metricsBefore"]["annualVolatilityPct"]
 
 
+def test_budget_reconciliation_and_weighted_average_prices_are_exact():
+    """The plan must reconcile to the penny and expose weighted averages (no hand division)."""
+    assets = _sample_assets()
+    res = optimize_portfolio_or(
+        assets,
+        total_capital=482.79,
+        objective="balanced",
+        max_weight_pct=100.0,
+        max_sector_pct=100.0,
+        exchange="EGX",
+    )
+    summary = res["tradeSummary"]
+    assert isinstance(summary.get("budgetReconciliationAr"), str)
+    assert "مطابقة الميزانية" in summary["budgetReconciliationAr"]
+    assert res["totalCapital"] == pytest.approx(482.79, abs=0.01)
+    if summary["totalBuyShares"] > 0:
+        expected_avg = summary["totalBuyValue"] / summary["totalBuyShares"]
+        assert summary["avgBuyPrice"] == pytest.approx(expected_avg, abs=5e-4)
+    # No existing holdings: purchases + uninvested cash must equal the capital.
+    assert summary["totalBuyValue"] + res["leftoverCash"] == pytest.approx(
+        res["totalCapital"], abs=0.02
+    )
+    assert res["cashAfterFees"] == pytest.approx(
+        res["leftoverCash"] - summary["estimatedFees"], abs=0.01
+    )
+
+
 def test_select_diversified_candidates_enforces_sector_and_correlation_caps():
     rets = _synthetic_returns()
     scored = [
@@ -569,5 +596,23 @@ def test_cash_reserve_absorption_and_no_buy_guards_on_real_portfolios():
     )
     assert dca_maal["dca_allowed"] is False
     assert "37/100" in dca_maal["rejection_reason_ar"]
+
+
+def test_net_cash_after_fees_is_reported_and_used_in_summary():
+    res = optimize_portfolio_or(
+        _sample_assets(),
+        total_capital=100000.0,
+        objective="balanced",
+        max_weight_pct=35.0,
+        max_sector_pct=40.0,
+        min_cash_pct=5.0,
+        exchange="EGX",
+    )
+    trade = res["tradeSummary"]
+    assert res["cashAfterFees"] == trade["netCashAfterFees"]
+    assert trade["netCashAfterFees"] == pytest.approx(
+        trade["leftoverCash"] - trade["estimatedFees"], abs=0.02
+    )
+    assert "بعد العمولة" in trade["exactSummaryAr"]
 
 
