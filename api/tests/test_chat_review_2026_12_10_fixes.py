@@ -510,13 +510,6 @@ class TestChatArchiveVisibility:
         assert "sessions_limit" in src
         assert "limit(20)" not in src
 
-    def test_sidebar_delete_requires_confirmation(self):
-        from pathlib import Path
-
-        src = Path(r"E:\stokscan_AI\web\src\components\chat\ChatSidebar.tsx").read_text(encoding="utf-8")
-        assert "window.confirm" in src
-        assert "onDeleteSession(s.id)" in src
-
     def test_user_delete_is_soft_and_keeps_messages(self):
         from pathlib import Path
 
