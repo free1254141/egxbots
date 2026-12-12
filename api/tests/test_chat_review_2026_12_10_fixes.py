@@ -490,3 +490,47 @@ class TestAutomationPortfolioTruth:
         res = verify_and_guard_reply(reply, [], market="EGX")
         assert "قوة نسبية، لم يصل قوة نسبية" not in res["reply"]
         assert "rsi_phrase_duplicate_fixed" in res["warnings"]
+
+
+class TestChatArchiveVisibility:
+    """Chats must stay reachable: a new message revives a deleted session."""
+
+    def _router_src(self) -> str:
+        from pathlib import Path
+
+        return Path(r"E:\stokscan_AI\api\agentic_chat\router.py").read_text(encoding="utf-8")
+
+    def test_save_payload_revives_deleted_session(self):
+        src = self._router_src()
+        assert '"is_deleted_by_user": False' in src
+        assert '"deleted_at": None' in src
+
+    def test_sessions_endpoint_supports_more_than_20(self):
+        src = self._router_src()
+        assert "sessions_limit" in src
+        assert "limit(20)" not in src
+
+    def test_sidebar_delete_requires_confirmation(self):
+        from pathlib import Path
+
+        src = Path(r"E:\stokscan_AI\web\src\components\chat\ChatSidebar.tsx").read_text(encoding="utf-8")
+        assert "window.confirm" in src
+        assert "onDeleteSession(s.id)" in src
+
+    def test_user_delete_is_soft_and_keeps_messages(self):
+        from pathlib import Path
+
+        src = Path(r"E:\stokscan_AI\api\agentic_chat\router.py").read_text(encoding="utf-8")
+        start = src.index("async def delete_session")
+        fn = src[start:start + 3000]
+        assert "retained_for_review" in fn
+        assert ".delete()" not in fn, "user delete must never hard-delete rows"
+
+    def test_admin_purge_is_the_only_hard_delete_and_requires_admin(self):
+        from pathlib import Path
+
+        src = Path(
+            r"E:\stokscan_AI\web\src\app\api\admin\ai-chatbot\delete-user-chats\route.ts"
+        ).read_text(encoding="utf-8")
+        assert "requireAdmin" in src
+        assert 'from("ai_chat_messages").delete()' in src

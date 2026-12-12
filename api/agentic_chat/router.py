@@ -248,10 +248,14 @@ def _persist_message_background(
         title = (user_msg or "محادثة جديدة")[:45].strip()
 
         # 1. MUST UPSERT SESSION FIRST TO SATISFY FOREIGN KEY CONSTRAINT
+        # Revive a previously deleted session whenever a new message arrives, so a
+        # chat can never stay hidden from the archive after the user keeps typing.
         session_payload = {
             "id": session_id,
             "title": title,
             "updated_at": now_iso,
+            "is_deleted_by_user": False,
+            "deleted_at": None,
         }
         if user_id:
             session_payload["user_id"] = user_id
@@ -354,13 +358,17 @@ async def get_chat_root(
         sessions_list = []
         if user_id:
             try:
+                try:
+                    sessions_limit = max(1, min(int(limit or 50), 100))
+                except (TypeError, ValueError):
+                    sessions_limit = 50
                 res = (
                     supabase.from_("ai_chat_sessions")
                     .select("id, title, created_at, updated_at")
                     .eq("user_id", user_id)
                     .or_("is_deleted_by_user.is.null,is_deleted_by_user.eq.false")
                     .order("updated_at", desc=True)
-                    .limit(20)
+                    .limit(sessions_limit)
                     .execute()
                 )
                 sessions_list = res.data or []
@@ -525,7 +533,13 @@ async def update_session(request: Request):
 @router.delete("")
 @router.delete("/")
 async def delete_session(request: Request, session_id: Optional[str] = None):
-    """Delete a chat session (authenticated user only)."""
+    """Hide a chat from the user's own archive (SOFT delete only).
+
+    Policy: a user deleting a chat must NEVER remove rows from Supabase. The session
+    is flagged ``is_deleted_by_user`` and all messages stay in ``ai_chat_messages`` so
+    the team can review them. Permanent removal is an admin-only action performed
+    directly from Supabase / the admin purge endpoint.
+    """
     try:
         sid = session_id or request.query_params.get("session_id")
         if not sid:
@@ -542,7 +556,8 @@ async def delete_session(request: Request, session_id: Optional[str] = None):
             "is_deleted_by_user": True,
             "deleted_at": now_iso
         }).eq("id", sid).eq("user_id", uid).execute()
-        return {"status": "ok", "deleted": sid, "success": True}
+        logger.info(f"[agentic_chat] Session {sid} hidden by user {uid}; messages retained for review.")
+        return {"status": "ok", "deleted": sid, "success": True, "retained_for_review": True}
     except Exception as e:
         logger.warning(f"[agentic_chat] Session delete error: {e}")
         return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
