@@ -9989,6 +9989,52 @@ async def execute_manage_user_preferences(
 
 
 # ---------------------------------------------------------------------------
+# Symbol validation guard for get_stock / get_stock_levels
+# ---------------------------------------------------------------------------
+def _validate_get_stock_symbols(
+    result: Dict[str, Any],
+    requested_symbols: List[str],
+) -> Dict[str, Any]:
+    """Verify that the stock symbols returned by get_stock match the requested symbols.
+
+    Defensive guard against LLM tool-calling errors where the model requests symbol A
+    but the result contains data for symbol B (e.g. user asked CRST, model called IRON).
+    If a mismatch is detected, return an error dict so the pipeline can ask the user
+    for clarification instead of analyzing the wrong stock.
+    """
+    requested_set = {str(s).strip().upper() for s in (requested_symbols or []) if s}
+    if not requested_set:
+        return result
+
+    stocks = result.get("stocks")
+    if not isinstance(stocks, list) or not stocks:
+        return result
+
+    returned_symbols = set()
+    for item in stocks:
+        if isinstance(item, dict):
+            sym = str(item.get("symbol") or "").strip().upper()
+            if sym:
+                returned_symbols.add(sym)
+
+    # If none of the returned symbols match any requested symbol, something went wrong.
+    if returned_symbols and not (returned_symbols & requested_set):
+        return {
+            "status": "error",
+            "message": (
+                f"خطأ في تنفيذ الأداة: طُلب تحليل {'/'.join(sorted(requested_set))} "
+                f"ولكن البيانات المسترجعة تخص {'/'.join(sorted(returned_symbols))}. "
+                f"يُرجى إعادة السؤال برمز السهم الصحيح."
+            ),
+            "symbol_mismatch": True,
+            "requested": sorted(requested_set),
+            "returned": sorted(returned_symbols),
+        }
+
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Master Tool Dispatcher
 # ---------------------------------------------------------------------------
 async def dispatch_tool(
@@ -10024,10 +10070,14 @@ async def dispatch_tool(
         elif tool_name == "get_stock":
             symbols = arguments.get("symbols") or ([arguments["symbol"]] if "symbol" in arguments else [])
             result = await execute_get_stock(symbols, market=arguments.get("market"))
+            if isinstance(result, dict) and result.get("status") != "error":
+                result = _validate_get_stock_symbols(result, symbols)
 
         elif tool_name == "get_stock_levels":
             symbols = arguments.get("symbols") or ([arguments["symbol"]] if "symbol" in arguments else [])
             result = await execute_get_stock_levels(symbols, market=arguments.get("market"))
+            if isinstance(result, dict) and result.get("status") != "error":
+                result = _validate_get_stock_symbols(result, symbols)
 
         elif tool_name == "get_market":
             result = await execute_get_market(market=arguments.get("market"))
