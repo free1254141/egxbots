@@ -405,3 +405,52 @@ class TestPromptSymbolGuard:
 
         # User named two stocks; the tool asks for one of them → fine.
         assert _validate_requested_against_prompt(["CRST"], "قارن CRST و IRON") is None
+
+
+class TestGracefulFallback:
+    """Users must never see a bare 'حدث خطأ أثناء معالجة المحادثة' bubble."""
+
+    def test_pipeline_assigns_active_args_before_pre_synthesis_validation(self):
+        import inspect
+
+        from api.agentic_chat import pipeline
+
+        src = inspect.getsource(pipeline)
+        assign_idx = src.index("active_args_by_idx = {c_idx: c_args")
+        call_idx = src.index("prepared_calls, tool_results, active_args_by_idx")
+        assert assign_idx < call_idx, "active_args_by_idx used before assignment (UnboundLocalError)"
+
+    def test_fallback_summarises_portfolio_view(self):
+        from api.agentic_chat.pipeline import _graceful_fallback_reply
+
+        payload = [{
+            "operation": "view",
+            "positions_count": 15,
+            "cash_balance": 4722870.0,
+            "totals": {"market_value": 5277130.0, "equity": 10000000.0},
+        }]
+        reply = _graceful_fallback_reply(payload)
+        assert "ملخص محفظتك" in reply
+        assert "10,000,000" in reply
+        assert "15" in reply
+
+    def test_fallback_summarises_rotation(self):
+        from api.agentic_chat.pipeline import _graceful_fallback_reply
+
+        payload = [{
+            "optimization": {
+                "cashAfterFees": 485254.14,
+                "tradeSummary": {"totalSellValue": 1092570.0, "totalBuyValue": 5318645.67},
+            }
+        }]
+        reply = _graceful_fallback_reply(payload)
+        assert "ملخص خطة التدوير" in reply
+        assert "485,254" in reply
+
+    def test_fallback_is_polite_without_tool_data(self):
+        from api.agentic_chat.pipeline import _graceful_fallback_reply
+
+        reply = _graceful_fallback_reply([])
+        assert "عذراً" in reply
+        assert "حدث خطأ أثناء معالجة المحادثة" not in reply
+        assert "إيه وضع محفظتي" in reply

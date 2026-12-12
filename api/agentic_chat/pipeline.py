@@ -957,6 +957,42 @@ def _validate_tool_results_before_synthesis(
     return None
 
 
+def _graceful_fallback_reply(tool_payloads: List[Dict[str, Any]]) -> str:
+    """Build a useful Arabic reply from tool results when synthesis fails.
+
+    Users must never see a bare technical error. If the tools already returned
+    verified data (portfolio view / rotation), summarise it deterministically;
+    otherwise return a short apology with clear next steps.
+    """
+    for payload in reversed(tool_payloads or []):
+        if not isinstance(payload, dict):
+            continue
+        totals = payload.get("totals")
+        if payload.get("operation") == "view" and isinstance(totals, dict) and totals.get("equity") is not None:
+            return (
+                "### 💼 ملخص محفظتك (بيانات محسوبة حتمياً)\n"
+                f"- عدد المراكز: **{payload.get('positions_count', 0)}**\n"
+                f"- القيمة السوقية: **{totals.get('market_value') or 0:,.2f}**\n"
+                f"- الكاش المتاح: **{payload.get('cash_balance') or 0:,.2f}**\n"
+                f"- إجمالي حقوق الملكية: **{totals.get('equity') or 0:,.2f}**\n\n"
+                "لو حابب， اطلب «اعمل تدوير لمحفظتي» أو «إيه وضع السوق» وأكمل معك."
+            )
+        opt = payload.get("optimization")
+        if isinstance(opt, dict) and isinstance(opt.get("tradeSummary"), dict):
+            ts = opt["tradeSummary"]
+            return (
+                "### 🔄 ملخص خطة التدوير (بيانات محسوبة حتمياً)\n"
+                f"- مبيعات: **{ts.get('totalSellValue') or 0:,.2f}**\n"
+                f"- مشتريات: **{ts.get('totalBuyValue') or 0:,.2f}**\n"
+                f"- الكاش بعد العمولة: **{opt.get('cashAfterFees') or 0:,.2f}**\n\n"
+                "لو تحب أعرض تفاصيل كل سهم أو أعيد الحساب بهدف مختلف (أقل مخاطرة / أقصى تنويع)، قول لي."
+            )
+    return (
+        "عذراً، حصل تعارض مؤقت أثناء تجهيز الرد. جرّب تعيد السؤال مرة أخرى، "
+        "أو اسألني بأحد الأشكال التالية: «إيه وضع محفظتي» أو «اعمل تدوير لمحفظتي» أو «حلل سهم ...»."
+    )
+
+
 def _get_deepseek_key() -> str:
     key = os.getenv("DEEPSEEK_API_KEY") or os.getenv("DEEPSEEK_OFFICIAL_API_KEY") or ""
     return key.strip()
@@ -2598,6 +2634,7 @@ async def _run_agentic_chat_stream_impl(
                 # If any result is invalid (symbol mismatch, missing data, error),
                 # return an error to the user instead of proceeding to synthesis.
                 # ═══════════════════════════════════════════════════════════════
+                active_args_by_idx = {c_idx: c_args for c_idx, _, c_args in active_prepared_calls}
                 _validation_error = _validate_tool_results_before_synthesis(
                     prepared_calls, tool_results, active_args_by_idx
                 )
@@ -2606,7 +2643,6 @@ async def _run_agentic_chat_stream_impl(
                     yield "data: [DONE]\n\n"
                     return
 
-                active_args_by_idx = {c_idx: c_args for c_idx, _, c_args in active_prepared_calls}
                 for (call_idx, fn_name, fn_args), r in zip(prepared_calls, tool_results):
                     eff_args = active_args_by_idx.get(call_idx, fn_args)
                     if (
@@ -2830,7 +2866,32 @@ async def _run_agentic_chat_stream_impl(
 
     except Exception as e:
         logger.exception(f"[agentic_chat] Unexpected exception in chat stream: {e}")
-        yield f"data: {json.dumps({'type': 'error', 'detail': 'حدث خطأ أثناء معالجة المحادثة، يرجى المحاولة مرة أخرى.'}, ensure_ascii=False)}\n\n"
+        # Never show the user a bare technical error: fall back to a verified summary
+        # from the tool payloads (or a polite next-step message).
+        fallback_reply = _graceful_fallback_reply(turn_tool_payloads)
+        _local = locals()
+        try:
+            for _i in range(0, len(fallback_reply), 180):
+                yield f"data: {json.dumps({'type': 'token', 'token': fallback_reply[_i:_i+180]}, ensure_ascii=False)}\n\n"
+            done_ev = {
+                "type": "done",
+                "reply": fallback_reply,
+                "session_id": _local.get("session_id"),
+                "suggested_buttons": ["💼 فحص محفظتي", "🔄 تدوير المحفظة", "📈 وضع السوق"],
+                "tables": [],
+                "latency_ms": int((time.time() - (_local.get("start_time") or time.time())) * 1000),
+                "is_pro": _local.get("is_pro", True),
+                "remaining_quota": _local.get("remaining_quota", 0),
+                "quota_limit": _local.get("quota_limit", 0),
+                "vision": _local.get("vision_data"),
+                "cached": False,
+                "cache_key": None,
+                "usage": _finalize_usage_cost(_local.get("usage_acc") or _new_usage_accumulator(), cached=False),
+                "guard_warnings": ["graceful_fallback"],
+            }
+            yield f"data: {json.dumps(done_ev, ensure_ascii=False)}\n\n"
+        except Exception as fallback_err:
+            logger.error(f"[agentic_chat] Graceful fallback failed: {fallback_err}")
         yield "data: [DONE]\n\n"
         return
 
