@@ -330,3 +330,40 @@ class TestLatencyAttribution:
         assert out["llm_ms"] == 61000
         assert out["tool_ms"] == 1200
         assert out["llm_rounds"] == 0
+
+
+class TestPositionSizingDeterministic:
+    """The live chat computed 1000/10 by hand with a 0.3% fee instead of the system's 0.18%.
+
+    ``calculate_position`` must size the position deterministically with the market fee.
+    """
+
+    def test_size_from_cash_and_price_uses_market_fee(self):
+        from api.agentic_chat.tools_execution import _sync_calculate_position
+
+        r = _sync_calculate_position("", cash=1000, price=10)
+        assert r["status"] == "success"
+        assert r["mode"] == "position_sizing"
+        assert r["fee_rate_pct"] == 0.18
+        assert r["quantity"] == 99
+        assert r["gross_value"] == 990.0
+        assert r["estimated_fees"] == 1.78
+        assert r["total_cost"] == 991.78
+        assert r["remaining_cash"] == 8.22
+        assert r["total_cost"] <= 1000.0
+
+    def test_size_with_symbol_uses_db_price(self):
+        from api.agentic_chat.tools_execution import _sync_calculate_position
+
+        r = _sync_calculate_position("CRST", cash=1000)
+        assert r["status"] == "success"
+        assert r["quantity"] > 0
+        assert r["price"] > 0
+        assert r["remaining_cash"] >= 0
+
+    def test_missing_price_and_symbol_returns_clear_error(self):
+        from api.agentic_chat.tools_execution import _sync_calculate_position
+
+        r = _sync_calculate_position("", cash=1000)
+        assert r["status"] == "error"
+        assert "حدد السعر" in r["message"] or "السهم" in r["message"]

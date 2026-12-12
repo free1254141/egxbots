@@ -182,6 +182,34 @@ def test_budget_reconciliation_and_weighted_average_prices_are_exact():
     )
 
 
+def test_allocator_reserves_fees_so_cash_after_fees_is_never_negative():
+    """Regression: filling the budget to the last piaster made cashAfterFees negative.
+
+    The allocator must reserve the commission ratio out of the investable budget so
+    purchases + fees never exceed the available capital (observed -68.64 EGP on a
+    50,000 EGP plan before the fix).
+    """
+    assets = _sample_assets()
+    res = optimize_portfolio_or(
+        assets,
+        total_capital=50000.0,
+        objective="balanced",
+        max_weight_pct=40.0,
+        max_sector_pct=45.0,
+        exchange="EGX",
+    )
+    summary = res["tradeSummary"]
+    assert summary["estimatedFees"] > 0
+    assert res["cashAfterFees"] >= -0.01, f"cashAfterFees went negative: {res['cashAfterFees']}"
+    # The reconciliation identity must hold to the piaster.
+    assert (summary["totalBuyValue"] + res["leftoverCash"]) == pytest.approx(
+        res["totalCapital"], abs=0.02
+    )
+    assert res["cashAfterFees"] == pytest.approx(
+        res["leftoverCash"] - summary["estimatedFees"], abs=0.01
+    )
+
+
 def test_select_diversified_candidates_enforces_sector_and_correlation_caps():
     rets = _synthetic_returns()
     scored = [

@@ -6533,10 +6533,85 @@ def _sync_calculate_position(
     total_cost: Optional[float] = None,
     dca_budget: Optional[float] = None,
     user_id: Optional[str] = None,
+    cash: Optional[float] = None,
+    price: Optional[float] = None,
 ) -> Dict[str, Any]:
     clean_sym, sym_mkt = _resolve_symbol_and_market(symbol)
     ui_mkt = _ui_market_label(sym_mkt)
     currency = _currency_for_symbol(clean_sym, sym_mkt)
+
+    # ── Deterministic new-position sizing when the user asks "how many shares for X cash" ──
+    if cash is not None and quantity is None and total_cost is None:
+        from api.portfolio_or_optimizer import market_fee_rate
+        from api.agentic_chat.deterministic_calc import calculate_position_size
+
+        fx_rate = _safe_price(price) if price is not None else None
+        if fx_rate is None and clean_sym:
+            try:
+                sb_px = _get_sb()
+                res_px = (
+                    sb_px.from_("stock_technical_indicators")
+                    .select("close")
+                    .eq("exchange", sym_mkt)
+                    .eq("symbol", clean_sym)
+                    .order("date", desc=True)
+                    .limit(1)
+                    .execute()
+                )
+                if res_px.data:
+                    fx_rate = _safe_price(res_px.data[0].get("close"))
+            except Exception:
+                fx_rate = None
+        if fx_rate is None or fx_rate <= 0:
+            return {
+                "status": "error",
+                "symbol": clean_sym,
+                "market": ui_mkt,
+                "currency": currency,
+                "message": (
+                    f"لم يتم العثور على سعر سوق حالي موثق للسهم {clean_sym} في قاعدة البيانات لحساب المركز."
+                    if clean_sym
+                    else "حدد السعر أو رمز السهم لحساب حجم المركز."
+                ),
+            }
+
+        fee_rate = market_fee_rate(sym_mkt)
+        # Reserve fees so purchases + fees never exceed the cash budget.
+        net_budget = float(cash) / (1.0 + fee_rate)
+        sizing = calculate_position_size(net_budget, fx_rate, 100.0, currency)
+        if not sizing.ok:
+            return {
+                "status": "error",
+                "symbol": clean_sym,
+                "market": ui_mkt,
+                "currency": currency,
+                "message": sizing.error,
+            }
+        shares = int(sizing.value or 0)
+        gross = round(shares * fx_rate, 2)
+        fees = round(gross * fee_rate, 2)
+        total = round(gross + fees, 2)
+        return {
+            "status": "success",
+            "mode": "position_sizing",
+            "symbol": clean_sym,
+            "market": ui_mkt,
+            "exchange": sym_mkt,
+            "currency": currency,
+            "cash_available": round(float(cash), 2),
+            "price": round(fx_rate, 4),
+            "fee_rate_pct": round(fee_rate * 100, 3),
+            "quantity": shares,
+            "gross_value": gross,
+            "estimated_fees": fees,
+            "total_cost": total,
+            "remaining_cash": round(float(cash) - total, 2),
+            "message": (
+                f"لشراء {shares} سهم بسعر {fx_rate} {currency}: القيمة {gross} {currency} + عمولة "
+                f"{fees} {currency} = {total} {currency}، ويتبقى {round(float(cash) - total, 2)} {currency}."
+            ),
+            "source": "deterministic_engine",
+        }
 
     quantity_source: Optional[str] = None
     if quantity is None and total_cost is None and not _GROUP_PORTFOLIO_BLOCKED_CTX.get():
@@ -6756,8 +6831,12 @@ async def execute_calculate_position(
     total_cost: Optional[float] = None,
     dca_budget: Optional[float] = None,
     user_id: Optional[str] = None,
+    cash: Optional[float] = None,
+    price: Optional[float] = None,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(_sync_calculate_position, symbol, quantity, entry_price, total_cost, dca_budget, user_id)
+    return await asyncio.to_thread(
+        _sync_calculate_position, symbol, quantity, entry_price, total_cost, dca_budget, user_id, cash, price
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -10207,6 +10286,8 @@ async def dispatch_tool(
                 total_cost=arguments.get("total_cost"),
                 dca_budget=arguments.get("dca_budget"),
                 user_id=user_id,
+                cash=arguments.get("cash"),
+                price=arguments.get("price"),
             )
 
         elif tool_name == "calculate_corporate_action":

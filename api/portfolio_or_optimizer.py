@@ -677,8 +677,13 @@ def allocate_integer_shares(
     min_cash_weight: float = 0.0,
     max_weight: float = 1.0,
     max_sector_weight: float = 1.0,
+    fee_reserve_pct: float = 0.0,
 ) -> Tuple[List[int], float]:
     """Integer Knapsack share allocator minimizing tracking error under budget & caps.
+
+    ``fee_reserve_pct`` reserves the trading-commission ratio out of the investable
+    budget so that ``purchases + fees <= total_capital``. Without it the allocator
+    fills the whole budget and ``cashAfterFees`` goes negative.
 
     Returns: (shares_list, remaining_cash).
     """
@@ -686,7 +691,8 @@ def allocate_integer_shares(
     if n == 0 or total_capital <= 0:
         return [0] * n, max(0.0, float(total_capital))
 
-    investable_budget = max(0.0, float(total_capital) * (1.0 - max(0.0, min(0.95, float(min_cash_weight)))))
+    reserved_ratio = max(0.0, min(0.95, float(min_cash_weight) + max(0.0, float(fee_reserve_pct))))
+    investable_budget = max(0.0, float(total_capital) * (1.0 - reserved_ratio))
     prices = [max(0.01, float(a.price)) for a in assets]
     target_vals = [max(0.0, float(target_weights[i]) * total_capital) for i in range(n)]
 
@@ -867,6 +873,7 @@ def optimize_portfolio_or(
         min_cash_weight=min_cash,
         max_weight=eff_max_w,
         max_sector_weight=eff_max_sec,
+        fee_reserve_pct=market_fee_rate(exchange),
     )
 
     actual_vals = np.array([target_shares[i] * float(valid_assets[i].price) for i in range(len(valid_assets))], dtype=float)
