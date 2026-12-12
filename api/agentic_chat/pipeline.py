@@ -45,6 +45,7 @@ from api.agentic_chat.vision import (
     safe_portfolio_image_reply,
     format_vision_context_for_prompt,
 )
+from api.agentic_chat.deterministic_calc import validate_symbol_returned
 from api.stock_ai import _init_supabase, supabase
 from api.agentic_chat.market_registry import (
     currency_for_market,
@@ -904,6 +905,56 @@ def _append_tool_results(
             "tool_call_id": tc_id,
             "content": content_str,
         })
+
+
+def _validate_tool_results_before_synthesis(
+    prepared_calls: List[Tuple[int, str, Dict[str, Any]]],
+    tool_results: List[Any],
+    active_args_by_idx: Dict[int, Dict[str, Any]],
+) -> Optional[str]:
+    """
+    تحقق من نتائج الأدوات قبل مرحلة التركيب (synthesis).
+
+    إذا تم اكتشاف أي تضارب (مثل طلب CRST وعودة بيانات IRON)، أو خطأ في الأداة،
+    تُرجع رسالة خطأ بالعربية تُعرض للمستخدم بدلاً من متابعة التركيب.
+    """
+    for (call_idx, fn_name, fn_args), result in zip(prepared_calls, tool_results):
+        # إذا كانت النتيجة استثناءً، considerato خطأ
+        if isinstance(result, Exception):
+            return f"خطأ في تنفيذ أداة {fn_name}: {str(result)}"
+
+        if not isinstance(result, dict):
+            continue
+
+        # إذا كانت الأداة أرجعت خطأ صريحاً
+        if result.get("status") == "error":
+            msg = result.get("message") or "خطأ غير محدد"
+            return f"فشل تنفيذ أداة {fn_name}: {msg}"
+
+        # تحقق من تطابق الرموز لـ get_stock و get_stock_levels
+        if fn_name in ("get_stock", "get_stock_levels"):
+            eff_args = active_args_by_idx.get(call_idx, fn_args or {})
+            requested = []
+            if isinstance(eff_args.get("symbol"), str):
+                requested.append(eff_args["symbol"])
+            if isinstance(eff_args.get("symbols"), list):
+                requested.extend(str(s) for s in eff_args["symbols"])
+
+            if requested:
+                stocks = result.get("stocks")
+                returned_syms = []
+                if isinstance(stocks, list):
+                    for item in stocks:
+                        if isinstance(item, dict):
+                            s = str(item.get("symbol") or "").strip().upper()
+                            if s:
+                                returned_syms.append(s)
+
+                is_valid, error_msg = validate_symbol_returned(requested, returned_syms)
+                if not is_valid:
+                    return error_msg
+
+    return None
 
 
 def _get_deepseek_key() -> str:
@@ -2541,6 +2592,19 @@ async def _run_agentic_chat_stream_impl(
                 usage_acc["llm_ms"] = int(usage_acc.get("llm_ms") or 0) + int(t_turn1 * 1000)
                 usage_acc["tool_ms"] = int(usage_acc.get("tool_ms") or 0) + int(t_tools * 1000)
                 logger.info(f"[agentic_chat] Phase timing: Turn{round_count}={t_turn1:.2f}s, Tools({len(tool_calls)})={t_tools:.2f}s")
+
+                # ═══════════════════════════════════════════════════════════════
+                # Pre-Synthesis Validation: Verify all tool results before feeding to model.
+                # If any result is invalid (symbol mismatch, missing data, error),
+                # return an error to the user instead of proceeding to synthesis.
+                # ═══════════════════════════════════════════════════════════════
+                _validation_error = _validate_tool_results_before_synthesis(
+                    prepared_calls, tool_results, active_args_by_idx
+                )
+                if _validation_error:
+                    yield f"data: {json.dumps({'type': 'error', 'detail': _validation_error}, ensure_ascii=False)}\n\n"
+                    yield "data: [DONE]\n\n"
+                    return
 
                 active_args_by_idx = {c_idx: c_args for c_idx, _, c_args in active_prepared_calls}
                 for (call_idx, fn_name, fn_args), r in zip(prepared_calls, tool_results):

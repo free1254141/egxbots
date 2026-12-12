@@ -28,6 +28,12 @@ from api.stock_aliases import (
 from api.sharia_stocks import SHARIA_SET, is_sharia_compliant
 from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
 from api.agentic_chat.intraday_volume import get_exchange_session_state, resolve_intraday_r_vol
+from api.agentic_chat.deterministic_calc import (
+    determine_rsi_label,
+    calculate_stop_loss,
+    calculate_pnl,
+    CalcResult,
+)
 
 try:
     import api.saudi_stock_aliases as _saudi_aliases_mod
@@ -3079,6 +3085,12 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 "close": close_price,
                 "change_pct": change_pct,
                 "rsi_14": rsi,
+                "rsi_label_deterministic": (
+                    determine_rsi_label(rsi).details.get("label")
+                    if rsi is not None
+                    else None
+                ),
+                "rsi_label_source": "deterministic_engine",
                 "macd": _safe_float(latest_tech.get("macd"), 4),
                 "macd_signal": _safe_float(latest_tech.get("macd_signal"), 4),
                 "macd_histogram": macd_hist,
@@ -3103,6 +3115,11 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 "support_2": support_2,
                 "resistance_2": resistance_2,
                 "stop_loss": stop_loss,
+                "stop_loss_verified": (
+                    calculate_stop_loss(close_price, ((close_price - stop_loss) / close_price * 100) if stop_loss and close_price else None).details
+                    if stop_loss and close_price
+                    else None
+                ),
                 "entry_zone": entry_zone,
                 "king_ai_score": king_score,
                 "egx_ai_score": _safe_float(latest_tech.get("egx_ai_score")),
