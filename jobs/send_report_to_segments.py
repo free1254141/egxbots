@@ -14,7 +14,7 @@ import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
-ROOT_DIR = r"C:/Users/MR__CODER__/Desktop/stokscan_AI"
+ROOT_DIR = r"E:/stokscan_AI"
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 sys.stdout.reconfigure(encoding="utf-8")

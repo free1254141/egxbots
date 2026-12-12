@@ -1,5 +1,5 @@
 const fs = require('fs');
-const file = 'C:/Users/MR__CODER__/Desktop/stokscan_AI/web/src/lib/ai/evaluation-suite.ts';
+const file = 'E:/stokscan_AI/web/src/lib/ai/evaluation-suite.ts';
 let content = fs.readFileSync(file, 'utf8');
 
 // The easiest way is to match from `data:` down to the closing `}` of the object and replace it cleanly.

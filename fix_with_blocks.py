@@ -3,7 +3,7 @@ Fix all empty 'with' blocks in main.py by inserting 'pass'
 """
 import re
 
-path = r"C:\Users\MR__CODER__\Desktop\stokscan_AI\api\main.py"
+path = r"E:\stokscan_AI\api\main.py"
 
 with open(path, "r", encoding="utf-8") as f:
     lines = f.readlines()

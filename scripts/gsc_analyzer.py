@@ -26,7 +26,7 @@ SCOPES = [
     'https://www.googleapis.com/auth/webmasters',
 ]
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MAIN_REPO_ROOT = Path(r"C:\Users\MR__CODER__\Desktop\stokscan_AI")
+MAIN_REPO_ROOT = Path(r"E:\stokscan_AI")
 DEFAULT_CREDENTIALS_FILES = [
     'scripts/gsc_service_account.json',
     'gsc_service_account.json',

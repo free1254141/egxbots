@@ -3,9 +3,9 @@
 ## 1. التعريف والاسم في النظام
 
 - **الاسم التقني (Module Name):** `MarketingLifecycleEngine`
-- **الملف البرمجي الرئيسي:** [`api/marketing_lifecycle.py`](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/api/marketing_lifecycle.py)
-- **المُجدوِل (Scheduler Runner):** مُدمج داخل [`api/daily_job_scheduler.py`](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/api/daily_job_scheduler.py) في الدالة `run_marketing_lifecycle()`.
-- **نقطة نهاية إلغاء الاشتراك (Unsubscribe API):** [`web/src/app/api/marketing/unsubscribe/route.ts`](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/web/src/app/api/marketing/unsubscribe/route.ts)
+- **الملف البرمجي الرئيسي:** [`api/marketing_lifecycle.py`](file:///e:/stokscan_AI/api/marketing_lifecycle.py)
+- **المُجدوِل (Scheduler Runner):** مُدمج داخل [`api/daily_job_scheduler.py`](file:///e:/stokscan_AI/api/daily_job_scheduler.py) في الدالة `run_marketing_lifecycle()`.
+- **نقطة نهاية إلغاء الاشتراك (Unsubscribe API):** [`web/src/app/api/marketing/unsubscribe/route.ts`](file:///e:/stokscan_AI/web/src/app/api/marketing/unsubscribe/route.ts)
 - **مزود الإرسال السحابي:** [Resend API](https://resend.com) عبر المفتاح البيئي `RESEND_API_KEY`.
 
 ---
@@ -140,8 +140,8 @@ python -c "from api.daily_job_scheduler import run_marketing_lifecycle; run_mark
 ## 8. حملة عرض الـ 100 مؤسس وتذكير الاشتراكات (Founders & Renewals Dispatcher)
 
 تم إنشاء أداة إرسال متخصصة للحملات الموجهة في:
-- [`jobs/founders_campaign.py`](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/jobs/founders_campaign.py): لإرسال تنبيهات تليجرام المباشرة (DMs) والنشر في القناة العامة.
-- [`jobs/send_founders_emails.py`](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/jobs/send_founders_emails.py): لإرسال إيميلات عرض المؤسسين (50 ج.م شهرياً مدى الحياة) وتذكير المشتركين بقرب انتهاء باقة Pro.
+- [`jobs/founders_campaign.py`](file:///e:/stokscan_AI/jobs/founders_campaign.py): لإرسال تنبيهات تليجرام المباشرة (DMs) والنشر في القناة العامة.
+- [`jobs/send_founders_emails.py`](file:///e:/stokscan_AI/jobs/send_founders_emails.py): لإرسال إيميلات عرض المؤسسين (50 ج.م شهرياً مدى الحياة) وتذكير المشتركين بقرب انتهاء باقة Pro.
 
 ### أمر التشغيل:
 ```bash

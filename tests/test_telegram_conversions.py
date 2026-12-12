@@ -1,7 +1,7 @@
 import sys
 import os
 
-project_root = r"c:\Users\MR__CODER__\Desktop\stokscan_AI"
+project_root = r"E:\stokscan_AI"
 sys.path.insert(0, project_root)
 
 from api.telegram_bot import TelegramBot

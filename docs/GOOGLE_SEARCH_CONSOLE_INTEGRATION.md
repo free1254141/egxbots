@@ -40,8 +40,8 @@
 ### ب. مسار ملف المفتاح السري (JSON Key)
 الملف محفوظ محلياً ومسجل في بيئة النظام ومتغيرات البيئة `.env`:
 ```
-C:\Users\MR__CODER__\Desktop\stokscan_AI\neon-dryad-454519-r2-03a9cbb96d36.json
-C:\Users\MR__CODER__\Desktop\stokscan_AI\scripts\gsc_service_account.json
+E:\stokscan_AI\neon-dryad-454519-r2-03a9cbb96d36.json
+E:\stokscan_AI\scripts\gsc_service_account.json
 ```
 *(متغير النظام: `GSC_CREDENTIALS_PATH`)*.
 

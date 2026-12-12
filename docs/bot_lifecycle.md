@@ -19,11 +19,11 @@
    ```
 
 ### ب. في السيرفر الخلفي (FastAPI Backend)
-1. يستقبل المسار `create_new_bot` في ملف [bot.py](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/api/routers/bot.py) الطلب.
+1. يستقبل المسار `create_new_bot` في ملف [bot.py](file:///e:/stokscan_AI/api/routers/bot.py) الطلب.
 2. يقرأ السيرفر ملف الإعدادات الخاص بالمسؤول `admin_config.json` للتحقق من الحد الأقصى للبوتات المسموح بها لكل مستخدم (`maxBotsPerUser` والقيمة الافتراضية هي 4).
 3. يقوم بالتحقق من عدد البوتات النشطة الحالية للمستخدم؛ وإذا تجاوزت الحد الأقصى يتم رفض الطلب وإرجاع خطأ `400`.
 4. إذا لم تتجاوز الحد، يتم استدعاء `bot_manager.create_bot(bot_id, name, user_id)`.
-5. في ملف [live_bot.py](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/api/live_bot.py)، تقوم الدالة `create_bot` بإنشاء كائن جديد من الفئة `LiveBot` مع تكوين افتراضي `BotConfig`.
+5. في ملف [live_bot.py](file:///e:/stokscan_AI/api/live_bot.py)، تقوم الدالة `create_bot` بإنشاء كائن جديد من الفئة `LiveBot` مع تكوين افتراضي `BotConfig`.
 6. يتم استدعاء `BotManager.save_bots()` لحفظ البوت الجديد وتخزين إعداداته بالكامل في جدول `bot_configs` على قاعدة بيانات Supabase.
 
 ---
@@ -32,7 +32,7 @@
 
 ### أ. جلب الإعدادات (GET Config)
 1. عندما يفتح المستخدم نافذة الإعدادات للبوت، يرسل المتصفح طلباً من نوع `GET` للمسار `/api/ai_bot/config?bot_id=ID`.
-2. يستدعي السيرفر الدالة `get_bot_config()` في ملف [bot.py](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/api/routers/bot.py) التي تجلب كائن البوت وتقوم بتحويل الـ `dataclass` الخاصة بالإعدادات إلى قاموس (Dict) وإرجاعها للواجهة الأمامية كـ JSON.
+2. يستدعي السيرفر الدالة `get_bot_config()` في ملف [bot.py](file:///e:/stokscan_AI/api/routers/bot.py) التي تجلب كائن البوت وتقوم بتحويل الـ `dataclass` الخاصة بالإعدادات إلى قاموس (Dict) وإرجاعها للواجهة الأمامية كـ JSON.
 
 ### ب. تعديل وحفظ الإعدادات (POST Config)
 1. يقوم المستخدم بتعديل الإعدادات (مثل Poll Interval أو إعدادات الـ Risk Firewall أو اختيار الموديلات) ويضغط على **"Save Changes"**.
@@ -69,7 +69,7 @@
   * هل عدد الصفقات الحالية تجاوز `max_open_positions`؟
   * كم حجم رأس المال المتاح للصفقة بناءً على `max_notional_usd` و `pct_cash_per_trade`؟
 * **الكاش الذكي لتوفير الموارد (Smart Caching)**:
-  * لتجنب إرهاق السيرفر (CPU) عند تشغيل عدة بوتات بموديلات متشابهة، تشترك جميع خيوط البوتات في نظام كاش موحد للتوقعات والأسعار في ملف [main.py](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/api/main.py).
+  * لتجنب إرهاق السيرفر (CPU) عند تشغيل عدة بوتات بموديلات متشابهة، تشترك جميع خيوط البوتات في نظام كاش موحد للتوقعات والأسعار في ملف [main.py](file:///e:/stokscan_AI/api/main.py).
   * أي طلب توقع لنفس العملة وبنفس الموديل يتم إرجاعه مباشرة من الكاش (بصلاحية 5 دقائق) دون الحاجة لمعالجة الموديل الرياضي مرة أخرى.
 
 ---
@@ -77,7 +77,7 @@
 ## 5. التعافي الذاتي عند إعادة تشغيل السيرفر (Server Restart Recovery)
 
 عند توقف السيرفر أو إعادة تشغيله لسبب ما (مثل التحديثات):
-1. عند بدء تشغيل خادم FastAPI، يتم تشغيل دالة الـ Startup (`@app.on_event("startup")`) في ملف [main.py](file:///c:/Users/MR__CODER__/Desktop/stokscan_AI/api/main.py).
+1. عند بدء تشغيل خادم FastAPI، يتم تشغيل دالة الـ Startup (`@app.on_event("startup")`) في ملف [main.py](file:///e:/stokscan_AI/api/main.py).
 2. يتم تهيئة الـ `BotManager` والذي بدوره يقوم باستدعاء دالة التحميل `_load_bots()`.
 3. تقوم الدالة بجلب كافة تكوينات البوتات المخزنة في قاعدة البيانات Supabase.
 4. بمجرد تحميل التكوين، تفحص الدالة قيمة حقل `status`:

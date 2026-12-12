@@ -8,7 +8,7 @@ from collections import defaultdict
 
 sys.stdout.reconfigure(encoding='utf-8')
 
-load_dotenv('C:/Users/MR__CODER__/Desktop/stokscan_AI/.env')
+load_dotenv('E:/stokscan_AI/.env')
 url = os.environ.get('NEXT_PUBLIC_SUPABASE_URL')
 key = os.environ.get('SUPABASE_SERVICE_ROLE_KEY')
 
