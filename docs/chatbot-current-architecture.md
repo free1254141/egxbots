@@ -24,6 +24,10 @@
 > 6. **الاختبارات:** `315 passed` في `verify_chat_invariants.py` + `py_compile` 47 ملفاً + manifest يشمل `api/stock_scoring.py`. **لا push ولا نشر Vercel.**
 > 7. **مستجدات السوق المؤرخة (HF `037522ff`):** [`api/agentic_chat/market_events.py`](../api/agentic_chat/market_events.py) مصدر واحد لمستجدات EGX (إطلاق الشورت سيلينج 17 ديسمبر 2026، اجتماع الفائدة 17 ديسمبر، تراجع EGX30 −1.17%)، يُحقن في الشات (EGX فقط) وفي الأتمتة، ويدخل في بصمة كاش اللقطة، مع قواعد تمنع «توصية شورت» أو تقديم التوقعات كقرار. البوابة: **331 passed**.
 
+> **تحديث 12 ديسمبر 2026 (مراجعة ردود 11–12 ديسمبر — إصلاح تحريف الرمز، HF `5cacb683`):**
+> 1. **حماية تحريف الرمز ([`api/agentic_chat/tools_execution.py`](../api/agentic_chat/tools_execution.py)):** دالة `_validate_get_stock_symbols` تتحقق من أن الرمز العائد من `get_stock`/`get_stock_levels` يطابق الرمز المطلوب. عالجت عيباً خطيراً: سأل المستخدم «حلل سهم CRST» فرد البوت بتحليل **IRON** بدلاً من CRST (الرد التالي لنفس السؤال كان صحيحاً). لو حدث تضارب، تُرجع الأداة خطأً يُطلب من المستخدم توضيح الرمز بدلاً من تحليل السهم الخاطئ.
+> 2. **الاختبارات والنشر:** `331 passed` في `verify_chat_invariants.py` + `py_compile` 49 ملفاً + manifest (25 وحدة). commit `f0a6e441` على GitHub و `5cacb683` على HF. لا نشر Vercel (التعديل في `api/` فقط).
+
 > **تحديث 10 ديسمبر 2026 (مراجعة ردود 9–10 ديسمبر — إصلاحات حتمية):**
 > 1. **الجلسة القادمة حتمية ([`api/egx_trading_calendar.py`](../api/egx_trading_calendar.py) + [`scheduled_automations_worker.py`](../api/scheduled_automations_worker.py)):** دالة `next_egx_session` تُرجع نفس اليوم قبل 14:35، ويوم التداول التالي بعد الإغلاق (الأربعاء → الخميس، الخميس → الأحد)، وتُحقن كسطر «الجلسة القادمة (حتمي)» في رسالة الأتمتة. أصلح خطأ «الأحد القادم» يوم الأربعاء.
 > 2. **توحيد القيمة العادلة:** عامل الأتمتة أصبح يمرر `sector_median_pe/pb` لنفس محرك `compute_unified_fair_value`، فأصبحت LCSW/ETEL/ORHD متطابقة بين تقارير المحفظة والتحليل المفرد (53.63 / 184.10 / 13.66).

@@ -260,3 +260,36 @@
 - بوابة `verify_chat_invariants.py`: **331 passed** + `py_compile` 49 ملفاً + manifest (25 وحدة) + العقود.
 - **HF (Python فقط):** commit [`037522ff`](https://huggingface.co/spaces/weeasdwee/AI_BOT/commit/037522ffc00fb2512c0ee00540a2e9cee2891607) — 4 ملفات. لا git push ولا نشر Vercel.
 
+---
+
+# الجولة السادسة — مراجعة ردود 11–12 ديسمبر وإصلاح تحريف الرمز (2026-12-12)
+
+## النطاق
+- **9 أزواج سؤال/رد** جديدة منذ آخر مراجعة (حتى 11 ديسمبر 14:58): `telegram_private` 2، `web_chat` 5، `scheduled_automation` 1، `telegram_topic` 1.
+- Zeitraum: 2026-12-11T16:34:21 → 2026-12-12T13:15:20.
+- المنهجية: التحقق من كل رقم ضد `stock_technical_indicators` ليوم 2026-12-10.
+
+## العيب المؤكد (أُصلح)
+
+### تحريف رمز السهم: طلب CRST ورد تحليل IRON
+- **[1] 2026-12-11T16:34:21:** المستخدم سأل «حلل سهم CRST» لكن الرد حلل **الحديد والصلب المصرية (IRON)** بسعر 24.25 ج.م بدلاً من كريست مارك (CRST) بسعر 0.96 ج.م. عنوان الرد وجميع البيانات كانت لـ IRON.
+- **[2] 2026-12-11T16:34:23:** نفس السؤال، بعد ثانيتين، حلل CRST بشكل صحيح — مما يؤكد أن المشكلة كانت عرضية في استدعاء الأداة (النموذج طلب IRON بدلاً من CRST).
+- **الإصلاح:** دالة حماية `_validate_get_stock_symbols` في [`api/agentic_chat/tools_execution.py`](../api/agentic_chat/tools_execution.py) تتحقق من أن الرمز العائد من `get_stock` / `get_stock_levels` يطابق الرمز المطلوب. لو حدث تضارب (مطلوب CRST، عاد IRON)، تُرجع الأداة خطأً يُطلب من المستخدم توضيح الرمز بدلاً من تحليل السهم الخاطئ.
+- أُضيف الاختبار المقابل في `api/tests/test_chat_review_2026_12_10_fixes.py`.
+
+## ما تم التحقق أنه صحيح (كل الردود [2]–[9])
+
+| البند | الحالة |
+|---|---|
+| جميع الأسعار/المؤشرات لـ 20 سهم (CRST, IRON, PHDC, GIHD, ETRS, FAITA, RAYA, ZEOT, AMII, ICID, EPCO, PHGC, ADIB, CLHO, ORHD, MTIE, MPCO, EBSC, TAQA, ZEOT) | مطابقة لقاعدة البيانات ✅ |
+| حارس RSI direction: RSI 22.02 = «تشبع بيعي» (<30) في CRST ✅ | RSI 71.2/73.8 = «تشبع شرائي» (>70) في الأتمتة ✅ |
+| السكور الشامل composite يظهر في الردود (CRST 73%، PHDC 51/100، GIHD 77/100 A، ETRS 73/100 A) | يعمل بشكل صحيح ✅ |
+| إفصاح الشورت سيلينج والفائدة في الأتمتة والسوق | موجود ✅ |
+| زمن الاستجابة: جميع الردود ضمن المعدل الطبيعي (أقصى 30.8 ثانية لتحليل صورة) | طبيعي ✅ |
+
+## الاختبارات والرفع
+- بوابة `verify_chat_invariants.py`: **331 passed** + `py_compile` 49 ملفاً + manifest (25 وحدة) + العقود.
+- **HF (Python فقط):** commit [`5cacb683`](https://huggingface.co/spaces/weeasdwee/AI_BOT/commit/5cacb68379498624fe050e6b551d4112e4471fb4) — `api/agentic_chat/tools_execution.py`.
+- **GitHub:** commit `f0a6e441` — مرفوع ومتطابق مع `origin/main`.
+- لا نشر Vercel (التعديل في `api/` فقط ولا affects `web/`).
+
