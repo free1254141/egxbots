@@ -476,3 +476,17 @@ class TestAutomationPortfolioTruth:
         assert "حالة المحفظة لا تُخمَّن" in prompts.AGENTIC_SYSTEM_PROMPT
         assert "portfolio_positions_count" in prompts.AGENTIC_SYSTEM_PROMPT
         assert "لا تقل إن المحفظة فاضية" in worker.AUTOMATION_STATIC_SYSTEM_PROMPT
+
+    def test_prompt_requires_position_sizing_tool(self):
+        from api.agentic_chat import prompts
+
+        assert "calculate_position" in prompts.AGENTIC_SYSTEM_PROMPT
+        assert "cash` و`price" in prompts.AGENTIC_SYSTEM_PROMPT
+
+    def test_duplicate_relative_strength_phrase_is_collapsed(self):
+        from api.agentic_chat.output_guard import verify_and_guard_reply
+
+        reply = "### تحليل\n- RSI 66.9 (قوة نسبية، لم يصل قوة نسبية) مع سيولة ضعيفة."
+        res = verify_and_guard_reply(reply, [], market="EGX")
+        assert "قوة نسبية، لم يصل قوة نسبية" not in res["reply"]
+        assert "rsi_phrase_duplicate_fixed" in res["warnings"]

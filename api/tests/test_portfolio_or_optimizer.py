@@ -237,6 +237,35 @@ def test_reconciliation_text_includes_retained_positions_when_rebalancing():
     assert res["cashAfterFees"] >= -0.01
 
 
+def test_sell_and_rebuy_plan_never_runs_negative_after_fees():
+    """Regression: a sell-and-rebuy rotation produced cashAfterFees = -26.60 EGP.
+
+    Commission is charged on total turnover (sells + buys); the plan must trim
+    buys so the leftover cash still covers it.
+    """
+    assets = _sample_assets()
+    for a in assets:
+        a.current_shares = 1000
+    capital = sum(a.current_shares * a.price for a in assets)
+    res = optimize_portfolio_or(
+        assets,
+        total_capital=capital,
+        objective="hrp",
+        max_weight_pct=40.0,
+        max_sector_pct=60.0,
+        exchange="EGX",
+        turnover_penalty=0.015,
+    )
+    summary = res["tradeSummary"]
+    assert summary["totalSellValue"] > 0 and summary["totalBuyValue"] > 0
+    assert res["estimatedFees"] > 0
+    assert res["cashAfterFees"] >= -0.01, f"negative net cash: {res['cashAfterFees']}"
+    # With an existing portfolio the identity is capital = retained + buys + cash.
+    assert "مراكز محتفظ بها" in summary["budgetReconciliationAr"]
+    retained = res["totalCapital"] - summary["totalBuyValue"] - res["leftoverCash"]
+    assert retained >= -0.02
+
+
 def test_select_diversified_candidates_enforces_sector_and_correlation_caps():
     rets = _synthetic_returns()
     scored = [

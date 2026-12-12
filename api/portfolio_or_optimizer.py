@@ -952,6 +952,42 @@ def optimize_portfolio_or(
                     final_shares[pick_i] = cur_pick
                     final_actions[pick_i] = "HOLD"
 
+        # Ensure the plan can pay its own commission: cash left after buys must cover
+        # fees on total turnover (sells + buys). Without this, sell-and-rebuy rotations
+        # can end with a negative net cash after fees (observed -26.60 EGP).
+        _fee_rate = market_fee_rate(exchange)
+        for _ in range(20000):
+            sell_val = 0.0
+            buy_val = 0.0
+            for _i in range(len(valid_assets)):
+                _cur = int(round(max(0.0, float(valid_assets[_i].current_shares))))
+                _delta = final_shares[_i] - _cur
+                if _delta < 0:
+                    sell_val += (-_delta) * float(valid_assets[_i].price)
+                elif _delta > 0:
+                    buy_val += _delta * float(valid_assets[_i].price)
+            _total_inv = sum(final_shares[_i] * float(valid_assets[_i].price) for _i in range(len(valid_assets)))
+            _cash_headroom = float(capital) - _total_inv
+            _fees_est = (sell_val + buy_val) * _fee_rate
+            if _cash_headroom >= _fees_est - 1e-6:
+                break
+            _buy_candidates = [
+                _i
+                for _i in range(len(valid_assets))
+                if final_actions[_i] == "BUY"
+                and final_shares[_i] > int(round(max(0.0, float(valid_assets[_i].current_shares))))
+            ]
+            if not _buy_candidates:
+                break
+            _pick = max(_buy_candidates, key=lambda _idx: final_shares[_idx] * float(valid_assets[_idx].price))
+            _px = float(valid_assets[_pick].price)
+            _cur_pick = int(round(max(0.0, float(valid_assets[_pick].current_shares))))
+            final_shares[_pick] -= 1
+            _rem = (final_shares[_pick] - _cur_pick) * _px
+            if final_shares[_pick] <= _cur_pick or _rem < dust_threshold:
+                final_shares[_pick] = _cur_pick
+                final_actions[_pick] = "HOLD"
+
     actual_vals = np.array([final_shares[i] * float(valid_assets[i].price) for i in range(len(valid_assets))], dtype=float)
     actual_weights = actual_vals / capital
     leftover_cash = max(0.0, float(capital - float(np.sum(actual_vals))))

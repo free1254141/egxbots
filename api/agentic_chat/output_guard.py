@@ -1785,6 +1785,8 @@ _RSI_NEGATION_BEFORE_RE = re.compile(r"(?:ليس|ليست|دون|غير|بدون
 # Non-threshold labels used where the threshold label is mandatory.
 _RSI_STRENGTH_RE = re.compile(r"قوة\s+نسبية(?:\s+(?:مرتفعة|عالية|قوية|واضحة))?")
 _RSI_WEAKNESS_RE = re.compile(r"ضعف\s+نسبي(?:\s+(?:حاد|واضح|شديد))?")
+# "قوة نسبية، لم يصل قوة نسبية" is a duplicated phrase produced by the model.
+_DUP_RSI_PHRASE_RE = re.compile(r"(قوة\s+نسبية|ضعف\s+نسبي)\s*[،,]\s*(?:لم\s+يصل|ولا)\s*\1")
 # Lines that compare two tickers can carry a label that belongs to the other
 # stock, so the directional rewrite must skip them.
 _TICKER_LIKE_RE = re.compile(r"\b[A-Z]{3,5}\b")
@@ -1941,6 +1943,12 @@ def verify_and_guard_reply(
     guarded, rsi_labels_fixed = _fix_rsi_extreme_labels(guarded)
     if rsi_labels_fixed:
         warnings.append("rsi_extreme_label_fixed")
+        block_cache = True
+
+    # Check 0c2: collapse duplicated relative-strength phrasing.
+    if _DUP_RSI_PHRASE_RE.search(guarded):
+        guarded = _DUP_RSI_PHRASE_RE.sub(r"\1", guarded)
+        warnings.append("rsi_phrase_duplicate_fixed")
         block_cache = True
 
     # Check 0d: Stale quotes must be labelled, never presented as today's move.
