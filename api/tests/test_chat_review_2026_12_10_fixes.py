@@ -454,3 +454,25 @@ class TestGracefulFallback:
         assert "عذراً" in reply
         assert "حدث خطأ أثناء معالجة المحادثة" not in reply
         assert "إيه وضع محفظتي" in reply
+
+
+class TestAutomationPortfolioTruth:
+    """The bot must not tell a user with 15 positions that the portfolio is empty."""
+
+    def test_manage_automations_returns_portfolio_snapshot(self):
+        import inspect
+
+        from api.agentic_chat.tools_execution import _sync_manage_automations
+
+        src = inspect.getsource(_sync_manage_automations)
+        assert "portfolio_positions_count" in src
+        assert "portfolio_is_empty" in src
+        assert "portfolio_symbols" in src
+
+    def test_prompts_forbid_guessing_portfolio_state(self):
+        from api import scheduled_automations_worker as worker
+        from api.agentic_chat import prompts
+
+        assert "حالة المحفظة لا تُخمَّن" in prompts.AGENTIC_SYSTEM_PROMPT
+        assert "portfolio_positions_count" in prompts.AGENTIC_SYSTEM_PROMPT
+        assert "لا تقل إن المحفظة فاضية" in worker.AUTOMATION_STATIC_SYSTEM_PROMPT

@@ -9499,6 +9499,27 @@ def _sync_manage_automations(
     sb = _get_sb()
     op = (operation or "list").lower().strip()
 
+    # Deterministic portfolio snapshot so the model never guesses whether the
+    # portfolio is empty when creating a "follow my portfolio" automation.
+    def _portfolio_snapshot() -> Dict[str, Any]:
+        try:
+            rows = (
+                sb.from_("positions")
+                .select("symbol")
+                .eq("user_id", user_id)
+                .eq("status", "open")
+                .limit(30)
+                .execute()
+            ).data or []
+            syms = sorted({str(r.get("symbol") or "").upper() for r in rows if r.get("symbol")})
+            return {
+                "portfolio_positions_count": len(syms),
+                "portfolio_symbols": syms,
+                "portfolio_is_empty": len(syms) == 0,
+            }
+        except Exception:
+            return {"portfolio_positions_count": None, "portfolio_symbols": []}
+
     if op == "list":
         try:
             res = (
@@ -9549,6 +9570,7 @@ def _sync_manage_automations(
             return {
                 "status": "no_telegram_linked",
                 "connect_url": f"https://t.me/egxbots_bot?start={user_id}",
+                **_portfolio_snapshot(),
                 "message": (
                     "حسابك غير مربوط ببوت تليجرام بعد. "
                     f"افتح الرابط التالي واضغط Start لربط حسابك واستلام التقارير المجدولة: https://t.me/egxbots_bot?start={user_id}"
@@ -9665,6 +9687,7 @@ def _sync_manage_automations(
             return {
                 "status": "success",
                 "operation": "create",
+                **_portfolio_snapshot(),
                 "created_count": len(created),
                 "already_exists_times": already_exists_times,
                 "total_count": total_after,
