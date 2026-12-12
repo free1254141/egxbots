@@ -884,9 +884,11 @@ def optimize_portfolio_or(
     risk_contribs = (actual_weights * (cov @ actual_weights)) / port_var
 
     fee_rate = market_fee_rate(exchange)
-    # Scale-safe dust threshold: prevents small portfolios (e.g. 250-5,000 EGP) from misclassifying
-    # a 39% rebalance sell as HOLD while preserving the 200 EGP dust floor on large portfolios.
-    dust_threshold = min(200.0, max(5.0, capital * 0.01))
+    # Scale-safe dust threshold: a trade smaller than 0.25% of capital is not worth the
+    # commission friction. Floor at 5 EGP for tiny portfolios, cap at 50,000 EGP for
+    # very large ones. (On a 10M portfolio this turns 1,500 EGP noise trades into HOLD,
+    # while leaving a 254 EGP portfolio fully tradeable.)
+    dust_threshold = min(50_000.0, max(5.0, capital * 0.0025))
     total_turnover_val = 0.0
     allocations: List[Dict[str, Any]] = []
     sector_breakdown: Dict[str, float] = {}
@@ -1061,12 +1063,25 @@ def optimize_portfolio_or(
     net_cash_delta = round(total_sell_val - total_buy_val, 2)
     leftover_r = round(leftover_cash, 2)
     net_cash_after_fees = round(leftover_cash - est_fees, 2)
-    budget_reconcile_ar = (
-        f"مطابقة الميزانية حتمياً: رأس المال المتاح {round(capital, 2):,.2f} = "
-        f"قيمة المشتريات {total_buy_val:,.2f} + كاش غير مستثمر {leftover_r:,.2f}؛ "
-        f"وبعد عمولة تقديرية {est_fees:,.2f} يصبح الكاش الصافي {net_cash_after_fees:,.2f}. "
-        f"(الفرق بين الميزانية والمشتريات ليس خطأً — هو الكاش المتبقي/هامش الأمان.)"
-    )
+    # For an existing portfolio the identity is:
+    #   capital = retained_holdings + buys + leftover_cash
+    # where retained_holdings are the positions kept (not sold). Include it so the
+    # sentence never reads "10M = 5.3M buys + 0.5M cash" (mathematically false).
+    retained_value = round(float(capital) - total_buy_val - leftover_r, 2)
+    if has_existing and retained_value > 0.01:
+        budget_reconcile_ar = (
+            f"مطابقة الميزانية حتمياً: رأس المال {round(capital, 2):,.2f} = "
+            f"مراكز محتفظ بها {retained_value:,.2f} + مشتريات {total_buy_val:,.2f} + كاش غير مستثمر {leftover_r:,.2f}. "
+            f"المبيعات المحررة {total_sell_val:,.2f} تدخل ضمن الكاش، وبعد عمولة تقديرية {est_fees:,.2f} "
+            f"يصبح الكاش الصافي {net_cash_after_fees:,.2f}."
+        )
+    else:
+        budget_reconcile_ar = (
+            f"مطابقة الميزانية حتمياً: رأس المال المتاح {round(capital, 2):,.2f} = "
+            f"قيمة المشتريات {total_buy_val:,.2f} + كاش غير مستثمر {leftover_r:,.2f}؛ "
+            f"وبعد عمولة تقديرية {est_fees:,.2f} يصبح الكاش الصافي {net_cash_after_fees:,.2f}. "
+            f"(الفرق بين الميزانية والمشتريات ليس خطأً — هو الكاش المتبقي/هامش الأمان.)"
+        )
     fee_buffer_note = (
         f"تنبيه عمولة التنفيذ: الكاش المتبقي قبل العمولة ({leftover_r:,.2f}) أقل من العمولة التقديرية ({est_fees:,.2f}) "
         "— يُنصح بتخفيف سهم واحد من أوامر الشراء لتغطية عمولة السمسرة دون مكشوف."

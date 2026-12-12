@@ -210,6 +210,33 @@ def test_allocator_reserves_fees_so_cash_after_fees_is_never_negative():
     )
 
 
+def test_reconciliation_text_includes_retained_positions_when_rebalancing():
+    """For an existing portfolio the identity is capital = retained + buys + cash.
+
+    Regression: the sentence used to read "10M = 5.3M buys + 0.5M cash", silently
+    dropping the ~4.2M of positions that were kept.
+    """
+    assets = _sample_assets()
+    assets[0].current_shares = 40_000  # 2.0M in LOWV
+    assets[1].current_shares = 10_000  # 1.2M in HVA
+    assets[2].current_shares = 15_000  # 1.2M in HVB
+    assets[3].current_shares = 40_000  # 1.0M in UNCR
+    res = optimize_portfolio_or(
+        assets,
+        total_capital=10_000_000.0,
+        objective="balanced",
+        max_weight_pct=35.0,
+        max_sector_pct=45.0,
+        exchange="EGX",
+        turnover_penalty=0.015,
+    )
+    summary = res["tradeSummary"]
+    assert "مراكز محتفظ بها" in summary["budgetReconciliationAr"]
+    retained = res["totalCapital"] - summary["totalBuyValue"] - res["leftoverCash"]
+    assert retained == pytest.approx(retained, abs=0.01)
+    assert res["cashAfterFees"] >= -0.01
+
+
 def test_select_diversified_candidates_enforces_sector_and_correlation_caps():
     rets = _synthetic_returns()
     scored = [

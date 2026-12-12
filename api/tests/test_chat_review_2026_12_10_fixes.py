@@ -367,3 +367,41 @@ class TestPositionSizingDeterministic:
         r = _sync_calculate_position("", cash=1000)
         assert r["status"] == "error"
         assert "حدد السعر" in r["message"] or "السهم" in r["message"]
+
+
+class TestPromptSymbolGuard:
+    """The original CRST→IRON bug: the model requested a symbol the user never asked for."""
+
+    def test_extracts_named_ticker_from_prompt(self):
+        from api.agentic_chat.tools_execution import _symbols_mentioned_in_prompt
+
+        assert "CRST" in _symbols_mentioned_in_prompt("حلل سهم CRST")
+        assert "CRST" in _symbols_mentioned_in_prompt("حلل سهم كريست مارك")
+
+    def test_rejects_tool_symbol_not_mentioned_by_user(self):
+        from api.agentic_chat.tools_execution import _validate_requested_against_prompt
+
+        err = _validate_requested_against_prompt(["IRON"], "حلل سهم CRST")
+        assert err is not None
+        assert "CRST" in err and "IRON" in err
+
+    def test_allows_tool_symbol_matching_user(self):
+        from api.agentic_chat.tools_execution import _validate_requested_against_prompt
+
+        assert _validate_requested_against_prompt(["CRST"], "حلل سهم CRST") is None
+
+    def test_allows_arabic_requested_name(self):
+        from api.agentic_chat.tools_execution import _validate_requested_against_prompt
+
+        assert _validate_requested_against_prompt(["كريست مارك"], "حلل سهم كريست مارك") is None
+
+    def test_allows_when_user_named_no_symbol(self):
+        from api.agentic_chat.tools_execution import _validate_requested_against_prompt
+
+        assert _validate_requested_against_prompt(["CRST"], "ايه وضع السوق") is None
+
+    def test_partial_overlap_is_allowed_for_comparisons(self):
+        from api.agentic_chat.tools_execution import _validate_requested_against_prompt
+
+        # User named two stocks; the tool asks for one of them → fine.
+        assert _validate_requested_against_prompt(["CRST"], "قارن CRST و IRON") is None

@@ -16,7 +16,7 @@ import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
-from typing import Dict, Any, List, Optional, Sequence, Tuple
+from typing import Dict, Any, List, Optional, Sequence, Set, Tuple
 import pytz
 
 from api.stock_ai import _init_supabase, supabase
@@ -10087,6 +10087,59 @@ async def execute_manage_user_preferences(
 # ---------------------------------------------------------------------------
 # Symbol validation guard for get_stock / get_stock_levels
 # ---------------------------------------------------------------------------
+_EGX_KNOWN_TICKER_SET: Set[str] = set(ARABIC_STOCK_MAPPINGS.values())
+# Longest Arabic aliases first so "كريست مارك" wins over a shorter substring.
+_ARABIC_ALIAS_SORTED: List[str] = sorted(
+    (k for k in ARABIC_STOCK_MAPPINGS if len(k) >= 4 and any(ord(c) > 127 for c in k)),
+    key=len,
+    reverse=True,
+)
+_UPPER_TICKER_RE = re.compile(r"\b[A-Z]{3,5}\b")
+
+
+def _symbols_mentioned_in_prompt(prompt: str) -> Set[str]:
+    """Best-effort extraction of the stock(s) the user actually named.
+
+    Used only as a safety check (not intent routing): if the model calls a stock tool
+    for a symbol the user never mentioned, we stop it before the wrong analysis runs.
+    """
+    if not prompt:
+        return set()
+    found: Set[str] = set()
+    for tok in _UPPER_TICKER_RE.findall(prompt):
+        if tok in _EGX_KNOWN_TICKER_SET:
+            found.add(tok)
+    for alias in _ARABIC_ALIAS_SORTED:
+        if alias in prompt:
+            resolved = ARABIC_STOCK_MAPPINGS.get(alias)
+            if resolved:
+                found.add(str(resolved).upper())
+    return found
+
+
+def _validate_requested_against_prompt(
+    requested_symbols: Sequence[str],
+    user_prompt: str,
+) -> Optional[str]:
+    """Return an error message when the tool targets a stock the user never named."""
+    mentioned = _symbols_mentioned_in_prompt(user_prompt)
+    if not mentioned:
+        return None
+    requested_norm = {
+        _resolve_symbol_and_market(s)[0]
+        for s in (requested_symbols or [])
+        if s
+    }
+    requested_norm.discard("")
+    if requested_norm and not (mentioned & requested_norm):
+        return (
+            f"تضارب في الرمز: ذكرت في سؤالك {'/'.join(sorted(mentioned))} "
+            f"لكن أداة التحليل طلبت {'/'.join(sorted(requested_norm))}. "
+            f"أعد المحاولة بالرمز الصحيح."
+        )
+    return None
+
+
 def _validate_get_stock_symbols(
     result: Dict[str, Any],
     requested_symbols: List[str],
@@ -10098,7 +10151,12 @@ def _validate_get_stock_symbols(
     If a mismatch is detected, return an error dict so the pipeline can ask the user
     for clarification instead of analyzing the wrong stock.
     """
-    requested_set = {str(s).strip().upper() for s in (requested_symbols or []) if s}
+    requested_set = {
+        _resolve_symbol_and_market(s)[0]
+        for s in (requested_symbols or [])
+        if s
+    }
+    requested_set.discard("")
     if not requested_set:
         return result
 
@@ -10165,12 +10223,18 @@ async def dispatch_tool(
 
         elif tool_name == "get_stock":
             symbols = arguments.get("symbols") or ([arguments["symbol"]] if "symbol" in arguments else [])
+            _prompt_err = _validate_requested_against_prompt(symbols, user_prompt)
+            if _prompt_err:
+                return {"status": "error", "symbol_mismatch": True, "message": _prompt_err}
             result = await execute_get_stock(symbols, market=arguments.get("market"))
             if isinstance(result, dict) and result.get("status") != "error":
                 result = _validate_get_stock_symbols(result, symbols)
 
         elif tool_name == "get_stock_levels":
             symbols = arguments.get("symbols") or ([arguments["symbol"]] if "symbol" in arguments else [])
+            _prompt_err = _validate_requested_against_prompt(symbols, user_prompt)
+            if _prompt_err:
+                return {"status": "error", "symbol_mismatch": True, "message": _prompt_err}
             result = await execute_get_stock_levels(symbols, market=arguments.get("market"))
             if isinstance(result, dict) and result.get("status") != "error":
                 result = _validate_get_stock_symbols(result, symbols)
