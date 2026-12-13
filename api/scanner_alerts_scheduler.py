@@ -1,8 +1,8 @@
 """
 Scanner Alerts Scheduler — background thread in FastAPI.
-Monitors EGX market hours (Sun-Thu 10:00 - 14:35 Cairo time) and runs the scanner
-every 5 minutes so the 15-minute provider delay is not compounded by our own loop.
-Tadawul runs on a 15-minute loop because its indicators refresh only twice a day.
+Monitors EGX (Sun-Thu 10:00 - 14:35 Cairo) and Tadawul (Sun-Thu 10:00 - 15:00 Riyadh)
+and runs both scanners every 5 minutes using live TradingView batch overlays so the
+15-minute provider delay is not compounded by our own loop (~15-20m end-to-end lag).
 Features thread-level concurrency locks and cooldown guards to prevent duplicate execution.
 """
 import os
@@ -21,14 +21,12 @@ _scan_lock = threading.Lock()
 _saudi_last_run_timestamp: float = 0.0
 _saudi_scan_lock = threading.Lock()
 
-# The EGX provider feed already lags ~15 minutes (update_mode=delayed_streaming_900).
-# The scan loop is the only latency we control, so it runs every 5 minutes: worst-case
-# observation-to-alert lag drops from ~30 minutes (15 provider + 15 loop) to ~20.
+# Both EGX and Tadawul provider feeds lag ~15 minutes (update_mode=delayed_streaming_900).
+# The scan loop is the only latency we control, so both run every 5 minutes (~15-20m lag).
 EGX_SCAN_INTERVAL_SECONDS = 5 * 60
 EGX_SCAN_COOLDOWN_SECONDS = 4 * 60
-# Tadawul refreshes fundamentals/indicators only in its morning/midday jobs, so the
-# 15-minute loop is enough there; prices still sync on every scan.
-SAUDI_SCAN_INTERVAL_SECONDS = 15 * 60
+SAUDI_SCAN_INTERVAL_SECONDS = 5 * 60
+SAUDI_SCAN_COOLDOWN_SECONDS = 4 * 60
 
 def _get_cairo_time() -> dt.datetime:
     try:
@@ -134,7 +132,7 @@ def _trigger_saudi_scanner_job(force: bool = False, force_dispatch: bool = False
         return {"ok": False, "skipped": True, "reason": "saudi_concurrency_lock_active"}
     try:
         now = time.time()
-        if not force_dispatch and (now - _saudi_last_run_timestamp < 600):
+        if not force_dispatch and (now - _saudi_last_run_timestamp < SAUDI_SCAN_COOLDOWN_SECONDS):
             return {"ok": True, "skipped": True, "reason": "saudi_cooldown_active"}
         _saudi_last_run_timestamp = now
         from api.saudi_scanner_alerts_engine import execute_saudi_scanner_alerts_native

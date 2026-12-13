@@ -63,7 +63,23 @@ def _is_greeting_or_start_query(query: str) -> bool:
 _USER_RESOLVE_CACHE: Dict[int, Dict[str, Any]] = {}
 _USER_RESOLVE_LOCK = threading.Lock()
 _TG_STATE_WRITE_LOCK = threading.Lock()
+_USER_CHAT_LOCKS: Dict[str, threading.Lock] = {}
+_USER_CHAT_LOCKS_GUARD = threading.Lock()
 _USER_CACHE_TTL_SECONDS = 10.0
+
+
+def _get_user_chat_lock(tg_user_id: Any) -> threading.Lock:
+    """Return a per-user lock to serialize overlapping Telegram messages from the same user."""
+    key = str(tg_user_id or "anon")
+    with _USER_CHAT_LOCKS_GUARD:
+        lock = _USER_CHAT_LOCKS.get(key)
+        if lock is None:
+            if len(_USER_CHAT_LOCKS) >= 2000:
+                oldest = next(iter(_USER_CHAT_LOCKS))
+                _USER_CHAT_LOCKS.pop(oldest, None)
+            lock = threading.Lock()
+            _USER_CHAT_LOCKS[key] = lock
+        return lock
 
 
 def _is_pytest() -> bool:
@@ -701,12 +717,22 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
         except Exception as cache_init_err:
             logger.warning(f"[NATIVE_VIP_CHAT] Fast-path cache check warning: {cache_init_err}")
 
-    # Run the full Agentic Chat Pipeline with all tools (DeepSeek-V3) if not already served by fast-path cache
+    # Run the full Agentic Chat Pipeline with all tools (DeepSeek-V3) if not already served by fast-path cache.
+    # Serialize uncached multi-turn processing per tg_user_id so two rapid messages cannot race and overwrite/miss history.
     stream_error: Optional[str] = None
     hydrated_chat_history: List[Dict[str, Any]] = []
+    user_chat_lock: Optional[threading.Lock] = None
+    acquired_user_lock: bool = False
     if not reply_text:
         acquired_inflight = False
         try:
+            user_chat_lock = _get_user_chat_lock(tg_user_id)
+            acquired_user_lock = user_chat_lock.acquire(blocking=False)
+            contended_user_lock = False
+            if not acquired_user_lock:
+                contended_user_lock = True
+                acquired_user_lock = user_chat_lock.acquire(timeout=65)
+
             if inflight_lock is not None:
                 acquired_inflight = inflight_lock.acquire(timeout=55)
                 # Double-check cache after acquiring single-flight lock (another concurrent worker may have just populated it!)
@@ -731,6 +757,20 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                 from api.agentic_chat.pipeline import run_agentic_chat_stream
 
                 chat_history = list((user_info.get("state_row") or {}).get("chat_history") or [])
+                if contended_user_lock and early_cache_key is None:
+                    # Another turn for this same user just finished while we waited; reload fresh chat_history.
+                    fresh_state = _supabase_request(
+                        f"telegram_vip_chat_state?telegram_user_id=eq.{tg_user_id}&select=chat_history&limit=1"
+                    )
+                    if (
+                        isinstance(fresh_state, list)
+                        and fresh_state
+                        and isinstance(fresh_state[0], dict)
+                        and isinstance(fresh_state[0].get("chat_history"), list)
+                    ):
+                        chat_history = list(fresh_state[0]["chat_history"])
+                        if isinstance(user_info.get("state_row"), dict):
+                            user_info["state_row"]["chat_history"] = list(chat_history)
                 if (
                     not chat_history
                     and early_cache_key is None
@@ -1001,10 +1041,24 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
             with _USER_RESOLVE_LOCK:
                 _USER_RESOLVE_CACHE.pop(int(tg_user_id), None)
 
-        if _is_pytest():
-            _persist_tg_state()
+        if _is_pytest() or acquired_user_lock:
+            try:
+                _persist_tg_state()
+            finally:
+                if acquired_user_lock and user_chat_lock is not None:
+                    try:
+                        user_chat_lock.release()
+                    except Exception:
+                        pass
+                    acquired_user_lock = False
         else:
             _VIP_CHAT_EXECUTOR.submit(_persist_tg_state)
+    elif acquired_user_lock and user_chat_lock is not None:
+        try:
+            user_chat_lock.release()
+        except Exception:
+            pass
+        acquired_user_lock = False
 
     try:
         from api.user_satisfaction import remember_reply_context, detect_and_alert_implicit_frustration

@@ -1625,12 +1625,19 @@ export default function PricingClient() {
                 </div>
                 <p className="text-xs font-semibold leading-relaxed text-zinc-700 dark:text-zinc-300">
                   {isAr
-                    ? "بعد المتابعة ستنتقل إلى صفحة EasyKash الرسمية، ومنها تختار البطاقة أو المحفظة أو الدفع النقدي أو أي وسيلة أخرى مفعّلة. بيانات الدفع لا تمر بموقعنا ولا نحفظها."
-                    : "Continue to the official EasyKash page, then choose card, wallet, cash, or any other method enabled for this merchant. Payment details never pass through or get stored by our site."}
+                    ? "بعد المتابعة ستنتقل إلى صفحة EasyKash الرسمية، ومنها تختار الوسيلة الأنسب لك (بدون الحاجة لبطاقة بنكية). بيانات الدفع لا تمر بموقعنا ولا نحفظها."
+                    : "Continue to the official EasyKash page, then choose card, mobile wallet, Fawry cash code, or any enabled method. Payment details never pass through or get stored by our site."}
                 </p>
+                {!isGulfPricing && (
+                  <p className="text-xs font-semibold leading-relaxed text-emerald-800 dark:text-emerald-300">
+                    {isAr
+                      ? "🟡 للدفع النقدي عبر فوري (Fawry): اختر الدفع النقدي / فوري داخل شاشة EasyKash ليظهر لك رقم مرجعي تدفعه من أي ماكينة فوري أو تطبيق myFawry، ويتفعّل اشتراكك تلقائياً فور الدفع."
+                      : "🟡 Cash via Fawry: choose Cash / Fawry inside EasyKash to get a reference code payable at any Fawry POS or myFawry app with automatic instant activation."}
+                  </p>
+                )}
                 <p className="text-xs font-semibold leading-relaxed text-amber-700 dark:text-amber-300">
                   {isAr
-                    ? "💡 لو اخترت المحفظة الإلكترونية: تأكد إن فيها الرصيد كافي قبل البدء، وثبّت إشعاراتها لأن رمز التأكيد (OTP) بيوصل عليها، وكمّل التأكيد فوراً — جلسة الدفع بتقفل تلقائياً بعد دقايق لو ماتأكدتش."
+                    ? "💡 لو اخترت المحفظة الإلكترونية (فودافون / أورانج / اتصالات كاش): تأكد إن فيها الرصيد كافي قبل البدء، وثبّت إشعاراتها لأن رمز التأكيد (OTP) بيوصل عليها، وكمّل التأكيد فوراً — جلسة الدفع بتقفل تلقائياً بعد دقايق لو ماتأكدتش."
                     : "💡 Paying with a mobile wallet? Make sure it has sufficient balance first, keep its notifications on because the OTP arrives there, and confirm immediately — the gateway session auto-expires within minutes if unconfirmed."}
                 </p>
               </div>
@@ -2297,6 +2304,30 @@ export default function PricingClient() {
                       : `Renew Founders Bundle (${formatDurationLabel(selectedMonths, false)})`}
                   </span>
                 </button>
+              </div>
+            )}
+
+            {!isGulfPricing && (
+              <div className="rounded-2xl border-2 border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/70 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-black text-zinc-900 dark:text-white">
+                    {isAr
+                      ? "💳 الدفع عبر EasyKash الرسمية — بدون الحاجة لبطاقة بنكية:"
+                      : "💳 Official EasyKash Checkout — No Bank Card Required:"}
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/70 bg-amber-100/80 dark:bg-amber-950/50 dark:border-amber-500/40 px-2.5 py-1 font-bold text-amber-950 dark:text-amber-200">
+                    {isAr ? "🟡 كود فوري (Fawry)" : "🟡 Fawry Cash Code"}
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/70 bg-emerald-100/80 dark:bg-emerald-950/50 dark:border-emerald-500/40 px-2.5 py-1 font-bold text-emerald-950 dark:text-emerald-200">
+                    {isAr ? "📱 المحافظ الإلكترونية (فودافون / أورانج / اتصالات كاش)" : "📱 Mobile Wallets (Vodafone / Orange / Etisalat Cash)"}
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-2.5 py-1 font-bold text-zinc-800 dark:text-zinc-200">
+                    {isAr ? "💳 ميزة / فيزا / ماستركارد (3D Secure)" : "💳 Meeza / Visa / Mastercard (3D Secure)"}
+                  </span>
+                </div>
+                <span className="text-[11px] font-black text-emerald-700 dark:text-emerald-400">
+                  {isAr ? "⚡ تفعيل فوري تلقائي" : "⚡ Instant Auto-Activation"}
+                </span>
               </div>
             )}
 

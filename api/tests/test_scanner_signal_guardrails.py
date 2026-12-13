@@ -150,8 +150,8 @@ def test_late_cutoff_is_market_specific():
     assert _signal("14:00")["is_late_session"] is False
 
 
-def test_momentum_entries_are_blocked_above_one_percent_from_open():
-    """Measured on 177 signals: entries >+1% above the session open lost the edge."""
+def test_momentum_entries_are_blocked_above_max_distance_from_open():
+    """MAX_DISTANCE_FROM_OPEN_PCT=2.5 admits flat-open 2.0%-2.4% momentum moves while blocking >=3.0% extended chases."""
     def row(open_px, close_px, **over):
         base = {
             "open": open_px,
@@ -169,15 +169,18 @@ def test_momentum_entries_are_blocked_above_one_percent_from_open():
         base.update(over)
         return base
 
+    assert eng.MAX_DISTANCE_FROM_OPEN_PCT == 2.5
     rows = {
-        "NEAR": row(100.0, 100.8),   # +0.8% from open -> allowed
-        "EXT": row(100.0, 102.5),    # +2.5% from open -> blocked
-        "OS": row(100.0, 103.0, rsi_14=24.0, change_pct=2.0, ema_20=103.0 * 0.9),  # mean reversion stays allowed
+        "FLAT_VOL": row(100.0, 102.0, change_pct=2.0),  # +2.0% from open -> volume_surge allowed
+        "FLAT_BO": row(100.0, 102.4, change_pct=2.4, bb_upper=102.0, rsi_14=30.0),  # rsi<35 isolates breakout branch (+2.4% from open -> allowed)
+        "EXT": row(100.0, 103.0, change_pct=3.0),  # +3.0% from open -> blocked
+        "OS": row(100.0, 103.5, rsi_14=24.0, change_pct=2.0, ema_20=103.5 * 0.9),  # mean reversion stays allowed
     }
     res = eng.evaluate_scanner_candidates(rows, force=True, limit_per_category=2, exchange="EGX")
     vol_syms = [c["symbol"] for c in res["final_vol"]]
     bo_syms = [c["symbol"] for c in res["final_bo"]]
-    assert "NEAR" in vol_syms
+    assert "FLAT_VOL" in vol_syms
+    assert "FLAT_BO" in bo_syms
     assert "EXT" not in vol_syms and "EXT" not in bo_syms
     assert [c["symbol"] for c in res["final_os"]] == ["OS"]
 

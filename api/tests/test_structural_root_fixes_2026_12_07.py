@@ -783,7 +783,7 @@ class TestDeepRootFixes20261207Afternoon:
         ]
 
         def _fake_sb_req(endpoint: str, **_kw):
-            if endpoint.startswith("user_portfolios?"):
+            if endpoint.startswith(("positions?", "user_portfolios?")):
                 return port_rows
             if endpoint.startswith("stocks?"):
                 return [{"symbol": s, "name": s, "name_ar": s} for s in syms]

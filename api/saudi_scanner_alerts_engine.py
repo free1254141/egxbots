@@ -11,14 +11,19 @@ from __future__ import annotations
 
 import datetime as dt
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
+from api.agentic_chat.intraday_volume import resolve_intraday_r_vol
 from api.saudi_trading_calendar import is_saudi_session
 from api.scanner_alerts_engine import (
     SAUDI_SCANNER_PROFILES,
     TV_DATA_DELAY_SECONDS,
     TV_PRICE_SOURCE,
+    TV_PROVIDER,
+    _fetch_live_tv_market_snapshot,
+    _filter_runaway_live_gap_candidates,
+    _merge_live_tv_snapshot_into_latest,
     calculate_trade_plan,
     compute_scanner_signals_kpis,
     evaluate_scanner_candidates,
@@ -117,69 +122,60 @@ def _send_saudi_vip_html(text: str, chat_id: Optional[str] = None, dry_run: bool
     return _send_telegram_message(text=text, chat_id=chat_id, parse_mode="HTML", dry_run=dry_run)
 
 
-def execute_saudi_scanner_alerts_native(
-    force: bool = False,
-    force_dispatch: bool = False,
-    refresh_prices: bool = True,
-    dry_run: bool = False,
-    sb=None,
-    chat_id: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Run Saudi intraday scanner (System 3) and send VIP-only SAR alerts."""
-    start_ts = time.time()
-    riyadh = get_riyadh_now()
-    if sb is None:
-        from api.saudi_telegram_dispatch import get_saudi_supabase
-        sb = get_saudi_supabase()
+def _build_riyadh_datetime(riyadh: Dict[str, Any]) -> dt.datetime:
+    """Build a Riyadh-timezone-aware datetime defensively from get_riyadh_now() fields."""
+    raw_now = riyadh.get("now")
+    if isinstance(raw_now, dt.datetime):
+        return raw_now.replace(tzinfo=RIYADH_TZ) if raw_now.tzinfo is None else raw_now.astimezone(RIYADH_TZ)
+    date_str = str(riyadh.get("date_str") or "")[:10]
+    time_str = str(riyadh.get("time_str") or "")[:5]
+    try:
+        if len(date_str) == 10 and len(time_str) == 5 and ":" in time_str:
+            hour, minute = [int(p) for p in time_str.split(":", 1)]
+            base_dt = dt.datetime.strptime(date_str, "%Y-%m-%d")
+            return dt.datetime(base_dt.year, base_dt.month, base_dt.day, hour, minute, tzinfo=RIYADH_TZ)
+    except Exception:
+        pass
+    return dt.datetime.now(RIYADH_TZ)
 
-    state = _read_cache(sb, STATE_CACHE_KEY)
-    if not state.get("is_active", True) and not force:
-        return {"ok": False, "skipped": True, "reason": "saudi scanner disabled"}
-    if state.get("market_hours_only", True) and not riyadh["is_trading_hours"] and not force:
-        return {"ok": False, "skipped": True, "reason": "outside tadawul hours", "riyadh_time": riyadh["time_str"]}
 
-    if refresh_prices and riyadh["is_trading_hours"]:
-        try:
-            from api.saudi_price_sync import sync_saudi_daily_prices
-            sync_saudi_daily_prices(phase="intraday", lookback_days=3, sb=sb)
-        except Exception as sync_exc:
-            print(f"[SAUDI-SCANNER] Intraday price sync warning: {sync_exc}")
+def _fetch_live_saudi_market_snapshot(
+    limit: int = 450,
+    meta: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Dict[str, float]]:
+    """Fetch a single batch live Tadawul (KSA) snapshot from TradingView Screener."""
+    return _fetch_live_tv_market_snapshot("ksa", limit=limit, meta=meta)
 
-    # Load indicators & prices from SAUDI_SUPABASE (newest date first)
-    ind_res = (
-        sb.table("stock_technical_indicators")
-        .select("symbol,date,close,change_pct,volume,vol_sma20,r_vol,rsi_14,bb_upper,ema_20,ema_50")
-        .eq("exchange", "TADAWUL")
-        .order("date", desc=True)
-        .limit(350)
-        .execute()
+
+def _merge_live_saudi_snapshot_into_latest(
+    latest_by_symbol: Dict[str, Dict[str, Any]],
+    live_snapshot: Dict[str, Dict[str, float]],
+    *,
+    riyadh_now: Optional[dt.datetime] = None,
+    today_str: Optional[str] = None,
+    is_trading_hours: bool = False,
+    data_delay_seconds: int = TV_DATA_DELAY_SECONDS,
+    price_as_of: Optional[str] = None,
+) -> Tuple[Dict[str, Dict[str, Any]], int]:
+    """Overlay live TradingView KSA quotes/volume onto baseline DB indicators with intraday pacing."""
+    return _merge_live_tv_snapshot_into_latest(
+        latest_by_symbol,
+        live_snapshot,
+        exchange="TADAWUL",
+        now_dt=riyadh_now,
+        today_str=today_str,
+        is_trading_hours=is_trading_hours,
+        data_delay_seconds=data_delay_seconds,
+        price_as_of=price_as_of,
     )
-    ind_rows = list(ind_res.data or [])
-    if not ind_rows:
-        return {"ok": False, "error": "No TADAWUL technical indicators found"}
 
-    as_of_date = max(str(r.get("date") or "")[:10] for r in ind_rows if r.get("date")) or riyadh["date_str"]
-    price_res = (
-        sb.table("stock_prices")
-        .select("symbol,open,high,low,close,volume")
-        .eq("exchange", "TADAWUL")
-        .eq("date", as_of_date)
-        .limit(350)
-        .execute()
-    )
-    price_map: Dict[str, Dict[str, float]] = {}
-    for p in price_res.data or []:
-        sym = str(p.get("symbol") or "").strip().split(".")[0]
-        if sym:
-            c = float(p.get("close") or 0.0)
-            price_map[sym] = {
-                "open": float(p.get("open") or c),
-                "high": float(p.get("high") or c),
-                "low": float(p.get("low") or c),
-                "close": c,
-                "volume": float(p.get("volume") or 0.0),
-            }
 
+def _build_latest_saudi_map(
+    ind_rows: List[Dict[str, Any]],
+    price_map: Dict[str, Dict[str, float]],
+    as_of_date: str,
+) -> Dict[str, Dict[str, Any]]:
+    """Combine DB technical indicators and daily/intraday OHLCV prices into scanner input map."""
     latest_by_symbol: Dict[str, Dict[str, Any]] = {}
     for r in ind_rows:
         sym = str(r.get("symbol") or "").strip().split(".")[0]
@@ -217,6 +213,7 @@ def execute_saudi_scanner_alerts_native(
             "vol_sma20": vol_sma20,
             "r_vol": r_vol,
             "rsi_14": float(r.get("rsi_14") or 50.0),
+            "ema_10": 0.0,
             "ema_20": float(r.get("ema_20") or 0.0),
             "ema_50": float(r.get("ema_50") or 0.0),
             "bb_upper": float(r.get("bb_upper") or 0.0),
@@ -224,6 +221,126 @@ def execute_saudi_scanner_alerts_native(
             "high": p_info.get("high", c_val),
             "low": p_info.get("low", c_val),
         }
+    return latest_by_symbol
+
+
+def _load_saudi_price_map(sb, price_date: str) -> Dict[str, Dict[str, float]]:
+    price_res = (
+        sb.table("stock_prices")
+        .select("symbol,open,high,low,close,volume")
+        .eq("exchange", "TADAWUL")
+        .eq("date", price_date)
+        .limit(350)
+        .execute()
+    )
+    price_map: Dict[str, Dict[str, float]] = {}
+    for p in price_res.data or []:
+        sym = str(p.get("symbol") or "").strip().split(".")[0]
+        if sym:
+            c = float(p.get("close") or 0.0)
+            price_map[sym] = {
+                "open": float(p.get("open") or c),
+                "high": float(p.get("high") or c),
+                "low": float(p.get("low") or c),
+                "close": c,
+                "volume": float(p.get("volume") or 0.0),
+            }
+    return price_map
+
+
+def execute_saudi_scanner_alerts_native(
+    force: bool = False,
+    force_dispatch: bool = False,
+    refresh_prices: bool = True,
+    dry_run: bool = False,
+    sb=None,
+    chat_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Run Saudi intraday scanner (System 3) and send VIP-only SAR alerts."""
+    start_ts = time.time()
+    riyadh = get_riyadh_now()
+    riyadh_now_dt = _build_riyadh_datetime(riyadh)
+    if sb is None:
+        from api.saudi_telegram_dispatch import get_saudi_supabase
+        sb = get_saudi_supabase()
+
+    state = _read_cache(sb, STATE_CACHE_KEY)
+    if not state.get("is_active", True) and not force:
+        return {"ok": False, "skipped": True, "reason": "saudi scanner disabled"}
+    if state.get("market_hours_only", True) and not riyadh["is_trading_hours"] and not force:
+        return {"ok": False, "skipped": True, "reason": "outside tadawul hours", "riyadh_time": riyadh["time_str"]}
+
+    # Load indicators & prices from SAUDI_SUPABASE (newest date first)
+    ind_res = (
+        sb.table("stock_technical_indicators")
+        .select("symbol,date,close,change_pct,volume,vol_sma20,r_vol,rsi_14,bb_upper,ema_20,ema_50")
+        .eq("exchange", "TADAWUL")
+        .order("date", desc=True)
+        .limit(350)
+        .execute()
+    )
+    ind_rows = list(ind_res.data or [])
+    if not ind_rows:
+        return {"ok": False, "error": "No TADAWUL technical indicators found"}
+
+    as_of_date = max(str(r.get("date") or "")[:10] for r in ind_rows if r.get("date")) or riyadh["date_str"]
+    price_map = _load_saudi_price_map(sb, as_of_date)
+    latest_by_symbol = _build_latest_saudi_map(ind_rows, price_map, as_of_date)
+
+    # Overlay live TradingView KSA batch quotes & volume during trading hours (or forced scans)
+    live_snapshot: Dict[str, Dict[str, float]] = {}
+    live_meta: Dict[str, Any] = {}
+    live_overlay_count = 0
+    if riyadh["is_trading_hours"] or force:
+        live_snapshot = _fetch_live_saudi_market_snapshot(meta=live_meta)
+        if live_snapshot:
+            latest_by_symbol, live_overlay_count = _merge_live_saudi_snapshot_into_latest(
+                latest_by_symbol,
+                live_snapshot,
+                riyadh_now=riyadh_now_dt,
+                today_str=riyadh["date_str"],
+                is_trading_hours=bool(riyadh["is_trading_hours"]),
+                data_delay_seconds=int(live_meta.get("data_delay_seconds") or TV_DATA_DELAY_SECONDS),
+                price_as_of=live_meta.get("price_as_of"),
+            )
+
+    min_live_required = 50 if len(latest_by_symbol) >= 80 else max(1, len(latest_by_symbol) // 2)
+    live_overlay_applied = bool(live_snapshot and live_overlay_count >= min_live_required)
+
+    # Fallback intraday Yahoo/TV sync only when live batch overlay did not cover the market
+    if refresh_prices and riyadh["is_trading_hours"] and not live_overlay_applied:
+        try:
+            from api.saudi_price_sync import sync_saudi_daily_prices
+            sync_saudi_daily_prices(phase="intraday", lookback_days=3, sb=sb)
+            price_map = _load_saudi_price_map(sb, as_of_date)
+            if price_map:
+                latest_by_symbol = _build_latest_saudi_map(ind_rows, price_map, as_of_date)
+        except Exception as sync_exc:
+            print(f"[SAUDI-SCANNER] Intraday price sync warning: {sync_exc}")
+
+    # Apply Bayesian intraday volume pacing on DB fallback during live session hours
+    if not live_overlay_applied and riyadh["is_trading_hours"] and as_of_date == riyadh["date_str"]:
+        for row in latest_by_symbol.values():
+            raw_r_vol = float(row.get("r_vol") or 0.0)
+            vol_val = float(row.get("volume") or 0.0)
+            row["raw_r_vol"] = raw_r_vol
+            row["r_vol_mode"] = "eod"
+            if raw_r_vol >= 0.20 and vol_val >= 25_000:
+                paced = resolve_intraday_r_vol(
+                    raw_r_vol,
+                    riyadh["date_str"],
+                    exchange="TADAWUL",
+                    prev_r_vol=None,
+                    now_dt=riyadh_now_dt,
+                )
+                if paced.get("r_vol_mode") == "intraday_paced" and paced.get("effective_r_vol") is not None:
+                    row["r_vol"] = float(paced["effective_r_vol"])
+                    row["r_vol_mode"] = "intraday_paced"
+
+    effective_as_of_date = riyadh["date_str"] if live_overlay_applied else as_of_date
+    data_source = TV_PRICE_SOURCE if live_overlay_applied else "supabase_indicators"
+    data_delay_seconds = int(live_meta.get("data_delay_seconds") or TV_DATA_DELAY_SECONDS)
+    price_as_of = live_meta.get("price_as_of")
 
     sent_today = state.get("sent_today") or {}
     if sent_today.get("date") != riyadh["date_str"]:
@@ -234,10 +351,15 @@ def execute_saudi_scanner_alerts_native(
     regime = str(market_status.get("regime") or "neutral").lower()
     regime_blocked = regime == "panic"
     cross_open_syms = _load_saudi_cross_system_open_symbols(sb)
-    has_today_indicators = as_of_date == riyadh["date_str"]
-    allow_new_entries = bool((force or (has_today_indicators and riyadh["time_str"] < "14:50")) and (force or not regime_blocked))
+    has_today_data = effective_as_of_date == riyadh["date_str"]
+    allow_new_entries = bool((force or (has_today_data and riyadh["time_str"] < "14:50")) and (force or not regime_blocked))
+    if live_overlay_applied and as_of_date != riyadh["date_str"]:
+        eval_universe = {sym: row for sym, row in latest_by_symbol.items() if row.get("is_live_overlay")}
+    else:
+        eval_universe = latest_by_symbol
+
     eval_res = evaluate_scanner_candidates(
-        latest_by_symbol,
+        eval_universe,
         sent_keys=sent_keys,
         force=force,
         limit_per_category=2,
@@ -248,6 +370,12 @@ def execute_saudi_scanner_alerts_native(
     final_vol = eval_res["final_vol"] if allow_new_entries else []
     final_bo = eval_res["final_bo"] if allow_new_entries else []
     final_os = eval_res["final_os"] if allow_new_entries else []
+    if allow_new_entries and not force and live_overlay_applied and (final_vol or final_bo or final_os):
+        cand_syms = [c["symbol"] for c in (final_vol + final_bo + final_os) if c.get("symbol")]
+        live_quotes = {sym: float(live_snapshot[sym]["close"]) for sym in cand_syms if sym in live_snapshot}
+        final_vol = _filter_runaway_live_gap_candidates(final_vol, live_quotes, latest_by_symbol)
+        final_bo = _filter_runaway_live_gap_candidates(final_bo, live_quotes, latest_by_symbol)
+        final_os = _filter_runaway_live_gap_candidates(final_os, live_quotes, latest_by_symbol)
 
     # Unified causal lifecycle shared with EGX & Saudi Systems Parity (no entry-day OHLC leakage)
     existing_public = _read_cache(sb, PUBLIC_CACHE_KEY)
@@ -266,7 +394,7 @@ def execute_saudi_scanner_alerts_native(
         sb,
         current_active,
         latest_by_symbol,
-        as_of_date=as_of_date,
+        as_of_date=effective_as_of_date,
         action_date=riyadh["date_str"],
         exchange="TADAWUL",
     )
@@ -283,7 +411,7 @@ def execute_saudi_scanner_alerts_native(
         final_vol=final_vol,
         final_bo=final_bo,
         final_os=final_os,
-        as_of_date=as_of_date,
+        as_of_date=effective_as_of_date,
         action_date=riyadh["date_str"],
         action_time=riyadh["time_str"],
         now_iso=now_iso,
@@ -293,8 +421,9 @@ def execute_saudi_scanner_alerts_native(
         exchange="TADAWUL",
         confirmed_action_dates=confirmed_action_dates,
         blocked_symbols=cross_open_syms,
-        data_delay_seconds=TV_DATA_DELAY_SECONDS,
-        price_source=TV_PRICE_SOURCE,
+        data_delay_seconds=data_delay_seconds,
+        price_as_of=price_as_of,
+        price_source=data_source,
         # Tadawul closes at 15:00 Riyadh; 14:00 leaves the same ~60-minute buffer
         # that 13:30 gives the EGX session.
         late_signal_cutoff="14:00",
@@ -397,14 +526,41 @@ def execute_saudi_scanner_alerts_native(
     kpis = compute_scanner_signals_kpis(final_closed, still_active)
     duration_ms = int((time.time() - start_ts) * 1000)
     stage_results = {
-        "volume_surge": [{"symbol": s["symbol"], "close": s["close"], "change_pct": s["change_pct"], "r_vol": s["r_vol"]} for s in final_vol],
-        "breakout": [{"symbol": s["symbol"], "close": s["close"], "change_pct": s["change_pct"], "r_vol": s["r_vol"]} for s in final_bo],
+        "volume_surge": [
+            {
+                "symbol": s["symbol"],
+                "close": s["close"],
+                "change_pct": s["change_pct"],
+                "r_vol": s["r_vol"],
+                **({"raw_r_vol": (latest_by_symbol.get(s["symbol"]) or {}).get("raw_r_vol")} if (latest_by_symbol.get(s["symbol"]) or {}).get("raw_r_vol") is not None else {}),
+                **({"r_vol_mode": (latest_by_symbol.get(s["symbol"]) or {}).get("r_vol_mode")} if (latest_by_symbol.get(s["symbol"]) or {}).get("r_vol_mode") else {}),
+            }
+            for s in final_vol
+        ],
+        "breakout": [
+            {
+                "symbol": s["symbol"],
+                "close": s["close"],
+                "change_pct": s["change_pct"],
+                "r_vol": s["r_vol"],
+                **({"raw_r_vol": (latest_by_symbol.get(s["symbol"]) or {}).get("raw_r_vol")} if (latest_by_symbol.get(s["symbol"]) or {}).get("raw_r_vol") is not None else {}),
+                **({"r_vol_mode": (latest_by_symbol.get(s["symbol"]) or {}).get("r_vol_mode")} if (latest_by_symbol.get(s["symbol"]) or {}).get("r_vol_mode") else {}),
+            }
+            for s in final_bo
+        ],
         "rsi_oversold": [{"symbol": s["symbol"], "close": s["close"], "change_pct": s["change_pct"], "rsi_14": s["rsi_14"]} for s in final_os],
     }
     last_scan = {
         "timestamp": now_iso,
         "duration_ms": duration_ms,
         "total_symbols_scanned": len(latest_by_symbol),
+        "live_overlay_count": live_overlay_count,
+        "data_source": data_source,
+        "provider": TV_PROVIDER,
+        "update_mode": live_meta.get("update_mode"),
+        "data_delay_seconds": data_delay_seconds,
+        "price_as_of": price_as_of,
+        "effective_as_of_date": effective_as_of_date,
         "stage_results": stage_results,
         "alerts_dispatched": alerts_dispatched,
         "runner": "python-saudi-native",
@@ -416,7 +572,7 @@ def execute_saudi_scanner_alerts_native(
         "breakout_count": len(final_bo),
         "oversold_count": len(final_os),
         "recipients_count": alerts_dispatched,
-        "triggered_by": "Saudi 15m Scheduler",
+        "triggered_by": "Saudi 5m Scheduler",
         "stage_results": stage_results,
     }
     past_history = list(existing_public.get("history") or state.get("history") or [])
@@ -440,7 +596,7 @@ def execute_saudi_scanner_alerts_native(
         PUBLIC_CACHE_KEY,
         {
             "ok": True,
-            "as_of": as_of_date,
+            "as_of": effective_as_of_date,
             "is_pro": True,
             "market": "TASI",
             "currency": "SAR",
@@ -456,7 +612,13 @@ def execute_saudi_scanner_alerts_native(
     return {
         "ok": True,
         "vip_only": True,
-        "as_of": as_of_date,
+        "as_of": effective_as_of_date,
+        "effective_as_of_date": effective_as_of_date,
+        "data_source": data_source,
+        "update_mode": live_meta.get("update_mode"),
+        "data_delay_seconds": data_delay_seconds,
+        "price_as_of": price_as_of,
+        "live_overlay_count": live_overlay_count,
         "alerts_dispatched": alerts_dispatched,
         "new_signals": len(new_signals),
         "targets_hit": len(newly_hit_targets),

@@ -213,7 +213,13 @@ export function ChatSidebar({
                                                 <button
                                                     onClick={(e) => {
                                                         e.stopPropagation();
-                                                        onDeleteSession(s.id);
+                                                        const confirmed =
+                                                            typeof window === "undefined" || typeof window.confirm !== "function"
+                                                                ? true
+                                                                : window.confirm(
+                                                                    `إخفاء المحادثة «${s.title || "بدون عنوان"}» من سجلك؟ لن تُحذف نهائياً وتبقى محفوظة للإدارة للمراجعة.`
+                                                                );
+                                                        if (confirmed) onDeleteSession(s.id);
                                                     }}
                                                     className="p-1 bg-white dark:bg-black border border-black dark:border-white/30 text-black dark:text-white shadow-[1px_1px_0_0_#000] dark:shadow-[1px_1px_0_0_#fff] hover:bg-rose-500 hover:text-white transition-colors"
                                                     title="حذف المحادثة"

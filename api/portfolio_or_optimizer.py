@@ -1103,11 +1103,20 @@ def optimize_portfolio_or(
     #   capital = retained_holdings + buys + leftover_cash
     # where retained_holdings are the positions kept (not sold). Include it so the
     # sentence never reads "10M = 5.3M buys + 0.5M cash" (mathematically false).
+    unchanged_held_val = round(sum(float(r.get("afterValue") or 0.0) for r in hold_rows), 2)
+    trimmed_boosted_retained_val = round(max(0.0, float(capital) - total_buy_val - leftover_r - unchanged_held_val), 2)
     retained_value = round(float(capital) - total_buy_val - leftover_r, 2)
     if has_existing and retained_value > 0.01:
+        retained_breakdown = (
+            f" (منها {unchanged_held_val:,.2f} أسهم بدون تغيير + "
+            f"{trimmed_boosted_retained_val:,.2f} حصص محتفظ بها من أسهم مقلّصة/معززة)"
+            if trimmed_boosted_retained_val > 1.0 and unchanged_held_val > 0.01
+            else ""
+        )
         budget_reconcile_ar = (
             f"مطابقة الميزانية حتمياً: رأس المال {round(capital, 2):,.2f} = "
-            f"مراكز محتفظ بها {retained_value:,.2f} + مشتريات {total_buy_val:,.2f} + كاش غير مستثمر {leftover_r:,.2f}. "
+            f"مراكز محتفظ بها {retained_value:,.2f}{retained_breakdown} + "
+            f"مشتريات {total_buy_val:,.2f} + كاش غير مستثمر {leftover_r:,.2f}. "
             f"المبيعات المحررة {total_sell_val:,.2f} تدخل ضمن الكاش، وبعد عمولة تقديرية {est_fees:,.2f} "
             f"يصبح الكاش الصافي {net_cash_after_fees:,.2f}."
         )
@@ -1167,6 +1176,8 @@ def optimize_portfolio_or(
             "sellSymbols": [r["symbol"] for r in sell_rows],
             "buySymbols": [r["symbol"] for r in buy_rows],
             "holdSymbols": [r["symbol"] for r in hold_rows],
+            "unchangedHeldValue": unchanged_held_val,
+            "retainedTotalValue": retained_value,
             "totalSellValue": total_sell_val,
             "totalBuyValue": total_buy_val,
             "totalSellShares": sell_shares_total,

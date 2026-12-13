@@ -1908,6 +1908,103 @@ def _has_stale_quote_payload(tool_payloads: List[Dict[str, Any]]) -> bool:
     return any(_visit(payload, 0) for payload in (tool_payloads or []))
 
 
+_FV_CLAUSE_DIR_RE = re.compile(
+    r"((?:القيمة\s+العادلة|السعر\s+العادل|عادلة)(?:[^.\n|;؛]|\.(?=\d|م)){0,55}?)(أعلى|أقل)(\s+من\s+السعر)"
+)
+
+
+def _collect_symbol_close_fv(tool_payloads: List[Dict[str, Any]]) -> Dict[str, Tuple[float, float]]:
+    """Collect authoritative `(close, fair_value)` pairs across all stock payloads in a turn."""
+    out: Dict[str, Tuple[float, float]] = {}
+
+    def _visit(node: Any, depth: int = 0) -> None:
+        if depth > 6:
+            return
+        if isinstance(node, list):
+            for it in node:
+                _visit(it, depth + 1)
+            return
+        if not isinstance(node, dict):
+            return
+        raw_sym = node.get("symbol")
+        if isinstance(raw_sym, str) and raw_sym.strip():
+            sym = raw_sym.strip().upper().split(".")[0]
+            close_v = _to_pos_float_guard(
+                node.get("close") if node.get("close") is not None else node.get("current_price")
+            )
+            fv_v = _to_pos_float_guard(node.get("fair_value"))
+            if close_v is not None and fv_v is not None:
+                out[sym] = (close_v, fv_v)
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                _visit(v, depth + 1)
+
+    for pl in tool_payloads or []:
+        _visit(pl, 0)
+    return out
+
+
+def _fix_fair_value_direction_inversion(
+    reply: str,
+    tool_payloads: List[Dict[str, Any]],
+) -> Tuple[str, List[str]]:
+    """
+    Fix inverted fair-value-vs-price prose statements such as:
+    - 'القيمة العادلة 15.65 ج.م (أعلى من السعر بـ6.3%)' when fair_value=15.65 < close=16.71.
+    - 'القيمة العادلة 9.72 ج.م (−16.3%) أعلى من السعر الحالي' when fair_value=9.72 < close=11.61.
+    Never alters valid 'السعر الحالي أعلى من القيمة العادلة' clauses.
+    """
+    if not reply or not _FV_CLAUSE_DIR_RE.search(reply):
+        return reply, []
+    sym_map = _collect_symbol_close_fv(tool_payloads)
+    if not sym_map:
+        return reply, []
+
+    warnings_out: List[str] = []
+    lines = reply.splitlines()
+    new_lines: List[str] = []
+    for ln in lines:
+        if "من السعر" not in ln:
+            new_lines.append(ln)
+            continue
+        matched_sym: Optional[str] = None
+        if len(sym_map) == 1:
+            matched_sym = next(iter(sym_map))
+        else:
+            ln_up = ln.upper()
+            for sym in sym_map:
+                if re.search(rf"(?<![A-Z0-9]){re.escape(sym)}(?![A-Z0-9])", ln_up):
+                    matched_sym = sym
+                    break
+        if not matched_sym:
+            new_lines.append(ln)
+            continue
+        close_v, fv_v = sym_map[matched_sym]
+        if fv_v < close_v * 0.99:
+            expected_rel = "أقل"
+        elif fv_v > close_v * 1.01:
+            expected_rel = "أعلى"
+        else:
+            new_lines.append(ln)
+            continue
+
+        line_fixed = False
+
+        def _repl(m_fv: re.Match) -> str:
+            nonlocal line_fixed
+            if m_fv.group(2) != expected_rel:
+                line_fixed = True
+                return f"{m_fv.group(1)}{expected_rel}{m_fv.group(3)}"
+            return m_fv.group(0)
+
+        fixed_ln = _FV_CLAUSE_DIR_RE.sub(_repl, ln)
+        if line_fixed:
+            warnings_out.append(f"fair_value_direction_fixed:{matched_sym}")
+        new_lines.append(fixed_ln)
+
+    return "\n".join(new_lines), list(dict.fromkeys(warnings_out))
+
+
 def verify_and_guard_reply(
     reply: str,
     tool_payloads: List[Dict[str, Any]],
@@ -2410,6 +2507,12 @@ def verify_and_guard_reply(
     # Check F4: Self-contradictory / false 'الوحيد فوق كل المتوسطات' guard
     guarded, only_warnings = _fix_contradictory_only_stock_claims(guarded, tool_payloads)
     warnings.extend(only_warnings)
+
+    # Check F5: Fair-value vs current-price direction inversion guard ('القيمة العادلة ... أعلى من السعر' when fv < close)
+    guarded, fv_dir_warnings = _fix_fair_value_direction_inversion(guarded, tool_payloads)
+    if fv_dir_warnings:
+        warnings.extend(fv_dir_warnings)
+        block_cache = True
 
     if checked_dividends and not has_any_upcoming_dividend and _PHANTOM_DIV_RE.search(guarded):
         warnings.append("phantom_upcoming_dividend")

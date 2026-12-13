@@ -1299,18 +1299,32 @@ def build_analysis_cache_key(
     ):
         return "vip_market_summary"
 
-    if not found_sym and not has_scope_constraint and any(
-        k in norm
-        for k in (
-            " رشح لي ",
-            " رشحلي ",
-            " فرص شراء ",
-            " فرصه شراء ",
-            " افضل فرص الشراء ",
-            " افضل سهم للدخول ",
-            " افضل سهم للشراء ",
-            " احسن سهم للدخول ",
-            " ترشيح فرص بديله ",
+    if (
+        not found_sym
+        and not has_scope_constraint
+        and not has_number
+        and not any(
+            tok in norm
+            for tok in (
+                " مضاربه ", " مضارب ", " سريع ", " سريعه ", " لحظي ", " لحظيه ",
+                " استثمار ", " طويل ", " قصير ", " توزيع", " كوبون",
+                " تحت ", " اقل ", " فوق ", " بمبلغ ", " جنيه ", " ريال ", " درهم ",
+                " اسبوع ", " شهر ", " سنه ",
+            )
+        )
+        and any(
+            k in norm
+            for k in (
+                " رشح لي ",
+                " رشحلي ",
+                " فرص شراء ",
+                " فرصه شراء ",
+                " افضل فرص الشراء ",
+                " افضل سهم للدخول ",
+                " افضل سهم للشراء ",
+                " احسن سهم للدخول ",
+                " ترشيح فرص بديله ",
+            )
         )
     ):
         return "vip_open_recommendations"

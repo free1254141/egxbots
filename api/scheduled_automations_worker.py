@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
+from api.perf_utils import SingleFlight
+
 try:
     import requests
 except ImportError:
@@ -57,6 +59,7 @@ _cached_automations: List[Dict[str, Any]] = []
 _cache_lock = threading.Lock()
 _last_cache_refresh: float = 0.0
 _CACHE_TTL_SECONDS = 300.0  # 5 minutes background refresh, or immediate via sync_automations_cache()
+_AUTO_PUBLIC_SINGLEFLIGHT = SingleFlight()
 
 _cached_egx_stocks: List[Dict[str, Any]] = []
 _last_stocks_refresh: float = 0.0
@@ -1001,8 +1004,16 @@ def _build_automation_snapshot_context(
                     entry_f = 0.0
                 raw_port_positions.append((psym, pname, pos_curr, p.get("quantity"), entry_f))
 
-    # 2. Specific Symbols (all up to 30, deduplicated to latest row per symbol) or Top Bullish Market Indicators
-    if eff_mkt == "EGX":
+    # 2. Specific Symbols (all up to 30, deduplicated to latest row per symbol) or Top Bullish Market Indicators.
+    # CRITICAL: If this is a personal portfolio check for an account with 0 open positions and no explicit symbols,
+    # NEVER inject 10 random market stocks into `rows` (causes false "portfolio/candidate holdings" analysis).
+    is_empty_personal_portfolio_check = bool(
+        user_id and _contains_personal_portfolio_intent(combined_text) and not raw_port_positions and not all_symbols
+    )
+    rows: List[Dict[str, Any]] = []
+    if is_empty_personal_portfolio_check:
+        rows = []
+    elif eff_mkt == "EGX":
         if all_symbols:
             sym_filter = ",".join(all_symbols[:30])
             raw_rows = _supabase_request(
@@ -1498,6 +1509,15 @@ def _build_automation_snapshot_context(
                 )
         port_block.extend(pos_detail_lines)
         sections.insert(0, "\n".join(port_block))
+    elif is_empty_personal_portfolio_check:
+        sections.insert(
+            0,
+            "💼 محفظة المشترك المسجلة حالياً: فارغة تماماً (0 مراكز مفتوحة). "
+            "يُمنع تحليل أي أسهم عشوائية من السوق بصفتها مملوكة أو مرشحة؛ "
+            "أخبر المشترك بوضوح أن محفظته المسجلة فارغة حالياً واطلب منه إضافة مراكزه "
+            "(الرمز + الكمية + متوسط الشراء، أو عبر صفحة https://egxbots.com/portfolio أو إرسال لقطة شاشة) "
+            "أو إيقاف هذه المهمة المجدولة مؤقتاً من إعدادات الأتمتة.",
+        )
 
     # 2b. Official Disclosures (SAUDI_SUPABASE also stores Tadawul disclosures in egx_disclosures; isolate non-EGX/non-TADAWUL markets)
     if all_symbols and eff_mkt in ("EGX", "TADAWUL") and any(k in combined_text for k in ("أخبار", "اخبار", "إفصاح", "افصاح", "توزيع", "مجاني", "مجانى", "رأس المال", "استحقاق")):
@@ -1526,7 +1546,7 @@ def _build_automation_snapshot_context(
                 sections.append("\n".join(disc_lines))
 
     # 3. Open Recommendations
-    if any(k in combined_text for k in ("توصي", "صفق", "مفتوح", "إشارات", "اشارات", "مرشح", "ايجاب", "إيجاب", "شراء")):
+    if not is_empty_personal_portfolio_check and any(k in combined_text for k in ("توصي", "صفق", "مفتوح", "إشارات", "اشارات", "مرشح", "ايجاب", "إيجاب", "شراء")):
         if eff_mkt == "EGX":
             rec_rows = _supabase_request(
                 "scan_results?is_public=eq.true&status=eq.open&select=symbol,name,entry_price,target_price,stop_loss,last_close,profit_loss_pct&limit=10"
@@ -1567,7 +1587,7 @@ def _build_automation_snapshot_context(
             sections.append("\n".join(rec_lines))
 
     # 4. Wyckoff Accumulation, Distribution & Trap Scan Summary
-    if any(k in combined_text for k in ("وايكوف", "تجميع", "سيول", "موج", "اخترق", "اختراق", "نموذج", "اليوت", "إليوت", "ارتداد", "ايجاب", "إيجاب", "مصائد", "مصيدة", "تصريف", "سبرينج", "محفظ")):
+    if not is_empty_personal_portfolio_check and any(k in combined_text for k in ("وايكوف", "تجميع", "سيول", "موج", "اخترق", "اختراق", "نموذج", "اليوت", "إليوت", "ارتداد", "ايجاب", "إيجاب", "مصائد", "مصيدة", "تصريف", "سبرينج", "محفظ")):
         scan_sym_cols_rich = "symbol,scan_date,signal,wyckoff_phase,acc_score,dist_score,vol_ratio,consecutive_acc_days,consecutive_dist_days,rsi_14,change_pct"
         scan_sym_cols_safe = "symbol,scan_date,signal,wyckoff_phase,acc_score,vol_ratio,consecutive_acc_days"
         if eff_mkt == "EGX":
@@ -1944,27 +1964,27 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
                 _record_cached_automation_usage()
                 return ram_hit
 
-            if is_public_snapshot and not _is_test_runtime():
-                try:
-                    mc_rows = _supabase_request(
-                        f"market_cache?cache_key=eq.{snap_key}&select=payload,computed_at&limit=1"
-                    ) or []
-                    if isinstance(mc_rows, list) and mc_rows and isinstance(mc_rows[0], dict):
-                        mc_payload = mc_rows[0].get("payload")
-                        mc_ts = mc_rows[0].get("computed_at")
-                        if isinstance(mc_payload, dict) and mc_payload.get("reply") and mc_ts:
-                            ts_dt = dt.datetime.fromisoformat(str(mc_ts).replace("Z", "+00:00"))
-                            age_sec = (dt.datetime.now(dt.timezone.utc) - ts_dt).total_seconds()
-                            max_age = 15 * 60.0 if in_trading_hours else 18 * 3600.0
-                            if 0 <= age_sec <= max_age:
-                                cached_txt = str(mc_payload["reply"])
-                                _snap_cache_set(snap_key, cached_txt, snap_ttl)
-                                _AUTO_METRICS_TLS.last_cached = True
-                                _AUTO_METRICS_TLS.last_cache_key = snap_key
-                                _record_cached_automation_usage()
-                                return cached_txt
-                except Exception as mc_err:
-                    logger.debug(f"[AUTOMATIONS_WORKER] Public snapshot lookup skipped: {mc_err}")
+    def _lookup_public_supabase_cache() -> Optional[str]:
+        if not (is_public_snapshot and snap_key and not _is_test_runtime()):
+            return None
+        try:
+            mc_rows = _supabase_request(
+                f"market_cache?cache_key=eq.{snap_key}&select=payload,computed_at&limit=1"
+            ) or []
+            if isinstance(mc_rows, list) and mc_rows and isinstance(mc_rows[0], dict):
+                mc_payload = mc_rows[0].get("payload")
+                mc_ts = mc_rows[0].get("computed_at")
+                if isinstance(mc_payload, dict) and mc_payload.get("reply") and mc_ts:
+                    ts_dt = dt.datetime.fromisoformat(str(mc_ts).replace("Z", "+00:00"))
+                    age_sec = (dt.datetime.now(dt.timezone.utc) - ts_dt).total_seconds()
+                    max_age = 15 * 60.0 if in_trading_hours else 18 * 3600.0
+                    if 0 <= age_sec <= max_age:
+                        cached_txt = str(mc_payload["reply"])
+                        _snap_cache_set(snap_key, cached_txt, snap_ttl)
+                        return cached_txt
+        except Exception as mc_err:
+            logger.debug(f"[AUTOMATIONS_WORKER] Public snapshot lookup skipped: {mc_err}")
+        return None
 
     # Static immutable system prompt unlocks 100% DeepSeek Prefix Cache continuity across all hours & days.
     system_prompt = AUTOMATION_STATIC_SYSTEM_PROMPT
@@ -2052,111 +2072,148 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
                     pass
         return guarded
 
-    payload = {
-        "model": "deepseek-chat",
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_content},
-        ],
-        "temperature": 0.3,
-        "max_tokens": dyn_max_tokens,
-    }
+    def _run_llm_or_fallback() -> str:
+        payload = {
+            "model": "deepseek-chat",
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+            "temperature": 0.3,
+            "max_tokens": dyn_max_tokens,
+        }
 
-    # 1. Primary engine: DeepSeek Chat with browser-standard User-Agent
-    deepseek_headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {deepseek_key}",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    }
-    if requests is not None:
-        try:
-            r = requests.post(DEEPSEEK_API_URL, headers=deepseek_headers, json=payload, timeout=ds_timeout)
-            if r.status_code == 200:
-                res_data = r.json()
-                choice0 = (res_data.get("choices") or [{}])[0]
-                content = (choice0.get("message") or {}).get("content", "").strip()
-                if content:
-                    was_trunc = choice0.get("finish_reason") == "length"
-                    if was_trunc:
-                        logger.warning("[AUTOMATIONS_WORKER] DeepSeek hit max_tokens=%s; cleaning truncated tail and skipping cache.", dyn_max_tokens)
-                        content = _clean_truncated_reply(content)
-                    _record_automation_deepseek_usage(res_data.get("usage"))
-                    return _finalize_and_cache_reply(content, allow_cache=not was_trunc)
-            logger.warning(f"[AUTOMATIONS_WORKER] DeepSeek returned HTTP {r.status_code}: {r.text[:200]}")
-        except Exception as e:
-            logger.warning(f"[AUTOMATIONS_WORKER] DeepSeek requests error: {e}")
-    else:
-        req = urllib.request.Request(
-            DEEPSEEK_API_URL,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=deepseek_headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=ds_timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                choice0 = (data.get("choices") or [{}])[0]
-                content = (choice0.get("message") or {}).get("content", "").strip()
-                if content:
-                    was_trunc = choice0.get("finish_reason") == "length"
-                    if was_trunc:
-                        logger.warning("[AUTOMATIONS_WORKER] DeepSeek urllib hit max_tokens=%s; cleaning truncated tail and skipping cache.", dyn_max_tokens)
-                        content = _clean_truncated_reply(content)
-                    _record_automation_deepseek_usage(data.get("usage"))
-                    return _finalize_and_cache_reply(content, allow_cache=not was_trunc)
-        except Exception as e:
-            logger.warning(f"[AUTOMATIONS_WORKER] DeepSeek urllib error: {e}")
-
-    # 2. Secondary fallback engine: Nvidia Llama-3.3-70B
-    nvidia_key = (os.getenv("NVIDIA_API_KEY") or os.getenv("NVIDIA_SECONDARY_API_KEY") or "").strip()
-    if nvidia_key:
-        try:
-            nv_headers = {
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {nvidia_key}",
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            }
-            nv_payload = {
-                "model": "meta/llama-3.3-70b-instruct",
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_content},
-                ],
-                "temperature": 0.3,
-                "max_tokens": nv_max_tokens,
-            }
-            if requests is not None:
-                nv_resp = requests.post("https://integrate.api.nvidia.com/v1/chat/completions", headers=nv_headers, json=nv_payload, timeout=30)
-                if nv_resp.status_code == 200:
-                    nv_data = nv_resp.json()
-                    nv_choice0 = (nv_data.get("choices") or [{}])[0]
-                    content = (nv_choice0.get("message") or {}).get("content", "").strip()
+        # 1. Primary engine: DeepSeek Chat with browser-standard User-Agent
+        deepseek_headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {deepseek_key}",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        }
+        if requests is not None:
+            try:
+                r = requests.post(DEEPSEEK_API_URL, headers=deepseek_headers, json=payload, timeout=ds_timeout)
+                if r.status_code == 200:
+                    res_data = r.json()
+                    choice0 = (res_data.get("choices") or [{}])[0]
+                    content = (choice0.get("message") or {}).get("content", "").strip()
                     if content:
-                        if nv_choice0.get("finish_reason") == "length":
+                        was_trunc = choice0.get("finish_reason") == "length"
+                        if was_trunc:
+                            logger.warning("[AUTOMATIONS_WORKER] DeepSeek hit max_tokens=%s; cleaning truncated tail and skipping cache.", dyn_max_tokens)
                             content = _clean_truncated_reply(content)
-                        logger.info("[AUTOMATIONS_WORKER] Generated consultation via Nvidia Llama-3.3-70B fallback.")
-                        return _guard_automation_reply(content, market=target_exchange)
-                logger.warning(f"[AUTOMATIONS_WORKER] Nvidia API returned HTTP {nv_resp.status_code}: {nv_resp.text[:200]}")
-        except Exception as e:
-            logger.warning(f"[AUTOMATIONS_WORKER] Nvidia fallback error: {e}")
+                        _record_automation_deepseek_usage(res_data.get("usage"))
+                        return _finalize_and_cache_reply(content, allow_cache=not was_trunc)
+                logger.warning(f"[AUTOMATIONS_WORKER] DeepSeek returned HTTP {r.status_code}: {r.text[:200]}")
+            except Exception as e:
+                logger.warning(f"[AUTOMATIONS_WORKER] DeepSeek requests error: {e}")
+        else:
+            req = urllib.request.Request(
+                DEEPSEEK_API_URL,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=deepseek_headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=ds_timeout) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    choice0 = (data.get("choices") or [{}])[0]
+                    content = (choice0.get("message") or {}).get("content", "").strip()
+                    if content:
+                        was_trunc = choice0.get("finish_reason") == "length"
+                        if was_trunc:
+                            logger.warning("[AUTOMATIONS_WORKER] DeepSeek urllib hit max_tokens=%s; cleaning truncated tail and skipping cache.", dyn_max_tokens)
+                            content = _clean_truncated_reply(content)
+                        _record_automation_deepseek_usage(data.get("usage"))
+                        return _finalize_and_cache_reply(content, allow_cache=not was_trunc)
+            except Exception as e:
+                logger.warning(f"[AUTOMATIONS_WORKER] DeepSeek urllib error: {e}")
 
-    # 3. Tertiary fallback: Structured technical analysis directly from real market indicators
-    fallback_lines = [
-        "📊 **تقرير المتابعة الفنية المجدولة — EGX BOTS**",
-        f"👤 المشترك: **{user_name}** | الطلب: *{prompt}*",
-        "━━━━━━━━━━━━━━━━━━━━",
-    ]
-    if indicators_brief:
-        fallback_lines.append("📈 **أحدث مؤشرات وأسعار السوق:**")
-        fallback_lines.append(indicators_brief)
-        fallback_lines.append("")
-    fallback_lines.extend([
-        "⚖️ **إدارة المخاطر:**",
-        "• يرجى الالتزام بمستوى وقف الخسارة المحسوب أو الدعم القريب الموضح في المؤشرات أعلاه وتجنب الدخول بكامل السيولة في سهم واحد.",
-        "━━━━━━━━━━━━━━━━━━━━",
-        f"💡 *تحديث دوري مؤتمت صادر عن محرك ARTORO AI لـ {mkt_name_ar}.*"
-    ])
-    return "\n".join(fallback_lines)
+        # 2. Secondary fallback engine: Nvidia Llama-3.3-70B
+        nvidia_key = (os.getenv("NVIDIA_API_KEY") or os.getenv("NVIDIA_SECONDARY_API_KEY") or "").strip()
+        if nvidia_key:
+            try:
+                nv_headers = {
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {nvidia_key}",
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                }
+                nv_payload = {
+                    "model": "meta/llama-3.3-70b-instruct",
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_content},
+                    ],
+                    "temperature": 0.3,
+                    "max_tokens": nv_max_tokens,
+                }
+                if requests is not None:
+                    nv_resp = requests.post("https://integrate.api.nvidia.com/v1/chat/completions", headers=nv_headers, json=nv_payload, timeout=30)
+                    if nv_resp.status_code == 200:
+                        nv_data = nv_resp.json()
+                        nv_choice0 = (nv_data.get("choices") or [{}])[0]
+                        content = (nv_choice0.get("message") or {}).get("content", "").strip()
+                        if content:
+                            if nv_choice0.get("finish_reason") == "length":
+                                content = _clean_truncated_reply(content)
+                            logger.info("[AUTOMATIONS_WORKER] Generated consultation via Nvidia Llama-3.3-70B fallback.")
+                            return _guard_automation_reply(content, market=target_exchange)
+                    logger.warning(f"[AUTOMATIONS_WORKER] Nvidia API returned HTTP {nv_resp.status_code}: {nv_resp.text[:200]}")
+            except Exception as e:
+                logger.warning(f"[AUTOMATIONS_WORKER] Nvidia fallback error: {e}")
+
+        # 3. Tertiary fallback: Structured technical analysis directly from real market indicators
+        fallback_lines = [
+            "📊 **تقرير المتابعة الفنية المجدولة — EGX BOTS**",
+            f"👤 المشترك: **{user_name}** | الطلب: *{prompt}*",
+            "━━━━━━━━━━━━━━━━━━━━",
+        ]
+        if indicators_brief:
+            fallback_lines.append("📈 **أحدث مؤشرات وأسعار السوق:**")
+            fallback_lines.append(indicators_brief)
+            fallback_lines.append("")
+        fallback_lines.extend([
+            "⚖️ **إدارة المخاطر:**",
+            "• يرجى الالتزام بمستوى وقف الخسارة المحسوب أو الدعم القريب الموضح في المؤشرات أعلاه وتجنب الدخول بكامل السيولة في سهم واحد.",
+            "━━━━━━━━━━━━━━━━━━━━",
+            f"💡 *تحديث دوري مؤتمت صادر عن محرك ARTORO AI لـ {mkt_name_ar}.*"
+        ])
+        return "\n".join(fallback_lines)
+
+    if is_public_snapshot and snap_key:
+        def _singleflight_public_runner() -> Tuple[str, Optional[Dict[str, Any]], bool]:
+            hit_ram = _snap_cache_get(snap_key)
+            if hit_ram:
+                return hit_ram, None, True
+            hit_supa = _lookup_public_supabase_cache()
+            if hit_supa:
+                return hit_supa, None, True
+            generated_txt = _run_llm_or_fallback()
+            gen_usage = getattr(_AUTO_METRICS_TLS, "last_usage", None)
+            gen_cached = bool(getattr(_AUTO_METRICS_TLS, "last_cached", False))
+            return generated_txt, gen_usage, gen_cached
+
+        leader_flag = {"executed_here": False}
+
+        def _leader_wrapper() -> Tuple[str, Optional[Dict[str, Any]], bool]:
+            leader_flag["executed_here"] = True
+            return _singleflight_public_runner()
+
+        shared_txt, shared_usage, shared_cached = _AUTO_PUBLIC_SINGLEFLIGHT.do(snap_key, _leader_wrapper)
+        _AUTO_METRICS_TLS.last_cache_key = snap_key
+        if not leader_flag["executed_here"]:
+            # Coalesced follower reuses the leader's generated output at 0 LLM tokens.
+            _AUTO_METRICS_TLS.last_cached = True
+            _record_cached_automation_usage()
+        elif shared_cached:
+            _AUTO_METRICS_TLS.last_cached = True
+            _record_cached_automation_usage()
+        else:
+            _AUTO_METRICS_TLS.last_cached = False
+            if shared_usage:
+                _AUTO_METRICS_TLS.last_usage = shared_usage
+        return shared_txt
+
+    return _run_llm_or_fallback()
 
 
 def _log_automation_to_chat_history(

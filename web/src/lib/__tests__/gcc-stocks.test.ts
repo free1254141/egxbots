@@ -147,9 +147,9 @@ describe('GCC stock names dictionary', () => {
         });
 
         it('every entry has non-empty name_ar and name_en', () => {
-            for (const [sym, info] of Object.entries(GCC_STOCK_NAMES)) {
-                expect(info.name_ar.trim().length).toBeGreaterThan(0, `${sym} name_ar empty`);
-                expect(info.name_en.trim().length).toBeGreaterThan(0, `${sym} name_en empty`);
+            for (const [_sym, info] of Object.entries(GCC_STOCK_NAMES)) {
+                expect(info.name_ar.trim().length).toBeGreaterThan(0);
+                expect(info.name_en.trim().length).toBeGreaterThan(0);
             }
         });
     });

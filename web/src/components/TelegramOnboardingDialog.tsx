@@ -41,7 +41,16 @@ import {
 } from "@/lib/device-fingerprint";
 
 const DISMISS_KEY_PREFIX = "egxbots_tg_onboard_dismissed_v1:";
+const AUTO_TRIAL_KEY_PREFIX = "egxbots_auto_trial_attempted_v1:";
 const DISMISS_TTL_MS = 24 * 3600 * 1000; // 24 hours
+const TERMINAL_TRIAL_REJECTIONS = new Set([
+  "TRIAL_ALREADY_USED",
+  "ALREADY_PRO",
+  "PREVIOUS_SUBSCRIBER",
+  "TRIAL_ABUSE_IP",
+  "TRIAL_ABUSE_EMAIL",
+  "TRIAL_ABUSE_DEVICE",
+]);
 
 export default function TelegramOnboardingDialog() {
   const router = useRouter();
@@ -61,6 +70,7 @@ export default function TelegramOnboardingDialog() {
 
   const waitingRef = useRef(false);
   waitingRef.current = waitingForLink;
+  const autoActivatingRef = useRef(false);
 
   useEffect(() => {
     setMounted(true);
@@ -131,6 +141,85 @@ export default function TelegramOnboardingDialog() {
         }
 
         setTelegramLinked(isLinked);
+
+        let alreadyAttempted = false;
+        try {
+          alreadyAttempted = Boolean(localStorage.getItem(`${AUTO_TRIAL_KEY_PREFIX}${user.id}`));
+        } catch {
+          alreadyAttempted = false;
+        }
+
+        if (!alreadyAttempted && !autoActivatingRef.current) {
+          autoActivatingRef.current = true;
+          try {
+            localStorage.setItem(`${AUTO_TRIAL_KEY_PREFIX}${user.id}`, String(Date.now()));
+          } catch {
+            // ignore storage errors
+          }
+
+          void (async () => {
+            try {
+              const variant = prepareTrialAutostart();
+              const device_fp = await getTrialDeviceFingerprint();
+              const res = await fetch("/api/subscription/trial", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ variant, device_fp }),
+              });
+              const data = await res.json().catch(() => ({}));
+              if (cancelled) return;
+
+              if (res.ok && data?.success) {
+                try {
+                  sessionStorage.removeItem("egxbots_trial_status_v3");
+                } catch {
+                  // ignore
+                }
+                invalidateUserQuotaCache(user.id);
+                broadcastEntitlements(true);
+                toast.success(
+                  isAr
+                    ? "🎉 مبروك! تم تفعيل تجربتك المجانية 3 أيام Pro تلقائياً — بدون بطاقة بنكية!"
+                    : "🎉 Congrats! Your 3-day free Pro trial is now active — no card required!"
+                );
+                markDismissed(30 * 24 * 3600 * 1000);
+                triggerTrialSuccessModal({
+                  invite_link: data.invite_link,
+                  expires_at: data.expires_at,
+                  telegram_sent: data.telegram_sent,
+                });
+                return;
+              }
+
+              clearTrialAutostart();
+              const errCode = String(data?.error || "");
+              if (TERMINAL_TRIAL_REJECTIONS.has(errCode)) {
+                // Respect anti-abuse / eligibility blocks silently without interrupting the user
+                return;
+              }
+
+              // Transient error -> allow manual retry via dialog
+              try {
+                localStorage.removeItem(`${AUTO_TRIAL_KEY_PREFIX}${user.id}`);
+              } catch {
+                // ignore
+              }
+              if (!cancelled) setOpen(true);
+            } catch {
+              clearTrialAutostart();
+              try {
+                localStorage.removeItem(`${AUTO_TRIAL_KEY_PREFIX}${user.id}`);
+              } catch {
+                // ignore
+              }
+              if (!cancelled) setOpen(true);
+            } finally {
+              autoActivatingRef.current = false;
+            }
+          })();
+          return;
+        }
+
         timer = setTimeout(() => {
           if (!cancelled) setOpen(true);
         }, 600);
@@ -141,7 +230,7 @@ export default function TelegramOnboardingDialog() {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [mounted, user?.id, hasChosenMarket]);
+  }, [mounted, user?.id, hasChosenMarket, isAr, markDismissed]);
 
   // Escape key closes the dialog
   useEffect(() => {
@@ -160,7 +249,7 @@ export default function TelegramOnboardingDialog() {
       setCheckingStatus(true);
       try {
         try {
-          sessionStorage.removeItem("egxbots_trial_status_v2");
+          sessionStorage.removeItem("egxbots_trial_status_v3");
         } catch {
           // ignore
         }
@@ -219,7 +308,7 @@ export default function TelegramOnboardingDialog() {
   const handleOpenTelegram = useCallback(() => {
     setWaitingForLink(true);
     try {
-      sessionStorage.removeItem("egxbots_trial_status_v2");
+      sessionStorage.removeItem("egxbots_trial_status_v3");
     } catch {
       // ignore
     }
@@ -346,8 +435,8 @@ export default function TelegramOnboardingDialog() {
                   ? "حسابك مربوط بتليجرام وجاهز — اضغط الزر بالأسفل لبدء فترتك التجريبية فوراً."
                   : "Your Telegram is linked and ready — click below to start your free trial immediately."
                 : isAr
-                  ? "خطوة واحدة فقط (تستغرق 5 ثوانٍ): اربط حسابك ببوت تليجرام وسيتم تفعيل تجربتك المجانية تلقائياً!"
-                  : "Just one 5-second step: link your account with our Telegram bot and your free trial activates automatically!"}
+                  ? "فترتك التجريبية جاهزة للتفعيل بضغطة زر بدون بطاقة بنكية — ويمكنك ربط تليجرام اختيارياً لاستقبال تنبيهات VIP والتقارير اليومية."
+                  : "Your free trial is ready with 1 click and zero card — you can also link Telegram optionally for VIP alerts & daily reports."}
             </p>
           </div>
 
@@ -373,122 +462,115 @@ export default function TelegramOnboardingDialog() {
             </div>
           </div>
 
-          {telegramLinked ? (
-            /* Already linked -> Direct 1-click trial activation */
-            <div className="space-y-2.5 pt-1">
-              <button
-                type="button"
-                onClick={handleActivateTrial}
-                disabled={activatingTrial}
-                className="flex items-center justify-center gap-2 w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-sm py-3 border-2 border-black shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] transition-all cursor-pointer disabled:opacity-60"
-              >
-                {activatingTrial ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Sparkles className="w-4 h-4" />
-                )}
-                <span>
-                  {isAr ? "تفعيل 3 أيام Pro مجاناً الآن ⚡" : "Activate 3-Day Pro Trial Now ⚡"}
-                </span>
-              </button>
+          {/* Direct 1-click trial activation is always primary (Telegram optional) */}
+          <div className="space-y-2.5 pt-1">
+            <button
+              type="button"
+              onClick={handleActivateTrial}
+              disabled={activatingTrial}
+              className="flex items-center justify-center gap-2 w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-sm py-3 border-2 border-black shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] transition-all cursor-pointer disabled:opacity-60"
+            >
+              {activatingTrial ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              <span>
+                {isAr ? "تفعيل 3 أيام Pro مجاناً الآن ⚡" : "Activate 3-Day Pro Trial Now ⚡"}
+              </span>
+            </button>
 
-              <button
-                type="button"
-                onClick={() => markDismissed()}
-                className="w-full rounded-xl py-2 text-xs font-bold text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer"
-              >
-                {isAr ? "لاحقاً" : "Maybe later"}
-              </button>
-            </div>
-          ) : (
-            /* Needs Telegram link -> 1-click deep link + copyable fallback */
-            <div className="space-y-3 pt-1">
-              <a
-                href={botLink}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={handleOpenTelegram}
-                className="flex items-center justify-center gap-2 w-full rounded-xl bg-[#229ED9] hover:bg-[#1e8ec4] text-white font-black text-sm py-3 border-2 border-black dark:border-sky-300/40 shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] transition-all"
-              >
-                <Send className="w-4 h-4" />
-                <span>
-                  {isAr ? "اربط تليجرام وفعّل 3 أيام مجاناً" : "Link Telegram & Start 3 Free Days"}
-                </span>
-                <ExternalLink className="w-3.5 h-3.5 opacity-80" />
-              </a>
-
-              {waitingForLink && (
-                <button
-                  type="button"
-                  onClick={() => void recheckLinkStatus(false)}
-                  disabled={checkingStatus}
-                  className="flex items-center justify-center gap-2 w-full rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 font-bold text-xs py-2.5 transition-colors cursor-pointer"
+            {!telegramLinked && (
+              <>
+                <a
+                  href={botLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={handleOpenTelegram}
+                  className="flex items-center justify-center gap-2 w-full rounded-xl bg-[#229ED9] hover:bg-[#1e8ec4] text-white font-bold text-xs py-2.5 border border-black/20 dark:border-sky-300/40 transition-all"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${checkingStatus ? "animate-spin" : ""}`} />
+                  <Send className="w-3.5 h-3.5" />
                   <span>
                     {isAr
-                      ? "ضغطت Start في تليجرام؟ اضغط للتحقق الآن"
-                      : "Tapped Start on Telegram? Check status now"}
+                      ? "اربط تليجرام لقناة VIP والتقارير اليومية (اختياري)"
+                      : "Link Telegram for VIP channel & daily alerts (optional)"}
                   </span>
-                </button>
-              )}
+                  <ExternalLink className="w-3 h-3 opacity-80" />
+                </a>
 
-              {/* Compact copy fallback if t.me doesn't open */}
-              <div className="flex items-center justify-between gap-2 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-3 py-2">
-                <div className="min-w-0">
-                  <div className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400">
-                    {isAr
-                      ? "الرابط لم يفتح؟ انسخ الكود وأرسله لبوت @egxbots_bot:"
-                      : "Link didn't open? Copy & send to @egxbots_bot:"}
-                  </div>
-                  <code
-                    dir="ltr"
-                    className="block text-[11px] font-mono text-sky-700 dark:text-sky-300 truncate mt-0.5"
+                {waitingForLink && (
+                  <button
+                    type="button"
+                    onClick={() => void recheckLinkStatus(false)}
+                    disabled={checkingStatus}
+                    className="flex items-center justify-center gap-2 w-full rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 font-bold text-xs py-2 transition-colors cursor-pointer"
                   >
-                    /start {effectiveUserId}
-                  </code>
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingStatus ? "animate-spin" : ""}`} />
+                    <span>
+                      {isAr
+                        ? "ضغطت Start في تليجرام؟ اضغط للتحقق الآن"
+                        : "Tapped Start on Telegram? Check status now"}
+                    </span>
+                  </button>
+                )}
+
+                {/* Compact copy fallback if t.me doesn't open */}
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400">
+                      {isAr
+                        ? "الرابط لم يفتح؟ انسخ الكود وأرسله لبوت @egxbots_bot:"
+                        : "Link didn't open? Copy & send to @egxbots_bot:"}
+                    </div>
+                    <code
+                      dir="ltr"
+                      className="block text-[11px] font-mono text-sky-700 dark:text-sky-300 truncate mt-0.5"
+                    >
+                      /start {effectiveUserId}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyCode}
+                    className="flex-shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-xs font-bold hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
+                  >
+                    {copied ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                        <span>{isAr ? "تم" : "Copied"}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{isAr ? "نسخ" : "Copy"}</span>
+                      </>
+                    )}
+                  </button>
                 </div>
+
                 <button
                   type="button"
-                  onClick={handleCopyCode}
-                  className="flex-shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-xs font-bold hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
+                  onClick={handleTryFreeChat}
+                  className="flex items-center justify-center gap-1.5 w-full rounded-xl py-2 px-3 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-xs font-bold text-zinc-900 dark:text-zinc-100 transition-colors cursor-pointer"
                 >
-                  {copied ? (
-                    <>
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                      <span>{isAr ? "تم" : "Copied"}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>{isAr ? "نسخ" : "Copy"}</span>
-                    </>
-                  )}
+                  <MessageSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    {isAr
+                      ? "أو ابدأ بـ 10 أسئلة مجانية في الشات الذكي أولاً"
+                      : "Or start with 10 free AI Chat questions first"}
+                  </span>
                 </button>
-              </div>
+              </>
+            )}
 
-              <button
-                type="button"
-                onClick={handleTryFreeChat}
-                className="flex items-center justify-center gap-1.5 w-full rounded-xl py-2 px-3 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-xs font-bold text-zinc-900 dark:text-zinc-100 transition-colors cursor-pointer"
-              >
-                <MessageSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>
-                  {isAr
-                    ? "أو ابدأ بـ 10 أسئلة مجانية في الشات الذكي أولاً"
-                    : "Or start with 10 free AI Chat questions first"}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => markDismissed()}
-                className="w-full rounded-xl py-1.5 text-xs font-bold text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer"
-              >
-                {isAr ? "لاحقاً" : "Maybe later"}
-              </button>
-            </div>
-          )}
+            <button
+              type="button"
+              onClick={() => markDismissed()}
+              className="w-full rounded-xl py-1.5 text-xs font-bold text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer"
+            >
+              {isAr ? "لاحقاً" : "Maybe later"}
+            </button>
+          </div>
 
           {/* FRA analytical tool disclaimer */}
           <p className="text-center text-[10px] text-zinc-500 dark:text-zinc-500 leading-relaxed">

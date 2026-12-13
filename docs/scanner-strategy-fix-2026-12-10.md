@@ -101,3 +101,12 @@ python scripts/verify_chat_invariants.py   # فقط إذا مُسّ الشات
 ## سجل التغييرات
 - **2026-12-10:** إضافة سقف بُعد EMA20 (`volume_surge` 5%، `breakout` 8%) + اختبارات
   + توثيق. لم يُنشر (لا push / لا deploy).
+- **2026-12-13:** إصلاح تعارض فلتر الافتتاح وترقية السكانر السعودي للرصد الحي كل 5 دقائق:
+  - **سبب التعديل (EGX):** شرط `MAX_DISTANCE_FROM_OPEN_PCT = 1.0` كان يتعارض رياضياً مع شرط صعود `volume_surge` (`>= +1.5%`) و`breakout` (`>= +2.2%`) للأسهم التي تفتح قرب إغلاق أمس بدون فجوة (Gap Up).
+  - **القياس السببي بعد تطبيق سقوف `EMA20` (`5%` للسيولة / `8%` للاختراق) على `168/169` إشارة مُسلَّمة (صافي بعد `SLIPPAGE_PCT = 0.5`، بيانات `EMA20` من اليوم السابق و`open` من يوم الإشارة فقط، in-sample):**
+    - `open <= 1.0%`: `volume_surge` (`n=12`, avg `-0.18%`, win `33.3%`, PF `0.88`)، `breakout` (`n=5`, avg `+2.61%`, win `80.0%`, PF `4.28`)، إجمالي الزخم (`n=17`, avg `+0.64%`, PF `1.49`)، الإجمالي مع `rsi_oversold` (`n=55`, avg `+0.56%`, PF `1.49`).
+    - **`open <= 2.5%` (`MAX_DISTANCE_FROM_OPEN_PCT = 2.5`):** `volume_surge` تحوّل للربحية (`n=19`, avg `+0.45%`, win `42.1%`, PF `1.37`)، `breakout` حافظ على (`n=5`, avg `+2.61%`, win `80.0%`, PF `4.28`) مع السماح للأسهم غير المفتوحة بفجوة في نطاق `+2.2%..+2.5%`، إجمالي الزخم ارتفع `+41%` عدداً (`n=24`, avg `+0.90%`, win `50.0%`, PF `1.80`)، والإجمالي الكلي (`n=62`, avg `+0.67%`, win `53.2%`, PF `1.61`)، مع البقاء دون عتبة الامتداد (`EXTENDED_FROM_OPEN_PCT = 3.0%`) وبدون أي مساس بـ `rsi_oversold` (`n=38`, avg `+0.53%`, PF `1.49`) أو وضع `runner`.
+    - *قيد العينة:* العتبة مقاسة على نفس العينة التاريخية (`in-sample`) وتحتاج متابعة أمامية عبر `signals_kpis`.
+  - **الترقية السعودية (`TADAWUL`):**
+    - تقليص دورية الفحص في [`api/scanner_alerts_scheduler.py`](../api/scanner_alerts_scheduler.py) من 15 دقيقة إلى **5 دقائق** (`SAUDI_SCAN_INTERVAL_SECONDS = 300`, `SAUDI_SCAN_COOLDOWN_SECONDS = 240`).
+    - تفعيل التغذية الحية الجماعية من TradingView (`Query().set_markets("ksa")`, `delayed_streaming_900`) مع **Bayesian intraday volume pacing** (`resolve_intraday_r_vol(..., exchange="TADAWUL")`) في [`api/saudi_scanner_alerts_engine.py`](../api/saudi_scanner_alerts_engine.py)، واستخدام `sync_saudi_daily_prices` كمسار احتياطي فقط عند غياب التغطية الحية.

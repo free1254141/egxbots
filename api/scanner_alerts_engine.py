@@ -61,10 +61,15 @@ MAX_ENTRY_PCT = 0.5
 LATE_SIGNAL_CUTOFF = "13:30"
 # A stock already this far above the day open is extended; warn instead of "enter now".
 EXTENDED_FROM_OPEN_PCT = 3.0
-# Measured on 177 delivered signals: entries up to +1% above the session open returned
-# +1.10%/trade (PF 2.01) versus +0.57% (PF 1.40) unfiltered, and +1.41% (PF 2.36) at or
-# below the open. Beyond +1% the edge disappears, so momentum entries are blocked there.
-MAX_DISTANCE_FROM_OPEN_PCT = 1.0
+# Measured on 168/169 delivered EGX signals (2026-11-01..2026-12-03, net of 0.5% slippage,
+# paired with causal prior-day EMA20 caps 5% volume / 8% breakout; in-sample):
+#   - open <= 1.0%: blocked flat-open stocks in volume_surge (requires >= +1.5%) & breakout (>= +2.2%),
+#     leaving volume_surge n=12, avg=-0.18%, PF=0.88; momentum n=17, avg=+0.64%, PF=1.49.
+#   - open <= 2.5%: volume_surge flips to n=19, avg=+0.45%, win=42.1%, PF=1.37; breakout preserves
+#     n=5, avg=+2.61%, win=80.0%, PF=4.28; combined momentum n=24 (+41%), avg=+0.90%, win=50.0%, PF=1.80
+#     (ALL with unchanged rsi_oversold: n=62, avg=+0.67%, PF=1.61). Stays below EXTENDED_FROM_OPEN_PCT (3.0%).
+# Requires forward validation via signals_kpis before treating threshold as confirmed.
+MAX_DISTANCE_FROM_OPEN_PCT = 2.5
 
 # Measured on 169 delivered scanner signals (2026-11-01..2026-12-03, net of the
 # 0.5% slippage): momentum entries already >5% (volume) / >8% (breakout) above
@@ -1546,14 +1551,15 @@ def _tv_price_as_of(lp_time: Any, now_dt: datetime, delay_seconds: int) -> datet
     return now_dt - timedelta(seconds=delay_seconds)
 
 
-def _fetch_live_egx_market_snapshot(
+def _fetch_live_tv_market_snapshot(
+    market: str,
     limit: int = 350,
     meta: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Dict[str, float]]:
-    """Fetch a single batch live EGX snapshot (price, OHLC, volume, RSI, MAs) from TradingView Screener.
+    """Fetch a single batch live snapshot (price, OHLC, volume, RSI, MAs) from TradingView Screener.
 
-    The EGX feed is delayed (`update_mode=delayed_streaming_900`), so the snapshot
-    also reports how old the price really is. Callers must disclose that delay.
+    EGX and TADAWUL feeds report delayed streaming (`update_mode=delayed_streaming_900`),
+    so callers must disclose `data_delay_seconds` and `price_as_of` on published entries.
     """
     if "pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST"):
         return {}
@@ -1584,12 +1590,12 @@ def _fetch_live_egx_market_snapshot(
     used_meta_columns = False
     for columns in (base_columns + delay_meta_columns, base_columns):
         try:
-            q = Query().set_markets("egypt").select(*columns).limit(max(50, int(limit)))
+            q = Query().set_markets(market).select(*columns).limit(max(50, int(limit)))
             _, df = q.get_scanner_data()
             used_meta_columns = columns is not base_columns
             break
         except Exception as exc:
-            logger.warning(f"[SCANNER_PY] Live batch market snapshot columns {len(columns)} skipped: {exc}")
+            logger.warning(f"[SCANNER_PY] Live batch market snapshot ({market}) columns {len(columns)} skipped: {exc}")
             df = None
     if df is None or df.empty:
         return {}
@@ -1658,23 +1664,37 @@ def _fetch_live_egx_market_snapshot(
             out[sym] = snap
         return out
     except Exception as exc:
-        logger.warning(f"[SCANNER_PY] Live batch market snapshot skipped: {exc}")
+        logger.warning(f"[SCANNER_PY] Live batch market snapshot ({market}) skipped: {exc}")
         return {}
 
 
-def _merge_live_egx_snapshot_into_latest(
+def _fetch_live_egx_market_snapshot(
+    limit: int = 350,
+    meta: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Dict[str, float]]:
+    """Fetch a single batch live EGX snapshot (price, OHLC, volume, RSI, MAs) from TradingView Screener.
+
+    The EGX feed is delayed (`update_mode=delayed_streaming_900`), so the snapshot
+    also reports how old the price really is. Callers must disclose that delay.
+    """
+    return _fetch_live_tv_market_snapshot("egypt", limit=limit, meta=meta)
+
+
+def _merge_live_tv_snapshot_into_latest(
     latest_by_symbol: Dict[str, Dict[str, Any]],
     live_snapshot: Dict[str, Dict[str, float]],
     *,
-    cairo_now: Optional[datetime] = None,
+    exchange: str = "EGX",
+    now_dt: Optional[datetime] = None,
     today_str: Optional[str] = None,
     is_trading_hours: bool = False,
     data_delay_seconds: int = TV_DATA_DELAY_SECONDS,
     price_as_of: Optional[str] = None,
 ) -> Tuple[Dict[str, Dict[str, Any]], int]:
     """Overlay live TradingView quotes/volume onto baseline DB indicators with Bayesian intraday volume pacing."""
-    now_dt = cairo_now or datetime.now(CAIRO_TZ)
-    eff_today = today_str or now_dt.strftime("%Y-%m-%d")
+    tz = ZoneInfo("Asia/Riyadh") if _is_saudi_exchange(exchange) else CAIRO_TZ
+    eff_now = now_dt or datetime.now(tz)
+    eff_today = today_str or eff_now.strftime("%Y-%m-%d")
     merged: Dict[str, Dict[str, Any]] = {}
     matched_count = 0
 
@@ -1730,9 +1750,9 @@ def _merge_live_egx_snapshot_into_latest(
             paced = resolve_intraday_r_vol(
                 raw_r_vol,
                 eff_today,
-                exchange="EGX",
+                exchange=exchange,
                 prev_r_vol=None,
-                now_dt=now_dt,
+                now_dt=eff_now,
             )
             if paced.get("r_vol_mode") == "intraday_paced" and paced.get("effective_r_vol") is not None:
                 eff_r_vol = float(paced["effective_r_vol"])
@@ -1747,6 +1767,29 @@ def _merge_live_egx_snapshot_into_latest(
         merged[sym] = row
 
     return merged, matched_count
+
+
+def _merge_live_egx_snapshot_into_latest(
+    latest_by_symbol: Dict[str, Dict[str, Any]],
+    live_snapshot: Dict[str, Dict[str, float]],
+    *,
+    cairo_now: Optional[datetime] = None,
+    today_str: Optional[str] = None,
+    is_trading_hours: bool = False,
+    data_delay_seconds: int = TV_DATA_DELAY_SECONDS,
+    price_as_of: Optional[str] = None,
+) -> Tuple[Dict[str, Dict[str, Any]], int]:
+    """Overlay live TradingView quotes/volume onto baseline EGX DB indicators with intraday pacing."""
+    return _merge_live_tv_snapshot_into_latest(
+        latest_by_symbol,
+        live_snapshot,
+        exchange="EGX",
+        now_dt=cairo_now,
+        today_str=today_str,
+        is_trading_hours=is_trading_hours,
+        data_delay_seconds=data_delay_seconds,
+        price_as_of=price_as_of,
+    )
 
 
 def _fetch_live_egx_quotes_map(symbols: List[str]) -> Dict[str, float]:
@@ -2230,7 +2273,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             f"📈 الصاعد: <b>{positive_stocks}</b>  |  📉 الهابط: <b>{negative_stocks}</b>  |  ⚪ الثابت: <b>{neutral_stocks}</b>",
             f"🕒 <b>مصدر السعر:</b> TradingView — متأخر ~{delay_minutes} دقيقة"
             + (f" (آخر تحديث {price_as_of_txt} بتوقيت القاهرة)" if price_as_of_txt else ""),
-            "🎯 <b>فلتر الانطلاق:</b> لا نرشّح إلا سعراً قريباً من افتتاح الجلسة (≤ +1%) لتفادي مطاردة الحركة.",
+            f"🎯 <b>فلتر الانطلاق:</b> لا نرشّح إلا سعراً قريباً من افتتاح الجلسة (≤ +{MAX_DISTANCE_FROM_OPEN_PCT:g}%) لتفادي مطاردة الحركة.",
             "━━━━━━━━━━━━━━━━━━━━",
         ]
         if is_late_session:

@@ -5876,6 +5876,7 @@ def _sync_get_fair_value(
 
         rows: List[Dict[str, Any]] = []
         mkt_syms = _group_symbols_by_exchange(symbols).get(eff_mkt, []) if symbols else []
+        eff_limit_other = max(int(limit or 10), min(len(mkt_syms), 25)) if mkt_syms else int(limit or 10)
         try:
             ti_cols_str, order_col = _saudi_ti_select_and_order(sb_sa)
             ti_cols = set(ti_cols_str.split(","))
@@ -5988,7 +5989,7 @@ def _sync_get_fair_value(
             "market": ui_mkt,
             "exchange": eff_mkt,
             "currency": currency,
-            "fair_value_stocks": items[:limit],
+            "fair_value_stocks": items[:eff_limit_other],
         }
         if sharia_only:
             out["sharia_note"] = f"تصنيف الشريعة لأسهم {cfg.name_ar} قيد الإضافة؛ تم حساب السعر العادل لجميع الأسهم المتاحة."
@@ -6007,8 +6008,10 @@ def _sync_get_fair_value(
             query = query.eq("date", latest_date)
         if symbols:
             clean_syms = [_normalize_symbol(s) for s in symbols if s][:25]
+            eff_limit_egx = max(int(limit or 10), len(clean_syms))
             query = query.in_("symbol", clean_syms).order("date", desc=True).limit(max(50, len(clean_syms) * 3))
         else:
+            eff_limit_egx = int(limit or 10)
             query = query.order("date", desc=True).limit(320)
         res = query.execute()
         rows = res.data or []
@@ -6036,7 +6039,7 @@ def _sync_get_fair_value(
     # For explicit specific-stock queries, run the exact same corporate split detector & 120-session window
     # as get_stock so get_stock.fair_value and get_fair_value.fair_value ALWAYS share one single source of truth.
     split_history_by_sym: Dict[str, List[Dict[str, Any]]] = {}
-    if symbols and 0 < len(fv_syms_egx) <= 15:
+    if symbols and 0 < len(fv_syms_egx) <= 25:
         try:
             p_hist_res = (
                 sb.from_("stock_prices")
@@ -6044,7 +6047,7 @@ def _sync_get_fair_value(
                 .eq("exchange", "EGX")
                 .in_("symbol", fv_syms_egx)
                 .order("date", desc=True)
-                .limit(min(1800, len(fv_syms_egx) * 120))
+                .limit(min(3000, len(fv_syms_egx) * 120))
                 .execute()
             )
             for pr in (p_hist_res.data or []):
@@ -6130,7 +6133,7 @@ def _sync_get_fair_value(
         "market": ui_mkt,
         "exchange": "EGX",
         "currency": currency,
-        "fair_value_stocks": items[:limit],
+        "fair_value_stocks": items[:eff_limit_egx],
     }
 
 

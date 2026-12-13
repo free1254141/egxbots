@@ -926,6 +926,10 @@ def _validate_tool_results_before_synthesis(
         if not isinstance(result, dict):
             continue
 
+        # النتائج المختصرة لإزالة التكرار داخل نفس الدورة سليمة ولا تُعامل كفشل أداة
+        if str(result.get("status") or "").startswith("already_included"):
+            continue
+
         # إذا كانت الأداة أرجعت خطأ صريحاً
         if result.get("status") == "error":
             msg = result.get("message") or "خطأ غير محدد"
@@ -934,25 +938,43 @@ def _validate_tool_results_before_synthesis(
         # تحقق من تطابق الرموز لـ get_stock و get_stock_levels
         if fn_name in ("get_stock", "get_stock_levels"):
             eff_args = active_args_by_idx.get(call_idx, fn_args or {})
-            requested = []
+            raw_requested = []
             if isinstance(eff_args.get("symbol"), str):
-                requested.append(eff_args["symbol"])
+                raw_requested.append(eff_args["symbol"])
             if isinstance(eff_args.get("symbols"), list):
-                requested.extend(str(s) for s in eff_args["symbols"])
+                raw_requested.extend(str(s) for s in eff_args["symbols"])
 
-            if requested:
-                stocks = result.get("stocks")
+            if raw_requested:
+                raw_items = result.get("stocks")
+                if not isinstance(raw_items, list):
+                    raw_items = result.get("levels")
                 returned_syms = []
-                if isinstance(stocks, list):
-                    for item in stocks:
+                if isinstance(raw_items, list):
+                    for item in raw_items:
                         if isinstance(item, dict):
                             s = str(item.get("symbol") or "").strip().upper()
                             if s:
-                                returned_syms.append(s)
+                                s_clean = re.sub(r"\.(?:CA|SR|SA|DU|AD|QA|KW|BH|OM)$", "", s)
+                                returned_syms.append(s_clean or s)
 
-                is_valid, error_msg = validate_symbol_returned(requested, returned_syms)
-                if not is_valid:
-                    return error_msg
+                # Normalize requested ticker aliases (e.g. Arabic names or ".CA"/".SR" suffixes);
+                # if an Arabic company name wasn't in static aliases while the tool still returned data,
+                # avoid false-positive mismatch rejections.
+                requested_norm: List[str] = []
+                for req_raw in raw_requested:
+                    norm_req = _normalize_sym_for_dedupe(req_raw)
+                    norm_req = re.sub(r"\.(?:CA|SR|SA|DU|AD|QA|KW|BH|OM)$", "", norm_req)
+                    if norm_req and norm_req.isascii():
+                        requested_norm.append(norm_req)
+
+                if requested_norm:
+                    is_valid, error_msg = validate_symbol_returned(requested_norm, returned_syms)
+                    if not is_valid:
+                        return error_msg
+                elif not returned_syms:
+                    is_valid, error_msg = validate_symbol_returned(raw_requested, returned_syms)
+                    if not is_valid:
+                        return error_msg
 
     return None
 
