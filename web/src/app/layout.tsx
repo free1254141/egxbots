@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Suspense } from "react";
 import Providers from "@/app/providers";
 import Header from "@/components/Header";
+import MobileBottomNav from "@/components/MobileBottomNav";
 import Footer from "@/components/Footer";
 import ChatWidget from "@/components/ChatWidget";
 import SupportChatWidget from "@/components/SupportChatWidget";
@@ -19,6 +20,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   maximumScale: 5,
+  viewportFit: "cover",
 };
 
 export const metadata: Metadata = {
@@ -186,6 +188,7 @@ export default function RootLayout({
             {children}
           </main>
           <Footer />
+          <MobileBottomNav />
           <ChatWidget />
           <SupportChatWidget />
           <PwaInstallPrompt />

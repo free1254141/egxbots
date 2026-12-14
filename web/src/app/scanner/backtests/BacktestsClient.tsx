@@ -1016,7 +1016,7 @@ export default function AIScannerPage() {
     };
 
     return (
-        <div className="backtests-shell app-page-shell mx-auto max-w-[1700px] w-full px-4 py-8 md:px-6 md:py-12 mt-2 min-h-[calc(100vh-200px)]">
+        <div className="backtests-shell app-page-shell mx-auto max-w-[1700px] w-full min-w-0 px-0 py-4 sm:px-4 sm:py-8 md:px-6 md:py-12 mt-2 min-h-[calc(100vh-200px)]">
             <BrandedPageHeader
                 dir={language === "ar" ? "rtl" : "ltr"}
                 eyebrow={activeTab === "backtests"
@@ -1028,7 +1028,12 @@ export default function AIScannerPage() {
                     ? (language === "ar" ? "نتائج الاختبار العكسي" : "Backtest Results")
                     : activeTab === "similarity"
                         ? (language === "ar" ? "النماذج المتكررة (شبه ده)" : "Historical Similarity")
-                        : (language === "ar" ? "أفضل الأسهم الشعبية تصنيفاً" : "Top Ranked Popular Stocks")}
+                        : (
+                            <>
+                                <span className="md:hidden">{language === "ar" ? "الصفقات" : "Trades"}</span>
+                                <span className="hidden md:inline">{language === "ar" ? "أفضل الأسهم الشعبية تصنيفاً" : "Top Ranked Popular Stocks"}</span>
+                            </>
+                        )}
                 description={activeTab === "backtests"
                     ? t("backtest.subtitle")
                     : activeTab === "similarity"

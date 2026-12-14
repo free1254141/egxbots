@@ -146,7 +146,7 @@ export default function SupportChatWidget() {
         return (
             <button
                 onClick={() => setIsOpen(true)}
-                className="fixed bottom-3 sm:bottom-5 right-[92px] sm:right-[128px] z-[9998] flex h-13 w-13 sm:h-[72px] sm:w-[72px] rounded-[18px] sm:rounded-[24px] flex-col items-center justify-center rounded-[24px] border-2 border-black dark:border-white bg-gradient-to-br from-amber-400 via-amber-500 to-amber-600 p-2 shadow-[0_12px_34px_rgba(217,119,6,0.35)] dark:shadow-[0_12px_34px_rgba(0,0,0,0.5)] transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_18px_42px_rgba(217,119,6,0.48)] active:translate-y-0 animate-in fade-in zoom-in group"
+                className="mobile-nav-support-launcher fixed bottom-3 sm:bottom-5 right-[92px] sm:right-[128px] z-[9998] flex h-13 w-13 sm:h-[72px] sm:w-[72px] rounded-[18px] sm:rounded-[24px] flex-col items-center justify-center rounded-[24px] border-2 border-black dark:border-white bg-gradient-to-br from-amber-400 via-amber-500 to-amber-600 p-2 shadow-[0_12px_34px_rgba(217,119,6,0.35)] dark:shadow-[0_12px_34px_rgba(0,0,0,0.5)] transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_18px_42px_rgba(217,119,6,0.48)] active:translate-y-0 animate-in fade-in zoom-in group"
                 aria-label={isAr ? "خدمة عملاء VIP" : "VIP Customer Support"}
                 title={isAr ? "خدمة عملاء VIP للمشتركين" : "VIP Support for Pro Subscribers"}
             >
@@ -169,7 +169,7 @@ export default function SupportChatWidget() {
     return (
         <div
             className={`
-                fixed bottom-24 right-4 sm:right-6 z-[9999] rounded-2xl border-4 border-black dark:border-white
+                mobile-nav-support-panel fixed bottom-24 right-4 sm:right-6 z-[9999] rounded-2xl border-4 border-black dark:border-white
                 bg-white dark:bg-zinc-950 text-black dark:text-white
                 shadow-[8px_8px_0px_0px_#000000] dark:shadow-[8px_8px_0px_0px_rgba(255,255,255,0.25)]
                 flex flex-col animate-in fade-in slide-in-from-bottom-5 duration-200 overflow-hidden

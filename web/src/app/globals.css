@@ -1271,3 +1271,38 @@ html.dark .landing-trust-chip {
     transition: none;
   }
 }
+
+/* Mobile navigation occupies its own space, including the Android/iOS bottom inset. */
+@media (max-width: 767px) {
+  .mobile-bottom-nav {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+
+  .app-shell:has(.mobile-bottom-nav) {
+    --mobile-nav-height: calc(57px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: var(--mobile-nav-height);
+    scroll-padding-bottom: var(--mobile-nav-height);
+  }
+
+  .app-shell:has(.mobile-bottom-nav) .mobile-nav-chat-launcher {
+    display: none;
+  }
+
+  .app-shell:has(.mobile-bottom-nav) .mobile-nav-support-launcher {
+    bottom: calc(0.75rem + var(--mobile-nav-height));
+    right: 0.75rem;
+  }
+
+  .app-shell:has(.mobile-bottom-nav) .mobile-nav-support-panel {
+    bottom: var(--mobile-nav-height);
+    max-height: calc(100dvh - var(--mobile-nav-height) - 1rem);
+  }
+
+  .app-shell:has(.mobile-bottom-nav) .mobile-nav-chat-page {
+    height: calc(100dvh - var(--mobile-nav-height));
+    max-height: calc(100dvh - var(--mobile-nav-height));
+    padding-bottom: 0;
+  }
+}

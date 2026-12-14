@@ -21,6 +21,7 @@ import type { Candle } from "@/lib/indicators";
 import RecommendationCalendar from "./RecommendationCalendar";
 import ShortSwingsTab from "./ShortSwingsTab";
 import FastScannerTab from "./FastScannerTab";
+import TradeStrategyTabs, { strategyFromTab, type TradeStrategy } from "./TradeStrategyTabs";
 import SystemsComparisonTab from "./SystemsComparisonTab";
 import {
     Search, Filter, AlertTriangle, RefreshCw, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Clock,
@@ -411,35 +412,16 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
     const [searchTerm, setSearchTerm] = useState("");
     const [selectedSector, setSelectedSector] = useState("");
     const [selectedSignal, setSelectedSignal] = useState("");
-    const [mainTab, setMainTab] = useState<"medium_swings" | "short_swings" | "fast_scanner" | "comparison">(() => {
-        if (tabParam === "short_swings") return "short_swings";
-        if (tabParam === "fast_scanner" || tabParam === "scanner" || tabParam === "scanner_signals") return "fast_scanner";
-        if (tabParam === "comparison") return "comparison";
-        return "medium_swings";
-    });
+    const [mainTab, setMainTab] = useState<TradeStrategy>(() => strategyFromTab(tabParam));
     const [activeTab, setActiveTab] = useState<"active" | "closed" | "all" | "analytics">(
         analyticsOnly || tabParam === "analytics" ? "analytics" : tabParam === "closed" ? "closed" : tabParam === "all" ? "all" : "active"
     );
     useEffect(() => {
-        if (tabParam === "short_swings") {
-            setMainTab("short_swings");
-        } else if (tabParam === "fast_scanner" || tabParam === "scanner" || tabParam === "scanner_signals") {
-            setMainTab("fast_scanner");
-        } else if (tabParam === "comparison") {
-            setMainTab("comparison");
-        } else if (tabParam === "analytics") {
-            setMainTab("medium_swings");
-            setActiveTab("analytics");
-        } else if (tabParam === "closed") {
-            setMainTab("medium_swings");
-            setActiveTab("closed");
-        } else if (tabParam === "all") {
-            setMainTab("medium_swings");
-            setActiveTab("all");
-        } else if (tabParam === "active") {
-            setMainTab("medium_swings");
-            setActiveTab("active");
-        }
+        setMainTab(strategyFromTab(tabParam));
+        if (analyticsOnly || tabParam === "analytics") setActiveTab("analytics");
+        else if (tabParam === "closed") setActiveTab("closed");
+        else if (tabParam === "all") setActiveTab("all");
+        else if (tabParam === "active") setActiveTab("active");
     }, [tabParam, analyticsOnly]);
     const [timeRange, setTimeRange] = useState<"all" | "7d" | "30d">("all");
     const [sortBy, setSortBy] = useState("precision");
@@ -2321,11 +2303,21 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         );
     };
 
+    function selectStrategy(strategy: TradeStrategy) {
+        if (strategy === mainTab) return;
+        setMainTab(strategy);
+        setCurrentPage(1);
+        const url = new URL(window.location.href);
+        url.searchParams.set("tab", strategy !== "medium_swings" ? strategy :
+            activeTab === "active" ? "bots" : activeTab);
+        window.history.replaceState(null, "", url);
+    }
+
     // ─── Main Table ────────────────────────────────────────────────────────────
     return (
         <div
             onClick={handleLandingClick}
-            className={`w-full max-w-none mx-auto flex flex-col space-y-6 ${isLandingPage && !user ? "cursor-pointer" : ""}`}
+            className={`w-full min-w-0 max-w-none mx-auto flex flex-col space-y-4 md:space-y-6 ${isLandingPage && !user ? "cursor-pointer" : ""}`}
         >
             {/* Dialog */}
             {renderDialog()}
@@ -2335,14 +2327,21 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
             {/* Share Dialog */}
             {renderShareDialog()}
 
-            {/* Performance Summary Cards */}
             {limit === Infinity && (!isLandingPage || user) && (
-                <MarketOverviewSummary isAr={isAr} onOpen={() => router.push("/scanner/market")} />
+                <div className="sticky top-[var(--header-offset,68px)] z-40 min-w-0 md:hidden">
+                    <TradeStrategyTabs selected={mainTab} isAr={isAr} onSelect={selectStrategy} />
+                </div>
+            )}
+
+            {limit === Infinity && (!isLandingPage || user) && (
+                <div className={mainTab === "medium_swings" ? undefined : "hidden md:block"}>
+                    <MarketOverviewSummary isAr={isAr} onOpen={() => router.push("/scanner/market")} />
+                </div>
             )}
 
             {/* ── Top-Level Systems Navigation Bar (4 Unified Systems Tabs) ────────────────────────── */}
             {limit === Infinity && (!isLandingPage || user) && (
-                <div className="sticky top-[var(--header-offset,68px)] z-40 mb-4 sm:mb-6 px-1 sm:px-2 md:px-4 lg:px-6">
+                <div className="hidden md:block sticky top-[var(--header-offset,68px)] z-40 mb-4 sm:mb-6 px-1 sm:px-2 md:px-4 lg:px-6">
                     <div className="grid grid-cols-2 lg:grid-cols-4 border-2 sm:border-4 border-black dark:border-white bg-zinc-100/95 dark:bg-zinc-900/95 backdrop-blur-md shadow-[3px_3px_0px_rgba(0,0,0,1)] sm:shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[3px_3px_0px_rgba(255,255,255,1)] dark:sm:shadow-[4px_4px_0px_rgba(255,255,255,1)] p-1.5 sm:p-2 md:p-2.5 gap-1.5 sm:gap-2 select-none">
                         {[
                             {
@@ -2384,23 +2383,9 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                             return (
                                 <button
                                     key={tab.id}
-                                    onClick={() => {
-                                        setMainTab(tab.id as any);
-                                        setCurrentPage(1);
-                                        if (typeof window !== "undefined" && window.history?.replaceState) {
-                                            const url = new URL(window.location.href);
-                                            if (tab.id === "short_swings" || tab.id === "fast_scanner" || tab.id === "comparison") {
-                                                url.searchParams.set("tab", tab.id);
-                                            } else {
-                                                if (activeTab === "analytics") {
-                                                    url.searchParams.set("tab", "analytics");
-                                                } else {
-                                                    url.searchParams.delete("tab");
-                                                }
-                                            }
-                                            window.history.replaceState({}, "", url.toString());
-                                        }
-                                    }}
+                                    type="button"
+                                    aria-pressed={isSelected}
+                                    onClick={() => selectStrategy(tab.id as TradeStrategy)}
                                     className={`py-2 px-2 sm:py-3 sm:px-3.5 md:px-4 font-black text-xs sm:text-sm flex items-center justify-between gap-1 sm:gap-2 transition-all duration-100 active:scale-98 border-2 cursor-pointer ${
                                         isSelected
                                             ? ((tab as any).isShortSwings
@@ -2967,10 +2952,10 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                             if (locked) { handleLockedClick(e); return; }
                                             handleStockClick(row);
                                         }}
-                                        className={`group cursor-pointer transition-all duration-150 ${rowBgClass} p-4 space-y-4`}
+                                        className={`group cursor-pointer transition-all duration-150 ${rowBgClass} p-3 space-y-3 sm:p-4 sm:space-y-4`}
                                     >
-                                        <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-3">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <div className="flex min-w-0 items-center gap-2 sm:gap-3">
                                                 <div className="w-8 h-8 border-2 border-black dark:border-white neobrutal-bg-yellow flex items-center justify-center font-black font-mono text-sm text-black">
                                                     {rankNum}
                                                 </div>
@@ -3009,7 +2994,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                             {renderCircularScore(aiScoreNum, "AI")}
                                         </div>
                                         <div className="flex items-center justify-between flex-wrap gap-3">
-                                            <div className="flex items-center gap-2">
+                                            <div className="flex min-w-0 flex-wrap items-center gap-2">
                                                 {renderSignalBadge(row)}
                                         {locked ? (
                                                     identityLocked ? (
@@ -3080,20 +3065,25 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                                 {row.safety_rate != null || (row.stop_loss && row.last_close) ? renderCircularScore(getLowRiskScore(row), "Risk") : <span className="text-xs text-zinc-500">—</span>}
                                             </div>
                                         )}
-                                        {!locked && (
-                                        <div className="flex justify-end pt-2 border-t border-zinc-200 dark:border-zinc-800">
-                                            <button
+                                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 pt-2 dark:border-zinc-800">
+                                            <button type="button" onClick={(e) => {
+                                                e.stopPropagation();
+                                                if (locked) handleLockedClick(e);
+                                                else handleStockClick(row);
+                                            }} className="inline-flex min-h-[44px] items-center rounded-lg bg-zinc-900 px-3 text-xs font-bold text-white dark:bg-zinc-100 dark:text-zinc-900">
+                                                {locked ? (isAr ? "فتح الصفقة" : "Unlock trade") : (isAr ? "تفاصيل الصفقة" : "Trade details")}
+                                            </button>
+                                            {!locked && <button type="button"
                                                 onClick={(e) => {
                                                     e.stopPropagation();
                                                     setShareRow(row);
                                                 }}
-                                                className="inline-flex items-center justify-center h-8 px-3 gap-2 border-2 border-black dark:border-white bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-teal-400 hover:text-black dark:hover:text-black transition-all cursor-pointer shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:shadow-[2px_2px_0px_rgba(255,255,255,1)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none text-[10px] font-black uppercase tracking-wider"
+                                                className="inline-flex items-center justify-center min-h-[44px] px-3 gap-2 border-2 border-black dark:border-white bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-teal-400 hover:text-black dark:hover:text-black transition-all cursor-pointer shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:shadow-[2px_2px_0px_rgba(255,255,255,1)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none text-[10px] font-black uppercase tracking-wider"
                                             >
                                                 <Share2 className="w-3.5 h-3.5" />
                                                 {translate("shareTrade")}
-                                            </button>
+                                            </button>}
                                         </div>
-                                        )}
                                     </div>
                                 );
                             })}

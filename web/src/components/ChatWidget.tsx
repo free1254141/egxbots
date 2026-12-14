@@ -884,7 +884,7 @@ export default function ChatWidget() {
         return (
             <button
                 onClick={() => setIsOpen(true)}
-                className="fixed bottom-3 sm:bottom-5 right-3 sm:right-5 z-[9999] flex h-13 w-13 sm:h-[72px] sm:w-[72px] items-center justify-center rounded-[18px] sm:rounded-[24px] border border-white/70 bg-white/85 p-2 shadow-[0_12px_34px_rgba(2,6,23,0.24)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_18px_42px_rgba(2,6,23,0.32)] active:translate-y-0 animate-in fade-in zoom-in"
+                className="mobile-nav-chat-launcher fixed bottom-3 sm:bottom-5 right-3 sm:right-5 z-[9999] flex h-13 w-13 sm:h-[72px] sm:w-[72px] items-center justify-center rounded-[18px] sm:rounded-[24px] border border-white/70 bg-white/85 p-2 shadow-[0_12px_34px_rgba(2,6,23,0.24)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_18px_42px_rgba(2,6,23,0.32)] active:translate-y-0 animate-in fade-in zoom-in"
                 title="افتح ARTORO V3"
                 aria-label="افتح ARTORO V3"
             >
@@ -895,7 +895,7 @@ export default function ChatWidget() {
 
     return (
         <div 
-            className={isChatRoute || isExpanded ? "fixed inset-0 z-[9999] flex flex-row h-[100dvh] max-h-[100dvh] w-full bg-[#09090b] overflow-hidden p-0 m-0 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]" : `
+            className={isChatRoute || isExpanded ? `fixed inset-0 z-[9999] flex flex-row h-[100dvh] max-h-[100dvh] w-full bg-[#09090b] overflow-hidden p-0 m-0 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] ${isChatRoute ? "mobile-nav-chat-page" : ""}` : `
                 fixed z-[9999] flex flex-row gap-2 bg-transparent origin-bottom-right
                 animate-in fade-in slide-in-from-bottom-5 duration-200
                 max-md:fixed max-md:inset-0 max-md:top-0 max-md:left-0 max-md:right-0 max-md:bottom-0 max-md:w-full max-md:h-[100dvh] max-md:max-h-[100dvh] max-md:gap-0 max-md:p-0 max-md:pt-[env(safe-area-inset-top,0px)] max-md:pb-[env(safe-area-inset-bottom,0px)]

@@ -4,7 +4,7 @@ import { Sparkles } from "lucide-react";
 
 interface BrandedPageHeaderProps {
   eyebrow: string;
-  title: string;
+  title: ReactNode;
   description: string;
   action?: ReactNode;
   compact?: boolean;
