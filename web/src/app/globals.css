@@ -1283,11 +1283,10 @@ html.dark .landing-trust-chip {
 
   .app-shell {
     --mobile-nav-height: calc(57px + env(safe-area-inset-bottom, 0px));
+    --mobile-top-inset: env(safe-area-inset-top, 0px);
   }
 
   .app-shell:has(.mobile-bottom-nav) {
-    --header-h: env(safe-area-inset-top, 0px);
-    --header-offset: var(--header-h);
     padding-bottom: var(--mobile-nav-height);
     scroll-padding-bottom: var(--mobile-nav-height);
   }
@@ -1298,21 +1297,42 @@ html.dark .landing-trust-chip {
     display: none;
   }
 
-  .app-shell:has(.mobile-bottom-nav) header.header-stable {
+  /* The bottom nav precedes the header and main in the layout. Drive both
+     from its presence, without needing :has() or APK-specific detection. */
+  .app-shell .mobile-bottom-nav ~ .app-content-shell {
+    --header-h: var(--mobile-top-inset);
+    --header-offset: var(--header-h);
+    padding-top: var(--header-offset);
+  }
+
+  .app-shell .mobile-bottom-nav ~ header.header-stable {
     min-height: 0;
     height: 0;
     border: 0;
     z-index: 10010;
   }
-  .app-shell:has(.mobile-bottom-nav) header.header-stable > div:first-child { display: none; }
-  .app-shell:has(.mobile-bottom-nav) .mobile-menu-layer { display: block; }
+
+  .app-shell .mobile-bottom-nav ~ header.header-stable > div:first-child { display: none; }
+  .app-shell .mobile-bottom-nav ~ header.header-stable .mobile-menu-layer { display: block; }
   .app-shell:has(#mobile-site-menu) { overflow: hidden; }
-  #mobile-site-menu {
-    top: auto;
-    bottom: 0;
-    max-height: 90dvh;
-    padding-bottom: env(safe-area-inset-bottom, 0px);
-    border-radius: 20px 20px 0 0;
+
+  .app-shell .mobile-bottom-nav ~ header.header-stable :is(.mobile-menu-backdrop, #mobile-site-menu, .mobile-stock-search-layer) {
+    top: var(--mobile-top-inset);
+    bottom: var(--mobile-nav-height);
+  }
+
+  .app-shell .mobile-bottom-nav ~ header.header-stable #mobile-site-menu {
+    max-height: none;
+    border: 0;
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    overscroll-behavior: contain;
+    animation-name: none;
+  }
+
+  .app-shell .mobile-bottom-nav ~ header.header-stable .mobile-stock-search-layer {
+    padding-top: 1rem;
+    overflow-y: auto;
     overscroll-behavior: contain;
   }
 

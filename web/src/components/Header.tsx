@@ -401,19 +401,37 @@ export default function Header() {
     const shellRef = useRef<HTMLDivElement>(null);
     const headerRef = useRef<HTMLElement>(null);
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+    const [searchModalOpen, setSearchModalOpen] = useState(false);
+    const menuCloseRef = useRef<HTMLButtonElement>(null);
+    const dismissMobileMenu = useCallback(() => {
+        setMobileMenuOpen(false);
+        document.getElementById("mobile-site-menu-trigger")?.focus();
+    }, []);
     useEffect(() => {
-        const open = () => setMobileMenuOpen(true);
-        const escape = (event: KeyboardEvent) => {
-            if (event.key === "Escape") setMobileMenuOpen(false);
+        const toggle = () => {
+            setSearchModalOpen(false);
+            setMobileMenuOpen((open) => !open);
         };
-        window.addEventListener("open-site-menu", open);
-        window.addEventListener("keydown", escape);
+        const close = () => {
+            setMobileMenuOpen(false);
+            setSearchModalOpen(false);
+        };
+        window.addEventListener("open-site-menu", toggle);
+        window.addEventListener("close-site-menu", close);
         return () => {
-            window.removeEventListener("open-site-menu", open);
-            window.removeEventListener("keydown", escape);
+            window.removeEventListener("open-site-menu", toggle);
+            window.removeEventListener("close-site-menu", close);
         };
     }, []);
-    const [searchModalOpen, setSearchModalOpen] = useState(false);
+    useEffect(() => {
+        if (!mobileMenuOpen) return;
+        menuCloseRef.current?.focus();
+        function escape(event: KeyboardEvent) {
+            if (event.key === "Escape") dismissMobileMenu();
+        }
+        window.addEventListener("keydown", escape);
+        return () => window.removeEventListener("keydown", escape);
+    }, [mobileMenuOpen, dismissMobileMenu]);
     const [accountMenuOpen, setAccountMenuOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
     const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
@@ -814,7 +832,7 @@ export default function Header() {
             {/* Global Stock Search Dialog (Centered above page, never squished inside header) */}
             {searchModalOpen && (
                 <div
-                    className="fixed inset-0 z-[130] bg-black/70 backdrop-blur-sm flex items-start justify-center pt-16 sm:pt-24 px-4"
+                    className="mobile-stock-search-layer fixed inset-0 z-[130] bg-black/70 backdrop-blur-sm flex items-start justify-center pt-16 sm:pt-24 px-4"
                     onClick={() => setSearchModalOpen(false)}
                     dir={language === "ar" ? "rtl" : "ltr"}
                 >
@@ -910,13 +928,13 @@ export default function Header() {
                 {mobileMenuOpen && (
                     <>
                         <div
-                            className="mobile-menu-layer md:hidden fixed inset-0 z-[90] bg-black/60 backdrop-blur-sm"
-                            onClick={() => setMobileMenuOpen(false)}
+                            className="mobile-menu-layer mobile-menu-backdrop md:hidden fixed inset-0 z-[90] bg-black/60 backdrop-blur-sm"
+                            onClick={dismissMobileMenu}
                             aria-hidden="true"
                         />
                         <div
                             dir={language === "ar" ? "rtl" : "ltr"}
-                            id="mobile-site-menu" role="dialog" aria-modal="true" aria-label={language === "ar" ? "المزيد" : "More"}
+                            id="mobile-site-menu" role="dialog" aria-label={language === "ar" ? "المزيد" : "More"}
                             className="mobile-menu-layer md:hidden fixed top-0 left-0 right-0 z-[101] bg-white dark:bg-zinc-950 border-b-4 border-black dark:border-white animate-in slide-in-from-top-2 duration-200 overflow-hidden max-h-[85vh] overflow-y-auto"
                         >
                             {/* Mobile menu header */}
@@ -926,9 +944,11 @@ export default function Header() {
                                     <Search size={18} />{language === "ar" ? "بحث عن سهم" : "Search stocks"}
                                 </button>
                                 <button
-                                    onClick={() => setMobileMenuOpen(false)}
+                                    ref={menuCloseRef}
+                                    type="button"
+                                    onClick={dismissMobileMenu}
                                     className="h-10 w-10 flex items-center justify-center rounded-xl bg-zinc-100 dark:bg-zinc-800 border-2 border-black dark:border-zinc-600 active:scale-95 transition-transform"
-                                    aria-label="Close menu"
+                                    aria-label={language === "ar" ? "إغلاق القائمة" : "Close menu"}
                                 >
                                     <X className="h-5 w-5 text-black dark:text-white" />
                                 </button>

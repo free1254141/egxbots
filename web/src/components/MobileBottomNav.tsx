@@ -53,6 +53,7 @@ export default function MobileBottomNav() {
                     return (
                         <Link key={href} href={href} aria-current={selected ? "page" : undefined} prefetch={false}
                             onClick={(event) => {
+                                window.dispatchEvent(new Event("close-site-menu"));
                                 if (pathname !== "/profile" || !href.includes("#")) return;
                                 event.preventDefault();
                                 const hash = href.slice(href.indexOf("#"));
@@ -65,7 +66,7 @@ export default function MobileBottomNav() {
                         </Link>
                     );
                 })}
-                <button type="button" aria-haspopup="dialog" aria-controls="mobile-site-menu"
+                <button id="mobile-site-menu-trigger" type="button" aria-haspopup="dialog" aria-controls="mobile-site-menu"
                     onClick={() => window.dispatchEvent(new Event("open-site-menu"))}
                     className="flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-bold text-zinc-600 dark:text-zinc-300">
                     <Menu className="h-[19px] w-[19px]" aria-hidden />

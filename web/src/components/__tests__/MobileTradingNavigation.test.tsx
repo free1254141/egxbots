@@ -3,10 +3,33 @@ import React from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { usePathname } from "next/navigation";
 import MobileBottomNav from "../MobileBottomNav";
+import Header from "../Header";
 import TradeStrategyTabs, { strategyFromTab } from "../TradeStrategyTabs";
 
-jest.mock("next/navigation", () => ({ usePathname: jest.fn(), useSearchParams: () => new URLSearchParams(location.search) }));
-jest.mock("@/contexts/LanguageContext", () => ({ useLanguage: () => ({ language: "ar" }) }));
+const mockRouter = { push: jest.fn(), replace: jest.fn() };
+jest.mock("next/navigation", () => ({
+    usePathname: jest.fn(),
+    useSearchParams: () => new URLSearchParams(location.search),
+    useRouter: () => mockRouter,
+}));
+jest.mock("next/link", () => ({
+    __esModule: true,
+    default: ({ prefetch, onClick, ...props }: React.ComponentProps<"a"> & { prefetch?: boolean }) => (
+        <a {...props} onClick={(event) => { onClick?.(event); event.preventDefault(); }} />
+    ),
+}));
+jest.mock("@/contexts/LanguageContext", () => ({
+    useLanguage: () => ({ language: "ar", setLanguage: jest.fn(), t: (key: string) => key }),
+}));
+jest.mock("@/contexts/MarketContext", () => ({
+    useMarket: () => ({ market: "egx", setMarket: jest.fn(), country: "EG", exchange: "EGX" }),
+}));
+jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: null }) }));
+jest.mock("@/contexts/ThemeContext", () => ({ useTheme: () => ({ theme: "dark" }) }));
+jest.mock("@/components/PortfolioHeaderChip", () => () => null);
+jest.mock("@/components/NotificationBell", () => () => null);
+jest.mock("@/components/QuickProfitGuideModal", () => () => null);
+jest.mock("@/lib/api", () => ({ searchSymbols: jest.fn() }));
 
 test("marks scanner paths as Trades and does not show member navigation in admin", () => {
     const pathname = jest.mocked(usePathname);
@@ -29,6 +52,40 @@ test("technical scanner is not a trade and More opens the site menu", () => {
     expect(screen.getByRole("link", { name: "الصفقات" }).hasAttribute("aria-current")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "المزيد" }));
     expect(open).toHaveBeenCalledTimes(1);
+});
+
+test("More stays non-modal and closes from the same-page Chat link, toggle or Escape", () => {
+    // On /chat, the header mounts only while its menu/search is open.
+    jest.mocked(usePathname).mockReturnValue("/chat");
+    render(<><MobileBottomNav /><Header /></>);
+    const nav = screen.getByRole("navigation");
+    const more = within(nav).getByRole("button", { name: "المزيد" });
+    const openMenu = () => {
+        fireEvent.click(more);
+        return screen.getByRole("dialog", { name: "المزيد" });
+    };
+
+    const menu = openMenu();
+    expect(menu.hasAttribute("aria-modal")).toBe(false);
+    expect(document.activeElement).toBe(within(menu).getByRole("button", { name: "إغلاق القائمة" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "الشات" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("navigation")).toBe(nav);
+
+    openMenu();
+    fireEvent.click(more);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    openMenu();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(more);
+
+    const search = within(openMenu()).getByRole("button", { name: "بحث عن سهم" });
+    fireEvent.click(search);
+    expect(screen.getByRole("textbox")).not.toBeNull();
+    fireEvent.click(within(nav).getByRole("link", { name: "الشات" }));
+    expect(screen.queryByRole("textbox")).toBeNull();
 });
 
 test("shows exactly three strategy controls with comparison separate", () => {
