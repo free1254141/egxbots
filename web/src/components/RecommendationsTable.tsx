@@ -421,7 +421,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         if (analyticsOnly || tabParam === "analytics") setActiveTab("analytics");
         else if (tabParam === "closed") setActiveTab("closed");
         else if (tabParam === "all") setActiveTab("all");
-        else if (tabParam === "active") setActiveTab("active");
+        else if (tabParam === "active" || tabParam === "bots") setActiveTab("active");
     }, [tabParam, analyticsOnly]);
     const [timeRange, setTimeRange] = useState<"all" | "7d" | "30d">("all");
     const [sortBy, setSortBy] = useState("precision");
@@ -2310,7 +2310,11 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         const url = new URL(window.location.href);
         url.searchParams.set("tab", strategy !== "medium_swings" ? strategy :
             activeTab === "active" ? "bots" : activeTab);
-        window.history.replaceState(null, "", url);
+        if (document.querySelector(".mobile-bottom-nav")?.getClientRects().length) {
+            window.history.pushState(null, "", url);
+        } else {
+            window.history.replaceState(null, "", url);
+        }
     }
 
     // ─── Main Table ────────────────────────────────────────────────────────────
@@ -2328,7 +2332,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
             {renderShareDialog()}
 
             {limit === Infinity && (!isLandingPage || user) && (
-                <div className="sticky top-[var(--header-offset,68px)] z-40 min-w-0 md:hidden">
+                <div className="mobile-strategy-bar sticky top-[var(--header-offset,68px)] z-40 min-w-0 md:hidden">
                     <TradeStrategyTabs selected={mainTab} isAr={isAr} onSelect={selectStrategy} />
                 </div>
             )}

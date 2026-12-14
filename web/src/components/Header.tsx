@@ -401,6 +401,18 @@ export default function Header() {
     const shellRef = useRef<HTMLDivElement>(null);
     const headerRef = useRef<HTMLElement>(null);
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+    useEffect(() => {
+        const open = () => setMobileMenuOpen(true);
+        const escape = (event: KeyboardEvent) => {
+            if (event.key === "Escape") setMobileMenuOpen(false);
+        };
+        window.addEventListener("open-site-menu", open);
+        window.addEventListener("keydown", escape);
+        return () => {
+            window.removeEventListener("open-site-menu", open);
+            window.removeEventListener("keydown", escape);
+        };
+    }, []);
     const [searchModalOpen, setSearchModalOpen] = useState(false);
     const [accountMenuOpen, setAccountMenuOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
@@ -435,7 +447,7 @@ export default function Header() {
         if (!target) return;
 
         const handleResize = () => {
-            if (window.innerWidth >= 768) {
+            if (window.innerWidth >= 768 && !document.querySelector(".mobile-bottom-nav")?.getClientRects().length) {
                 setMobileMenuOpen(false);
             }
             updateHeaderOffset();
@@ -580,7 +592,7 @@ export default function Header() {
         router.push(`/stocks/${baseSym}`);
     };
 
-    if (pathname === "/antigrafity" || pathname?.startsWith("/antigrafity") || pathname === "/chat" || pathname?.startsWith("/chat")) {
+    if (pathname?.startsWith("/antigrafity") || (pathname?.startsWith("/chat") && !mobileMenuOpen && !searchModalOpen && !profitGuideOpen)) {
         return null;
     }
 
@@ -898,17 +910,21 @@ export default function Header() {
                 {mobileMenuOpen && (
                     <>
                         <div
-                            className="md:hidden fixed inset-0 z-[90] bg-black/60 backdrop-blur-sm"
+                            className="mobile-menu-layer md:hidden fixed inset-0 z-[90] bg-black/60 backdrop-blur-sm"
                             onClick={() => setMobileMenuOpen(false)}
                             aria-hidden="true"
                         />
                         <div
                             dir={language === "ar" ? "rtl" : "ltr"}
-                            className="md:hidden fixed top-0 left-0 right-0 z-[101] bg-white dark:bg-zinc-950 border-b-4 border-black dark:border-white animate-in slide-in-from-top-2 duration-200 overflow-hidden max-h-[85vh] overflow-y-auto"
+                            id="mobile-site-menu" role="dialog" aria-modal="true" aria-label={language === "ar" ? "المزيد" : "More"}
+                            className="mobile-menu-layer md:hidden fixed top-0 left-0 right-0 z-[101] bg-white dark:bg-zinc-950 border-b-4 border-black dark:border-white animate-in slide-in-from-top-2 duration-200 overflow-hidden max-h-[85vh] overflow-y-auto"
                         >
                             {/* Mobile menu header */}
                             <div className="flex items-center justify-between px-4 py-3 border-b-2 border-zinc-200 dark:border-zinc-800">
-                                <span className="text-sm font-black uppercase tracking-wider text-black dark:text-white">Menu</span>
+                                <button type="button" onClick={() => { setMobileMenuOpen(false); setSearchModalOpen(true); }}
+                                    className="flex items-center gap-2 rounded-xl bg-zinc-100 px-4 py-3 text-sm font-bold dark:bg-zinc-800">
+                                    <Search size={18} />{language === "ar" ? "بحث عن سهم" : "Search stocks"}
+                                </button>
                                 <button
                                     onClick={() => setMobileMenuOpen(false)}
                                     className="h-10 w-10 flex items-center justify-center rounded-xl bg-zinc-100 dark:bg-zinc-800 border-2 border-black dark:border-zinc-600 active:scale-95 transition-transform"
@@ -968,6 +984,34 @@ export default function Header() {
                                 })}
                             </div>
 
+                            <div className="grid grid-cols-2 gap-2 px-4 pb-4 sm:grid-cols-3">
+                                {[
+                                    ["/stocks","دليل الأسهم","Stocks"], ["/chart","الشارت","Chart"],
+                                    ["/scanner/ai","تقييم الأسهم","AI scores"], ["/markets","الأسواق","Markets"],
+                                    ["/markets/uae","الإمارات","UAE"], ["/markets/qatar","قطر","Qatar"],
+                                    ["/markets/gold-silver","الذهب والفضة","Gold & silver"],
+                                    ["/fair-value","القيمة العادلة","Fair value"], ["/sharia","الأسهم الحلال","Sharia"],
+                                    ["/dividends","توزيعات مصر","EGX dividends"], ["/dividends/tasi","توزيعات السعودية","Saudi dividends"],
+                                    ["/dividends/uae","توزيعات الإمارات","UAE dividends"], ["/dividends/qatar","توزيعات قطر","Qatar dividends"],
+                                    ...(!isGccChatOnly && !isSaudi ? [["/scanner/backtests?tab=similarity","التشابه التاريخي","Historical similarity"],["/reports","تقارير السوق","Reports"]] : []),
+                                    ...(!isGccChatOnly ? [["/scanner/backtests?tab=backtests","الاختبار العكسي","Backtests"],["/scanner/backtests?tab=analytics","تقويم الصفقات","Trade calendar"],["/b2b","الشركات","Business"],["/b2b/dashboard","لوحة الشركات","Business dashboard"]] : []),
+                                    ["/profile#watchlist","المتابعة","Watchlist"], ["/profile#automations","الأتمتة","Automations"],
+                                    ["/profile#telegram","تليجرام","Telegram"], ["/affiliate","الإحالات","Affiliate"],
+                                    ["/blogs","المدونة","Blog"], ["/faq","الأسئلة الشائعة","FAQ"],
+                                    ["/legal","الشروط","Terms"], ["/legal-status","الوضع القانوني","Legal status"],
+                                    ["/refund","الاسترداد","Refunds"], ["/disclaimer","إخلاء المسؤولية","Disclaimer"],
+                                    ...(!user ? [["/signup","إنشاء حساب","Sign up"]] : []),
+                                ].map(([href, ar, en]) => (
+                                    <Link key={href} href={href} prefetch={false} onClick={() => {
+                                        setMobileMenuOpen(false);
+                                        if (pathname === "/profile" && href.startsWith("/profile#")) {
+                                            window.location.hash = href.split("#")[1];
+                                        }
+                                    }} className="flex min-h-11 items-center rounded-xl bg-zinc-100 px-3 py-2 text-xs font-bold text-zinc-900 dark:bg-zinc-800 dark:text-white">
+                                        {language === "ar" ? ar : en}
+                                    </Link>
+                                ))}
+                            </div>
                             {/* Divider */}
                             <div className="h-px bg-zinc-200 dark:bg-zinc-800 mx-4" />
 

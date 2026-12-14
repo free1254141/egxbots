@@ -1,5 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  devIndicators: { position: 'top-left' },
   reactStrictMode: true,
   images: {
     minimumCacheTTL: 2592000,

@@ -188,7 +188,7 @@ export default function RootLayout({
             {children}
           </main>
           <Footer />
-          <MobileBottomNav />
+          <Suspense fallback={null}><MobileBottomNav /></Suspense>
           <ChatWidget />
           <SupportChatWidget />
           <PwaInstallPrompt />

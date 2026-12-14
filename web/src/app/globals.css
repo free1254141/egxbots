@@ -1273,14 +1273,17 @@ html.dark .landing-trust-chip {
 }
 
 /* Mobile navigation occupies its own space, including the Android/iOS bottom inset. */
-@media (max-width: 767px) {
-  .mobile-bottom-nav {
+@media (width < 768px), (orientation: landscape) and (pointer: coarse) and (max-height: 500px) and (max-width: 1023px) {
+  .app-shell .mobile-bottom-nav {
+    display: block;
     padding-bottom: env(safe-area-inset-bottom, 0px);
     padding-left: env(safe-area-inset-left, 0px);
     padding-right: env(safe-area-inset-right, 0px);
   }
 
   .app-shell:has(.mobile-bottom-nav) {
+    --header-h: env(safe-area-inset-top, 0px);
+    --header-offset: var(--header-h);
     --mobile-nav-height: calc(57px + env(safe-area-inset-bottom, 0px));
     padding-bottom: var(--mobile-nav-height);
     scroll-padding-bottom: var(--mobile-nav-height);
@@ -1288,6 +1291,40 @@ html.dark .landing-trust-chip {
 
   .app-shell:has(.mobile-bottom-nav) .mobile-nav-chat-launcher {
     display: none;
+  }
+
+  .app-shell:has(.mobile-bottom-nav) header.header-stable {
+    min-height: 0;
+    height: 0;
+    border: 0;
+    z-index: 10010;
+  }
+  .app-shell:has(.mobile-bottom-nav) header.header-stable > div:first-child { display: none; }
+  .app-shell:has(.mobile-bottom-nav) .mobile-menu-layer { display: block; }
+  .app-shell:has(#mobile-site-menu) { overflow: hidden; }
+  #mobile-site-menu {
+    top: auto;
+    bottom: 0;
+    max-height: 90dvh;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    border-radius: 20px 20px 0 0;
+    overscroll-behavior: contain;
+  }
+
+  .app-shell:has(.mobile-bottom-nav) :is(.mobile-chart-shell, .mobile-signup-bar) {
+    bottom: var(--mobile-nav-height);
+  }
+
+  .app-shell:has(.mobile-bottom-nav):has(.mobile-signup-bar) {
+    padding-bottom: calc(var(--mobile-nav-height) + 72px);
+  }
+
+  .app-shell:has(.mobile-bottom-nav):has(.mobile-signup-bar) .mobile-nav-support-launcher {
+    bottom: calc(var(--mobile-nav-height) + 80px);
+  }
+
+  @media (max-height: 500px) {
+    .mobile-strategy-bar { position: static; }
   }
 
   .app-shell:has(.mobile-bottom-nav) .mobile-nav-support-launcher {

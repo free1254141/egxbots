@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import MobileBottomNav from "../MobileBottomNav";
 import TradeStrategyTabs, { strategyFromTab } from "../TradeStrategyTabs";
 
-jest.mock("next/navigation", () => ({ usePathname: jest.fn() }));
+jest.mock("next/navigation", () => ({ usePathname: jest.fn(), useSearchParams: () => new URLSearchParams(location.search) }));
 jest.mock("@/contexts/LanguageContext", () => ({ useLanguage: () => ({ language: "ar" }) }));
 
 test("marks scanner paths as Trades and does not show member navigation in admin", () => {
@@ -19,6 +19,16 @@ test("marks scanner paths as Trades and does not show member navigation in admin
     pathname.mockReturnValue("/admin/chat-verification");
     view.rerender(<MobileBottomNav />);
     expect(screen.queryByRole("navigation")).toBeNull();
+});
+
+test("technical scanner is not a trade and More opens the site menu", () => {
+    jest.mocked(usePathname).mockReturnValue("/scanner/technical");
+    const open = jest.fn();
+    window.addEventListener("open-site-menu", open, { once: true });
+    render(<MobileBottomNav />);
+    expect(screen.getByRole("link", { name: "الصفقات" }).hasAttribute("aria-current")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "المزيد" }));
+    expect(open).toHaveBeenCalledTimes(1);
 });
 
 test("shows exactly three strategy controls with comparison separate", () => {

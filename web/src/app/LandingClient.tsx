@@ -1612,7 +1612,7 @@ export default function LandingClient() {
 
             {/* Mobile-only sticky action: keeps the primary CTA reachable. */}
             {showStickyCta && (
-                <div className="lg:hidden fixed inset-x-0 bottom-0 z-40 border-t-4 border-black dark:border-white bg-white dark:bg-zinc-950 px-3 py-2.5 pr-20">
+                <div className="mobile-signup-bar lg:hidden fixed inset-x-0 bottom-0 z-40 border-t-4 border-black dark:border-white bg-white dark:bg-zinc-950 px-3 py-2.5 pr-20">
                     <div className="flex items-center gap-2 max-w-xl mx-auto">
                         {!user && (
                             <button

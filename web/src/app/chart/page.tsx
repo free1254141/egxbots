@@ -467,7 +467,7 @@ function ChartContent() {
   );
 
   return (
-    <div className="fixed inset-x-0 bottom-0 page-below-header z-40 bg-zinc-50 text-zinc-900 dark:bg-[#050816] dark:text-[#d1d4dc] flex overflow-hidden select-none font-sans">
+    <div className="mobile-chart-shell fixed inset-x-0 bottom-0 page-below-header z-40 bg-zinc-50 text-zinc-900 dark:bg-[#050816] dark:text-[#d1d4dc] flex overflow-hidden select-none font-sans">
       {/* 1. LEFT TOOLBAR (Drawing tools - Desktop) */}
       <aside className="hidden md:flex w-12 border-r border-zinc-200 bg-white/85 dark:border-[#2a2e39] dark:bg-[#1c2030]/20 flex flex-col items-center py-4 gap-4 shrink-0 z-10 select-none shadow-[4px_0_0_rgba(0,0,0,0.04)] dark:shadow-none">
         {renderDrawingTools(false)}

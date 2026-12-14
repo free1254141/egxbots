@@ -66,6 +66,9 @@ export default function ProfilePage() {
   const pendingTelegramLinkRef = useRef(false);
 
   const [activeTab, setActiveTab] = useState<ProfileTab>("portfolio");
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("profile-tab", { detail: activeTab }));
+  }, [activeTab]);
   const [username, setUsername] = useState<string | null>(null);
   const [telegramLinked, setTelegramLinked] = useState(false);
   const [whatsappNumber, setWhatsappNumber] = useState<string | null>(null);
@@ -249,6 +252,7 @@ export default function ProfilePage() {
     const syncTabFromHash = () => {
       if (typeof window === "undefined") return;
       const hash = window.location.hash.toLowerCase();
+      if (!hash) setActiveTab("portfolio");
       if (hash === "#telegram" || hash === "#telegram-pro" || hash === "#account" || hash === "#plan") {
         setActiveTab("account");
         if (hash === "#telegram" || hash === "#telegram-pro") {
