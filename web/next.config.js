@@ -296,7 +296,7 @@ compress: true,
         headers: [
           {
             key: 'Cache-Control',
-            value: 'public, max-age=3600, s-maxage=604800, stale-while-revalidate=2592000',
+            value: 'public, max-age=0, must-revalidate',
           },
           {
             key: 'Vercel-CDN-Cache-Control',
@@ -314,7 +314,7 @@ compress: true,
         headers: [
           {
             key: 'Cache-Control',
-            value: 'public, max-age=300, s-maxage=604800, stale-while-revalidate=86400',
+            value: 'public, max-age=0, must-revalidate',
           },
           {
             key: 'Vercel-CDN-Cache-Control',
@@ -368,7 +368,7 @@ compress: true,
         headers: [
           {
             key: 'Cache-Control',
-            value: 'public, max-age=3600, s-maxage=604800, stale-while-revalidate=2592000',
+            value: 'public, max-age=0, must-revalidate',
           },
           {
             key: 'Vercel-CDN-Cache-Control',
@@ -386,7 +386,7 @@ compress: true,
         headers: [
           {
             key: 'Cache-Control',
-            value: 'public, max-age=300, s-maxage=604800, stale-while-revalidate=2592000',
+            value: 'public, max-age=0, must-revalidate',
           },
           {
             key: 'Vercel-CDN-Cache-Control',
@@ -403,7 +403,7 @@ compress: true,
         headers: [
           {
             key: 'Cache-Control',
-            value: 'public, max-age=300, s-maxage=604800, stale-while-revalidate=2592000',
+            value: 'public, max-age=0, must-revalidate',
           },
           {
             key: 'Vercel-CDN-Cache-Control',
@@ -421,7 +421,7 @@ compress: true,
         headers: [
           {
             key: 'Cache-Control',
-            value: 'public, max-age=3600, s-maxage=604800, stale-while-revalidate=2592000',
+            value: 'public, max-age=0, must-revalidate',
           },
           {
             key: 'Vercel-CDN-Cache-Control',
