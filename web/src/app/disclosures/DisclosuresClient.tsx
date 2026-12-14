@@ -80,7 +80,7 @@ const PAGE_BATCH_SIZE = 12;
 
 export default function DisclosuresClient({
   initialDisclosures,
-  initialPool,
+  initialPool = initialDisclosures,
   initialStats,
   initialAnalytics,
   priceMap,

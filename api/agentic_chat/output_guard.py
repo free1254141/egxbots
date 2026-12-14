@@ -2024,6 +2024,14 @@ def verify_and_guard_reply(
             "prepended_warning": False,
         }
 
+    cleaned = re.sub(r"((?:منطق[ةه]|مناطق|نقطة|نقاط)\s+(?:ال)?دخول)\s+(?:ال)?[آا]من[ةه]", r"\1 مشروطة", guarded)
+    cleaned = re.sub(r"(?<=\d)\s+ج\.00(?=\s*(?:\*\*)?\s*\|)", " ج.م", cleaned)
+    cleaned = cleaned.replace("إذا ظهرت شاشة تداول أحدث فلا تجادلها", "قد تعرض شاشة التداول قراءة أحدث")
+    if cleaned != guarded:
+        guarded = cleaned
+        warnings.append("public_wording_fixed")
+        block_cache = True
+
     # Check 0a: Broken blockquote markdown (`> **** - ...`) must render cleanly.
     guarded, quote_fixed = _fix_broken_quote_markdown(guarded)
     if quote_fixed:

@@ -63,7 +63,8 @@ TAG_STEP_REQUIREMENTS: Dict[str, Dict[str, tuple]] = {
 # must not advertise fresh data at all.
 ESSENTIAL_STEPS = ("sync_prices",)
 
-_SUCCESS_STATUSES = {"success", "completed", "skipped"}
+# A skipped weekly inventory (or midday stage) did not produce fresh data.
+_SUCCESS_STATUSES = {"success", "completed"}
 
 
 def _latest_step_status(steps: Iterable[Dict[str, Any]]) -> Dict[str, str]:
@@ -245,7 +246,9 @@ def invalidate_cache_tags(tags: List[str], timeout: float = 310.0, force: bool =
 
     # If a multi-tag batch hit a single-tag upstream glitch (e.g. HTTP 500 on one dataset),
     # fall back to invalidating each tag individually so healthy tags are never blocked.
-    if len(active_tags) > 1:
+    # Authentication and rate limits apply to the endpoint, not a dataset.
+    blocked = {"HTTP 401", "HTTP 403", "HTTP 429"}
+    if len(active_tags) > 1 and error not in blocked:
         invalidated: List[str] = []
         tag_errors: List[str] = []
         for single_tag in active_tags:
@@ -254,6 +257,8 @@ def invalidate_cache_tags(tags: List[str], timeout: float = 310.0, force: bool =
                 invalidated.append(single_tag)
             else:
                 tag_errors.append(f"{single_tag}:{s_err}")
+                if s_err in blocked:
+                    break
         if invalidated:
             _record_success(invalidated)
         if invalidated and not tag_errors:

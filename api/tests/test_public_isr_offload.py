@@ -101,6 +101,7 @@ def test_disclosures_page_data_excludes_raw_content_and_caches():
     body = r1.json()
     assert body["stats"] == {"total": 1, "buys": 1, "sells": 0, "shareholding": 1}
     assert body["priceMap"]["COMI"] == {
+        "r_vol": None,
         "close": 100.0,
         "change_pct": 1.5,
         "market_cap": 1000000,

@@ -2470,6 +2470,12 @@ def handle_vip_chat_update(data: Dict[str, Any], bot_token: str) -> bool:
 
     clean_lower = text.lower().split("@")[0].split()[0] if text else ""
 
+    if is_private and clean_lower == "/myid" and tg_user_id:
+        send_vip_message(bot_token=bot_token, chat_id=chat_id,
+                         text=f"معرّفك على تليجرام هو <code>{int(tg_user_id)}</code>",
+                         reply_to_message_id=msg_id)
+        return True
+
     # Quick Quota Simulation Commands for Testing (/test_limit, /test_free, /test_normal)
     if clean_lower in ("/test_limit", "/test_free", "/test_normal"):
         mode_arg = {

@@ -183,7 +183,7 @@ def test_midday_monitors_active_positions_without_announcing_pending_entries(run
     assert 'متابعة' in calls[0][1] and 'TEST' not in calls[0][1]
 
 
-@pytest.mark.parametrize('time,phase', [('12:14', None), ('12:15', 'midday'), ('13:00', 'midday'),
+@pytest.mark.parametrize('time,phase', [('12:14', 'morning'), ('12:15', 'midday'), ('13:00', 'midday'),
                                        ('14:30', None), ('16:00', None), ('17:00', 'close'), ('22:00', 'close')])
 def test_due_slots_and_restart_windows(monkeypatch, time, phase):
     monkeypatch.setattr(scheduler, '_scheduler_state', {**scheduler._scheduler_state,
@@ -241,7 +241,8 @@ def test_actual_midday_job_never_touches_ordinary_recommendations(monkeypatch):
         'api.news_sentiment_engine': types.SimpleNamespace(process_exchange_news=lambda *_, **kwargs: (True,1)),
         'api.corporate_actions_engine': types.SimpleNamespace(process_exchange_corporate_actions=lambda *a, **k: (True,1)),
         'api.short_swings_daily': types.SimpleNamespace(run_daily_short_swings=lambda **_: {'success': True}),
-        'api.cache_invalidation': types.SimpleNamespace(invalidate_daily_cache=lambda steps: invalidations.append(copy.deepcopy(steps))),
+        'jobs.daily_disclosures_sync': types.SimpleNamespace(run_incremental_sync=lambda: {'added': 0}),
+        'api.cache_invalidation': types.SimpleNamespace(invalidate_daily_cache=lambda steps, **kwargs: invalidations.append(copy.deepcopy(steps)) or {'invalidated': []}),
     }
     for name, module in replacements.items(): monkeypatch.setitem(sys.modules, name, module)
     import time

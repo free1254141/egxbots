@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<title>EGX BOTS — Smart DCA 2D Reel (Ink & Gouache)</title>
+<style>
+  @font-face {
+    font-family: 'Noto Kufi Arabic';
+    src: url('./assets/NotoKufiArabic-Bold.ttf') format('truetype');
+    font-weight: 700;
+    font-display: block;
+  }
+  html, body { margin: 0; background: #0e0c0a; }
+  #stage { position: relative; width: 1080px; height: 1920px; overflow: hidden; }
+  #c { position: absolute; inset: 0; width: 1080px; height: 1920px; }
+  #err { position: absolute; top: 8px; left: 8px; color: #ff6b6b; font: 12px monospace; white-space: pre-wrap; max-width: 70ch; z-index: 5; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c" width="1080" height="1920"></canvas>
+  <div id="err"></div>
+</div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

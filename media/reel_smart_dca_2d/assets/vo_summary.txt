@@ -1,0 +1,8 @@
+voice=ar-EG-ShakirNeural (edge-tts)
+total=42.10s
+beat 1: 0.00->5.70 (5.40s, 7 words)
+beat 2: 5.70->11.16 (5.16s, 11 words)
+beat 3: 11.16->20.48 (9.02s, 17 words)
+beat 4: 20.48->26.37 (5.59s, 8 words)
+beat 5: 26.37->34.73 (8.06s, 15 words)
+beat 6: 34.73->42.10 (6.62s, 10 words)

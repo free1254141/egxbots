@@ -108,7 +108,7 @@ export default async function FairValuePage() {
 
   const slimInitialReport =
     initialReport && Array.isArray(initialReport.stocks)
-      ? { ...initialReport, stocks: initialReport.stocks.slice(0, 40) }
+      ? { ...initialReport, stocks: initialReport.stocks.slice(0, 24) }
       : initialReport;
 
   return (

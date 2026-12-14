@@ -56,7 +56,8 @@ export const metadata: Metadata = {
   },
 };
 
-const INITIAL_PAGE_SIZE = 24;
+// Keep the 14 SEO entries; the client paginates from the rendered length.
+const INITIAL_PAGE_SIZE = 14;
 
 function pickPriceMapForItems(
   items: DisclosureItem[],
@@ -115,7 +116,7 @@ async function getInitialDisclosuresData(): Promise<{
 
   const supabase = createClient(supabaseUrl, supabaseKey);
 
-  // Fetch initial 24 disclosures + compact status projection for summary counters (avoids serializing 2,000 rows in SSR HTML)
+  // Fetch the first page and a compact projection for summary counters.
   const [pageRes, statsRes] = await Promise.all([
     supabase
       .from("egx_disclosures")
@@ -248,7 +249,6 @@ export default async function DisclosuresPage() {
       />
       <DisclosuresClient
         initialDisclosures={items}
-        initialPool={items}
         initialStats={stats}
         priceMap={priceMap}
       />

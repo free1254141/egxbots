@@ -62,7 +62,16 @@ class SelectCacheTagsTests(unittest.TestCase):
 
     def test_symbols_tag_requires_inventory_step(self):
         steps = [step("sync_prices", "success"), step("sync_inventory", "skipped")]
+        self.assertNotIn(ci.TAG_SYMBOLS, ci.select_cache_tags(steps))
+        steps.append(step("sync_inventory", "success"))
         self.assertIn(ci.TAG_SYMBOLS, ci.select_cache_tags(steps))
+
+    def test_skipped_stages_do_not_invalidate_unrelated_data(self):
+        steps = [step("sync_prices", "success"), step("calculate_indicators", "success")]
+        steps.extend(step(name, "skipped") for name in (
+            "news_sentiment", "egx_disclosures", "generate_recommendations", "short_swings_daily"
+        ))
+        self.assertEqual(ci.select_cache_tags(steps), [ci.TAG_MARKET])
 
     def test_latest_status_wins_for_repeated_steps(self):
         steps = [
@@ -131,6 +140,18 @@ class SelectCacheTagsTests(unittest.TestCase):
         self.assertIn(ci.TAG_MARKET, result["invalidated"])
         self.assertIn(ci.TAG_NEWS, result["invalidated"])
         self.assertNotIn(ci.TAG_SYMBOLS, result["invalidated"])
+
+    def test_endpoint_rejection_does_not_fan_out(self):
+        for code in (401, 403, 429):
+            with self.subTest(code=code), mock.patch.dict(os.environ, {
+                "REVALIDATE_URL": "https://example.test/api/revalidate", "REVALIDATE_SECRET": "test"
+            }), mock.patch.object(ci, "invalidate_local_hf_caches", return_value=[]), mock.patch.object(
+                ci, "_post_revalidate", return_value=(None, f"HTTP {code}")
+            ) as post:
+                result = ci.invalidate_cache_tags([ci.TAG_MARKET, ci.TAG_NEWS], force=True)
+                post.assert_called_once()
+                self.assertEqual(result["invalidated"], [])
+                self.assertEqual(result["error"], f"HTTP {code}")
 
     def test_invalidation_falls_back_per_tag_after_batch_500(self):
         steps = [

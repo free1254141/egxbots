@@ -1566,6 +1566,41 @@ def parse_dsml_tool_calls(text: str) -> List[Dict[str, Any]]:
     return tool_calls
 
 
+def _image_valuation(vision, payloads):
+    """Join each visible lot to its own quote. Never total partial or mixed currency data."""
+    from decimal import Decimal, InvalidOperation
+    if not vision or vision.get("image_type") != "portfolio":
+        return None
+    quotes = {str(q.get("symbol")).upper(): q for result in payloads
+              for q in (result.get("stocks") or []) if isinstance(q, dict) and q.get("close") is not None}
+    lots = vision.get("symbols") or []
+    rows = []
+    currencies = set()
+    cost = value = Decimal(0)
+    for lot in lots:
+        symbol = str(lot.get("symbol")).upper()
+        v = lot.get("visible_values") or {}
+        q = quotes.get(symbol, {})
+        try:
+            n, avg, close = (Decimal(str(x)) for x in (v.get("quantity"), v.get("average_price"), q.get("close")))
+            if not all(x.is_finite() and x > 0 for x in (n, avg, close)):
+                continue
+        except InvalidOperation:
+            continue
+        currencies.add(q.get("currency"))
+        cost += n * avg
+        value += n * close
+        rows.append(dict(symbol=symbol, quantity=str(n), average=str(avg), close=str(close),
+                         currency=q.get("currency"), pnl=str(n * (close - avg))))
+    if not rows:
+        return None
+    result = {"lots": rows, "total": None}
+    if len(rows) == len(lots) and len(currencies) == 1 and all(currencies):
+        result["total"] = dict(cost=str(cost), value=str(value), pnl=str(value-cost),
+                               return_pct=str(round((value-cost)*100/cost, 2)))
+    return result
+
+
 async def run_agentic_chat_stream(
     message: str,
     history: Optional[List[Dict[str, Any]]] = None,
@@ -1703,8 +1738,8 @@ async def _run_agentic_chat_stream_impl(
         else f"تنبيه تقويمي: اليوم ({cairo_day_ar}) يوم عمل وتداول رسمي في البورصة المصرية وليس عطلة الجمعة/السبت — اعتمد تاريخ أحدث جلسة في الأدوات ولا تصف يوم {cairo_day_ar} بالعطلة."
     )
     date_context = (
-        f"📅 التوقيت الحالي: القاهرة {cairo_day_ar} {now_cairo.strftime('%Y-%m-%d %H:00')} | "
-        f"الرياض {riyadh_day_ar} {now_riyadh.strftime('%Y-%m-%d %H:00')}. {session_day_note} "
+        f"📅 التوقيت الحالي: القاهرة {cairo_day_ar} {now_cairo.strftime('%Y-%m-%d %H:%M')} | "
+        f"الرياض {riyadh_day_ar} {now_riyadh.strftime('%Y-%m-%d %H:%M')}. {session_day_note} "
         f"تبويب السوق النشط حالياً في الواجهة: {active_mkt_desc} "
         "(يُستخدم فقط كخيار افتراضي للأسئلة العامة غير المحددة، ويمكنك دائماً خدمة جميع الأسواق المتاحة في قاعدة البيانات معاً). "
         f"{telegram_channel_guidance} "
@@ -1892,6 +1927,17 @@ async def _run_agentic_chat_stream_impl(
         yield "data: [DONE]\n\n"
         return
 
+    attachment_only = bool(vision_data and vision_data.get("image_type") in ("portfolio", "chart", "table", "market_depth")
+                           and not vision_data.get("account_requested"))
+    if attachment_only:
+        if not vision_data.get("history_requested"):
+            del formatted_messages[history_start_idx:history_end_idx]
+            history_end_idx = history_start_idx
+            has_conversation_history = False
+        if not is_b2b and not is_group_context and standing_prompt:
+            formatted_messages = [m for m in formatted_messages if m.get("content") != standing_prompt]
+        formatted_messages.append({"role": "system", "content":
+            "موضوع الطلب هو المرفق الحالي حصراً. استخدم الحوار السابق عند طلب المقارنة فقط وافصل بيانات كل مصدر. اعتمد كميات وتكلفة الصورة فقط ولا تفترض أنها قديمة. للشارت حلل الرسم الرئيسي دون قائمة المتابعة. لا تخلط بيانات المؤشر بأسهم جانبية."})
     # Inject symbol hints if detected in user message, context, or vision
     hints = known_symbol_hints(message)
     hints = _prioritize_active_market_hints(hints, ui_exch, message)
@@ -1901,7 +1947,7 @@ async def _run_agentic_chat_stream_impl(
             for s in vision_data.get("symbols", [])
             if s.get("symbol")
         ]
-        for vsym in vision_symbols:
+        for vsym in reversed(vision_symbols):
             if not any(vsym in h.get("symbols", []) for h in hints):
                 hints.insert(0, {"name": vsym, "symbols": [vsym]})
 
@@ -1938,6 +1984,8 @@ async def _run_agentic_chat_stream_impl(
             ),
         })
 
+    formatted_messages.append({"role": "system", "content":
+        "إذا طلب المستخدم الاختصار، يتقدم طلبه على جميع قوالب التحليل المطول. أجب في 3 نقاط وبحد أقصى 80 كلمة بلا جداول. اكتب اليوم المطابق للتاريخ فقط دون بدائل، وافصل توقيت السؤال عن توقيت اللقطة."})
     # Append vision context and user message
     if vision_data:
         vision_context_str = format_vision_context_for_prompt(vision_data)
@@ -1951,7 +1999,7 @@ async def _run_agentic_chat_stream_impl(
             clean_user_text = "تم إرفاق صورة."
         formatted_messages.append({"role": "user", "content": clean_user_text})
 
-        if vision_symbols:
+        if vision_symbols and attachment_only:
             prompt_instruction = (
                 f"استدعِ فوراً أداة get_stock فقط (ولا تستدعِ get_stock_levels المكررة) للرموز المستخرجة من الصورة: {', '.join(vision_symbols)} "
                 f"لجلب أسعار الإغلاق ومستويات الدعم والمقاومة ووقف الخسارة المدمجة، ومقارنتها بأسعار الشراء وكميات المراكز المستخرجة من الصورة لتقديم تحليل مالي وفني متكامل."
@@ -2293,6 +2341,8 @@ async def _run_agentic_chat_stream_impl(
         else [t for t in AGENTIC_TOOLS_SCHEMA if (t.get("function") or {}).get("name") != "get_recommendations"]
     )
 
+    if attachment_only:
+        active_tools_schema = [t for t in active_tools_schema if t["function"]["name"].startswith(("get_", "search_", "calculate_"))]
     fetched_stock_syms_turn: set = set()
     fetched_disc_syms_turn: set = set()
     searched_keys_turn: set = set()
@@ -2585,6 +2635,12 @@ async def _run_agentic_chat_stream_impl(
                     default_market=tool_default_mkt,
                 )
                 results_by_idx.update(search_short_circuits)
+                if attachment_only:
+                    allowed = {t["function"]["name"] for t in active_tools_schema}
+                    for idx, name, _ in active_prepared_calls:
+                        if name not in allowed:
+                            results_by_idx[idx] = {"status": "skipped", "reason": "Use current attachment only"}
+                    active_prepared_calls = [c for c in active_prepared_calls if c[1] in allowed]
                 pf_calls = [c for c in active_prepared_calls if c[1] == "manage_portfolio"]
                 if len(pf_calls) > 1:
                     # Run mutating manage_portfolio ops sequentially first, then read-only/view ops
@@ -2724,6 +2780,10 @@ async def _run_agentic_chat_stream_impl(
                 )
                 yield f"data: {json.dumps({'type': 'status', 'status': 'quant_engine', 'step_id': 'quant_verify', 'message': _build_quant_stage_label(round_tool_names, visuals_data)}, ensure_ascii=False)}\n\n"
 
+                valuation = _image_valuation(vision_data, turn_tool_payloads)
+                if valuation:
+                    formatted_messages.append({"role": "system", "content":
+                        "حساب المرفق قبل الرسوم، اعرضه أولاً منفصلاً عن الحساب المسجل. عند غياب الإجمالي لا تجمع بيانات ناقصة أو عملات مختلفة. " + json.dumps(valuation, ensure_ascii=False)})
                 # For confirmed standalone requests inside a multi-turn session, strip prior turns
                 # before Round 2 synthesis so saved shared cache contains zero cross-stock bleed and saves input tokens.
                 if (
@@ -2808,6 +2868,9 @@ async def _run_agentic_chat_stream_impl(
                         # DSML safety fallback: if synthesis emitted only DSML tool calls, execute them and synthesize once cleanly
                         if not filtered_synth and ("DSML" in synth_content or "dsml" in synth_content):
                             dsml_extra_calls = parse_dsml_tool_calls(synth_content)
+                            if attachment_only:
+                                allowed_names = {t["function"]["name"] for t in active_tools_schema}
+                                dsml_extra_calls = [tc for tc in dsml_extra_calls if tc["function"]["name"] in allowed_names]
                             if dsml_extra_calls:
                                 logger.warning(f"[agentic_chat] Synthesis emitted DSML fallback ({len(dsml_extra_calls)} calls); executing cleanly")
                                 extra_default_mkt = effective_market if not is_cross_market else ui_exch
