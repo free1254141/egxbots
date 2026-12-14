@@ -296,7 +296,7 @@ compress: true,
         headers: [
           {
             key: 'Cache-Control',
-            value: 'public, max-age=0, must-revalidate',
+            value: 'public, max-age=3600, s-maxage=604800, stale-while-revalidate=2592000',
           },
           {
             key: 'Vercel-CDN-Cache-Control',
@@ -314,7 +314,7 @@ compress: true,
         headers: [
           {
             key: 'Cache-Control',
-            value: 'public, max-age=0, must-revalidate',
+            value: 'public, max-age=300, s-maxage=604800, stale-while-revalidate=86400',
           },
           {
             key: 'Vercel-CDN-Cache-Control',
@@ -368,7 +368,7 @@ compress: true,
         headers: [
           {
             key: 'Cache-Control',
-            value: 'public, max-age=0, must-revalidate',
+            value: 'public, max-age=3600, s-maxage=604800, stale-while-revalidate=2592000',
           },
           {
             key: 'Vercel-CDN-Cache-Control',
@@ -399,11 +399,11 @@ compress: true,
         ],
       },
       {
-        source: '/(chart|chat|scanner/ai|scanner/market|stocks|blogs|blogs/:path*|markets/:path*|dividends/:path*)',
+        source: '/(chart|scanner/ai|scanner/market|stocks|blogs|blogs/:path*|markets/:path*|dividends/:path*)',
         headers: [
           {
             key: 'Cache-Control',
-            value: 'public, max-age=0, must-revalidate',
+            value: 'public, max-age=300, s-maxage=604800, stale-while-revalidate=2592000',
           },
           {
             key: 'Vercel-CDN-Cache-Control',
@@ -418,6 +418,26 @@ compress: true,
       {
         // Public reports, news, and backtest track-record pages (weekend-proof 7-day CDN cache)
         source: '/(reports|reports/:path*|news|scanner/backtests|track-record)',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'public, max-age=3600, s-maxage=604800, stale-while-revalidate=2592000',
+          },
+          {
+            key: 'Vercel-CDN-Cache-Control',
+            value: 'public, s-maxage=604800, stale-while-revalidate=2592000, stale-if-error=2592000',
+          },
+          {
+            key: 'CDN-Cache-Control',
+            value: 'public, s-maxage=604800, stale-while-revalidate=2592000',
+          },
+        ],
+      },
+      {
+        // TWA/APK shell: browser always revalidates so app updates show immediately.
+        // The CDN still caches for 7 days (stale-while-revalidate) per Vercel Zero-CPU doc:
+        // revalidation is served from CDN/304 and does not invoke a Function (0 Fluid CPU).
+        source: '/chat',
         headers: [
           {
             key: 'Cache-Control',
