@@ -29,7 +29,7 @@ import {
     Target, ShieldAlert, Cpu, BookOpen, TrendingUp as Bullish, Calendar,
     Award, ArrowUpRight, ArrowDownRight, Minus, ExternalLink, ShieldCheck,
     Share2, Loader2, Download, Check, Copy, Send, MessageCircle, Lock, Crown,
-    LineChart, PieChart, BarChart3, Activity, History, Trophy, Zap
+    LineChart, PieChart, BarChart3, Activity, History, Trophy, Zap, Scale
 } from "lucide-react";
 import { isShariaCompliant } from "@/lib/shariaStocks";
 import { toPng } from "html-to-image";
@@ -2303,11 +2303,21 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         );
     };
 
+    function selectStrategy(strategy: TradeStrategy) {
+        if (strategy === mainTab) return;
+        setMainTab(strategy);
+        setCurrentPage(1);
+        const url = new URL(window.location.href);
+        url.searchParams.set("tab", strategy !== "medium_swings" ? strategy :
+            activeTab === "active" ? "bots" : activeTab);
+        window.history.replaceState(null, "", url);
+    }
+
     // ─── Main Table ────────────────────────────────────────────────────────────
     return (
         <div
             onClick={handleLandingClick}
-            className={`w-full min-w-0 max-w-none mx-auto flex flex-col space-y-4 sm:space-y-6 ${isLandingPage && !user ? "cursor-pointer" : ""}`}
+            className={`w-full min-w-0 max-w-none mx-auto flex flex-col space-y-4 md:space-y-6 ${isLandingPage && !user ? "cursor-pointer" : ""}`}
         >
             {/* Dialog */}
             {renderDialog()}
@@ -2318,22 +2328,108 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
             {renderShareDialog()}
 
             {limit === Infinity && (!isLandingPage || user) && (
-                <div className="sticky top-[var(--header-offset,68px)] z-40 min-w-0">
-                    <TradeStrategyTabs selected={mainTab} isAr={isAr} onSelect={(strategy) => {
-                        if (strategy === mainTab) return;
-                        setMainTab(strategy);
-                        setCurrentPage(1);
-                        const url = new URL(window.location.href);
-                        const next = strategy !== "medium_swings" ? strategy :
-                            activeTab === "active" ? "bots" : activeTab;
-                        url.searchParams.set("tab", next);
-                        window.history.replaceState(null, "", url);
-                    }} />
+                <div className="sticky top-[var(--header-offset,68px)] z-40 min-w-0 md:hidden">
+                    <TradeStrategyTabs selected={mainTab} isAr={isAr} onSelect={selectStrategy} />
                 </div>
             )}
 
-            {limit === Infinity && (!isLandingPage || user) && mainTab === "medium_swings" && (
-                <MarketOverviewSummary isAr={isAr} onOpen={() => router.push("/scanner/market")} />
+            {limit === Infinity && (!isLandingPage || user) && (
+                <div className={mainTab === "medium_swings" ? undefined : "hidden md:block"}>
+                    <MarketOverviewSummary isAr={isAr} onOpen={() => router.push("/scanner/market")} />
+                </div>
+            )}
+
+            {/* ── Top-Level Systems Navigation Bar (4 Unified Systems Tabs) ────────────────────────── */}
+            {limit === Infinity && (!isLandingPage || user) && (
+                <div className="hidden md:block sticky top-[var(--header-offset,68px)] z-40 mb-4 sm:mb-6 px-1 sm:px-2 md:px-4 lg:px-6">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 border-2 sm:border-4 border-black dark:border-white bg-zinc-100/95 dark:bg-zinc-900/95 backdrop-blur-md shadow-[3px_3px_0px_rgba(0,0,0,1)] sm:shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[3px_3px_0px_rgba(255,255,255,1)] dark:sm:shadow-[4px_4px_0px_rgba(255,255,255,1)] p-1.5 sm:p-2 md:p-2.5 gap-1.5 sm:gap-2 select-none">
+                        {[
+                            {
+                                id: "medium_swings",
+                                shortLabel: isAr ? "إشارات المدى المتوسط 📈" : "Medium Signals 📈",
+                                label: isAr ? "إشارات المدى المتوسط 📈" : "Medium-Term Signals 📈",
+                                subtitle: isAr ? "تحليل الاتجاه الفني (2 إلى 6 أسابيع)" : "Trend Technical Analysis (2–6 Weeks)",
+                                icon: Layers,
+                            },
+                            {
+                                id: "short_swings",
+                                shortLabel: isAr ? "إشارات المدى القصير ⚡" : "Short Signals ⚡",
+                                label: isAr ? "إشارات المدى القصير ⚡" : "Short-Term Signals ⚡",
+                                subtitle: isAr ? "رصد الزخم الفني (3 إلى 10 جلسات)" : "Momentum Technical Scan (3–10 Sessions)",
+                                icon: Zap,
+                                isSpecial: true,
+                                isShortSwings: true,
+                            },
+                            {
+                                id: "fast_scanner",
+                                shortLabel: isAr ? "إشارات الرصد اللحظي 🎯 (BETA)" : "Intraday Signals 🎯 (BETA)",
+                                label: isAr ? "إشارات الرصد اللحظي 🎯 (BETA)" : "Intraday Fast Signals 🎯 (BETA)",
+                                subtitle: isAr ? "رادار السيولة السريع (1 إلى 4 جلسات)" : "15m Liquidity Radar (1–4 Sessions)",
+                                icon: Target,
+                                isSpecial: true,
+                                isFastScanner: true,
+                                badge: "BETA",
+                            },
+                            {
+                                id: "comparison",
+                                shortLabel: isAr ? "مقارنة الأنظمة ⚖️" : "3-Systems Compare ⚖️",
+                                label: isAr ? "مقارنة الأنظمة الثلاثة ⚖️" : "3-Systems Comparison ⚖️",
+                                subtitle: isAr ? "مقارنة الأداء والإحصائيات التاريخية" : "Head-to-head empirical metrics",
+                                icon: Scale,
+                            },
+                        ].map(tab => {
+                            const isSelected = mainTab === tab.id;
+                            const Icon = tab.icon;
+                            return (
+                                <button
+                                    key={tab.id}
+                                    type="button"
+                                    aria-pressed={isSelected}
+                                    onClick={() => selectStrategy(tab.id as TradeStrategy)}
+                                    className={`py-2 px-2 sm:py-3 sm:px-3.5 md:px-4 font-black text-xs sm:text-sm flex items-center justify-between gap-1 sm:gap-2 transition-all duration-100 active:scale-98 border-2 cursor-pointer ${
+                                        isSelected
+                                            ? ((tab as any).isShortSwings
+                                                ? "bg-gradient-to-r from-amber-500 to-orange-500 text-black border-black shadow-[2px_2px_0px_#000]"
+                                                : (tab as any).isFastScanner
+                                                ? "bg-gradient-to-r from-emerald-400 to-teal-400 text-black border-black shadow-[2px_2px_0px_#000]"
+                                                : tab.id === "comparison"
+                                                ? "bg-[#FFE600] text-black border-black shadow-[2px_2px_0px_#000]"
+                                                : "bg-black dark:bg-white border-black dark:border-white text-white dark:text-black shadow-[2px_2px_0px_rgba(0,0,0,0.2)]")
+                                            : ((tab as any).isShortSwings
+                                                ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/40 hover:bg-amber-500/20"
+                                                : (tab as any).isFastScanner
+                                                ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/40 hover:bg-emerald-500/20"
+                                                : "bg-white dark:bg-zinc-950 text-black dark:text-white border-transparent hover:bg-zinc-50 dark:hover:bg-zinc-800")
+                                    }`}
+                                >
+                                    <div className="flex items-center gap-1.5 sm:gap-2 truncate">
+                                        <Icon className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${isSelected ? ((tab as any).isShortSwings || (tab as any).isFastScanner || tab.id === "comparison" ? "text-black" : "text-amber-400 dark:text-zinc-900") : (tab as any).isShortSwings ? "text-amber-500" : (tab as any).isFastScanner ? "text-emerald-500" : "text-zinc-500"}`} />
+                                        <div className="truncate text-start">
+                                            <span className="font-black truncate block sm:hidden text-[10px] leading-tight">{tab.shortLabel}</span>
+                                            <span className="font-black truncate hidden sm:block text-xs sm:text-sm">{tab.label}</span>
+                                            <span className={`text-[10px] font-bold hidden md:block truncate opacity-80 ${isSelected ? ((tab as any).isShortSwings || (tab as any).isFastScanner || tab.id === "comparison" ? "text-zinc-900" : "text-zinc-300 dark:text-zinc-700") : "text-zinc-500"}`}>
+                                                {tab.subtitle}
+                                            </span>
+                                        </div>
+                                    </div>
+                                    {(tab as any).isSpecial && (
+                                        <span className={`px-1 py-0.2 sm:px-1.5 sm:py-0.5 text-[8px] sm:text-[10px] font-black uppercase tracking-wider shrink-0 border border-black ${
+                                            (tab as any).badge === "BETA"
+                                                ? isSelected
+                                                    ? "bg-black text-cyan-300"
+                                                    : "bg-cyan-400 text-black"
+                                                : isSelected
+                                                ? "bg-black text-[#FFE600]"
+                                                : "bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950"
+                                        }`}>
+                                            {(tab as any).badge || "PRO"}
+                                        </span>
+                                    )}
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
             )}
 
             {/* ── Main View Switching ─────────────────────────────────────── */}

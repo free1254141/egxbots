@@ -1028,7 +1028,12 @@ export default function AIScannerPage() {
                     ? (language === "ar" ? "نتائج الاختبار العكسي" : "Backtest Results")
                     : activeTab === "similarity"
                         ? (language === "ar" ? "النماذج المتكررة (شبه ده)" : "Historical Similarity")
-                        : (language === "ar" ? "الصفقات" : "Trades")}
+                        : (
+                            <>
+                                <span className="md:hidden">{language === "ar" ? "الصفقات" : "Trades"}</span>
+                                <span className="hidden md:inline">{language === "ar" ? "أفضل الأسهم الشعبية تصنيفاً" : "Top Ranked Popular Stocks"}</span>
+                            </>
+                        )}
                 description={activeTab === "backtests"
                     ? t("backtest.subtitle")
                     : activeTab === "similarity"
@@ -1040,14 +1045,7 @@ export default function AIScannerPage() {
             {activeTab === "bots" && (
                 <div className="space-y-6">
                     {/* ── Telegram Notification Card ── */}
-                    {user && (
-                        <details dir={language === "ar" ? "rtl" : "ltr"} className="rounded-xl border border-zinc-200 p-2 dark:border-zinc-800">
-                            <summary className="cursor-pointer px-2 py-2 text-sm font-bold">
-                                {language === "ar" ? "تنبيهات الصفقات على تليجرام" : "Trade alerts on Telegram"}
-                            </summary>
-                            <TelegramNotificationCard />
-                        </details>
-                    )}
+                    {user && <TelegramNotificationCard />}
                     <RecommendationsTable hideTelegramToggle={true} />
                 </div>
             )}
