@@ -127,3 +127,21 @@ test.each([
 ])("maps existing tab URL %s to %s", (input, expected) => {
     expect(strategyFromTab(input)).toBe(expected);
 });
+
+test("More shows the Android pilot link directly, even before sign-in", () => {
+    const flag = process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT;
+    process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT = "1";
+    try {
+        jest.mocked(usePathname).mockReturnValue("/chat");
+        render(<><MobileBottomNav /><Header /></>);
+        fireEvent.click(screen.getByRole("button", { name: "المزيد" }));
+        const dialog = screen.getByRole("dialog", { name: "المزيد" });
+        const pilot = within(dialog).getByRole("link", { name: "اختبار إشعارات أندرويد" });
+        expect(pilot.getAttribute("href")).toBe("/profile/android-push");
+        fireEvent.click(pilot);
+        expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+        if (flag === undefined) delete process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT;
+        else process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT = flag;
+    }
+});

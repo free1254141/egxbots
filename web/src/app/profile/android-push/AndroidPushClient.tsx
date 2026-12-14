@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -52,21 +53,24 @@ async function post(body: object) {
     return data;
 }
 
-type Status = "loading" | "ready" | "unavailable" | "error";
+type Status = "loading" | "signed_out" | "ready" | "unavailable" | "error";
 
 export default function AndroidPushClient() {
-    const { user } = useAuth();
+    const { user, loading: authLoading } = useAuth();
     const { language } = useLanguage();
     const ar = language === "ar";
     const [status, setStatus] = useState<Status>("loading");
     const [publicKey, setPublicKey] = useState("");
     const [enrolled, setEnrolled] = useState(false);
     const [android, setAndroid] = useState(false);
+    const [canEnroll, setCanEnroll] = useState(false);
     const [busy, setBusy] = useState(false);
     const [notice, setNotice] = useState("");
 
     useEffect(() => {
-        setAndroid(window.isSecureContext && /Android/i.test(navigator.userAgent) &&
+        const androidDevice = /Android/i.test(navigator.userAgent);
+        setAndroid(androidDevice);
+        setCanEnroll(androidDevice && window.isSecureContext &&
             "Notification" in window && "serviceWorker" in navigator && "PushManager" in window);
     }, []);
 
@@ -75,7 +79,8 @@ export default function AndroidPushClient() {
         setPublicKey("");
         setEnrolled(false);
         setNotice("");
-        if (!user?.id) { setStatus("unavailable"); return; }
+        if (authLoading) { setStatus("loading"); return; }
+        if (!user?.id) { setStatus("signed_out"); return; }
         setStatus("loading");
         void fetch(API, { cache: "no-store", signal: controller.signal }).then(async (res) => {
             if (res.status === 404) { if (!controller.signal.aborted) setStatus("unavailable"); return; }
@@ -87,19 +92,34 @@ export default function AndroidPushClient() {
             setStatus("ready");
         }).catch(() => { if (!controller.signal.aborted) setStatus("error"); });
         return () => controller.abort();
-    }, [user?.id]);
+    }, [authLoading, user?.id]);
 
-    async function operate(action: "enroll" | "disable" | "test") {
+    async function operate(action: "enroll" | "disable" | "test" | "local") {
         if (busy || status !== "ready") return;
         setBusy(true);
         setNotice("");
         try {
-            if (action === "enroll") {
+            if (action === "enroll" || action === "local") {
                 // Must be called directly from the click, before awaiting worker setup.
                 const permission = Notification.permission === "granted"
                     ? "granted" : await Notification.requestPermission();
                 if (permission !== "granted") throw new Error("permission");
                 const worker = await getWorker();
+                if (action === "local") {
+                    // Test Android/browser display without invoking the sender,
+                    // altering the registration or contacting the push provider.
+                    await worker.showNotification("ARTORO", {
+                        body: ar ? "اختبار عرض الإشعار من الموبايل ده." : "Local display test from this phone.",
+                        icon: "/icon-192.png",
+                        tag: "artoro-android-local-test",
+                        lang: ar ? "ar" : "en",
+                        dir: ar ? "rtl" : "ltr",
+                    });
+                    setNotice(ar
+                        ? "الموبايل قبل طلب العرض المحلي. لو ظهر في شريط الإشعارات، يبقى عرض الإشعار شغّال. الاختبار ده ما بيختبرش الإرسال من السيرفر."
+                        : "The phone accepted a local display request. If it appears in the notification tray, display works. This doesn't test server delivery.");
+                    return;
+                }
                 const key = applicationServerKey(publicKey);
                 let subscription = await worker.pushManager.getSubscription();
                 if (subscription) {
@@ -147,13 +167,19 @@ export default function AndroidPushClient() {
         <section dir={ar ? "rtl" : "ltr"} className="mx-auto my-8 max-w-lg space-y-4 rounded-2xl border border-zinc-500 p-5">
             <h1 className="text-xl font-bold">{ar ? "اختبار إشعارات أندرويد" : "Android push test"}</h1>
             {status === "loading" && <p>{ar ? "جارٍ التحميل…" : "Loading…"}</p>}
-            {status === "unavailable" && <p>{ar ? "الاختبار متاح للحساب المخصص له بعد تسجيل الدخول." : "Sign in with the account selected for this test."}</p>}
+            {status === "signed_out" && <div className="space-y-3">
+                <p>{ar ? "سجّل الدخول بحساب الاختبار، وبعدها افتح نفس رابط الاختبار تاني." : "Sign in with the test account, then reopen this test link."}</p>
+                <Link href="/login" prefetch={false} className={`inline-flex items-center ${buttonClass}`}>{ar ? "تسجيل الدخول" : "Sign in"}</Link>
+            </div>}
+            {status === "unavailable" && <p>{ar ? "الاختبار مش متاح للحساب اللي فاتح دلوقتي. اتأكد إنك على حساب الاختبار." : "This account cannot use the test. Check you are signed into the test account."}</p>}
             {status === "error" && <p>{ar ? "الاختبار مش متاح دلوقتي." : "The test is not ready yet."}</p>}
             {status === "ready" && <>
                 <p className="text-sm">{ar ? "سجّل الموبايل من الـAPK. التسجيل بيستبدل أي موبايل سبق تسجيله للاختبار." : "Enroll from the APK. Enrolling replaces the previously enrolled test phone."}</p>
+                {android && !canEnroll && <p className="text-sm">{ar ? "المتصفح الحالي مش بيدعم تسجيل الإشعارات. افتح التطبيق أو جرّب Chrome على نفس الموبايل." : "This browser cannot enroll for push. Use the app or Chrome on this Android phone."}</p>}
                 <div className="flex flex-wrap gap-2">
-                    {android && <button type="button" className={buttonClass} disabled={busy} onClick={() => void operate("enroll")}>{ar ? "تسجيل الموبايل ده" : "Enroll this phone"}</button>}
-                    {android && enrolled && <button type="button" className={buttonClass} disabled={busy} onClick={() => void operate("disable")}>{ar ? "إلغاء التسجيل" : "Unenroll"}</button>}
+                    {canEnroll && <button type="button" className={buttonClass} disabled={busy} onClick={() => void operate("enroll")}>{ar ? "تسجيل الموبايل ده" : "Enroll this phone"}</button>}
+                    {canEnroll && <button type="button" className={buttonClass} disabled={busy} onClick={() => void operate("local")}>{ar ? "اختبار عرض الإشعار على الموبايل ده" : "Test notification display on this phone"}</button>}
+                    {canEnroll && enrolled && <button type="button" className={buttonClass} disabled={busy} onClick={() => void operate("disable")}>{ar ? "إلغاء التسجيل" : "Unenroll"}</button>}
                     <button type="button" className={buttonClass} disabled={busy || !enrolled} onClick={() => void operate("test")}>{ar ? "إرسال إشعار تجريبي" : "Send test notification"}</button>
                 </div>
                 {notice && <p role="status" className="text-sm">{notice}</p>}

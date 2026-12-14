@@ -29,3 +29,15 @@ test('Trades HTML revalidates in the browser while retaining the Vercel CDN cach
   assert.match(response.headers.get('cache-control'), /max-age=0, must-revalidate/);
   assert.match(response.headers.get('vercel-cdn-cache-control'), /s-maxage=604800/);
 });
+
+test('Android launch revalidates both the redirect and Home, without changing regular web cache', async () => {
+  const entry = await resolve('/chat?source=twa');
+  const home = await resolve('/?source=twa');
+  const release = await resolve('/artoro-release.json');
+  for (const response of [entry, home, release]) {
+    assert.equal(response.headers.get('vercel-cdn-cache-control'), 'public, s-maxage=15');
+    assert.match(response.headers.get('cache-control'), /max-age=0, must-revalidate/);
+  }
+  const webHome = await resolve('/');
+  assert.match(webHome.headers.get('vercel-cdn-cache-control'), /s-maxage=604800/);
+});

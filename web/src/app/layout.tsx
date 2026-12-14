@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Suspense } from "react";
 import Providers from "@/app/providers";
 import Header from "@/components/Header";
+import ArtoroAutoUpdate from "@/components/ArtoroAutoUpdate";
 import MobileBottomNav from "@/components/MobileBottomNav";
 import Footer from "@/components/Footer";
 import ChatWidget from "@/components/ChatWidget";
@@ -183,6 +184,7 @@ export default function RootLayout({
           />
         </noscript>
         <Providers>
+          <Suspense fallback={null}><ArtoroAutoUpdate /></Suspense>
           <Suspense fallback={null}><MobileBottomNav /></Suspense>
           <Suspense fallback={null}><Header /></Suspense>
           <main id="main-content" className="app-content-shell w-full pt-[var(--header-offset,88px)] pb-12 px-3 sm:px-6 md:px-8 mx-auto max-w-[1800px]">

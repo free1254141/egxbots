@@ -227,7 +227,7 @@ export default function NotificationBell({ inDrawer = false, onNavigate }: { inD
             )}
           </div>
 
-          {process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT === "1" && (
+          {!inDrawer && process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT === "1" && (
             <Link
               href="/profile/android-push"
               prefetch={false}

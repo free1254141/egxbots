@@ -21,8 +21,7 @@ not change Telegram delivery or existing in-app notifications.
      Without it the page remains reachable by URL, scoped by server authorization.
    - Use the project's existing server Supabase service credential.
 4. Once the approved release is live, open the APK on Android (Chrome as TWA
-   provider), sign in as the pilot, navigate to **More → Notifications → Android
-   push test**, enroll that phone, and allow notifications if prompted. Enrolling
+   provider), sign in as the pilot, navigate to **More → Android push test**, enroll that phone, and allow notifications if prompted. Enrolling
    replaces the registered pilot device. No APK rebuild should be needed for a
    Chrome TWA with the existing notifications declaration/delegation.
 5. Close the app normally (not Android **Force stop**). From a second browser,
@@ -31,6 +30,12 @@ not change Telegram delivery or existing in-app notifications.
    notification in Android's system tray and confirm tapping it opens the
    test page, not chat. If not visible, check app/Chrome notification permissions
    and verify that Chrome is serving the TWA.
+   To isolate Android display from Push transport, select **Test notification
+   display on this phone** on the Android device. It requests a local system
+   notification without sending a push, consuming the send cooldown, or
+   changing the device registration. If local display works but a provider-
+   accepted test isn't visible, check the browser's background delivery and
+   the Chrome/TWA permissions separately.
 6. Use **Unenroll** on the enrolled phone when done. Removing the public link
    is only cosmetic; unset `ARTORO_PUSH_PILOT_USER_ID` to shut down the pilot.
    The owner can remove the old subscription record as part of authorized

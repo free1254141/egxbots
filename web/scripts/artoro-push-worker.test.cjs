@@ -48,3 +48,14 @@ test("worker ignores bad/unrecognized push and test click opens the status page,
     assert.equal(closed, true);
     assert.deepEqual(opened, ["https://egxbots.com/profile/android-push"]);
 });
+
+test("clicking a local display diagnostic also opens the test screen", async () => {
+    const { handlers, opened } = worker();
+    let pending;
+    handlers.get("notificationclick")({
+        notification: { tag: "artoro-android-local-test", close() {} },
+        waitUntil: (promise) => { pending = promise; },
+    });
+    await pending;
+    assert.deepEqual(opened, ["https://egxbots.com/profile/android-push"]);
+});

@@ -13,7 +13,7 @@ self.addEventListener("push", (event) => {
 });
 
 self.addEventListener("notificationclick", (event) => {
-  if (event.notification.tag !== "artoro-android-test") return;
+  if (!["artoro-android-test", "artoro-android-local-test"].includes(event.notification.tag)) return;
   event.notification.close();
   const target = new URL("/profile/android-push", self.location.origin).href;
   event.waitUntil((async () => {

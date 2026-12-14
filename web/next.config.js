@@ -2,6 +2,10 @@
 const nextConfig = {
   devIndicators: { position: 'top-left' },
   reactStrictMode: true,
+  // Bake the same non-secret release id into the client and static JSON.
+  env: {
+    NEXT_PUBLIC_ARTORO_RELEASE: process.env.VERCEL_DEPLOYMENT_ID || process.env.VERCEL_GIT_COMMIT_SHA || process.env.NEXT_PUBLIC_ARTORO_RELEASE || '',
+  },
   images: {
     minimumCacheTTL: 2592000,
   },
@@ -395,7 +399,7 @@ compress: true,
         ],
       },
       {
-        // Top public pages: 5m browser cache + 7d Edge CDN cache so back/forward & repeat visits stay off Origin
+        // Home: browser revalidates the HTML, while the CDN keeps its long-lived public copy.
         source: '/',
         headers: [
           {
@@ -464,6 +468,26 @@ compress: true,
             key: 'CDN-Cache-Control',
             value: 'public, s-maxage=604800, stale-while-revalidate=2592000',
           },
+        ],
+      },
+      {
+        // The tiny SSG release document is deliberately not served stale.
+        source: '/artoro-release.json',
+        headers: [
+          { key: 'Cache-Control', value: 'public, max-age=0, must-revalidate' },
+          { key: 'Vercel-CDN-Cache-Control', value: 'public, s-maxage=15' },
+          { key: 'CDN-Cache-Control', value: 'public, s-maxage=15' },
+        ],
+      },
+      {
+        // Limit the short CDN window to Android's cold-entry URLs. Don't
+        // serve a stale launch redirect while warming a new deployment.
+        source: '/(|chat)',
+        has: [{ type: 'query', key: 'source', value: 'twa' }],
+        headers: [
+          { key: 'Cache-Control', value: 'public, max-age=0, must-revalidate' },
+          { key: 'Vercel-CDN-Cache-Control', value: 'public, s-maxage=15' },
+          { key: 'CDN-Cache-Control', value: 'public, s-maxage=15' },
         ],
       },
     ];

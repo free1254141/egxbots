@@ -894,7 +894,8 @@ export default function ChatWidget() {
     }
 
     return (
-        <div 
+        <div
+            data-artoro-update-block
             className={isChatRoute || isExpanded ? `fixed inset-0 z-[9999] flex flex-row h-[100dvh] max-h-[100dvh] w-full bg-[#09090b] overflow-hidden p-0 m-0 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] ${isChatRoute ? "mobile-nav-chat-page" : ""}` : `
                 fixed z-[9999] flex flex-row gap-2 bg-transparent origin-bottom-right
                 animate-in fade-in slide-in-from-bottom-5 duration-200

@@ -7,7 +7,7 @@ import { useLanguage } from "@/contexts/LanguageContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import {
     Globe, BarChart2, Brain, Activity, Menu, X, User, ChevronDown, BadgeDollarSign,
-    Search, Loader2, Sun, Moon, TrendingUp, Heart, Bot, FileText, Wallet, Sparkles, HelpCircle
+    Search, Loader2, Sun, Moon, TrendingUp, Heart, Bot, FileText, Wallet, Sparkles, HelpCircle, Bell
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
@@ -954,6 +954,18 @@ export default function Header() {
                                     <X className="h-5 w-5 text-black dark:text-white" />
                                 </button>
                             </div>
+
+                            {process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT === "1" && (
+                                <Link
+                                    href="/profile/android-push"
+                                    prefetch={false}
+                                    onClick={() => setMobileMenuOpen(false)}
+                                    className="mx-3 mb-2 mt-3 flex min-h-11 items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-sm font-bold text-amber-800 dark:text-amber-300"
+                                >
+                                    <Bell size={17} aria-hidden="true" />
+                                    {language === "ar" ? "اختبار إشعارات أندرويد" : "Android push test"}
+                                </Link>
+                            )}
 
                             <MarketSwitcher
                                 market={market}
