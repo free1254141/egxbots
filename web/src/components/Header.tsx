@@ -15,6 +15,7 @@ import { useMarket, type MarketMode } from "@/contexts/MarketContext";
 import { POPULAR_TASI_STOCKS, SAUDI_STOCK_NAMES_AR, isSaudiSymbol } from "@/lib/saudi-stocks";
 import { CANONICAL_STOCK_NAMES } from "@/lib/ai/stock-names";
 import { searchSymbols } from "@/lib/api";
+import { usesMobileBottomNav } from "@/lib/mobile-navigation";
 import PortfolioHeaderChip from "@/components/PortfolioHeaderChip";
 import NotificationBell from "@/components/NotificationBell";
 import QuickProfitGuideModal from "@/components/QuickProfitGuideModal";
@@ -617,7 +618,7 @@ export default function Header() {
     return (
         <>
         <header ref={headerRef} className="fixed top-0 left-0 right-0 z-[100] w-full border-b-4 border-black dark:border-white bg-white dark:bg-zinc-950 header-stable" dir="ltr">
-            <div ref={shellRef} className="mx-auto max-w-[1800px] w-full px-3 sm:px-4 md:px-6 py-2.5 flex items-center justify-between gap-2 md:gap-3">
+            <div ref={shellRef} className={`mx-auto max-w-[1800px] w-full px-3 sm:px-4 md:px-6 py-2.5 items-center justify-between gap-2 md:gap-3 ${usesMobileBottomNav(pathname) ? "hidden md:flex" : "flex"}`}>
                 {/* Brand */}
                 <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                     {/* Hanging Palestine Watermelon Pennant next to site logo */}
@@ -960,6 +961,12 @@ export default function Header() {
                                 language={language}
                                 variant="drawer"
                             />
+
+                            {user && (
+                                <div className="px-3 pt-2">
+                                    <NotificationBell inDrawer onNavigate={() => setMobileMenuOpen(false)} />
+                                </div>
+                            )}
 
                             {/* Nav links */}
                             <div className="px-3 py-2 flex flex-col gap-1">

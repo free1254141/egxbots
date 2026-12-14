@@ -26,7 +26,7 @@ interface UserNotificationRow {
   } | null;
 }
 
-export default function NotificationBell() {
+export default function NotificationBell({ inDrawer = false, onNavigate }: { inDrawer?: boolean; onNavigate?: () => void } = {}) {
   const { user } = useAuth();
   const { language } = useLanguage();
   const isAr = language === "ar";
@@ -120,10 +120,11 @@ export default function NotificationBell() {
       setItems([]);
       return;
     }
+    if (inDrawer && !open) return;
     if (fetchedUserRef.current === user.id) return;
     fetchedUserRef.current = user.id;
     void loadNotifications();
-  }, [user, loadNotifications]);
+  }, [user, loadNotifications, inDrawer, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -168,15 +169,17 @@ export default function NotificationBell() {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
         aria-label={isAr ? "الإشعارات وتوزيعات الكوبونات" : "Notifications & Dividends"}
         title={isAr ? "إشعارات المحفظة والكوبونات" : "Portfolio & Dividend Notifications"}
-        className={`relative h-9 w-9 flex items-center justify-center rounded-xl transition-all cursor-pointer ${
+        className={`relative flex items-center justify-center rounded-xl transition-all cursor-pointer ${inDrawer ? "min-h-11 w-full gap-2 px-3 text-sm font-bold" : "h-9 w-9"} ${
           open
             ? "bg-[#FFE600] text-black shadow-[0_0_16px_rgba(255,230,0,0.35)]"
             : "app-icon-button hover:text-white"
         }`}
       >
-        <Bell className="w-4 h-4" />
+        <Bell className="w-4 h-4 shrink-0" aria-hidden="true" />
+        {inDrawer && <span>{isAr ? "الإشعارات" : "Notifications"}</span>}
         {unreadCount > 0 && (
           <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-emerald-500 text-black text-[10px] font-black flex items-center justify-center leading-none ring-2 ring-zinc-950">
             {unreadCount > 9 ? "9+" : unreadCount}
@@ -187,7 +190,7 @@ export default function NotificationBell() {
       {open && (
         <div
           dir={isAr ? "rtl" : "ltr"}
-          className="fixed sm:absolute top-16 sm:top-full right-3 sm:right-0 sm:mt-2.5 w-[calc(100vw-1.5rem)] sm:w-[390px] rounded-2xl border border-zinc-200 dark:border-zinc-700/90 bg-white dark:bg-[#0d1117] shadow-[0_24px_60px_rgba(0,0,0,0.55)] z-[80] overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+          className={`${inDrawer ? "relative mt-2 w-full" : "fixed sm:absolute top-16 sm:top-full right-3 sm:right-0 sm:mt-2.5 w-[calc(100vw-1.5rem)] sm:w-[390px]"} rounded-2xl border border-zinc-200 dark:border-zinc-700/90 bg-white dark:bg-[#0d1117] shadow-[0_24px_60px_rgba(0,0,0,0.55)] z-[80] overflow-hidden animate-in fade-in zoom-in-95 duration-150`}
         >
           {/* Top Accent Bar */}
           <div className="h-1 w-full bg-gradient-to-r from-emerald-500 via-[#FFE600] to-amber-500" />
@@ -224,6 +227,17 @@ export default function NotificationBell() {
             )}
           </div>
 
+          {process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT === "1" && (
+            <Link
+              href="/profile/android-push"
+              prefetch={false}
+              onClick={() => { setOpen(false); onNavigate?.(); }}
+              className="block border-b border-zinc-200 px-4 py-3 text-sm font-bold dark:border-zinc-800"
+            >
+              {isAr ? "اختبار إشعارات أندرويد" : "Android push test"}
+            </Link>
+          )}
+
           {/* Notification List */}
           <div className="max-h-[340px] overflow-y-auto divide-y divide-zinc-200/80 dark:divide-zinc-800/80">
             {items.length === 0 ? (
@@ -241,7 +255,7 @@ export default function NotificationBell() {
                 </p>
                 <Link
                   href="/dividends"
-                  onClick={() => setOpen(false)}
+                  onClick={() => { setOpen(false); onNavigate?.(); }}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#FFE600] text-black text-xs font-black hover:bg-yellow-300 transition-colors"
                   prefetch={false}
                 >
@@ -260,7 +274,7 @@ export default function NotificationBell() {
                   <Link
                     key={n.id}
                     href={n.href || "/profile#portfolio"}
-                    onClick={() => setOpen(false)}
+                    onClick={() => { setOpen(false); onNavigate?.(); }}
                     className={`block p-3.5 hover:bg-zinc-50 dark:hover:bg-zinc-900/80 transition-colors ${
                       !n.is_read ? "bg-emerald-500/[0.06]" : ""
                     }`}
@@ -321,7 +335,7 @@ export default function NotificationBell() {
           <div className="px-4 py-2.5 border-t border-zinc-200 dark:border-zinc-800/90 bg-zinc-50/90 dark:bg-zinc-900/70 flex items-center justify-between text-[11px] font-black">
             <Link
               href="/dividends"
-              onClick={() => setOpen(false)}
+              onClick={() => { setOpen(false); onNavigate?.(); }}
               className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 hover:underline"
               prefetch={false}
             >
@@ -330,7 +344,7 @@ export default function NotificationBell() {
             </Link>
             <Link
               href="/profile#portfolio"
-              onClick={() => setOpen(false)}
+              onClick={() => { setOpen(false); onNavigate?.(); }}
               className="text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white transition-colors"
               prefetch={false}
             >

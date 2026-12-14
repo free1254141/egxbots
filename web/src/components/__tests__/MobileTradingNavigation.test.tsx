@@ -88,6 +88,27 @@ test("More stays non-modal and closes from the same-page Chat link, toggle or Es
     expect(screen.queryByRole("textbox")).toBeNull();
 });
 
+test("Trades' upper navigation is desktop-only in the markup itself", () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    };
+    const pathname = jest.mocked(usePathname);
+    pathname.mockReturnValue("/scanner/backtests");
+    const view = render(<><MobileBottomNav /><Header /></>);
+    expect(screen.getByRole("navigation", { name: "التنقّل الرئيسي" })).not.toBeNull();
+    expect(view.container.querySelector("header > div")?.classList.contains("hidden")).toBe(true);
+    expect(view.container.querySelector("header > div")?.classList.contains("md:flex")).toBe(true);
+    pathname.mockReturnValue("/admin");
+    view.rerender(<><MobileBottomNav /><Header /></>);
+    expect(screen.queryByRole("navigation", { name: "التنقّل الرئيسي" })).toBeNull();
+    expect(view.container.querySelector("header > div")?.classList.contains("hidden")).toBe(false);
+    view.unmount();
+    globalThis.ResizeObserver = originalResizeObserver;
+});
+
 test("shows exactly three strategy controls with comparison separate", () => {
     const onSelect = jest.fn();
     render(<TradeStrategyTabs selected="short_swings" isAr onSelect={onSelect} />);

@@ -9,6 +9,13 @@ const nextConfig = {
   async redirects() {
     return [
       {
+        // Existing ARTORO APKs open this URL. Open Home without mounting the chat.
+        source: '/chat',
+        has: [{ type: 'query', key: 'source', value: 'twa' }],
+        destination: '/',
+        permanent: false,
+      },
+      {
         source: '/scanner/comparison',
         destination: '/scanner/technical',
         permanent: true,
@@ -291,6 +298,13 @@ compress: true,
   async headers() {
     return [
       {
+        source: '/artoro-push-sw.js',
+        headers: [
+          { key: 'Cache-Control', value: 'no-cache, max-age=0, must-revalidate' },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+        ],
+      },
+      {
         // Cache public stock pages across Vercel Edge CDN for 7 days (weekend-proof), invalidated via /api/revalidate
         source: '/stocks/:symbol*',
         headers: [
@@ -417,7 +431,7 @@ compress: true,
       },
       {
         // Public reports, news, and backtest track-record pages (weekend-proof 7-day CDN cache)
-        source: '/(reports|reports/:path*|news|scanner/backtests|track-record)',
+        source: '/(reports|reports/:path*|news|track-record)',
         headers: [
           {
             key: 'Cache-Control',
@@ -434,10 +448,9 @@ compress: true,
         ],
       },
       {
-        // TWA/APK shell: browser always revalidates so app updates show immediately.
-        // The CDN still caches for 7 days (stale-while-revalidate) per Vercel Zero-CPU doc:
-        // revalidation is served from CDN/304 and does not invoke a Function (0 Fluid CPU).
-        source: '/chat',
+        // Revalidate the browser's HTML for the APK entry and Trades UI, while
+        // preserving the existing 7-day Vercel/other CDN cache for both routes.
+        source: '/(chat|scanner/backtests)',
         headers: [
           {
             key: 'Cache-Control',

@@ -5,6 +5,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Briefcase, BarChart3, Home, MessageCircle, UserRound, Menu } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
+import { usesMobileBottomNav } from "@/lib/mobile-navigation";
 
 const items = [
     { href: "/", ar: "الرئيسية", en: "Home", icon: Home },
@@ -13,10 +14,6 @@ const items = [
     { href: "/profile#portfolio", ar: "المحفظة", en: "Portfolio", icon: Briefcase },
     { href: "/profile#account", ar: "حسابي", en: "Account", icon: UserRound },
 ];
-
-function within(pathname: string, route: string) {
-    return pathname === route || pathname.startsWith(route + "/");
-}
 
 export default function MobileBottomNav() {
     const pathname = usePathname();
@@ -36,7 +33,7 @@ export default function MobileBottomNav() {
     }, [pathname]);
     const { language } = useLanguage();
     const ar = language === "ar";
-    if (!pathname || ["/admin", "/chart/popout", "/antigrafity"].some((route) => within(pathname, route))) {
+    if (!usesMobileBottomNav(pathname)) {
         return null;
     }
 
