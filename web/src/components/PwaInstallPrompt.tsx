@@ -15,12 +15,20 @@ export default function PwaInstallPrompt() {
   const [isStandalone, setIsStandalone] = useState(false);
   const [isDismissed, setIsDismissed] = useState(false);
   const [showModal, setShowModal] = useState(false);
+  const [isArtoroApp, setIsArtoroApp] = useState(false);
 
   useEffect(() => {
     // Check if running in standalone mode (PWA/TWA already installed)
     const standalone = window.matchMedia("(display-mode: standalone)").matches ||
       (window.navigator as any).standalone === true;
     setIsStandalone(standalone);
+
+    // TWA/ARTORO opens the website with an android-app referrer. Never show
+    // the website's PWA/APK install UI inside the Android app itself.
+    const referrer = document.referrer || "";
+    const fromArtoro = referrer.startsWith("android-app://") ||
+      new URLSearchParams(window.location.search).get("source") === "twa";
+    setIsArtoroApp(fromArtoro);
 
     // Check if dismissed recently
     const dismissedAt = localStorage.getItem("artoro_pwa_dismissed");
@@ -54,7 +62,32 @@ export default function PwaInstallPrompt() {
     localStorage.setItem("artoro_pwa_dismissed", String(Date.now()));
   };
 
-  if (["/login", "/signup", "/forgot-password", "/update-password"].includes(pathname || "") || isStandalone || isDismissed || pathname === "/chat" || pathname?.startsWith("/chat")) {
+  const needsMigrationNotice = isArtoroApp && pathname?.startsWith("/chat");
+
+  if (needsMigrationNotice && !isStandalone) {
+    return (
+      <div className="fixed inset-x-4 bottom-4 z-50 mx-auto max-w-lg rounded-2xl border border-amber-400/40 bg-zinc-950/95 p-4 text-right text-white shadow-2xl backdrop-blur-md">
+        <div className="flex items-start gap-3">
+          <div className="flex-1">
+            <p className="text-sm font-bold text-amber-300">تحديث مهم لتطبيق ARTORO</p>
+            <p className="mt-1 text-xs leading-6 text-zinc-300">
+              لتحسين الإشعارات، احذف النسخة الحالية من هاتفك ثم حمّل النسخة الجديدة من الزر التالي وثبّتها.
+            </p>
+            <a
+              href="/artoro.apk"
+              download="artoro.apk"
+              className="mt-3 inline-flex rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-300"
+            >
+              تحميل النسخة الجديدة
+            </a>
+          </div>
+          <span className="rounded-full bg-amber-400/15 px-2 py-1 text-[10px] font-bold text-amber-300">مهم</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (isArtoroApp || ["/login", "/signup", "/forgot-password", "/update-password"].includes(pathname || "") || isStandalone || isDismissed || pathname === "/chat" || pathname?.startsWith("/chat")) {
     return null;
   }
 
