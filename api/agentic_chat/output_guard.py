@@ -12,10 +12,61 @@ Verifies model-synthesized replies against actual tool payloads before streaming
 from __future__ import annotations
 
 import re
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 _STALE_MENTION_HINTS = ("موقوف", "قديم", "غير محدث", "غير محدّث", "تنبيه شفافية")
 _NUMERIC_EGP_RE = re.compile(r"\d[\d.,]*\s*ج\.م")
+
+
+def _fix_quantity_price_table_subtotals(reply: str) -> Tuple[str, bool]:
+    """Reconcile a section amount with the following quantity/price markdown table."""
+    lines = reply.splitlines()
+    changed = False
+    amount_re = re.compile(r"(?P<amount>\d[\d,]*(?:\.\d+)?)\s*(?P<currency>ج\.م|جنيه)")
+    for index, heading in enumerate(lines):
+        if not heading.lstrip().startswith("#"):
+            continue
+        amount_match = amount_re.search(heading)
+        if not amount_match:
+            continue
+        section = []
+        for line in lines[index + 1:]:
+            if line.lstrip().startswith("#"):
+                break
+            section.append(line)
+        table = [line for line in section if line.strip().startswith("|")]
+        if len(table) < 3:
+            continue
+        headers = [cell.strip() for cell in table[0].strip().strip("|").split("|")]
+        qty_index = next((i for i, cell in enumerate(headers) if cell in ("الكمية", "عدد الأسهم")), None)
+        price_index = next((i for i, cell in enumerate(headers) if cell in ("السعر", "سعر السهم")), None)
+        if qty_index is None or price_index is None:
+            continue
+        subtotal = Decimal("0")
+        row_count = 0
+        for row in table[2:]:
+            cells = [cell.strip().replace("**", "") for cell in row.strip().strip("|").split("|")]
+            if max(qty_index, price_index) >= len(cells):
+                continue
+            try:
+                qty = Decimal(cells[qty_index].replace(",", ""))
+                price = Decimal(cells[price_index].replace(",", ""))
+            except InvalidOperation:
+                continue
+            if qty < 0 or price < 0:
+                continue
+            subtotal += qty * price
+            row_count += 1
+        if not row_count:
+            continue
+        actual = subtotal.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        stated = Decimal(amount_match.group("amount").replace(",", ""))
+        if abs(actual - stated) > Decimal("0.01"):
+            corrected = f"{actual:,.2f}"
+            lines[index] = heading[:amount_match.start("amount")] + corrected + heading[amount_match.end("amount"):]
+            changed = True
+    return "\n".join(lines), changed
 
 _TOOL_NAME_LABELS: Dict[str, str] = {
     "get_stock_levels": "مستويات الدعم والمقاومة",
@@ -2023,6 +2074,12 @@ def verify_and_guard_reply(
             "block_cache": False,
             "prepended_warning": False,
         }
+
+    if any(isinstance(p, dict) and isinstance(p.get("optimization"), dict) for p in tool_payloads):
+        guarded, subtotal_fixed = _fix_quantity_price_table_subtotals(guarded)
+        if subtotal_fixed:
+            warnings.append("quantity_price_subtotal_fixed")
+            block_cache = True
 
     cleaned = re.sub(r"((?:منطق[ةه]|مناطق|نقطة|نقاط)\s+(?:ال)?دخول)\s+(?:ال)?[آا]من[ةه]", r"\1 مشروطة", guarded)
     cleaned = re.sub(r"(?<=\d)\s+ج\.00(?=\s*(?:\*\*)?\s*\|)", " ج.م", cleaned)

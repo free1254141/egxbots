@@ -70,6 +70,49 @@ from api.agentic_chat.analysis_cache import (
 
 logger = logging.getLogger("agentic_chat")
 
+
+async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, str],
+                                  user_message: str, draft: str, tool_names: List[str],
+                                  recent_messages: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """Let the primary model check task completion before a tool-free draft is published."""
+    prompt = (
+        "راجع إتمام طلب المستخدم، لا تكتب إجابة للمستخدم. هل تحتاج الإجابة إلى بيانات سوق/محفظة "
+        "أو تنفيذ تغيير محفوظ لم يحدث بعد؟ إذا كان الرد مجرد تأجيل أو طلب إعادة الصياغة مع وجود "
+        "أداة مناسبة، فالأدوات مطلوبة. لا تفترض أن ذكر أرقام في المسودة دليل على جلبها. "
+        "أعد JSON فقط: {\"requires_tools\": boolean, \"tool_names\": [أسماء الأدوات المناسبة], "
+        "\"reason\": نص قصير}. لا تطلب أداة للأسئلة العامة أو سؤال توضيحي لازم فعلاً.\n"
+        f"الأدوات المتاحة: {', '.join(tool_names)}\n"
+        f"سياق المتابعة: {json.dumps((recent_messages or [])[-4:], ensure_ascii=False)[:1800]}\n"
+        f"طلب المستخدم: {user_message[:1500]}\nالمسودة: {draft[:2200]}"
+    )
+    try:
+        response = await client.post(
+            "https://api.deepseek.com/chat/completions", headers=headers,
+            json={"model": "deepseek-chat", "messages": [{"role": "system", "content": prompt}],
+                  "response_format": {"type": "json_object"}, "temperature": 0,
+                  "max_tokens": 160}, timeout=8.0,
+        )
+        if response.status_code != 200:
+            raise ValueError(f"HTTP {response.status_code}")
+        body = response.json()
+        verdict = json.loads(body["choices"][0]["message"]["content"])
+        selected = [name for name in verdict.get("tool_names", []) if name in tool_names]
+        return {"requires_tools": verdict.get("requires_tools") is True,
+                "tool_names": selected, "reason": str(verdict.get("reason") or "")[:200],
+                "usage": body.get("usage")}
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as exc:
+        logger.warning("[agentic_chat] Tool-free completion review failed: %s", exc)
+        return {"requires_tools": False, "tool_names": [], "reason": "review_unavailable"}
+
+
+def _claims_completed_portfolio_write(reply: str) -> bool:
+    """Output-side safety check; it does not classify the user's intent."""
+    return bool(re.search(
+        r"(?:تم|اتسجل|سجلت|أضفت|اضفت|خصمت|حذفت|بعت|اشتريت)\s+"
+        r"(?:تسجيل|إضافة|اضافة|تحديث|حذف|بيع|شراء|خصم|المركز|الصفقة|الكاش|الرصيد)",
+        reply or "", re.IGNORECASE,
+    ))
+
 # Official DeepSeek-V3 (deepseek-chat) API pricing in USD per token
 DEEPSEEK_CACHE_HIT_USD_PER_TOKEN = 0.028 / 1_000_000
 DEEPSEEK_CACHE_MISS_USD_PER_TOKEN = 0.28 / 1_000_000
@@ -2113,6 +2156,8 @@ async def _run_agentic_chat_stream_impl(
 
     max_rounds = 3
     round_count = 0
+    completion_retry_used = False
+    portfolio_write_success = False
     emitted_generating_status = False
     used_fast_track = False
     is_standalone_allowed = (not has_conversation_history) or _is_unambiguous_standalone_input(
@@ -2386,7 +2431,7 @@ async def _run_agentic_chat_stream_impl(
                     "model": "deepseek-chat",
                     "messages": formatted_messages,
                     "tools": active_tools_schema,
-                    "tool_choice": "auto",
+                    "tool_choice": "required" if completion_retry_used and tools_executed_count == 0 else "auto",
                     "temperature": 0.2,
                     "max_tokens": 4096,
                 }
@@ -2449,6 +2494,35 @@ async def _run_agentic_chat_stream_impl(
                     content = assistant_msg.get("content", "")
                     if not content and vision_data:
                         content = safe_image_evidence_reply(vision_data, message)
+                    if tools_executed_count == 0 and not completion_retry_used and active_tools_schema:
+                        available_names = [t["function"]["name"] for t in active_tools_schema]
+                        review_started = time.time()
+                        review = await _review_tool_free_draft(
+                            client, headers, message, content or "", available_names, formatted_messages,
+                        )
+                        usage_acc["llm_ms"] = int(usage_acc.get("llm_ms") or 0) + int(
+                            (time.time() - review_started) * 1000
+                        )
+                        if review.get("usage"):
+                            _accumulate_deepseek_usage(usage_acc, review["usage"])
+                        needs_tools = review["requires_tools"] or _claims_completed_portfolio_write(content)
+                        if needs_tools:
+                            completion_retry_used = True
+                            requested = review["tool_names"]
+                            formatted_messages.append({
+                                "role": "system",
+                                "content": (
+                                    "فحص إتمام المهمة: مسودتك السابقة لا تكمل الطلب أو تؤكد حفظاً بلا نتيجة أداة. "
+                                    "استدعِ الأداة المناسبة الآن ثم أجب من نتيجتها فقط. "
+                                    f"الأدوات المرجحة: {', '.join(requested) if requested else 'اختر من الأدوات المتاحة'}. "
+                                    "لا تؤكد تسجيل محفظة أو عملية مالية إلا إذا نجحت أداة الحفظ."
+                                ),
+                            })
+                            continue
+                    if completion_retry_used and tools_executed_count == 0:
+                        content = "لم أتمكن من جلب البيانات المطلوبة أو تأكيد تنفيذ العملية الآن. لا توجد نتيجة موثقة أعرضها لهذا الطلب؛ حاول مرة أخرى بعد قليل."
+                    if _claims_completed_portfolio_write(content) and not portfolio_write_success:
+                        content = "لم أتمكن من تأكيد حفظ العملية في المحفظة. راجع مراكزك في البروفايل، ثم أعد الطلب إذا لم تظهر العملية."
                     if content:
                         accumulated_reply = filter_output(content)
                     
@@ -2750,6 +2824,9 @@ async def _run_agentic_chat_stream_impl(
 
                 for (call_idx, fn_name, fn_args), r in zip(prepared_calls, tool_results):
                     eff_args = active_args_by_idx.get(call_idx, fn_args)
+                    if (fn_name == "manage_portfolio" and eff_args.get("operation") != "view"
+                            and isinstance(r, dict) and r.get("status") == "success"):
+                        portfolio_write_success = True
                     if (
                         user_id
                         and fn_name in ("manage_portfolio", "manage_automations", "manage_user_preferences")
@@ -2946,6 +3023,8 @@ async def _run_agentic_chat_stream_impl(
                                     )
                                     retry_content = retry_json.get("choices", [{}])[0].get("message", {}).get("content", "")
                                     filtered_synth = filter_output(retry_content)
+                        if _claims_completed_portfolio_write(filtered_synth) and not portfolio_write_success:
+                            filtered_synth = "لم أتمكن من تأكيد حفظ العملية في المحفظة. راجع مراكزك في البروفايل، ثم أعد الطلب إذا لم تظهر العملية."
                         guard_res = verify_and_guard_reply(filtered_synth, turn_tool_payloads, market=effective_market)
                         accumulated_reply = guard_res["reply"]
                         if guard_res["warnings"]:
