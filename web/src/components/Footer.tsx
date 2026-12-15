@@ -16,6 +16,10 @@ export default function Footer() {
     return null;
   }
 
+  if (["/login", "/signup", "/forgot-password", "/update-password"].includes(pathname || "")) {
+    return <footer className="px-4 pb-6 text-center text-xs text-zinc-500"><Link href="/" prefetch={false}>EGX BOTS</Link> · {isAr ? "أدوات للأبحاث والتعليم" : "Research & education tools"}</footer>;
+  }
+
   // Keep per-stock ISR pages (/stocks/[symbol]) ultra-light (~3.5 KB instead of ~43 KB)
   // while preserving the full directory & ecosystem footer on landing/index pages.
   const isCompactStockFooter = Boolean(pathname?.startsWith("/stocks/") && pathname !== "/stocks");

@@ -1,8 +1,11 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { X, ArrowLeft, ArrowRight, Sparkles } from "lucide-react";
 import { useMarket, type MarketMode } from "@/contexts/MarketContext";
+import { useDialogFocus } from "@/lib/use-dialog-focus";
+import { useAuth } from "@/contexts/AuthContext";
+import { usePathname } from "next/navigation";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { EgyptFlag, SaudiFlag, UaeFlag, QatarFlag } from "@/components/MarketFlag";
 
@@ -22,6 +25,9 @@ interface MarketCardOption {
 }
 
 export default function MarketWelcomeDialog() {
+  const { user, loading } = useAuth();
+  const pathname = usePathname();
+  const authPage = ["/login", "/signup", "/forgot-password", "/update-password"].includes(pathname || "");
   const { hasChosenMarket, setMarket } = useMarket();
   const { language } = useLanguage();
   const [mounted, setMounted] = useState(false);
@@ -35,18 +41,10 @@ export default function MarketWelcomeDialog() {
     setMarket("egx");
   }, [setMarket]);
 
-  useEffect(() => {
-    if (!mounted || hasChosenMarket) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        handleDismiss();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mounted, hasChosenMarket, handleDismiss]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef, mounted && !hasChosenMarket && Boolean(user) && !loading && !authPage, handleDismiss);
 
-  if (!mounted || hasChosenMarket) return null;
+  if (!mounted || hasChosenMarket || !user || loading || authPage) return null;
 
   const ArrowIcon = isAr ? ArrowLeft : ArrowRight;
 
@@ -112,23 +110,25 @@ export default function MarketWelcomeDialog() {
       aria-modal="true"
       aria-labelledby="market-welcome-title"
       dir={isAr ? "rtl" : "ltr"}
-      className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
+      className="fixed inset-0 z-[10020] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
       onClick={handleDismiss}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-2xl rounded-2xl border-3 border-black dark:border-white bg-white dark:bg-zinc-950 text-zinc-950 dark:text-white shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] dark:shadow-[6px_6px_0px_0px_rgba(255,255,255,0.25)] p-5 sm:p-7 my-auto"
+        className="relative w-full max-w-2xl rounded-2xl border-3 border-black dark:border-white bg-white dark:bg-zinc-950 text-zinc-950 dark:text-white shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] dark:shadow-[6px_6px_0px_0px_rgba(255,255,255,0.25)] p-4 sm:p-7 my-auto max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain"
       >
         <button
           type="button"
           onClick={handleDismiss}
           aria-label={isAr ? "إغلاق واختيار السوق المصري افتراضياً" : "Close and default to Egyptian Market"}
-          className="absolute top-4 end-4 w-8 h-8 rounded-lg border-2 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 flex items-center justify-center transition-colors cursor-pointer"
+          className="absolute top-4 end-4 w-11 h-11 rounded-lg border-2 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 flex items-center justify-center transition-colors cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>
 
-        <div className="mb-5 pe-8">
+        <div className="mb-4 pe-11">
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-zinc-100 dark:bg-zinc-900 border-2 border-black dark:border-white/30 text-[11px] font-black uppercase tracking-wider mb-3">
             <Sparkles className="w-3.5 h-3.5 text-amber-500" />
             <span>{isAr ? "مرحباً بك في EGX BOTS" : "Welcome to EGX BOTS"}</span>
@@ -143,16 +143,16 @@ export default function MarketWelcomeDialog() {
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div className="grid grid-cols-2 gap-2 sm:gap-3.5">
           {marketOptions.map((opt) => (
             <button
               key={opt.id}
               type="button"
               onClick={() => setMarket(opt.id)}
-              className={`group text-start flex flex-col justify-between p-4 rounded-xl border-3 border-black dark:border-white ${opt.cardTone} text-zinc-950 dark:text-white hover:text-black shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] dark:shadow-[3px_3px_0px_0px_rgba(255,255,255,0.25)] hover:-translate-y-0.5 transition-all cursor-pointer`}
+              className={`group text-start flex flex-col justify-between p-3 sm:p-4 rounded-xl border-3 border-black dark:border-white ${opt.cardTone} text-zinc-950 dark:text-white hover:text-black shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] dark:shadow-[3px_3px_0px_0px_rgba(255,255,255,0.25)] hover:-translate-y-0.5 transition-all cursor-pointer`}
             >
               <div>
-                <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
                   {opt.flag}
                   <div className="flex items-center gap-1.5">
                     {opt.betaBadge && (
@@ -165,10 +165,10 @@ export default function MarketWelcomeDialog() {
                     </span>
                   </div>
                 </div>
-                <div className="text-base font-black">
+                <div className="text-sm sm:text-base font-black">
                   {isAr ? opt.titleAr : opt.titleEn}
                 </div>
-                <p className="mt-1 text-xs font-medium text-zinc-700 dark:text-zinc-300 group-hover:text-black/85 leading-relaxed">
+                <p className="hidden sm:block mt-1 text-xs font-medium text-zinc-700 dark:text-zinc-300 group-hover:text-black/85 leading-relaxed">
                   {isAr ? opt.descAr : opt.descEn}
                 </p>
               </div>

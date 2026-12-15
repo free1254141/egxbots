@@ -1,5 +1,7 @@
 "use client";
 
+import GettingStartedCard from "@/components/GettingStartedCard";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -390,6 +392,8 @@ export default function ProfilePage() {
           />
         </div>
       )}
+
+      <GettingStartedCard />
 
       {/* ── Compact Identity Command Header ── */}
       <header className="relative z-10 rounded-2xl border-2 sm:border-4 border-black dark:border-white bg-white dark:bg-zinc-900 p-4 sm:p-5 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)]">

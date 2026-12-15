@@ -1371,3 +1371,52 @@ html.dark .landing-trust-chip {
     padding-bottom: 0;
   }
 }
+
+/* Shared auth and onboarding sizing: mobile browser and existing Android TWA. */
+.auth-primary, .auth-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  width: 100%;
+  border-radius: 12px;
+  padding: 10px 16px;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.5;
+  text-align: center;
+}
+.auth-primary { background: #10b981; color: #031b13; border: 2px solid #10b981; }
+.auth-secondary { border: 2px solid #a1a1aa; }
+.auth-primary:disabled, .auth-secondary:disabled { opacity: .55; cursor: wait; }
+.auth-primary:focus-visible, .auth-secondary:focus-visible { outline: 3px solid #059669; outline-offset: 3px; }
+.onboarding-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10020;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background: rgb(0 0 0 / .65);
+  backdrop-filter: blur(6px);
+}
+.onboarding-dialog {
+  width: 100%;
+  max-width: 540px;
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #d4d4d8;
+  border-radius: 24px;
+  background: white;
+  color: #18181b;
+  box-shadow: 0 24px 80px rgb(0 0 0 / .25);
+}
+.dark .onboarding-dialog { background: #09090b; color: #fafafa; border-color: #3f3f46; }
+@media (max-width: 767px) {
+  .auth-screen { min-height: calc(100dvh - 160px); align-content: start; }
+  .auth-screen input { font-size: 16px; }
+  .app-shell:has(.auth-screen) .mobile-nav-chat-launcher,
+  .app-shell:has(.auth-screen) .pwa-install-banner { display: none; }
+}

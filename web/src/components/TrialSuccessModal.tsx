@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Sparkles,
   X,
@@ -11,11 +11,13 @@ import {
   TrendingUp,
   Zap,
 } from "lucide-react";
+import { useDialogFocus } from "@/lib/use-dialog-focus";
 import { useLanguage } from "@/contexts/LanguageContext";
 import {
   TRIAL_AUTOSTART_EVENT,
   TRIAL_SUCCESS_EVENT,
   type TrialSuccessEventDetail,
+  clearTrialAutostart,
 } from "@/lib/trial-onboarding";
 
 export default function TrialSuccessModal() {
@@ -41,36 +43,31 @@ export default function TrialSuccessModal() {
     };
   }, []);
 
-  // Close on Escape key
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") handleClose(true);
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen]);
-
-  const handleClose = (startChat = true) => {
+  const handleClose = (startChat = false) => {
     setIsOpen(false);
     if (startChat) {
       window.dispatchEvent(new CustomEvent(TRIAL_AUTOSTART_EVENT));
-    }
+    } else { clearTrialAutostart(); }
   };
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef, isOpen, () => handleClose(false));
 
   if (!isOpen) return null;
 
   return (
     <div
-      className="fixed inset-0 z-[1000] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-[10020] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
       dir={isAr ? "rtl" : "ltr"}
-      onClick={() => handleClose(true)}
+      onClick={() => handleClose(false)}
       role="dialog"
       aria-modal="true"
       aria-labelledby="trial-success-title"
     >
       <div
-        className="relative w-full max-w-lg rounded-3xl bg-zinc-950 text-white border-2 border-emerald-500/80 shadow-[0_0_50px_rgba(16,185,129,0.25)] p-5 sm:p-7 overflow-hidden animate-in zoom-in-95 duration-200"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="relative w-full max-w-lg rounded-3xl bg-zinc-950 text-white border-2 border-emerald-500/80 shadow-[0_0_50px_rgba(16,185,129,0.25)] p-5 sm:p-7 max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Glow ambient background elements */}
@@ -80,8 +77,8 @@ export default function TrialSuccessModal() {
         {/* Close Button */}
         <button
           type="button"
-          onClick={() => handleClose(true)}
-          className="absolute top-4 ltr:right-4 rtl:left-4 p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800/80 transition-colors cursor-pointer"
+          onClick={() => handleClose(false)}
+          className="absolute top-4 ltr:right-4 rtl:left-4 min-h-11 min-w-11 grid place-items-center rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800/80 transition-colors cursor-pointer"
           aria-label={isAr ? "إغلاق" : "Close"}
         >
           <X className="w-5 h-5" />
@@ -99,8 +96,8 @@ export default function TrialSuccessModal() {
             className="text-xl sm:text-2xl font-black text-white leading-tight tracking-tight"
           >
             {isAr
-              ? "أهلاً بك في باقة Stokscan Pro 🚀"
-              : "Welcome to Stokscan Pro 🚀"}
+              ? "أهلاً بك في باقة EGX BOTS Pro 🚀"
+              : "Welcome to EGX BOTS Pro 🚀"}
           </h3>
 
           <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
@@ -119,7 +116,7 @@ export default function TrialSuccessModal() {
               </span>
               <div>
                 <h4 className="text-sm font-black text-white flex items-center gap-1.5">
-                  <span>{isAr ? "قناة توصيات VIP على تليجرام" : "VIP Telegram Recommendations"}</span>
+                  <span>{isAr ? "قناة إشارات VIP على تليجرام" : "VIP Telegram Signals"}</span>
                   <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold">
                     {isAr ? "صفقات حية" : "Live Signals"}
                   </span>
@@ -145,7 +142,7 @@ export default function TrialSuccessModal() {
                 className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-black font-black text-sm shadow-lg shadow-emerald-500/25 transition-all transform hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
               >
                 <Send className="w-4 h-4 rtl:rotate-180 text-black" />
-                <span>{isAr ? "🚀 انضم الآن لقناة توصيات VIP" : "🚀 Join VIP Telegram Channel Now"}</span>
+                <span>{isAr ? "🚀 انضم الآن لقناة إشارات VIP" : "🚀 Join VIP Telegram Channel (optional)"}</span>
                 <ExternalLink className="w-3.5 h-3.5 text-black/70" />
               </a>
 
@@ -162,7 +159,7 @@ export default function TrialSuccessModal() {
             </div>
           ) : (
             <a
-              href="/profile#telegram-pro"
+              href="/profile#telegram"
               className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#229ED9] hover:bg-[#1f8ec4] text-white font-black text-sm shadow-lg transition-all cursor-pointer"
             >
               <Send className="w-4 h-4 rtl:rotate-180" />
@@ -179,7 +176,7 @@ export default function TrialSuccessModal() {
           </div>
           <div className="flex items-center gap-2 p-2 rounded-xl bg-zinc-900/60 border border-zinc-800">
             <Zap className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>{isAr ? "تحليل غير محدود للأسهم" : "Unlimited Stock Analysis"}</span>
+            <span>{isAr ? "تحليل الأسهم بالذكاء الاصطناعي" : "AI stock analysis"}</span>
           </div>
         </div>
 
@@ -191,7 +188,7 @@ export default function TrialSuccessModal() {
             className="w-full sm:flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-xs sm:text-sm border border-zinc-700 transition-colors cursor-pointer"
           >
             <Bot className="w-4 h-4 text-emerald-400" />
-            <span>{isAr ? "🤖 ابدأ تجربة شات الذكاء الاصطناعي" : "🤖 Start AI Chat Assistant"}</span>
+            <span>{isAr ? "🤖 اختار سؤالك الأول في الشات" : "🤖 Choose your first chat question"}</span>
           </button>
 
           <button

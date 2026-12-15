@@ -10,7 +10,7 @@ jest.mock("@/lib/user-quota-client", () => ({
 }));
 jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "u-1" } }) }));
 jest.mock("@/contexts/LanguageContext", () => ({ useLanguage: () => ({ language: "ar" }) }));
-jest.mock("next/navigation", () => ({ useRouter: () => ({ push: jest.fn() }) }));
+jest.mock("next/navigation", () => ({ usePathname: () => "/profile", useRouter: () => ({ push: jest.fn() }) }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("@/lib/trial-onboarding", () => ({
   prepareTrialAutostart: jest.fn(),
@@ -69,7 +69,7 @@ test("active paid subscriber gets no floating card at all", async () => {
   expect(container.innerHTML).toBe("");
 });
 
-test("eligible user still sees the trial activation card", async () => {
+test("eligible user is not interrupted by a floating trial promotion", async () => {
   mockQuota.mockResolvedValue(
     quota({
       trial_eligible: true,
@@ -80,8 +80,7 @@ test("eligible user still sees the trial activation card", async () => {
     })
   );
 
-  render(<TrialWelcomePrompt />);
-
-  expect(await screen.findByText(/فترتك التجريبية المجانية جاهزة/)).toBeTruthy();
-  expect(screen.getByRole("button", { name: /تفعيل التجربة الآن/ })).toBeTruthy();
+  const { container } = render(<TrialWelcomePrompt />);
+  await waitFor(() => expect(mockQuota).toHaveBeenCalled());
+  expect(container.innerHTML).toBe("");
 });

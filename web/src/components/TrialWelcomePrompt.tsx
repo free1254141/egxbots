@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import {
   Sparkles,
   X,
@@ -33,6 +33,7 @@ export default function TrialWelcomePrompt() {
   const { user } = useAuth();
   const { language } = useLanguage();
   const router = useRouter();
+  const pathname = usePathname();
   const isAr = language === "ar";
 
   const [eligible, setEligible] = useState<boolean>(false);
@@ -209,12 +210,12 @@ export default function TrialWelcomePrompt() {
   // Never render the floating shell without content: an expired trial with a
   // linked Telegram account used to produce an empty card.
   const hasPromptContent = eligible || telegramUnlinked || expiredTrial;
-  if (dismissed || !user || !hasPromptContent) return null;
+  if (dismissed || !user || !hasPromptContent || eligible || ["/login", "/signup", "/forgot-password", "/update-password"].includes(pathname || "")) return null;
 
   return (
     <>
       <div
-        className="fixed bottom-4 ltr:right-4 rtl:left-4 z-[999] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] animate-in fade-in slide-in-from-bottom-5 duration-300"
+        className="fixed bottom-20 md:bottom-4 ltr:right-4 rtl:left-4 z-[999] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] animate-in fade-in slide-in-from-bottom-5 duration-300"
         dir={isAr ? "rtl" : "ltr"}
       >
         <div className="relative p-4 sm:p-5 rounded-2xl bg-zinc-950/95 text-white border-2 border-emerald-500 shadow-2xl shadow-emerald-500/20 backdrop-blur-md">
@@ -275,7 +276,7 @@ export default function TrialWelcomePrompt() {
                   className="px-3 py-2 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-bold transition-all cursor-pointer flex items-center gap-1"
                 >
                   <HelpCircle className="w-3.5 h-3.5 text-[#FFE600]" />
-                  <span>{isAr ? "كيف أربح؟" : "How to win?"}</span>
+                  <span>{isAr ? "دليل البداية" : "Getting Started"}</span>
                 </button>
               </div>
             </div>

@@ -1,4 +1,5 @@
 import { isAllowedAdminEmail } from "@/lib/admin-auth-client";
+import { safeAuthDestination } from "@/lib/auth-navigation";
 import { NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
@@ -6,7 +7,7 @@ import { cookies } from "next/headers";
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get("code");
-  const next = "/profile";
+  const next = safeAuthDestination(searchParams.get("next"));
 
   if (code) {
     const cookieStore = await cookies();
@@ -14,7 +15,7 @@ export async function GET(request: Request) {
     const anonKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY;
 
     if (!url || !anonKey) {
-      return NextResponse.redirect(`${origin}/login?error=Supabase environment variables missing`);
+      return NextResponse.redirect(`${origin}/login?error=auth_unavailable`);
     }
 
     const supabase = createServerClient(url, anonKey, {
@@ -46,10 +47,10 @@ export async function GET(request: Request) {
       const isAdmin =
         user?.app_metadata?.role === "admin" ||
         isAllowedAdminEmail(user?.email);
-      const finalDest = isAdmin ? "/admin" : next;
+      const finalDest = next === "/update-password" ? next : isAdmin ? "/admin" : next;
       return NextResponse.redirect(`${origin}${finalDest}`);
     }
   }
 
-  return NextResponse.redirect(`${origin}/login?error=Authentication failed`);
+  return NextResponse.redirect(`${origin}/login?error=authentication_failed`);
 }

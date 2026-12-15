@@ -54,7 +54,7 @@ export default function PwaInstallPrompt() {
     localStorage.setItem("artoro_pwa_dismissed", String(Date.now()));
   };
 
-  if (isStandalone || isDismissed || pathname === "/chat" || pathname?.startsWith("/chat")) {
+  if (["/login", "/signup", "/forgot-password", "/update-password"].includes(pathname || "") || isStandalone || isDismissed || pathname === "/chat" || pathname?.startsWith("/chat")) {
     return null;
   }
 

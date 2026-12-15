@@ -37,9 +37,9 @@ describe("TrialSuccessModal", () => {
     });
 
     expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByText(/أهلاً بك في باقة Stokscan Pro/i)).toBeTruthy();
+    expect(screen.getByText(/أهلاً بك في باقة EGX BOTS Pro/i)).toBeTruthy();
 
-    const joinBtn = screen.getByRole("link", { name: /انضم الآن لقناة توصيات VIP/i });
+    const joinBtn = screen.getByRole("link", { name: /انضم الآن لقناة إشارات VIP/i });
     expect(joinBtn).toBeTruthy();
     expect(joinBtn.getAttribute("href")).toBe("https://t.me/+mock_vip_link");
 
@@ -59,7 +59,7 @@ describe("TrialSuccessModal", () => {
       });
     });
 
-    const aiChatBtn = screen.getByRole("button", { name: /ابدأ تجربة شات الذكاء الاصطناعي/i });
+    const aiChatBtn = screen.getByRole("button", { name: /اختار سؤالك الأول في الشات/i });
     act(() => {
       fireEvent.click(aiChatBtn);
     });
@@ -67,4 +67,18 @@ describe("TrialSuccessModal", () => {
     expect(autostartSpy).toHaveBeenCalledTimes(1);
     window.removeEventListener(TRIAL_AUTOSTART_EVENT, autostartSpy);
   });
+});
+
+test.each(["close", "escape", "backdrop", "browse"])("%s never starts chat or sends a question", (action) => {
+  const handler = jest.fn();
+  window.addEventListener(TRIAL_AUTOSTART_EVENT, handler);
+  render(<TrialSuccessModal />);
+  act(() => triggerTrialSuccessModal({}));
+  if (action === "close") fireEvent.click(screen.getByRole("button", { name: "إغلاق" }));
+  if (action === "escape") fireEvent.keyDown(document, { key: "Escape" });
+  if (action === "backdrop") fireEvent.click(screen.getByRole("dialog"));
+  if (action === "browse") fireEvent.click(screen.getByRole("button", { name: "تصفح المنصة" }));
+  expect(handler).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  window.removeEventListener(TRIAL_AUTOSTART_EVENT, handler);
 });

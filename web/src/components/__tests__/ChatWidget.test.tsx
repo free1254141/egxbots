@@ -9,7 +9,7 @@ jest.mock("@/contexts/AuthContext", () => ({useAuth: () => ({user: mockUser})}))
 jest.mock("@/contexts/LanguageContext", () => ({useLanguage: () => ({language: "ar"})}));
 let mockPathname = "/";
 jest.mock("next/navigation", () => ({useRouter: () => ({push: jest.fn()}), usePathname: () => mockPathname}));
-jest.mock("next/image", () => ({__esModule: true, default: ({priority: _priority, ...props}: any) => <img {...props} />}));
+jest.mock("next/image", () => ({__esModule: true, default: ({priority: _priority, unoptimized: _unoptimized, ...props}: any) => <img {...props} />}));
 jest.mock("@/components/chat/ChatSidebar", () => ({ChatSidebar: () => null}));
 jest.mock("@/components/chat/FormattedChatMessage", () => ({FormattedChatMessage: () => null}));
 beforeAll(() => { Element.prototype.scrollIntoView = jest.fn(); });
@@ -250,4 +250,34 @@ test("mobile layout container uses fixed inset-0 and touch-action pan-y on scrol
     const scrollContainer = container.querySelector(".neobrutal-grid-bg") as HTMLElement;
     expect(scrollContainer.style.touchAction).toBe("pan-y");
     expect(scrollContainer.className).toContain("overscroll-y-contain");
+});
+
+test("trial chat intent fills a draft and never sends automatically", async () => {
+    const { act } = await import("@testing-library/react");
+    const { prepareTrialAutostart, TRIAL_AUTOSTART_EVENT } = await import("@/lib/trial-onboarding");
+    mockPathname = "/chat"; chat.isOpen = true; sendMessage.mockClear();
+    sessionStorage.clear(); prepareTrialAutostart();
+    render(<ChatWidget />);
+    expect(sendMessage).not.toHaveBeenCalled();
+    act(() => window.dispatchEvent(new CustomEvent(TRIAL_AUTOSTART_EVENT)));
+    const composer = screen.getByPlaceholderText("اسأل ARTORO...") as HTMLTextAreaElement;
+    expect(composer.value.length).toBeGreaterThan(0);
+    expect(sendMessage).not.toHaveBeenCalled();
+    mockPathname = "/";
+});
+
+test("tutorial opens a market-specific question as an editable draft", () => {
+    mockPathname = "/chat"; chat.isOpen = true; sendMessage.mockClear();
+    window.history.replaceState({}, "", "/chat?prompt=" + encodeURIComponent("اشرح لي تحليل سهم COMI"));
+    render(<ChatWidget />);
+    expect((screen.getByPlaceholderText("اسأل ARTORO...") as HTMLTextAreaElement).value).toBe("اشرح لي تحليل سهم COMI");
+    expect(sendMessage).not.toHaveBeenCalled();
+    window.history.replaceState({}, "", "/"); mockPathname = "/";
+});
+
+test.each(["/login", "/signup", "/forgot-password", "/update-password"])("chat never covers the auth form at %s", path => {
+    mockPathname = path; chat.isOpen = true;
+    const {container} = render(<ChatWidget />);
+    expect(container.innerHTML).toBe("");
+    mockPathname = "/";
 });

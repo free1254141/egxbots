@@ -451,6 +451,16 @@ export default function ChatWidget() {
     const isChatRoute = pathname === "/chat" || pathname.startsWith("/chat");
     const isChartRoute = pathname === "/chart" || pathname.startsWith("/chart");
     const [input, setInput] = useState("");
+    const draftApplied = useRef<string | null>(null);
+    useEffect(() => {
+        if (!isChatRoute) return;
+        const prompt = new URLSearchParams(window.location.search).get("prompt");
+        if (prompt && prompt.length <= 500 && draftApplied.current !== prompt) {
+            draftApplied.current = prompt;
+            setInput(prompt);
+            setIsOpen(true);
+        }
+    }, [isChatRoute, setIsOpen]);
     const [isExpanded, setIsExpanded] = useState(false);
     const isWideView = isExpanded || isChatRoute;
     const [imagePreviews, setImagePreviews] = useState<string[]>([]);
@@ -610,9 +620,7 @@ export default function ChatWidget() {
         }
     }, [setIsOpen]);
 
-    // After a trial is activated, open the assistant and ask the first question
-    // once. This is the activation step: the trial converts only when the user
-    // has actually seen one real answer.
+    // A deliberate chat action opens an editable draft. Never send on the user's behalf.
     const trialAutostartDone = useRef(false);
     useEffect(() => {
         if (!user || trialAutostartDone.current) return;
@@ -622,16 +630,13 @@ export default function ChatWidget() {
             if (!pending) return;
             trialAutostartDone.current = true;
             setIsOpen(true);
-            window.setTimeout(() => { void sendMessage(pending.prompt); }, 0);
+            setInput(pending.prompt);
         };
         window.addEventListener(TRIAL_AUTOSTART_EVENT, runTrialAutostart);
-        // Covers a reload right after activation, when the event already fired.
-        const fallback = window.setTimeout(runTrialAutostart, 1500);
         return () => {
             window.removeEventListener(TRIAL_AUTOSTART_EVENT, runTrialAutostart);
-            window.clearTimeout(fallback);
         };
-    }, [sendMessage, setIsOpen, user]);
+    }, [setIsOpen, user]);
     
     const bottomRef = useRef<HTMLDivElement>(null);
     const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -876,6 +881,8 @@ export default function ChatWidget() {
         // to a fraction of the available pixels and made dense text unreadable.
         await sendMessage(textToSend, currentPreviews.length ? currentPreviews : undefined);
     };
+
+    if (["/login", "/signup", "/forgot-password", "/update-password"].includes(pathname)) return null;
 
     if (!isOpen && !isChatRoute) {
         if (isChartRoute) {

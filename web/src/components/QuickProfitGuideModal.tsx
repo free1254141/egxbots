@@ -1,249 +1,197 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import {
-  X,
-  Sparkles,
-  Bot,
-  BellRing,
-  TrendingUp,
-  CheckCircle2,
-  ExternalLink,
-} from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, X } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
-import { useAuth } from "@/contexts/AuthContext";
+import { useMarket } from "@/contexts/MarketContext";
+import { useDialogFocus } from "@/lib/use-dialog-focus";
 
-interface QuickProfitGuideModalProps {
+interface Props {
   isOpen: boolean;
   onClose: () => void;
   onStartTrial?: () => void;
   trialEligible?: boolean;
 }
 
-export default function QuickProfitGuideModal({
-  isOpen,
-  onClose,
-  onStartTrial,
-  trialEligible = true,
-}: QuickProfitGuideModalProps) {
+export default function QuickProfitGuideModal({ isOpen, onClose }: Props) {
   const { language } = useLanguage();
-  const { user } = useAuth();
-  const router = useRouter();
+  const { market } = useMarket();
   const isAr = language === "ar";
-  const [activeStep, setActiveStep] = useState<number>(1);
-
-  // Close on ESC
+  const [step, setStep] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef, isOpen, onClose);
   useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
-
+    if (isOpen) setStep(0);
+  }, [isOpen]);
   if (!isOpen) return null;
-
+  const symbol =
+    market === "tasi"
+      ? "2222"
+      : market === "uae"
+        ? "إعمار"
+        : market === "qatar"
+          ? "QNBK"
+          : "COMI";
+  const prompt = isAr
+    ? `اشرح لي تحليل سهم ${symbol} بلغة بسيطة، ووضّح تاريخ البيانات ومعنى الدعم والمقاومة والمخاطر`
+    : `Explain ${symbol} in simple terms, including the data date, support, resistance and risks`;
   const steps = [
     {
-      step: 1,
-      badge: isAr ? "الخطوة الأولى · رصد الإشارات" : "Step 1 · Signal Discovery",
-      title: isAr ? "تابع الفرص في إشارات المدى المتوسط 📈" : "Spot Setups on Medium-Term Signals 📈",
-      icon: <TrendingUp className="w-6 h-6 text-blue-500" />,
-      color: "border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400",
-      description: isAr
-        ? "افتح تبويب إشارات المدى المتوسط لرصد موجات الصعود الهادئة ونماذج الانعكاس الإيجابي وتجاوز القمم السعرية مع تدفق سيولة تدريجي، وعرض مناطق الدخول والأهداف ووقف الخسارة المرن."
-        : "Open Medium-Term Signals to monitor steady upward waves, bullish reversals, and structural breakouts with sustained volume, complete with entry zones, targets, and adaptive stop-loss levels.",
-      proTips: [
-        isAr ? "ركّز على الإشارات النشطة المدعومة بتدفق سيولة وتوافق فني وأساسي." : "Focus on active signals supported by volume confirmation and technical strength.",
-        isAr ? "راجع الأفق الزمني المتوسط ومستويات الأهداف ووقف الخسارة المعلنة لكل إشارة." : "Review the multi-week horizon, target zones, and stop-loss levels for each signal.",
-      ],
-      actionLabel: isAr ? "فتح إشارات المدى المتوسط" : "Open Medium-Term Signals",
-      actionHref: "/scanner/backtests?tab=medium_swings",
+      label: isAr ? "اختار سهم" : "Pick a stock",
+      title: isAr ? "ابدأ بسهم تعرفه" : "Start with a stock you know",
+      body: isAr
+        ? "اكتب اسم الشركة أو رمز السهم في البحث. افتح صفحة السهم وشوف السعر وتاريخ آخر تحديث قبل قراءة التحليل."
+        : "Search by company name or ticker. Open the stock page and check the price and last update before reading the analysis.",
+      example: isAr
+        ? `مثال: ابحث عن ${symbol}`
+        : `Example: search for ${symbol}`,
     },
     {
-      step: 2,
-      badge: isAr ? "الخطوة الثانية · التحقق الذكي" : "Step 2 · AI Validation",
-      title: isAr ? "تأكيد الدعم والهدف مع شات الذكاء الاصطناعي" : "Verify Levels with AI Agentic Chat",
-      icon: <Bot className="w-6 h-6 text-[#00FF66]" />,
-      color: "border-[#00FF66] bg-[#00FF66]/10 text-emerald-700 dark:text-[#00FF66]",
-      description: isAr
-        ? "قبل تنفيذ أمر الشراء، اسأل شات البوت الذكي مباشرة: 'ما هو التحليل الفني ومناطق الدخول لسهم [الرمز]؟'. يحلل الذكاء الاصطناعي الشارت لحظياً ويحدد لك بدقة مناطق الأمان وأول مقاومة ومستوى وقف الخسارة الصارم."
-        : "Before buying, ask the AI Chat: 'What are safe entry levels and stop-loss for [SYMBOL]?'. It evaluates support, resistance, and stop-loss instantly.",
-      proTips: [
-        isAr ? "اسأل البوت عن متوسط تكلفة شراء الداخليين (VWAP) للتأكد من عدم الشراء بقمة متضخمة." : "Ask about Insider VWAP to avoid buying at overextended peaks.",
-        isAr ? "البوت يفهم اللهجة المصرية العامية ورموز وأسماء الشركات بالعربي أو الإنجليزي." : "AI understands Egyptian Arabic dialect and company names seamlessly.",
-      ],
-      actionLabel: isAr ? "تجربة شات الذكاء الاصطناعي" : "Try AI Chat",
-      actionHref: "/chat",
+      label: isAr ? "افهم التحليل" : "Understand",
+      title: isAr ? "اسأل ARTORO بطريقتك" : "Ask ARTORO in your own words",
+      body: isAr
+        ? "الدعم منطقة قد يظهر عندها طلب، والمقاومة منطقة قد يظهر عندها بيع. دي تقديرات تحليلية وليست ضماناً لاتجاه السعر."
+        : "Support is an area where demand may appear; resistance is an area where selling may appear. These are analytical estimates, not price guarantees.",
+      example: prompt,
     },
     {
-      step: 3,
-      badge: isAr ? "الخطوة الثالثة · حماية الأرباح" : "Step 3 · Profit Protection",
-      title: isAr ? "تفعيل تنبيهات تليجرام والالتزام بوقف الخسارة" : "Activate Telegram Alerts & Strict Stops",
-      icon: <BellRing className="w-6 h-6 text-purple-500" />,
-      color: "border-purple-500 bg-purple-500/10 text-purple-600 dark:text-purple-400",
-      description: isAr
-        ? "لا داعي للجلوس مشدود الأعصاب أمام شاشات البورصة طوال 4 ساعات! اربط حسابك بتليجرام لتصلك تنبيهات الصفقات اللحظية ومستويات وقف التعادل (Breakeven) لحماية أرباحك من الانعكاس."
-        : "No need to stare at market screens for 4 hours! Link Telegram to receive real-time breakout alerts and trailing breakeven stops directly on your mobile.",
-      proTips: [
-        isAr ? "الخوارزمية تطبق وقف خسارة أولي صارم (-4%) لمنع أي انهيار بمحفظتك." : "Strict initial -4% stop-loss prevents catastrophic portfolio drawdowns.",
-        isAr ? "عند صعود السهم للهدف الأول، ارفع الوقف فوراً لسعر الدخول (وقف تعادل)." : "Raise stop to breakeven once stock hits Target 1.",
-      ],
-      actionLabel: isAr ? "ربط تليجرام الفوري" : "Link Telegram",
-      actionHref: "/profile#telegram",
+      label: isAr ? "تابع براحتك" : "Follow up",
+      title: isAr
+        ? "احفظ السهم، والتنبيهات اختيارية"
+        : "Save your stock. Alerts are optional",
+      body: isAr
+        ? "أضف السهم لقائمة المراقبة، أو سجل مقتنياتك في المحفظة. تقدر تربط تليجرام لاحقاً للتنبيهات. المنصة لا تنفذ شراء أو بيع ولا أوامر وقف خسارة في حساب الوساطة."
+        : "Add the stock to your watchlist or record your holdings. You can link Telegram later for alerts. The platform does not execute trades or stop orders in your brokerage account.",
+      example: isAr
+        ? "ابدأ بأداة واحدة، وكمل الباقي وقت ما تحتاجه."
+        : "Start with one tool and explore the rest when you need it.",
     },
   ];
-
+  const current = steps[step];
+  const Arrow = isAr ? ArrowLeft : ArrowRight;
   return (
     <div
-      className="fixed inset-0 z-[1000] flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md overflow-y-auto"
-      onClick={onClose}
+      className="onboarding-overlay"
       dir={isAr ? "rtl" : "ltr"}
+      onClick={onClose}
     >
       <div
-        className="relative w-full max-w-2xl bg-white dark:bg-zinc-950 text-black dark:text-white border-4 border-black dark:border-white shadow-[10px_10px_0px_#000] dark:shadow-[10px_10px_0px_#fff] p-5 sm:p-7 my-auto transition-all"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="start-guide-title"
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
+        className="onboarding-dialog"
       >
-        {/* Close Button */}
-        <button
-          type="button"
-          onClick={onClose}
-          className="absolute top-4 ltr:right-4 rtl:left-4 grid h-9 w-9 place-items-center bg-black text-white dark:bg-white dark:text-black border-2 border-black dark:border-white hover:bg-[#FF3366] hover:text-white transition-colors cursor-pointer z-10"
-          aria-label={isAr ? "إغلاق" : "Close"}
-        >
-          <X className="w-5 h-5" />
-        </button>
-
-        {/* Modal Header */}
-        <div className="border-b-4 border-black dark:border-white pb-4 mb-5">
-          <div className="flex items-center gap-2 mb-1.5">
-            <span className="px-2.5 py-0.5 text-xs font-black uppercase tracking-wider bg-[#FFE600] text-black border border-black shadow-[2px_2px_0px_#000]">
-              {isAr ? "دليل الـ 60 ثانية" : "60-Second Profit Guide"}
-            </span>
-            <span className="text-xs font-bold text-zinc-500">
-              {isAr ? "خطة التداول العملية" : "Actionable Trading Plan"}
-            </span>
+        <header className="flex items-start justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800 p-5">
+          <div>
+            <p className="mb-2 flex items-center gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-400">
+              <BookOpen className="h-4 w-4" />
+              {isAr
+                ? "دليل البداية · 60 ثانية"
+                : "Getting started · 60 seconds"}
+            </p>
+            <h2
+              id="start-guide-title"
+              className="text-xl sm:text-2xl font-black"
+            >
+              {isAr
+                ? "أول تحليل، خطوة بخطوة"
+                : "Your first analysis, step by step"}
+            </h2>
           </div>
-          <h2 className="text-xl sm:text-2xl font-black text-black dark:text-white tracking-tight flex items-center gap-2">
-            <Sparkles className="w-6 h-6 text-amber-500 fill-amber-400" />
-            {isAr ? "كيف تحقق أرباحاً في 3 خطوات مع EGX BOTS؟" : "How to Profit in 3 Steps with EGX BOTS"}
-          </h2>
-        </div>
-
-        {/* Step Tabs Navigation */}
-        <div className="grid grid-cols-3 gap-2 mb-6">
-          {steps.map((s) => {
-            const isActive = activeStep === s.step;
-            return (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={isAr ? "إغلاق الدليل" : "Close guide"}
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-zinc-100 dark:bg-zinc-900"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </header>
+        <div className="p-5 sm:p-6">
+          <nav
+            aria-label={isAr ? "خطوات الدليل" : "Guide steps"}
+            className="mb-6 grid grid-cols-3 gap-2"
+          >
+            {steps.map((item, index) => (
               <button
-                key={s.step}
+                key={index}
                 type="button"
-                onClick={() => setActiveStep(s.step)}
-                className={`p-2.5 sm:p-3 text-center border-2 border-black transition-all cursor-pointer ${
-                  isActive
-                    ? "bg-black text-white dark:bg-white dark:text-black font-black shadow-[3px_3px_0px_#FFE600]"
-                    : "bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 font-bold hover:bg-zinc-200 dark:hover:bg-zinc-800"
-                }`}
+                aria-current={step === index ? "step" : undefined}
+                onClick={() => setStep(index)}
+                className={`min-h-14 rounded-xl border px-1 py-2 text-xs font-bold leading-5 ${step === index ? "border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-zinc-200 dark:border-zinc-800 text-zinc-500"}`}
               >
-                <div className="text-[10px] sm:text-xs uppercase tracking-wider mb-0.5 opacity-80">
-                  {isAr ? `خطوة ${s.step}` : `Step ${s.step}`}
-                </div>
-                <div className="text-xs sm:text-sm font-black truncate">
-                  {s.step === 1 ? (isAr ? "1. المدى المتوسط" : "1. Medium Signals") : s.step === 2 ? (isAr ? "2. استشر الشات" : "2. AI Chat") : (isAr ? "3. التزم بالوقف" : "3. Stops & Alerts")}
-                </div>
+                <span className="block text-xs">{index + 1} / 3</span>
+                {item.label}
               </button>
-            );
-          })}
-        </div>
-
-        {/* Active Step Content Card */}
-        {(() => {
-          const current = steps.find((s) => s.step === activeStep) || steps[0];
-          return (
-            <div className="p-4 sm:p-5 border-3 border-black dark:border-white/30 bg-zinc-50 dark:bg-zinc-900/90 shadow-[4px_4px_0px_#000] dark:shadow-[4px_4px_0px_#fff] space-y-4 mb-6">
-              <div className="flex items-center gap-3">
-                <div className={`w-12 h-12 rounded-xl border-2 flex items-center justify-center shrink-0 ${current.color}`}>
-                  {current.icon}
-                </div>
-                <div>
-                  <span className="text-[11px] font-black uppercase text-zinc-500 block">
-                    {current.badge}
-                  </span>
-                  <h3 className="text-base sm:text-lg font-black text-black dark:text-white leading-tight">
-                    {current.title}
-                  </h3>
-                </div>
-              </div>
-
-              <p className="text-xs sm:text-sm font-medium text-zinc-800 dark:text-zinc-200 leading-relaxed">
-                {current.description}
-              </p>
-
-              <div className="space-y-2 border-t-2 border-black/10 dark:border-white/10 pt-3">
-                <span className="text-[11px] font-black text-amber-600 dark:text-amber-400 uppercase tracking-wider block">
-                  {isAr ? "💡 نصائح احترافية للاستفادة القصوى:" : "💡 Pro Tips:"}
-                </span>
-                <ul className="space-y-1.5">
-                  {current.proTips.map((tip, idx) => (
-                    <li key={idx} className="flex items-start gap-2 text-xs font-bold text-zinc-700 dark:text-zinc-300">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                      <span>{tip}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="pt-2 flex justify-end">
-                <Link
-                  href={current.actionHref}
-                  onClick={onClose}
-                  className="inline-flex items-center gap-1.5 text-xs font-black text-black dark:text-white hover:text-amber-500 underline underline-offset-4"
-                  prefetch={false}
-                >
-                  <span>{current.actionLabel}</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </Link>
-              </div>
+            ))}
+          </nav>
+          <div aria-live="polite">
+            <h3 className="text-xl font-black">{current.title}</h3>
+            <p className="mt-3 text-sm leading-7 text-zinc-600 dark:text-zinc-300">
+              {current.body}
+            </p>
+            <div className="mt-4 rounded-2xl border border-emerald-500/20 bg-emerald-50 dark:bg-emerald-950/25 p-4 text-sm font-bold leading-7">
+              {current.example}
             </div>
-          );
-        })()}
-
-        {/* Footer Actions */}
-        <div className="pt-2 border-t-2 border-black/10 dark:border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div className="text-xs font-bold text-zinc-600 dark:text-zinc-400 text-center sm:text-right">
-            {isAr ? "جاهز لتطبيق المعادلة؟ جرب باقة PRO مجاناً 3 أيام" : "Ready to profit? Try Pro free for 3 days"}
           </div>
-
-          <div className="flex items-center gap-2 w-full sm:w-auto">
-            {trialEligible && onStartTrial ? (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onStartTrial();
-                }}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#FFE600] hover:bg-[#ffea33] text-black font-black text-xs uppercase tracking-wider border-2 border-black shadow-[2px_2px_0px_#000] cursor-pointer flex items-center justify-center gap-1.5 transition-all"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>{isAr ? "ابدأ التجربة المجانية 3 أيام ⚡" : "Start 3-Day Free Trial ⚡"}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  router.push("/pricing");
-                }}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs uppercase tracking-wider border-2 border-black shadow-[2px_2px_0px_#000] cursor-pointer flex items-center justify-center gap-1.5 transition-all"
-              >
-                <span>{isAr ? "استكشف باقات PRO 💎" : "Explore Pro Plans 💎"}</span>
-              </button>
-            )}
-          </div>
+          <details className="mt-4 text-xs text-zinc-500">
+            <summary className="min-h-11 cursor-pointer py-3">
+              {isAr ? "مصطلحات إضافية (اختياري)" : "More terms (optional)"}
+            </summary>
+            <p className="leading-6">
+              {isAr
+                ? "وقف الخسارة: مستوى تحدده لإدارة المخاطر، والتنبيه ليس أمر بيع. متوسط السعر المرجح بحجم التداول (VWAP): متوسط سعر التداول مع مراعاة الأحجام، ولا يمثل تكلفة كل المستثمرين."
+                : "Stop-loss: a risk-management level; an alert is not a sell order. VWAP: a volume-weighted average trading price, not every investor's cost."}
+            </p>
+          </details>
         </div>
+        <footer className="space-y-3 border-t border-zinc-200 dark:border-zinc-800 p-5">
+          {step < 2 ? (
+            <button
+              type="button"
+              onClick={() => setStep((s) => s + 1)}
+              className="auth-primary gap-2"
+            >
+              {isAr ? "التالي" : "Next"}
+              <Arrow className="h-4 w-4" />
+            </button>
+          ) : (
+            <Link
+              href={`/chat?prompt=${encodeURIComponent(prompt)}`}
+              prefetch={false}
+              onClick={onClose}
+              className="auth-primary"
+            >
+              {isAr ? "جرّب المثال في الشات" : "Try the example in chat"}
+            </Link>
+          )}
+          <div className="flex items-center justify-between gap-3">
+            <button
+              type="button"
+              disabled={step === 0}
+              onClick={() => setStep((s) => s - 1)}
+              className="min-h-11 px-2 text-sm font-bold disabled:opacity-30"
+            >
+              {isAr ? "السابق" : "Back"}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-11 px-2 text-sm text-zinc-500"
+            >
+              {isAr ? "تخطي، واستكشف بنفسي" : "Skip and explore"}
+            </button>
+          </div>
+          <p className="text-center text-[11px] leading-5 text-zinc-500">
+            {isAr
+              ? "السؤال هيفتح كمسودة؛ راجعه واضغط إرسال بنفسك."
+              : "The question opens as a draft. Review it and send it yourself."}
+          </p>
+        </footer>
       </div>
     </div>
   );

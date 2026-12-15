@@ -480,7 +480,7 @@ export default function Header() {
             observer.disconnect();
             window.removeEventListener("resize", handleResize);
         };
-    }, [updateHeaderOffset, user]);
+    }, [updateHeaderOffset, user, pathname]);
 
     useEffect(() => {
         setSearchResults([]);
@@ -611,6 +611,15 @@ export default function Header() {
         router.push(`/stocks/${baseSym}`);
     };
 
+    if (["/login", "/signup", "/forgot-password", "/update-password"].includes(pathname || "")) {
+        return <header ref={headerRef} className="header-stable fixed inset-x-0 top-0 z-[100] border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950" dir="ltr">
+            <div ref={shellRef} className="mx-auto flex min-h-16 max-w-5xl items-center justify-between gap-3 px-5">
+                <Link href="/" prefetch={false} className="text-lg font-black tracking-tight">EGX <span className="text-emerald-600">BOTS</span></Link>
+                <div className="flex items-center gap-2"><button type="button" onClick={toggleTheme} aria-label={language === "ar" ? "تغيير المظهر" : "Toggle theme"} className="grid h-11 w-11 place-items-center rounded-xl border border-zinc-200 dark:border-zinc-800">{theme === "dark" ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}</button><button type="button" onClick={() => setLanguage(language === "ar" ? "en" : "ar")} className="h-11 min-w-11 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 text-xs font-bold">{language === "ar" ? "EN" : "عربي"}</button></div>
+            </div>
+        </header>;
+    }
+
     if (pathname?.startsWith("/antigrafity") || (pathname?.startsWith("/chat") && !mobileMenuOpen && !searchModalOpen && !profitGuideOpen)) {
         return null;
     }
@@ -732,10 +741,10 @@ export default function Header() {
                             type="button"
                             onClick={() => setProfitGuideOpen(true)}
                             className="hidden lg:flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-black bg-gradient-to-r from-amber-400 to-yellow-400 text-black border-3 border-black dark:border-white shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] hover:scale-105 active:scale-95 transition-all cursor-pointer"
-                            title={language === "ar" ? "دليل الربح في 60 ثانية" : "60s Profit Guide"}
+                            title={language === "ar" ? "دليل البداية في 60 ثانية" : "60s Profit Guide"}
                         >
                             <Sparkles className="h-3.5 w-3.5 fill-black shrink-0" />
-                            <span>{language === "ar" ? "كيف أربح؟" : "How to Profit?"}</span>
+                            <span>{language === "ar" ? "دليل البداية" : "Getting Started"}</span>
                         </button>
                         )}
 
@@ -992,7 +1001,7 @@ export default function Header() {
                                     className="flex items-center gap-3 px-4 py-3.5 rounded-xl text-sm font-black tracking-wide bg-gradient-to-r from-amber-400 to-yellow-400 text-black border-2 border-black shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] active:scale-95 transition-all text-right"
                                 >
                                     <Sparkles className="w-4 h-4 fill-black shrink-0" />
-                                    <span>{language === "ar" ? "كيف أربح؟ (دليل 60 ثانية)" : "How to Profit? (60s Guide)"}</span>
+                                    <span>{language === "ar" ? "دليل البداية (60 ثانية)" : "Getting Started (60s Guide)"}</span>
                                 </button>
                                 )}
                                 {navItems.map((item) => {

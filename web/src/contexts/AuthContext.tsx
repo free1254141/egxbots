@@ -2,15 +2,16 @@
 
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Session, User } from "@supabase/supabase-js";
+import { safeAuthDestination } from "@/lib/auth-navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 
 type AuthContextValue = {
   user: User | null;
   session: Session | null;
   loading: boolean;
-  signUp: (email: string, password: string) => Promise<{ user: User | null, error: string | null }>;
+  signUp: (email: string, password: string, destination?: string) => Promise<{ user: User | null, hasSession: boolean, error: string | null }>;
   signIn: (email: string, password: string) => Promise<{ user: User | null, error: string | null }>;
-  signInWithGoogle: () => Promise<{ error: string | null }>;
+  signInWithGoogle: (destination?: string) => Promise<{ error: string | null }>;
   signOut: () => Promise<void>;
 };
 
@@ -84,19 +85,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       session,
       loading,
-      signUp: async (email, password) => {
-        const { data, error } = await supabase.auth.signUp({ email, password });
-        return { user: data?.user ?? null, error: error?.message ?? null };
+      signUp: async (email, password, destination) => {
+        const next = safeAuthDestination(destination);
+        const { data, error } = await supabase.auth.signUp({ email, password, options: {
+          emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`,
+        } });
+        return { user: data?.user ?? null, hasSession: Boolean(data?.session), error: error?.message ?? null };
       },
       signIn: async (email, password) => {
         const { data, error } = await supabase.auth.signInWithPassword({ email, password });
         return { user: data?.user ?? null, error: error?.message ?? null };
       },
-      signInWithGoogle: async () => {
+      signInWithGoogle: async (destination) => {
         const { error } = await supabase.auth.signInWithOAuth({
           provider: "google",
           options: {
-            redirectTo: `${window.location.origin}/auth/callback`,
+            redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(safeAuthDestination(destination))}`,
             // Force an interactive Google flow instead of relying on a stale
             // provider session. Google supports space-delimited prompt values.
             queryParams: {

@@ -1,10 +1,8 @@
 /**
  * Trial activation onboarding.
  *
- * A trial that never opens the chat converts at 0%. This module carries a
- * one-shot "open the chat and ask the first question" intent from the moment a
- * trial is activated until the chat widget can execute it, and assigns each
- * user to an A/B prompt variant for measurement.
+ * Carries an optional draft suggestion. Only an explicit chat action consumes
+ * it; the user reviews and sends the message themselves.
  */
 
 export const TRIAL_AUTOSTART_EVENT = "trial-autostart";
@@ -28,8 +26,8 @@ const VARIANT_KEY = "egxbots_trial_variant_v1";
 export type TrialPromptVariant = "A" | "B";
 
 export const TRIAL_PROMPTS: Record<TrialPromptVariant, string> = {
-  A: "رشّح لي 3 أسهم عليها فرصة شراء النهارده، مع سعر الدخول ووقف الخسارة والهدف",
-  B: "حلّل لي سهم COMI فنياً وقولّي مناطق الدخول والخروج المناسبة",
+  A: "اشرح لي إزاي أقرأ تحليل سهم، وإيه معنى الدعم والمقاومة وتاريخ البيانات",
+  B: "اشرح لي مؤشرات تحليل الأسهم بلغة بسيطة، وحدود الاعتماد عليها",
 };
 
 export function isTrialPromptVariant(value: unknown): value is TrialPromptVariant {

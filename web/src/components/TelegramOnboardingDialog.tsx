@@ -4,11 +4,12 @@
  * TelegramOnboardingDialog
  * ─────────────────────────
  * Simple centered welcome offer dialog shown to eligible logged-in users
- * right after login (and after MarketWelcomeDialog is resolved) so they
- * can link Telegram in one click and activate their free 3-day Pro trial.
+ * only when they explicitly open optional setup. They can link Telegram
+ * or deliberately activate a free 3-day Pro trial.
  */
 
 import React, { useEffect, useState, useCallback, useRef } from "react";
+import { useDialogFocus } from "@/lib/use-dialog-focus";
 import { useRouter } from "next/navigation";
 import {
   X,
@@ -23,7 +24,6 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
-import { useMarket } from "@/contexts/MarketContext";
 import { toast } from "sonner";
 import {
   fetchUserQuotaCached,
@@ -41,27 +41,17 @@ import {
 } from "@/lib/device-fingerprint";
 
 const DISMISS_KEY_PREFIX = "egxbots_tg_onboard_dismissed_v1:";
-const AUTO_TRIAL_KEY_PREFIX = "egxbots_auto_trial_attempted_v1:";
-const DISMISS_TTL_MS = 24 * 3600 * 1000; // 24 hours
-const TERMINAL_TRIAL_REJECTIONS = new Set([
-  "TRIAL_ALREADY_USED",
-  "ALREADY_PRO",
-  "PREVIOUS_SUBSCRIBER",
-  "TRIAL_ABUSE_IP",
-  "TRIAL_ABUSE_EMAIL",
-  "TRIAL_ABUSE_DEVICE",
-]);
+export const OPEN_TELEGRAM_SETUP_EVENT = "egxbots:open-telegram-setup";
+const DISMISS_TTL_MS = 24 * 3600 * 1000;
 
 export default function TelegramOnboardingDialog() {
   const router = useRouter();
   const { user } = useAuth();
   const { language } = useLanguage();
-  const { hasChosenMarket } = useMarket();
   const isAr = language === "ar";
 
   const [mounted, setMounted] = useState(false);
   const [open, setOpen] = useState(false);
-  const [isPreview, setIsPreview] = useState(false);
   const [telegramLinked, setTelegramLinked] = useState(false);
   const [waitingForLink, setWaitingForLink] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
@@ -70,177 +60,46 @@ export default function TelegramOnboardingDialog() {
 
   const waitingRef = useRef(false);
   waitingRef.current = waitingForLink;
-  const autoActivatingRef = useRef(false);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  const effectiveUserId = user?.id || "demo-user-id";
+  const effectiveUserId = user?.id || "";
   const dismissKey = user?.id ? `${DISMISS_KEY_PREFIX}${user.id}` : null;
 
   const markDismissed = useCallback(
     (ttlMs: number = DISMISS_TTL_MS) => {
       setOpen(false);
       setWaitingForLink(false);
-      if (isPreview || !dismissKey) return;
+      if (!dismissKey) return;
       try {
         localStorage.setItem(dismissKey, String(Date.now() + ttlMs));
       } catch {
         // ignore storage errors
       }
     },
-    [dismissKey, isPreview]
+    [dismissKey]
   );
 
-  // Check client-only preview query param first, otherwise check eligibility after login & MarketWelcomeDialog
+  // Open only after an explicit setup action; entering the app never spends a trial.
   useEffect(() => {
-    if (!mounted) return;
+    const show = () => { if (user?.id) setOpen(true); };
+    window.addEventListener(OPEN_TELEGRAM_SETUP_EVENT, show);
+    return () => window.removeEventListener(OPEN_TELEGRAM_SETUP_EVENT, show);
+  }, [user?.id]);
 
-    try {
-      const previewVal = new URLSearchParams(window.location.search).get("preview_tg_dialog");
-      if (previewVal === "1" || previewVal === "true" || previewVal === "linked") {
-        setIsPreview(true);
-        setTelegramLinked(previewVal === "linked");
-        setOpen(true);
-        return;
-      }
-    } catch {
-      // ignore URL parsing errors
-    }
-
-    setIsPreview(false);
-
-    if (!user?.id || !hasChosenMarket) {
-      if (!user) setOpen(false);
-      return;
-    }
-
-    try {
-      const dismissedUntil = localStorage.getItem(`${DISMISS_KEY_PREFIX}${user.id}`);
-      if (dismissedUntil && Number(dismissedUntil) > Date.now()) {
-        return;
-      }
-    } catch {
-      // ignore storage errors
-    }
-
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    void fetchUserQuotaCached(user.id)
-      .then((quota) => {
-        if (cancelled || !quota?.ok) return;
-        const plan = quota?.plan || {};
-        const isEligible = Boolean(plan.trial_eligible);
-        const isProOrTrial = Boolean(plan.is_pro || plan.is_trial);
-        const isLinked = Boolean(plan.telegram_linked);
-
-        if (!isEligible || isProOrTrial) {
-          return;
-        }
-
-        setTelegramLinked(isLinked);
-
-        let alreadyAttempted = false;
-        try {
-          alreadyAttempted = Boolean(localStorage.getItem(`${AUTO_TRIAL_KEY_PREFIX}${user.id}`));
-        } catch {
-          alreadyAttempted = false;
-        }
-
-        if (!alreadyAttempted && !autoActivatingRef.current) {
-          autoActivatingRef.current = true;
-          try {
-            localStorage.setItem(`${AUTO_TRIAL_KEY_PREFIX}${user.id}`, String(Date.now()));
-          } catch {
-            // ignore storage errors
-          }
-
-          void (async () => {
-            try {
-              const variant = prepareTrialAutostart();
-              const device_fp = await getTrialDeviceFingerprint();
-              const res = await fetch("/api/subscription/trial", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ variant, device_fp }),
-              });
-              const data = await res.json().catch(() => ({}));
-              if (cancelled) return;
-
-              if (res.ok && data?.success) {
-                try {
-                  sessionStorage.removeItem("egxbots_trial_status_v3");
-                } catch {
-                  // ignore
-                }
-                invalidateUserQuotaCache(user.id);
-                broadcastEntitlements(true);
-                toast.success(
-                  isAr
-                    ? "🎉 مبروك! تم تفعيل تجربتك المجانية 3 أيام Pro تلقائياً — بدون بطاقة بنكية!"
-                    : "🎉 Congrats! Your 3-day free Pro trial is now active — no card required!"
-                );
-                markDismissed(30 * 24 * 3600 * 1000);
-                triggerTrialSuccessModal({
-                  invite_link: data.invite_link,
-                  expires_at: data.expires_at,
-                  telegram_sent: data.telegram_sent,
-                });
-                return;
-              }
-
-              clearTrialAutostart();
-              const errCode = String(data?.error || "");
-              if (TERMINAL_TRIAL_REJECTIONS.has(errCode)) {
-                // Respect anti-abuse / eligibility blocks silently without interrupting the user
-                return;
-              }
-
-              // Transient error -> allow manual retry via dialog
-              try {
-                localStorage.removeItem(`${AUTO_TRIAL_KEY_PREFIX}${user.id}`);
-              } catch {
-                // ignore
-              }
-              if (!cancelled) setOpen(true);
-            } catch {
-              clearTrialAutostart();
-              try {
-                localStorage.removeItem(`${AUTO_TRIAL_KEY_PREFIX}${user.id}`);
-              } catch {
-                // ignore
-              }
-              if (!cancelled) setOpen(true);
-            } finally {
-              autoActivatingRef.current = false;
-            }
-          })();
-          return;
-        }
-
-        timer = setTimeout(() => {
-          if (!cancelled) setOpen(true);
-        }, 600);
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [mounted, user?.id, hasChosenMarket, isAr, markDismissed]);
-
-  // Escape key closes the dialog
   useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") markDismissed();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, markDismissed]);
+    if (!open || !user?.id) return;
+    let active = true;
+    void fetchUserQuotaCached(user.id).then(quota => {
+      if (active && quota?.ok) setTelegramLinked(Boolean(quota.plan?.telegram_linked));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [open, user?.id]);
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef, open && Boolean(user?.id), markDismissed);
 
   // Re-check quota when user returns from Telegram app
   const recheckLinkStatus = useCallback(
@@ -333,10 +192,6 @@ export default function TelegramOnboardingDialog() {
   }, [effectiveUserId, isAr]);
 
   const handleActivateTrial = useCallback(async () => {
-    if (isPreview && !user?.id) {
-      toast.info(isAr ? "هذا وضع المعاينة فقط" : "Preview mode only");
-      return;
-    }
     if (!user?.id) return;
     setActivatingTrial(true);
     try {
@@ -375,14 +230,14 @@ export default function TelegramOnboardingDialog() {
     } finally {
       setActivatingTrial(false);
     }
-  }, [user?.id, isPreview, isAr, markDismissed]);
+  }, [user?.id, isAr, markDismissed]);
 
   const handleTryFreeChat = useCallback(() => {
     markDismissed();
     router.push("/chat");
   }, [markDismissed, router]);
 
-  if (!mounted || !open || (!user?.id && !isPreview)) return null;
+  if (!mounted || !open || !user?.id) return null;
 
   const botLink = `https://t.me/egxbots_bot?start=${effectiveUserId}`;
 
@@ -392,12 +247,14 @@ export default function TelegramOnboardingDialog() {
       aria-modal="true"
       aria-labelledby="tg-onboard-title"
       dir={isAr ? "rtl" : "ltr"}
-      className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
+      className="fixed inset-0 z-[10020] flex items-center justify-center p-3 bg-black/65 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
       onClick={() => markDismissed()}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-md rounded-2xl border-3 border-black dark:border-white/20 bg-white dark:bg-zinc-950 text-zinc-950 dark:text-white shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] dark:shadow-[0_24px_64px_rgba(0,0,0,0.7)] overflow-hidden my-auto"
+        className="relative w-full max-w-md rounded-2xl border-3 border-black dark:border-white/20 bg-white dark:bg-zinc-950 text-zinc-950 dark:text-white shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] dark:shadow-[0_24px_64px_rgba(0,0,0,0.7)] overflow-y-auto overscroll-contain max-h-[calc(100dvh-2rem)] my-auto"
       >
         {/* Top accent strip */}
         <div className="h-1.5 w-full bg-gradient-to-r from-[#FFE600] via-emerald-400 to-sky-500" />
@@ -406,7 +263,7 @@ export default function TelegramOnboardingDialog() {
         <button
           type="button"
           onClick={() => markDismissed()}
-          className="absolute top-3.5 ltr:right-3.5 rtl:left-3.5 p-1.5 rounded-lg text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+          className="absolute top-3.5 ltr:right-3.5 rtl:left-3.5 min-h-11 min-w-11 grid place-items-center rounded-lg text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
           aria-label={isAr ? "إغلاق" : "Close"}
         >
           <X className="w-4 h-4" />
@@ -417,7 +274,7 @@ export default function TelegramOnboardingDialog() {
           <div className="flex flex-col items-center text-center gap-2 pt-1">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FFE600] text-black text-xs font-black tracking-wide border border-black">
               <Sparkles className="w-3.5 h-3.5" />
-              {isAr ? "هدية ترحيبية مجانية — بدون بطاقة بنكية" : "Free Welcome Gift — No Credit Card"}
+              {isAr ? "إعداد اختياري" : "Optional setup"}
             </span>
 
             <h2
@@ -425,8 +282,8 @@ export default function TelegramOnboardingDialog() {
               className="text-xl font-black tracking-tight leading-snug mt-1"
             >
               {isAr
-                ? "جرّب جميع أدوات Pro مجاناً لمدة 3 أيام 🎁"
-                : "Try All Pro Tools Free for 3 Days 🎁"}
+                ? "خطوتك التالية على راحتك"
+                : "Your next step, at your pace"}
             </h2>
 
             <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
