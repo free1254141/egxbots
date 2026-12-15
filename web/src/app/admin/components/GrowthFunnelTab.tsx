@@ -28,6 +28,10 @@ interface FunnelData {
   activeTrials: number;
   finishedTrials: number;
   activatedTrials: number;
+  convertedTrials: number;
+  trialCheckoutUsers: number;
+  trialUpgradeClickUsers: number;
+  maturedTrials: number;
   checkoutUsers: number;
   totalOrdersCount: number;
   approvedOrdersCount: number;
@@ -39,6 +43,7 @@ interface FunnelData {
     checkoutRate: number;
     paidConversionRate: number;
     trialToPaidRate: number;
+    maturedTrialToPaidRate: number;
   };
 }
 
@@ -80,7 +85,7 @@ const CAMPAIGN_LABELS: Record<string, { label: string; desc: string }> = {
   },
   trial_expiring: {
     label: "اليوم 3: تنبيه انتهاء التجربة",
-    desc: "تحذير انتهاء التجربة وعرض المؤسسين بخصم 50% وتثبيت السعر",
+    desc: "موعد انتهاء التجربة الفعلي والباقات المتاحة للحساب",
   },
   abandoned_checkout: {
     label: "استرجاع السلة المتروكة",
@@ -130,10 +135,10 @@ export default function GrowthFunnelTab() {
   return (
     <div className="p-4 md:p-8 max-w-[1700px] mx-auto space-y-8 animate-in fade-in duration-500 text-zinc-900 dark:text-zinc-100" dir="rtl">
       {/* Header Banner */}
-      <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-6 sm:p-8 shadow-[8px_8px_0px_#10b981] flex flex-col md:flex-row md:items-center justify-between gap-6">
+      <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-6 sm:p-8 shadow-[8px_8px_0px_#ca8a04] flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="space-y-2">
           <div className="flex items-center gap-3">
-            <span className="p-2 border-2 border-black bg-emerald-400 text-black shadow-[2px_2px_0px_#000]">
+            <span className="p-2 border-2 border-black bg-yellow-300 text-black shadow-[2px_2px_0px_#000]">
               <Target className="w-6 h-6" />
             </span>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
@@ -149,7 +154,7 @@ export default function GrowthFunnelTab() {
           type="button"
           onClick={() => loadData(true)}
           disabled={loading}
-          className="inline-flex items-center justify-center gap-2 border-3 border-black dark:border-white bg-emerald-500 hover:bg-emerald-600 text-white font-black px-5 py-3 text-xs uppercase tracking-wider shadow-[4px_4px_0px_rgba(0,0,0,1)] hover:-translate-y-0.5 active:translate-y-0 transition-all cursor-pointer disabled:opacity-50 self-start md:self-auto"
+          className="inline-flex items-center justify-center gap-2 border-3 border-black dark:border-white bg-yellow-300 hover:bg-yellow-400 text-black font-black px-5 py-3 text-xs uppercase tracking-wider shadow-[4px_4px_0px_rgba(0,0,0,1)] hover:-translate-y-0.5 active:translate-y-0 transition-all cursor-pointer disabled:opacity-50 self-start md:self-auto"
         >
           <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
           <span>تحديث الأرقام الآن</span>
@@ -217,7 +222,7 @@ export default function GrowthFunnelTab() {
                 {f.activatedTrials}
               </div>
               <p className="text-[11px] font-bold text-zinc-500">
-                سألوا ARTORO سؤال فعلي أثناء/بعد التجربة
+                سألوا ARTORO سؤال فعلي أثناء صلاحية التجربة
               </p>
               <div className="w-full bg-zinc-200 dark:bg-zinc-800 h-2 mt-2">
                 <div
@@ -270,6 +275,18 @@ export default function GrowthFunnelTab() {
         </div>
       )}
 
+      {f && <section className="neobrutal-layout onboarding-choice p-5 space-y-3" aria-label="تحويل التجربة إلى اشتراك">
+        <h2 className="font-black">تحويل التجربة إلى اشتراك مدفوع</h2>
+        <p className="text-xs leading-6">المسجلون خلال آخر 90 يوماً. التفعيل = سؤال داخل فترة التجربة. التحويل = دفع مؤكد عبر EasyKash منذ بدء التجربة وحتى 7 أيام بعد انتهائها.</p>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+          <p>دفع بعد التجربة<br/><strong>{f.convertedTrials} / {f.totalTrials} ({f.rates.trialToPaidRate}%)</strong></p>
+          <p>بدأوا الدفع<br/><strong>{f.trialCheckoutUsers}</strong></p>
+          <p>ضغطوا اختيار الباقة<br/><strong>{f.trialUpgradeClickUsers}</strong></p>
+          <p>تحويل التجارب المكتملة نافذتها<br/><strong>{f.rates.maturedTrialToPaidRate}% من {f.maturedTrials}</strong></p>
+        </div>
+        <p className="text-xs">المعدل الأخير يستبعد التجارب التي لم تمر 7 أيام على انتهائها. الإرسال المسجل يعرض الرسائل الناجحة فقط؛ وصف الأتمتة لا يؤكد إعداد الخادم الحالي.</p>
+      </section>}
+
       {/* 2-Column Section: Lifecycle Email Sequences + Recent Funnel Activity */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left Column: Automated Onboarding & Nurturing Sequences */}
@@ -291,47 +308,47 @@ export default function GrowthFunnelTab() {
                 step: "01",
                 name: "إيميل الترحيب وتجربة أول سؤال",
                 trigger: "فور التسجيل مباشرة",
-                status: "مفعّل تلقائياً",
-                features: "3 خطوات للبدء + 10 رسائل تليجرام + عرض المؤسسين 50%",
+                status: "حسب إعداد الخادم",
+                features: "خطوات البدء ومزايا الحساب حسب الباقة",
               },
               {
                 code: "trial_welcome",
                 step: "02",
                 name: "اليوم 0: تفعيل تجربة Pro المجانية",
-                trigger: "فور بدء الـ 3 أيام تجربة",
-                status: "مفعّل تلقائياً",
+                trigger: "بعد البدء، إذا لم يرسل المستخدم سؤالاً بعد",
+                status: "حسب إعداد الخادم",
                 features: "توجيه لأول سؤال في الشات + فحص الأسهم وVision AI",
               },
               {
                 code: "trial_day1",
                 step: "03",
-                name: "اليوم 1: حث وتنشيط الأسهم",
+                name: "اليوم 1: أسئلة مقترحة — اختياري",
                 trigger: "بعد 24 ساعة من التجربة",
-                status: "مفعّل تلقائياً",
-                features: "3 نماذج أسئلة مباشرة على المحفظة والقطاعات",
+                status: "حسب إعداد الخادم",
+                features: "أسئلة تعليمية مقترحة؛ اختياري ومغلق افتراضياً",
               },
               {
                 code: "trial_day2",
                 step: "04",
                 name: "اليوم 2: دراسة حالة وصفقات الزخم ⚡",
                 trigger: "قبل انتهاء التجربة بـ 24-36 ساعة",
-                status: "جديد مفعّل ⭐",
-                features: "شرح عملي للصفقات القصيرة والـ Breakout ونظام الوقف 4%",
+                status: "حسب إعداد الخادم",
+                features: "شرح الأدوات وإدارة المخاطر؛ اختياري ومغلق افتراضياً",
               },
               {
                 code: "trial_expiring",
                 step: "05",
-                name: "اليوم 3: تنبيه انتهاء التجربة وعرض الخصم",
-                trigger: "قبل انتهاء التجربة بـ 12-24 ساعة",
-                status: "مفعّل تلقائياً",
-                features: "عرض الباقات وتثبيت سعر المؤسسين + تحويل مباشر لباقة Pro",
+                name: "اليوم 3: تنبيه انتهاء التجربة والباقات",
+                trigger: "آخر 24 ساعة، بين 10 صباحاً و8 مساءً بالقاهرة",
+                status: "حسب إعداد الخادم",
+                features: "موعد انتهاء فعلي ورابط الباقات، مع احترام إلغاء الاشتراك وحصة البريد",
               },
               {
                 code: "trial_expired",
                 step: "06",
                 name: "بعد الانتهاء: استرجاع التجربة المنتهية",
                 trigger: "بعد 24-72 ساعة من انتهاء التجربة",
-                status: "جديد مفعّل ⭐",
+                status: "حسب إعداد الخادم",
                 features: "إيميل + تليجرام برابط ترقية مباشر مع الحفاظ على بيانات الحساب",
               },
               {
@@ -339,7 +356,7 @@ export default function GrowthFunnelTab() {
                 step: "07",
                 name: "استرجاع السلة المتروكة (Abandoned Checkout)",
                 trigger: "ساعتين إلى 72 ساعة من فتح صفحة الدفع",
-                status: "مفعّل تلقائياً",
+                status: "حسب إعداد الخادم",
                 features: "رابط مباشر لإكمال الدفع وتثبيت عرض المؤسسين",
               },
             ].map((seq) => {

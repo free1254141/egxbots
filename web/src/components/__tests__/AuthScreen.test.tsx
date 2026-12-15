@@ -8,6 +8,7 @@ const mockGoogle = jest.fn();
 const mockReset = jest.fn();
 const mockUpdate = jest.fn();
 const mockSession = jest.fn();
+let mockLanguage = "ar";
 let mockParams = "redirect=%2Fscanner%2Ftechnical";
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ replace: mockReplace }),
@@ -23,7 +24,7 @@ jest.mock("@/contexts/AuthContext", () => ({
   }),
 }));
 jest.mock("@/contexts/LanguageContext", () => ({
-  useLanguage: () => ({ language: "ar" }),
+  useLanguage: () => ({ language: mockLanguage }),
 }));
 jest.mock("@/lib/gtm", () => ({ trackEvent: jest.fn() }));
 jest.mock("@/lib/admin-auth-client", () => ({
@@ -39,6 +40,7 @@ jest.mock("@/lib/supabase/browser", () => ({
   }),
 }));
 beforeEach(() => {
+  mockLanguage = "ar";
   jest.clearAllMocks();
   mockParams = "redirect=%2Fscanner%2Ftechnical";
 });
@@ -124,4 +126,24 @@ test("an expired recovery link never updates the password", async () => {
   fireEvent.click(screen.getByRole("button", { name: "حفظ كلمة المرور" }));
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(mockUpdate).not.toHaveBeenCalled();
+});
+
+test("switching language updates the form and direction without losing input", () => {
+  const view = render(<AuthScreen mode="login" />);
+  emailAndPassword();
+  expect(view.container.querySelector("section")?.getAttribute("dir")).toBe("rtl");
+  mockLanguage = "en"; view.rerender(<AuthScreen mode="login" />);
+  expect(screen.getByRole("heading", {name:"Welcome back"})).toBeTruthy();
+  expect(view.container.querySelector("section")?.getAttribute("dir")).toBe("ltr");
+  expect((screen.getByLabelText("Email address") as HTMLInputElement).value).toBe("test@example.com");
+  expect((screen.getByLabelText("Password", {exact:true}) as HTMLInputElement).value).toBe("test-password");
+  expect(screen.getByRole("link", {name:"Forgot password?"})).toBeTruthy();
+  expect(screen.getByRole("button", {name:"Show password"})).toBeTruthy();
+});
+
+test.each([ ["signup","Get started with EGX BOTS","Create account with email"], ["forgot","Forgot your password?","Send recovery link"], ["reset","Choose a new password","Save password"] ])("%s has translated headings and actions", (mode,title,action) => {
+  mockLanguage = "en";
+  render(<AuthScreen mode={mode as "signup" | "forgot" | "reset"} />);
+  expect(screen.getByRole("heading", {name:title})).toBeTruthy();
+  expect(screen.getByRole("button", {name:action})).toBeTruthy();
 });

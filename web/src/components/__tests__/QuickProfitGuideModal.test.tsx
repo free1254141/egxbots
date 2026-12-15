@@ -1,8 +1,10 @@
 /** @jest-environment jsdom */
 import { fireEvent, render, screen } from "@testing-library/react";
 import QuickProfitGuideModal from "../QuickProfitGuideModal";
+let mockLanguage = "ar";
+beforeEach(() => {mockLanguage="ar";});
 jest.mock("@/contexts/LanguageContext", () => ({
-  useLanguage: () => ({ language: "ar" }),
+  useLanguage: () => ({ language: mockLanguage }),
 }));
 jest.mock("@/contexts/MarketContext", () => ({
   useMarket: () => ({ market: "tasi" }),
@@ -28,4 +30,13 @@ test("Escape and skip close the guide", () => {
   expect(close).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: "تخطي، واستكشف بنفسي" }));
   expect(close).toHaveBeenCalledTimes(2);
+});
+
+test("language can change during the guide without resetting the current step", () => {
+  const view = render(<QuickProfitGuideModal isOpen onClose={() => {}} />);
+  fireEvent.click(screen.getByRole("button", {name:"التالي"}));
+  mockLanguage="en"; view.rerender(<QuickProfitGuideModal isOpen onClose={() => {}} />);
+  expect(screen.getByRole("heading", {name:"Ask ARTORO in your own words"})).toBeTruthy();
+  expect(screen.getByRole("dialog").parentElement?.getAttribute("dir")).toBe("ltr");
+  expect(screen.getByRole("button", {name:"Next"})).toBeTruthy();
 });

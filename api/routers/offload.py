@@ -1658,6 +1658,8 @@ async def api_user_quota(request: Request):
                 "id": plan_name,
                 "label": plan_label,
                 "is_trial": is_trial,
+                "has_paid_before": has_paid_before,
+                "has_paid_subscription": bool(pro and active_sub and active_sub.get("provider") != "trial" and active_sub.get("status") == "active"),
                 "trial_eligible": trial_eligible,
                 "trial_expires_at": trial_row.get("expires_at") if trial_row else None,
                 "is_pro": pro,

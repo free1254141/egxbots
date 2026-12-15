@@ -139,14 +139,14 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
   }
 
   const inputClass =
-    "h-12 w-full rounded-xl border-2 border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-base text-zinc-950 dark:text-white outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60";
+    "onboarding-input h-12 w-full px-3 text-base outline-none disabled:opacity-60";
   return (
     <section
-      className="auth-screen mx-auto grid w-full max-w-5xl items-center gap-8 py-5 sm:py-12 lg:grid-cols-2"
+      className="auth-screen neobrutal-layout mx-auto grid w-full max-w-5xl items-center gap-8 py-5 sm:py-12 lg:grid-cols-2"
       dir={isAr ? "rtl" : "ltr"}
     >
       <aside className="hidden lg:block space-y-6 p-8">
-        <span className="inline-block rounded-full bg-emerald-500/10 px-3 py-1.5 text-sm font-bold text-emerald-700 dark:text-emerald-300">
+        <span className="onboarding-badge inline-block px-3 py-1.5 text-sm font-black">
           ARTORO · EGX BOTS
         </span>
         <h2 className="text-4xl font-black leading-tight">
@@ -161,7 +161,7 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
             "Stock research, a personal watchlist, and optional alerts. Start with one tool and explore at your pace.",
           )}
         </p>
-        <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-5 text-sm leading-7">
+        <div className="onboarding-example p-5 text-sm leading-7">
           {text("مثال لسؤالك الأول", "Your first question")}
           <p className="mt-2 font-bold">
             {text(
@@ -171,9 +171,9 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
           </p>
         </div>
       </aside>
-      <div className="w-full max-w-md justify-self-center rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5 sm:p-8 shadow-xl shadow-black/5">
+      <div className="onboarding-surface w-full max-w-md justify-self-center p-5 sm:p-8">
         <div className="mb-6">
-          <p className="mb-3 text-xs font-black tracking-widest text-emerald-700 dark:text-emerald-400">
+          <p className="mb-3 text-xs font-black tracking-widest onboarding-link">
             EGX BOTS / ARTORO
           </p>
           <h1 className="text-2xl sm:text-3xl font-black leading-tight">
@@ -198,7 +198,7 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
         </div>
         {sent ? (
           <div role="status" className="space-y-4">
-            <CheckCircle2 className="h-10 w-10 text-emerald-600" />
+            <CheckCircle2 className="h-10 w-10 text-black dark:text-yellow-300" />
             <h2 className="text-lg font-black">
               {mode === "reset"
                 ? text("تم تغيير كلمة المرور", "Password updated")
@@ -253,9 +253,9 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
                   {text("المتابعة باستخدام Google", "Continue with Google")}
                 </button>
                 <div className="my-5 flex items-center gap-3 text-xs text-zinc-500">
-                  <span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" />
+                  <span className="h-px flex-1 bg-black dark:bg-white" />
                   {text("أو بالبريد الإلكتروني", "or with email")}
-                  <span className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" />
+                  <span className="h-px flex-1 bg-black dark:bg-white" />
                 </div>
               </>
             )}
@@ -296,7 +296,7 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
                       <Link
                         href={authLink("/forgot-password")}
                         prefetch={false}
-                        className="inline-flex min-h-11 items-center text-xs font-bold text-emerald-700 dark:text-emerald-400 underline underline-offset-4"
+                        className="inline-flex min-h-11 items-center text-xs font-bold onboarding-link underline underline-offset-4"
                       >
                         {text("نسيت كلمة المرور؟", "Forgot password?")}
                       </Link>
@@ -401,7 +401,7 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
                   mode === "reset" ? "/forgot-password" : "/login",
                 )}
                 prefetch={false}
-                className="mt-4 flex min-h-11 items-center justify-center text-sm font-bold text-emerald-700 dark:text-emerald-400"
+                className="mt-4 flex min-h-11 items-center justify-center text-sm font-bold onboarding-link"
               >
                 {mode === "reset"
                   ? text("طلب رابط استرجاع جديد", "Request a new recovery link")
@@ -415,7 +415,7 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
                 <Link
                   prefetch={false}
                   href={authLink(isSignup ? "/login" : "/signup")}
-                  className="inline-flex min-h-11 items-center font-bold text-emerald-700 dark:text-emerald-400 underline underline-offset-4"
+                  className="inline-flex min-h-11 items-center font-bold onboarding-link underline underline-offset-4"
                 >
                   {isSignup
                     ? text("سجل الدخول", "Sign in")

@@ -247,23 +247,23 @@ export default function TelegramOnboardingDialog() {
       aria-modal="true"
       aria-labelledby="tg-onboard-title"
       dir={isAr ? "rtl" : "ltr"}
-      className="fixed inset-0 z-[10020] flex items-center justify-center p-3 bg-black/65 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
+      className="neobrutal-layout fixed inset-0 z-[10020] flex items-center justify-center p-3 bg-black/65 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
       onClick={() => markDismissed()}
     >
       <div
         ref={dialogRef}
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-md rounded-2xl border-3 border-black dark:border-white/20 bg-white dark:bg-zinc-950 text-zinc-950 dark:text-white shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] dark:shadow-[0_24px_64px_rgba(0,0,0,0.7)] overflow-y-auto overscroll-contain max-h-[calc(100dvh-2rem)] my-auto"
+        className="onboarding-surface relative w-full max-w-md overflow-y-auto overscroll-contain max-h-[calc(100dvh-2rem)] my-auto"
       >
         {/* Top accent strip */}
-        <div className="h-1.5 w-full bg-gradient-to-r from-[#FFE600] via-emerald-400 to-sky-500" />
+        <div className="h-1.5 w-full bg-[#fde047]" />
 
         {/* Close button */}
         <button
           type="button"
           onClick={() => markDismissed()}
-          className="absolute top-3.5 ltr:right-3.5 rtl:left-3.5 min-h-11 min-w-11 grid place-items-center rounded-lg text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+          className="absolute top-3.5 ltr:right-3.5 rtl:left-3.5 min-h-11 min-w-11 grid place-items-center text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
           aria-label={isAr ? "إغلاق" : "Close"}
         >
           <X className="w-4 h-4" />
@@ -272,7 +272,7 @@ export default function TelegramOnboardingDialog() {
         <div className="p-5 sm:p-6 space-y-4">
           {/* Badge + Heading */}
           <div className="flex flex-col items-center text-center gap-2 pt-1">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FFE600] text-black text-xs font-black tracking-wide border border-black">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#FFE600] text-black text-xs font-black tracking-wide border border-black">
               <Sparkles className="w-3.5 h-3.5" />
               {isAr ? "إعداد اختياري" : "Optional setup"}
             </span>
@@ -299,19 +299,19 @@ export default function TelegramOnboardingDialog() {
 
           {/* Feature highlights */}
           <div className="grid grid-cols-3 gap-2 text-center">
-            <div className="rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-2.5">
+            <div className="bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-2.5">
               <div className="text-base">🤖</div>
               <div className="text-[11px] font-bold mt-0.5">
                 {isAr ? "شات ARTORO" : "ARTORO AI"}
               </div>
             </div>
-            <div className="rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-2.5">
+            <div className="bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-2.5">
               <div className="text-base">📡</div>
               <div className="text-[11px] font-bold mt-0.5">
                 {isAr ? "رادار السيولة" : "Live Radar"}
               </div>
             </div>
-            <div className="rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-2.5">
+            <div className="bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-2.5">
               <div className="text-base">📲</div>
               <div className="text-[11px] font-bold mt-0.5">
                 {isAr ? "تنبيهات VIP" : "VIP Alerts"}
@@ -325,7 +325,7 @@ export default function TelegramOnboardingDialog() {
               type="button"
               onClick={handleActivateTrial}
               disabled={activatingTrial}
-              className="flex items-center justify-center gap-2 w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-sm py-3 border-2 border-black shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] transition-all cursor-pointer disabled:opacity-60"
+              className="auth-primary gap-2"
             >
               {activatingTrial ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -344,7 +344,7 @@ export default function TelegramOnboardingDialog() {
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={handleOpenTelegram}
-                  className="flex items-center justify-center gap-2 w-full rounded-xl bg-[#229ED9] hover:bg-[#1e8ec4] text-white font-bold text-xs py-2.5 border border-black/20 dark:border-sky-300/40 transition-all"
+                  className="flex items-center justify-center gap-2 w-full onboarding-choice bg-white dark:bg-zinc-950 text-black dark:text-white font-bold text-xs py-2.5 border border-black/20 dark:border-sky-300/40 transition-all"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>
@@ -360,7 +360,7 @@ export default function TelegramOnboardingDialog() {
                     type="button"
                     onClick={() => void recheckLinkStatus(false)}
                     disabled={checkingStatus}
-                    className="flex items-center justify-center gap-2 w-full rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 font-bold text-xs py-2 transition-colors cursor-pointer"
+                    className="flex items-center justify-center gap-2 w-full bg-yellow-100 hover:bg-yellow-200 dark:bg-yellow-950/30 border-2 border-black dark:border-white text-black dark:text-yellow-300 font-bold text-xs py-2 transition-colors cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${checkingStatus ? "animate-spin" : ""}`} />
                     <span>
@@ -372,7 +372,7 @@ export default function TelegramOnboardingDialog() {
                 )}
 
                 {/* Compact copy fallback if t.me doesn't open */}
-                <div className="flex items-center justify-between gap-2 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-3 py-2">
+                <div className="flex items-center justify-between gap-2 bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-3 py-2">
                   <div className="min-w-0">
                     <div className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400">
                       {isAr
@@ -389,11 +389,11 @@ export default function TelegramOnboardingDialog() {
                   <button
                     type="button"
                     onClick={handleCopyCode}
-                    className="flex-shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-xs font-bold hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
+                    className="flex-shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-xs font-bold hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
                   >
                     {copied ? (
                       <>
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                        <CheckCircle2 className="w-3.5 h-3.5 text-black dark:text-yellow-300" />
                         <span>{isAr ? "تم" : "Copied"}</span>
                       </>
                     ) : (
@@ -408,9 +408,9 @@ export default function TelegramOnboardingDialog() {
                 <button
                   type="button"
                   onClick={handleTryFreeChat}
-                  className="flex items-center justify-center gap-1.5 w-full rounded-xl py-2 px-3 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-xs font-bold text-zinc-900 dark:text-zinc-100 transition-colors cursor-pointer"
+                  className="flex items-center justify-center gap-1.5 w-full py-2 px-3 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-xs font-bold text-zinc-900 dark:text-zinc-100 transition-colors cursor-pointer"
                 >
-                  <MessageSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <MessageSquare className="w-3.5 h-3.5 text-black dark:text-yellow-300" />
                   <span>
                     {isAr
                       ? "أو ابدأ بـ 10 أسئلة مجانية في الشات الذكي أولاً"
@@ -423,7 +423,7 @@ export default function TelegramOnboardingDialog() {
             <button
               type="button"
               onClick={() => markDismissed()}
-              className="w-full rounded-xl py-1.5 text-xs font-bold text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer"
+              className="w-full py-1.5 text-xs font-bold text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer"
             >
               {isAr ? "لاحقاً" : "Maybe later"}
             </button>

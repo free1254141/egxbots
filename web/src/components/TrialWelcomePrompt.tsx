@@ -218,7 +218,7 @@ export default function TrialWelcomePrompt() {
         className="fixed bottom-20 md:bottom-4 ltr:right-4 rtl:left-4 z-[999] max-w-sm sm:max-w-md w-[calc(100vw-2rem)] animate-in fade-in slide-in-from-bottom-5 duration-300"
         dir={isAr ? "rtl" : "ltr"}
       >
-        <div className="relative p-4 sm:p-5 rounded-2xl bg-zinc-950/95 text-white border-2 border-emerald-500 shadow-2xl shadow-emerald-500/20 backdrop-blur-md">
+        <div className="relative p-4 sm:p-5 rounded-2xl bg-zinc-950/95 text-white border-2 border-yellow-300 shadow-[4px_4px_0px_#ca8a04] backdrop-blur-md">
           {/* Close button */}
           <button
             type="button"
@@ -258,7 +258,7 @@ export default function TrialWelcomePrompt() {
                   type="button"
                   onClick={handleStartTrial}
                   disabled={loadingTrial}
-                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs uppercase tracking-wider transition-all cursor-pointer shadow-md shadow-emerald-500/30 flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-xl bg-yellow-300 hover:bg-yellow-200 text-black font-black text-xs uppercase tracking-wider transition-all cursor-pointer shadow-md shadow-emerald-500/30 flex items-center gap-1.5"
                 >
                   {loadingTrial ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -288,7 +288,7 @@ export default function TrialWelcomePrompt() {
                   <BellRing className="w-3 h-3" />
                   <span>{isAr ? "خطوة مهمة 📲" : "IMPORTANT 📲"}</span>
                 </span>
-                <span className="text-[11px] font-bold text-emerald-400">
+                <span className="text-[11px] font-bold text-yellow-300">
                   {isAr ? "تنبيهات فورية على هاتفك" : "Mobile alerts"}
                 </span>
               </div>
@@ -331,7 +331,7 @@ export default function TrialWelcomePrompt() {
                   <Crown className="w-3 h-3 text-black fill-black" />
                   <span>{isAr ? "فترتك التجريبية خلصت" : "TRIAL ENDED"}</span>
                 </span>
-                <span className="text-[11px] font-bold text-emerald-400">
+                <span className="text-[11px] font-bold text-yellow-300">
                   {isAr ? "حسابك وأدواتك لسه موجودين" : "Your data is safe"}
                 </span>
               </div>
@@ -351,7 +351,7 @@ export default function TrialWelcomePrompt() {
                 <Link
                   href="/pricing?plan=pro&from=trial_expired"
                   onClick={handleDismiss}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs uppercase tracking-wider transition-all cursor-pointer shadow-md shadow-emerald-500/30"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-yellow-300 hover:bg-yellow-200 text-black font-black text-xs uppercase tracking-wider transition-all cursor-pointer shadow-md shadow-emerald-500/30"
                 >
                   <Crown className="w-3.5 h-3.5" />
                   <span>{isAr ? "اشترك في Pro الآن ⚡" : "Reactivate Pro ⚡"}</span>

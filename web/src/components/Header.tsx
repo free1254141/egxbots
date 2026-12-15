@@ -612,10 +612,10 @@ export default function Header() {
     };
 
     if (["/login", "/signup", "/forgot-password", "/update-password"].includes(pathname || "")) {
-        return <header ref={headerRef} className="header-stable fixed inset-x-0 top-0 z-[100] border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950" dir="ltr">
+        return <header ref={headerRef} className="header-stable fixed inset-x-0 top-0 z-[100] border-b-4 border-black dark:border-white bg-white dark:bg-zinc-950" dir="ltr">
             <div ref={shellRef} className="mx-auto flex min-h-16 max-w-5xl items-center justify-between gap-3 px-5">
-                <Link href="/" prefetch={false} className="text-lg font-black tracking-tight">EGX <span className="text-emerald-600">BOTS</span></Link>
-                <div className="flex items-center gap-2"><button type="button" onClick={toggleTheme} aria-label={language === "ar" ? "تغيير المظهر" : "Toggle theme"} className="grid h-11 w-11 place-items-center rounded-xl border border-zinc-200 dark:border-zinc-800">{theme === "dark" ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}</button><button type="button" onClick={() => setLanguage(language === "ar" ? "en" : "ar")} className="h-11 min-w-11 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 text-xs font-bold">{language === "ar" ? "EN" : "عربي"}</button></div>
+                <Link href="/" prefetch={false} className="text-lg font-black tracking-tight">EGX <span className="bg-[#fde047] px-1 text-black">BOTS</span></Link>
+                <div className="flex items-center gap-2"><button type="button" onClick={toggleTheme} aria-label={language === "ar" ? "تغيير المظهر" : "Toggle theme"} className="grid h-11 w-11 place-items-center border-2 border-black dark:border-white">{theme === "dark" ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}</button><button type="button" onClick={() => setLanguage(language === "ar" ? "en" : "ar")} className="h-11 min-w-11 border-2 border-black dark:border-white px-3 text-xs font-bold">{language === "ar" ? "EN" : "عربي"}</button></div>
             </div>
         </header>;
     }

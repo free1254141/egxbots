@@ -9,7 +9,7 @@ import Footer from "@/components/Footer";
 import ChatWidget from "@/components/ChatWidget";
 import SupportChatWidget from "@/components/SupportChatWidget";
 import PwaInstallPrompt from "@/components/PwaInstallPrompt";
-import TrialWelcomePrompt from "@/components/TrialWelcomePrompt";
+import TrialJourneyCard from "@/components/TrialJourneyCard";
 import TrialSuccessModal from "@/components/TrialSuccessModal";
 import MarketWelcomeDialog from "@/components/MarketWelcomeDialog";
 import TelegramOnboardingDialog from "@/components/TelegramOnboardingDialog";
@@ -188,13 +188,13 @@ export default function RootLayout({
           <Suspense fallback={null}><MobileBottomNav /></Suspense>
           <Suspense fallback={null}><Header /></Suspense>
           <main id="main-content" className="app-content-shell w-full pt-[var(--header-offset,88px)] pb-12 px-3 sm:px-6 md:px-8 mx-auto max-w-[1800px]">
+            <Suspense fallback={null}><TrialJourneyCard /></Suspense>
             {children}
           </main>
           <Footer />
           <ChatWidget />
           <SupportChatWidget />
           <PwaInstallPrompt />
-          <TrialWelcomePrompt />
           <TrialSuccessModal />
           <MarketWelcomeDialog />
           <TelegramOnboardingDialog />

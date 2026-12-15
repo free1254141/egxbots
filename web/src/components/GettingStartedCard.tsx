@@ -47,7 +47,7 @@ export default function GettingStartedCard() {
         <button
           type="button"
           onClick={() => setGuideOpen(true)}
-          className="inline-flex min-h-11 items-center gap-2 text-sm font-bold text-emerald-700 dark:text-emerald-400"
+          className="inline-flex min-h-11 items-center gap-2 text-sm font-bold onboarding-link"
         >
           <BookOpen className="h-4 w-4" />
           {isAr ? "دليل البداية" : "Getting started"}
@@ -63,7 +63,7 @@ export default function GettingStartedCard() {
       <section
         dir={isAr ? "rtl" : "ltr"}
         aria-labelledby="getting-started-title"
-        className="relative rounded-2xl border-2 border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/20 p-4 sm:p-6"
+        className="neobrutal-layout onboarding-surface relative p-4 sm:p-6"
       >
         <button
           type="button"
@@ -73,7 +73,7 @@ export default function GettingStartedCard() {
         >
           <X className="h-5 w-5" />
         </button>
-        <p className="text-xs font-black text-emerald-700 dark:text-emerald-400">
+        <p className="onboarding-badge inline-block px-2 py-1 text-xs font-black">
           {isAr ? "ابدأ من هنا · دقيقة واحدة" : "Start here · One minute"}
         </p>
         <h2
@@ -92,9 +92,9 @@ export default function GettingStartedCard() {
             href="/chat"
             prefetch={false}
             onClick={finish}
-            className="flex min-h-24 items-center gap-3 rounded-xl border border-emerald-500/30 bg-white dark:bg-zinc-950 p-4 hover:border-emerald-500"
+            className="onboarding-choice flex min-h-24 items-center gap-3 p-4"
           >
-            <Bot className="h-7 w-7 shrink-0 text-emerald-600" />
+            <Bot className="h-7 w-7 shrink-0 text-black dark:text-yellow-300" />
             <span className="flex-1">
               <strong className="block text-base">
                 {isAr ? "أفهم تحليل سهم" : "Understand a stock"}
@@ -110,9 +110,9 @@ export default function GettingStartedCard() {
           <a
             href="#portfolio"
             onClick={finish}
-            className="flex min-h-24 items-center gap-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 p-4 hover:border-emerald-500"
+            className="onboarding-choice flex min-h-24 items-center gap-3 p-4"
           >
-            <BriefcaseBusiness className="h-7 w-7 shrink-0 text-sky-600" />
+            <BriefcaseBusiness className="h-7 w-7 shrink-0 text-black dark:text-yellow-300" />
             <span className="flex-1">
               <strong className="block text-base">
                 {isAr ? "أتابع محفظتي" : "Track my portfolio"}

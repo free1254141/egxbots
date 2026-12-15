@@ -1372,24 +1372,57 @@ html.dark .landing-trust-chip {
   }
 }
 
-/* Shared auth and onboarding sizing: mobile browser and existing Android TWA. */
+/* Auth/onboarding reuse the landing page's neo-brutalist palette and geometry. */
+.auth-screen, .neobrutal-layout { --onboarding-accent: #fde047; }
+html.dark .auth-screen, html.dark .neobrutal-layout { --onboarding-accent: #ca8a04; }
 .auth-primary, .auth-secondary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-height: 48px;
   width: 100%;
-  border-radius: 12px;
+  border: 3px solid var(--brutal-border, #000);
+  border-radius: 0;
   padding: 10px 16px;
   font-size: 14px;
-  font-weight: 800;
+  font-weight: 900;
   line-height: 1.5;
   text-align: center;
+  box-shadow: 4px 4px 0 var(--brutal-shadow, #000);
+  transition: transform .15s, box-shadow .15s;
 }
-.auth-primary { background: #10b981; color: #031b13; border: 2px solid #10b981; }
-.auth-secondary { border: 2px solid #a1a1aa; }
-.auth-primary:disabled, .auth-secondary:disabled { opacity: .55; cursor: wait; }
-.auth-primary:focus-visible, .auth-secondary:focus-visible { outline: 3px solid #059669; outline-offset: 3px; }
+.auth-primary { background: var(--onboarding-accent, #fde047); color: #000; }
+.auth-secondary { background: var(--brutal-bg-card, #fff); color: #000; }
+html.dark .auth-secondary { color: #fff; }
+.auth-primary:hover, .auth-secondary:hover { transform: translate(-1px, -1px); box-shadow: 5px 5px 0 var(--brutal-shadow, #000); }
+.auth-primary:active, .auth-secondary:active { transform: translate(3px, 3px); box-shadow: 1px 1px 0 var(--brutal-shadow, #000); }
+.auth-primary:disabled, .auth-secondary:disabled { opacity: .55; cursor: wait; transform: none; }
+.auth-primary:focus-visible, .auth-secondary:focus-visible { outline: 3px solid currentColor; outline-offset: 5px; }
+.onboarding-surface, .onboarding-dialog {
+  background: var(--brutal-bg-card, #fff);
+  color: #000;
+  border: 4px solid var(--brutal-border, #000);
+  border-radius: 0;
+  box-shadow: 5px 5px 0 var(--brutal-shadow, #000);
+}
+html.dark .onboarding-surface, html.dark .onboarding-dialog { color: #fff; }
+.onboarding-badge { background: var(--onboarding-accent, #fde047); color: #000; border: 2px solid var(--brutal-border, #000); }
+.onboarding-link { color: #18181b; }
+html.dark .onboarding-link { color: #fde047; }
+.onboarding-input { background: #fff; color: #000; border: 3px solid #000; border-radius: 0; }
+html.dark .onboarding-input { background: #09090b; color: #fff; border-color: #fff; }
+.onboarding-input:focus { box-shadow: 4px 4px 0 var(--onboarding-accent, #fde047); }
+.onboarding-example { border: 2px solid var(--brutal-border, #000); background: #fef9c3; color: #000; }
+html.dark .onboarding-example { background: #27230f; color: #fef9c3; }
+.onboarding-choice, .onboarding-step, .onboarding-icon-button {
+  border: 2px solid var(--brutal-border, #000);
+  border-radius: 0;
+  background: var(--brutal-bg-card, #fff);
+  color: inherit;
+}
+.onboarding-choice { box-shadow: 3px 3px 0 var(--brutal-shadow, #000); }
+.onboarding-choice:hover { background: #fef9c3; color: #000; }
+.onboarding-step-current { background: var(--onboarding-accent, #fde047); color: #000; box-shadow: 3px 3px 0 var(--brutal-shadow, #000); }
 .onboarding-overlay {
   position: fixed;
   inset: 0;
@@ -1407,16 +1440,8 @@ html.dark .landing-trust-chip {
   max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   overflow-y: auto;
   overscroll-behavior: contain;
-  border: 1px solid #d4d4d8;
-  border-radius: 24px;
-  background: white;
-  color: #18181b;
-  box-shadow: 0 24px 80px rgb(0 0 0 / .25);
 }
-.dark .onboarding-dialog { background: #09090b; color: #fafafa; border-color: #3f3f46; }
 @media (max-width: 767px) {
   .auth-screen { min-height: calc(100dvh - 160px); align-content: start; }
   .auth-screen input { font-size: 16px; }
-  .app-shell:has(.auth-screen) .mobile-nav-chat-launcher,
-  .app-shell:has(.auth-screen) .pwa-install-banner { display: none; }
 }

@@ -22,6 +22,7 @@ import { getSavedWallpaperConfig, CHAT_WALLPAPERS, DEFAULT_WALLPAPER_ID, DEFAULT
 import { isChatAdminEmail } from "@/lib/chat-sharing";
 import { toast } from "sonner";
 import { broadcastEntitlements } from "@/lib/entitlements";
+import TrialJourneyCard from "@/components/TrialJourneyCard";
 import { consumeTrialAutostart, prepareTrialAutostart, clearTrialAutostart, TRIAL_AUTOSTART_EVENT } from "@/lib/trial-onboarding";
 import { fetchUserQuotaCached, invalidateUserQuotaCache } from "@/lib/user-quota-client";
 import { getTrialDeviceFingerprint, notifyTrialActivationError } from "@/lib/device-fingerprint";
@@ -1138,6 +1139,8 @@ export default function ChatWidget() {
                         </button>
                     </div>
                 </div>
+
+                {user && !isInitializing && !accessError && <TrialJourneyCard placement="chat" />}
 
                 {/* Messages Body */}
                 <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-black">

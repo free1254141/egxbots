@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import { fireEvent, render, screen } from "@testing-library/react";
 import ChatWidget from "../ChatWidget";
+jest.mock("@/components/TrialJourneyCard", () => ({__esModule:true, default: () => null}));
 const sendMessage = jest.fn();
 let mockUser: {id:string;email:string} | null = {id:"user",email:"test@example.com"};
 const chat = {isInitializing: false, accessError: false, retryAccess: jest.fn(),isOpen: true, setIsOpen: jest.fn(), messages: [], sendMessage, stopResponding: jest.fn(), isLoading: false, remainingQuota: 99, sessions: [], selectedModel: "deepseek-chat", setSelectedModel: jest.fn(), setShowUpgradeModal: jest.fn(), isSidebarOpen: false, setIsSidebarOpen: jest.fn()};

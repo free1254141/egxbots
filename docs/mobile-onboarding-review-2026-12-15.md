@@ -31,3 +31,18 @@ A Vercel preview publishing attempt was rejected by automatic approval review be
 ## Existing APK
 
 `android/twa-manifest.json` points the existing `com.egxbots.artoro` TWA at `egxbots.com` and starts `/chat?source=twa`. These web UI changes use the shared site routes and require a web release, not a new APK binary. After authorized release, verify the existing installed app, a real Google/email login, a recovery email link, and 320/360/390px layouts. No signing keys, Android package/version identifiers, permissions, or database entitlements changed.
+
+## Published first release and reviewed brand follow-up
+
+The first functional release was published to GitHub `main` at `2a2ea472bc6eb36a92fc851e37bab2cc9cf3a1fd`. Vercel production deployment `dpl_Bsc1h2pKSNXn34qoXsnMrKnrMu8n` reached READY; live `egxbots.com/login` and its recovery link displayed the new screens. Actual language and theme controls were checked on the live recovery screen: English/LTR and dark mode persisted across reload, and Arabic/light mode was restored afterward. No credentials or recovery emails were submitted.
+
+The user then requested landing-page visual consistency. A follow-up replaces the green/rounded styling with landing-page yellow/gold, square corners, thick black/white borders and offset shadows. It also aligns market selection and optional trial/Telegram dialogs, and fixes RTL guide counters. It preserves the existing financial meanings of unrelated market colors.
+
+Validation of this follow-up:
+- 76 offline tests across 10 suites, including changing language without losing form input or the current tutorial step.
+- TypeScript check and diff whitespace check passed.
+- 40 browser layout cases on actual modified UI components with inert account/auth fixtures: six views at 390px in both themes/languages, plus login and guide at 320/360px in all four combinations. No horizontal overflow or theme/language mismatch was observed. Native browser scrollbars can reduce the 320px English content area to 305px; it still did not overflow.
+- Eight JPEG screenshots and a corrected standalone HTML preview were saved to the user's Library.
+- Review-only staging URL: https://egxbots-e82b5wwx4-egxbots.vercel.app . This is a UI fixture, not a real authenticated account or physical APK session.
+
+The branding follow-up is local and staged for review, not yet pushed to GitHub or production. The repository's once-per-Cairo-day frontend deployment guard now applies because the first release was already published today. Ask for an explicit override for a second production release before publishing this follow-up. Existing authorization to continue the first release was honored; no extra production deployment was made for the branding changes.

@@ -25,6 +25,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 import uuid
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 
@@ -158,8 +159,8 @@ def send_resend_email(to_email: str, subject: str, html_body: str, out: Optional
     If RESEND_API_KEY is missing or dummy, acts as a safe no-op and logs.
     """
     if not RESEND_API_KEY or RESEND_API_KEY.startswith("re_placeholder") or len(RESEND_API_KEY) < 10:
-        print(f"[MARKETING-EMAIL-SIMULATED] To: {to_email} | Subject: {subject}")
-        return True
+        print("[MARKETING-EMAIL-SKIPPED] Email provider is not configured")
+        return False
 
     payload = {
         "from": MARKETING_EMAIL_FROM,
@@ -175,6 +176,7 @@ def send_resend_email(to_email: str, subject: str, html_body: str, out: Optional
             "Authorization": f"Bearer {RESEND_API_KEY}",
             "Content-Type": "application/json",
             "User-Agent": "EGXBots-Marketing/1.0",
+            **({"Idempotency-Key": str(out["idempotency_key"])[:256]} if out and out.get("idempotency_key") else {}),
         },
         method="POST",
     )
@@ -206,12 +208,13 @@ def get_daily_sent_count() -> int:
             .select("id", count="exact")
             .eq("channel", "email")
             .gte("sent_at", today_start)
+            .limit(1)
             .execute()
         )
         return res.count or 0
     except Exception as e:
         print(f"[MARKETING] Error fetching daily count: {e}")
-        return 0
+        return MARKETING_DAILY_EMAIL_CAP
 
 
 def is_user_unsubscribed(user_id: str, email: Optional[str] = None) -> bool:
@@ -796,135 +799,127 @@ def _build_highlights_box_html(highlights: Dict[str, Any]) -> str:
     return "".join(parts)
 
 
-def process_trial_expiring() -> int:
-    """
-    Finds users whose 3-day Pro trial is expiring within 24 hours.
-    Sends them a personalized stock/activity summary + 3-tier / Founders-aware renewal reminder.
-    """
-    if not supabase:
-        return 0
-
-    sent_count = 0
-    now = datetime.now(timezone.utc)
-    in_24_hours = (now + timedelta(hours=24)).isoformat()
-    now_iso = now.isoformat()
-
+def _trial_time(value: Any) -> Optional[datetime]:
     try:
-        res = (
-            supabase.table("subscription_trials")
-            .select("user_id, expires_at")
-            .gte("expires_at", now_iso)
-            .lte("expires_at", in_24_hours)
-            .limit(20)
-            .execute()
-        )
-        trials = res.data or []
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
 
-        for trial in trials:
-            try:
-                uid = trial.get("user_id")
-                if not uid:
-                    continue
 
-                # Check if already upgraded to any paid tier
-                sub_res = (
-                    supabase.table("subscriptions")
-                    .select("id")
-                    .eq("user_id", uid)
-                    .eq("status", "active")
-                    .in_("plan_id", list(ALL_PAID_PLAN_IDS))
-                    .limit(1)
-                    .execute()
-                )
-                if sub_res.data and len(sub_res.data) > 0:
-                    continue
+def _trial_profile(uid: str) -> Dict[str, Any]:
+    result = (supabase.table("profiles").select("display_name,username,telegram_chat_id")
+              .eq("id", uid).limit(1).execute())
+    rows = result.data or []
+    return rows[0] if rows else {}
 
-                if has_recent_message(uid, "trial_expiring", cooldown_days=7):
-                    continue
 
-                user_res = (
-                    supabase.table("profiles")
-                    .select("display_name, username, telegram_chat_id")
-                    .eq("id", uid)
-                    .maybe_single()
-                    .execute()
-                )
-                profile = user_res.data or {}
-                display_name = profile.get("display_name") or profile.get("username") or "صديقنا العزيز"
-                tg_chat_id = profile.get("telegram_chat_id")
+def _trial_used_chat(trial: Dict[str, Any]) -> bool:
+    """Fail closed: never nag an activated user when activity lookup is unavailable."""
+    try:
+        result = (supabase.table("ai_chat_messages").select("id")
+                  .eq("user_id", trial["user_id"]).eq("role", "user")
+                  .gte("created_at", trial["started_at"]).lt("created_at", trial["expires_at"])
+                  .limit(1).execute())
+        return bool(result.data)
+    except Exception:
+        return True
 
-                user_email = get_user_email(uid)
-                if not user_email or "@" not in user_email:
-                    continue
 
-                if is_user_unsubscribed(uid, user_email):
-                    continue
+_TRIAL_DELIVERY_LOCK = threading.Lock()
 
-                pro_price, founder_tier, lock_deadline = _resolve_user_pro_offer(uid)
-                highlights = _fetch_user_journey_highlights(uid)
-                top_sym = (highlights.get("top_symbols") or [None])[0]
 
-                if founder_tier in (50, 100):
-                    if top_sym:
-                        subject = f"📊 تحديث سهم {top_sym} من رحلتك — تجربتك تنتهي قريباً وسعرك كمؤسس محفوظ ({pro_price} ج.م/شهر) | EGX BOTS"
-                    else:
-                        subject = f"⏳ فترتك التجريبية تنتهي قريباً — سعرك كمؤسس محفوظ ({pro_price} ج.م/شهر) | EGX BOTS"
-                    cta_text = f"تفعيل الباقة الشاملة بسعر المؤسسين ({pro_price} ج.م/شهر)"
-                else:
-                    if top_sym:
-                        subject = f"📊 تحديث سهم {top_sym} من رحلتك — باقات تبدأ من 100 ج.م (والشاملة {pro_price} ج.م) | EGX BOTS"
-                    else:
-                        subject = f"⏳ فترتك التجريبية تنتهي قريباً — باقات تبدأ من 100 ج.م/شهر (والشاملة {pro_price} ج.م) | EGX BOTS"
-                    cta_text = "استعراض الباقات وتفعيل الاشتراك الآن"
+def _dispatch_trial_email(trial: Dict[str, Any], campaign: str, email: str,
+                          subject: str, greeting: str, paragraphs: List[str],
+                          cta: str, target: str) -> bool:
+    """Reserve a durable per-trial message before any send.
 
-                greeting = f"أهلاً {display_name} ⚡"
-                paragraphs = [
-                    "نود إعلامك أن <strong>تجربتك المجانية لأدوات EGX BOTS ستنتهي خلال الساعات القادمة</strong>.",
-                ]
-                highlights_html = _build_highlights_box_html(highlights)
-                if highlights_html:
-                    paragraphs.append(highlights_html)
-                else:
-                    paragraphs.append(
-                        "نتمنى أن تكون قد استفدت من أدوات التحليل الفني ومساعد ARTORO ومؤشرات السيولة الفورية وكاشف المصائد خلال الأيام الماضية."
-                    )
-                paragraphs.append(_build_tiers_summary_html(pro_price, founder_tier, lock_deadline))
-                cta_url = f"{APP_URL}/pricing?plan=pro&from=trial_expiring"
+    The primary-key claim prevents duplicates across workers and across the
+    provider's 24-hour idempotency window. Failed/uncertain claims are retained
+    for manual reconciliation; they are never silently resent or counted sent.
+    """
+    if not supabase or not RESEND_API_KEY or RESEND_API_KEY.startswith("re_placeholder") or len(RESEND_API_KEY) < 10:
+        return False
+    uid = str(trial.get("user_id") or "")
+    end = _trial_time(trial.get("expires_at"))
+    now = datetime.now(timezone.utc)
+    if not uid or not end or end <= now or not email or "@" not in email:
+        return False
+    if campaign == "trial_expiring" and (end - now > timedelta(hours=24) or not in_cairo_send_window(now)):
+        return False
+    if campaign not in ("trial_welcome", "trial_expiring"):
+        return False
+    message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"egxbots:{uid}:{campaign}:{end.isoformat()}"))
+    with _TRIAL_DELIVERY_LOCK:
+        try:
+            if _trial_already_paid(uid) or get_daily_sent_count() >= MARKETING_DAILY_EMAIL_CAP:
+                return False
+            prefs = (supabase.table("marketing_preferences").select("unsubscribed_all")
+                     .eq("user_id", uid).limit(1).execute())
+            if any(row.get("unsubscribed_all") for row in (prefs.data or [])):
+                return False
+            recent = (supabase.table("marketing_message_log").select("id")
+                      .eq("user_id", uid).eq("message_type", campaign)
+                      .gte("sent_at", (now - timedelta(days=30)).isoformat()).limit(1).execute())
+            if recent.data:
+                return False
+            # No mail leaves when reserving its unique log entry fails.
+            supabase.table("marketing_message_log").insert({
+                "id": message_id, "user_id": uid, "email": email,
+                "message_type": campaign, "channel": "email", "status": "pending",
+                "metadata": {"trial_started_at": trial.get("started_at"), "expires_at": end.isoformat()},
+            }).execute()
+        except Exception as exc:
+            print(f"[TRIAL-LIFECYCLE] Delivery reservation skipped: {type(exc).__name__}")
+            return False
+        # Keep reservation + send in one process lock to enforce the local cap.
+        html = _build_email_html(subject, greeting, paragraphs, cta, target, uid, email, campaign, message_id)
+        info: dict = {"idempotency_key": f"trial/{message_id}"}
+        success = send_resend_email(email, subject, html, info)
+        try:
+            update = {"status": "sent" if success else "failed"}
+            if info.get("provider_message_id"):
+                update["provider_message_id"] = info["provider_message_id"]
+            supabase.table("marketing_message_log").update(update).eq("id", message_id).execute()
+        except Exception as exc:
+            print(f"[TRIAL-LIFECYCLE] Delivery outcome needs reconciliation: {type(exc).__name__}")
+        return success
 
-                message_id = str(uuid.uuid4())
-                html = _build_email_html(subject, greeting, paragraphs, cta_text, cta_url, uid, user_email, "trial_expiring", message_id)
-                send_info: dict = {}
-                if send_resend_email(user_email, subject, html, send_info):
-                    record_marketing_message(
-                        uid,
-                        user_email,
-                        "trial_expiring",
-                        {
-                            "expires_at": trial.get("expires_at"),
-                            "top_symbol": top_sym,
-                            "chat_count": highlights.get("chat_count", 0),
-                        },
-                        message_id,
-                        send_info.get("provider_message_id"),
-                    )
-                    sent_count += 1
-                    if tg_chat_id:
-                        sym_note = f" وآخر قراءة لسهم <b>{_html.escape(top_sym)}</b>" if top_sym else ""
-                        tg_text = (
-                            f"⏳ <b>تذكير سريع:</b> تجربتك المجانية في EGX BOTS تنتهي خلال أقل من 24 ساعة.\n"
-                            f"أرسلنا لك على الإيميل ملخص رحلتك{sym_note} + تفاصيل الباقات (تبدأ من 100 ج.م والشاملة {pro_price} ج.م عبر EasyKash).\n"
-                            f"🔗 <a href=\"{APP_URL}/pricing?plan=pro&from=trial_expiring_tg\">تفعيل اشتراكك الآن</a>\n"
-                            "<i>⚠️ أدوات تحليلية للبحث الشخصي وليست نصيحة استثمارية.</i>"
-                        )
-                        _send_telegram_onboarding_nudge(tg_chat_id, tg_text)
-            except Exception as trial_err:
-                print(f"[MARKETING] Error processing trial for user {trial.get('user_id')}: {trial_err}")
+
+def process_trial_expiring() -> int:
+    """One daytime reminder in the final 24 hours; paid and opted-out users skip."""
+    if not supabase or not in_cairo_send_window():
+        return 0
+    now = datetime.now(timezone.utc)
+    try:
+        result = (supabase.table("subscription_trials").select("user_id,started_at,expires_at")
+                  .gt("expires_at", now.isoformat()).lte("expires_at", (now + timedelta(hours=24)).isoformat())
+                  .order("expires_at").limit(100).execute())
+    except Exception:
+        return 0
+    sent = 0
+    for trial in result.data or []:
+        try:
+            uid = trial.get("user_id")
+            if not uid or _trial_already_paid(uid):
                 continue
-
-    except Exception as e:
-        print(f"[MARKETING] Error in process_trial_expiring: {e}")
-
-    return sent_count
+            profile = _trial_profile(uid)
+            email = get_user_email(uid)
+            name = profile.get("display_name") or profile.get("username") or "صديقنا العزيز"
+            end = _trial_time(trial.get("expires_at"))
+            deadline = end.astimezone(_CAIRO_TZ).strftime("%d/%m/%Y %H:%M") if end else ""
+            if _dispatch_trial_email(trial, "trial_expiring", email,
+                "تجربة EGX BOTS قربت تنتهي — اختار باقتك وقت ما يناسبك",
+                f"أهلاً {_html.escape(str(name))}", [
+                    f"تجربتك المجانية في Pro تنتهي في <strong>{deadline} بتوقيت القاهرة</strong>.",
+                    "لو الأدوات ناسبت احتياجك، تقدر تستعرض باقة الشات أو تليجرام VIP أو الباقة الشاملة وتختار المناسب. الأسعار والحدود موضحة قبل الدفع عبر EasyKash.",
+                    "محفظتك وقائمة مراقبتك تفضل محفوظة بعد انتهاء التجربة، والأدوات المجانية تظل متاحة. مفيش تجديد مدفوع تلقائي للتجربة.",
+                    "أدوات تحليلية للبحث والتعليم؛ ليست توصيات شخصية أو ضماناً للعوائد.",
+                ], "استعرض الباقات المتاحة لحسابك", f"{APP_URL}/pricing?plan=pro&from=trial_expiring"):
+                sent += 1
+        except Exception as exc:
+            print(f"[TRIAL-LIFECYCLE] Expiring reminder skipped: {type(exc).__name__}")
+    return sent
 
 
 def process_trial_expired_winback() -> int:
@@ -1082,110 +1077,69 @@ def process_trial_expired_winback() -> int:
 
 
 def _trial_recipient(uid: str):
-    """Return (display_name, email) for a trial user, or (None, None)."""
-    try:
-        user_res = (
-            supabase.table("profiles")
-            .select("display_name, username")
-            .eq("id", uid)
-            .maybe_single()
-            .execute()
-        )
-        profile = user_res.data or {}
-    except Exception:
-        profile = {}
-    display_name = profile.get("display_name") or profile.get("username") or "صديقنا العزيز"
-    return display_name, get_user_email(uid)
+    profile = _trial_profile(uid)
+    name = profile.get("display_name") or profile.get("username") or "صديقنا العزيز"
+    return name, get_user_email(uid)
 
 
 def _trial_already_paid(uid: str) -> bool:
+    """Suppress trial promotions after a verified payment or current paid entitlement.
+
+    On lookup errors, suppress promotional reminders until state is known.
+    """
+    if not supabase or not uid:
+        return True
     try:
-        sub_res = (
-            supabase.table("subscriptions")
-            .select("id")
-            .eq("user_id", uid)
-            .eq("status", "active")
-            .in_("plan_id", list(ALL_PAID_PLAN_IDS))
-            .limit(1)
-            .execute()
-        )
-        return bool(sub_res.data)
+        payments = (supabase.table("payment_entitlement_events").select("payment_order_id")
+                    .eq("user_id", uid).limit(1).execute())
+        if payments.data:
+            return True
+        rows = (supabase.table("subscriptions").select("plan_id,status,provider,current_period_end")
+                .eq("user_id", uid).eq("status", "active")
+                .in_("plan_id", list(ALL_PAID_PLAN_IDS)).limit(10).execute()).data or []
+        now = datetime.now(timezone.utc)
+        return any(row.get("provider") != "trial" and
+                   (not row.get("current_period_end") or (_trial_time(row.get("current_period_end")) or now) > now)
+                   for row in rows)
     except Exception:
-        return False
+        return True
 
 
 def process_trial_welcome() -> int:
-    """Day-0 activation email: the trial started but the first question did not.
-
-    A trial that never opens the assistant converts at 0%, so this email hands
-    the user the exact first analytical prompt instead of another price reminder.
-    """
+    """One first-question nudge only while the trial is valid and still unused."""
     if not supabase:
         return 0
-
-    sent_count = 0
     now = datetime.now(timezone.utc)
-    window_start = (now - timedelta(hours=24)).isoformat()
-    window_end = (now - timedelta(minutes=5)).isoformat()
-
     try:
-        res = (
-            supabase.table("subscription_trials")
-            .select("user_id, started_at, expires_at")
-            .gte("started_at", window_start)
-            .lte("started_at", window_end)
-            .limit(20)
-            .execute()
-        )
-        trials = res.data or []
-
-        for trial in trials:
-            try:
-                uid = trial.get("user_id")
-                if not uid:
-                    continue
-                if _trial_already_paid(uid):
-                    continue
-                if has_recent_message(uid, "trial_welcome", 30):
-                    continue
-
-                display_name, user_email = _trial_recipient(uid)
-                if not user_email or "@" not in user_email:
-                    continue
-                if is_user_unsubscribed(uid, user_email):
-                    continue
-
-                subject = "⚡ تجربتك في EGX BOTS Pro بدأت — اسأل أول سؤال تحليلي دلوقتي"
-                greeting = f"أهلاً {display_name} 🚀"
-                paragraphs = [
-                    "تم تفعيل <strong>تجربة Pro الشاملة المجانية لمدة 3 أيام</strong> على حسابك، وتفتح لك حالياً الشات الذكي وقنوات تليجرام VIP (EGX + TASI) معاً.",
-                    "أسرع طريقة تشوف القيمة: افتح شات التحليل الذكي واسأل سؤالاً مباشراً، مثل <strong>«اعرض لي أبرز 3 أسهم عليها زخم فني اليوم»</strong> أو <strong>«حلّل سهم COMI وقولّي مستويات الدعم والمقاومة»</strong>.",
-                    "كل قراءة فنية ترجع لك بالمؤشرات الكمية ومستويات الدعم والمقاومة وإحصاءات السيولة، بالإضافة إلى قراءات المؤشرات الفنية المفتوحة ومتابعة المحفظة.",
-                    "ولو ربطت حسابك بتيليجرام، تقدر تستخدم المساعد الذكي وتستقبل التنبيهات من الموبايل بسهولة على نفس حسابك.",
-                ]
-                message_id = str(uuid.uuid4())
-                html = _build_email_html(
-                    subject, greeting, paragraphs,
-                    "افتح الشات واسأل أول سؤال",
-                    f"{APP_URL}/?chat=open&from=trial_welcome",
-                    uid, user_email, "trial_welcome", message_id,
-                )
-                send_info: dict = {}
-                if send_resend_email(user_email, subject, html, send_info):
-                    record_marketing_message(uid, user_email, "trial_welcome", {"expires_at": trial.get("expires_at")}, message_id, send_info.get("provider_message_id"))
-                    sent_count += 1
-            except Exception as trial_err:
-                print(f"[MARKETING] Error sending trial welcome for {trial.get('user_id')}: {trial_err}")
+        result = (supabase.table("subscription_trials").select("user_id,started_at,expires_at")
+                  .gte("started_at", (now - timedelta(hours=24)).isoformat())
+                  .lte("started_at", (now - timedelta(minutes=5)).isoformat())
+                  .gt("expires_at", now.isoformat()).order("started_at").limit(100).execute())
+    except Exception:
+        return 0
+    sent = 0
+    for trial in result.data or []:
+        try:
+            uid = trial.get("user_id")
+            if not uid or _trial_already_paid(uid) or _trial_used_chat(trial):
                 continue
-    except Exception as e:
-        print(f"[MARKETING] Error in process_trial_welcome: {e}")
-
-    return sent_count
+            name, email = _trial_recipient(uid)
+            if _dispatch_trial_email(trial, "trial_welcome", email,
+                "تجربة EGX BOTS بدأت — جرّب أول تحليل على سهم تختاره",
+                f"أهلاً {_html.escape(str(name))}", [
+                    "تجربة Pro المجانية لمدة 3 أيام بدأت على حسابك. ابدأ بخطوة واحدة: افتح ARTORO واختار سهماً تحب تفهمه.",
+                    "مثال لسؤال تراجعه وترسله بنفسك: <strong>اشرح لي تحليل سهم أختاره، وتاريخ البيانات ومعنى الدعم والمقاومة والمخاطر.</strong>",
+                    "ربط تليجرام اختياري. تقدر تستخدم أدوات الموقع والتطبيق على نفس حسابك.",
+                ], "افتح ARTORO واختار سؤالك", f"{APP_URL}/chat?from=trial_welcome"):
+                sent += 1
+        except Exception as exc:
+            print(f"[TRIAL-LIFECYCLE] First-question reminder skipped: {type(exc).__name__}")
+    return sent
 
 
 def process_trial_day1() -> int:
     """Day-1 nudge for trials that are still running and not converted yet."""
-    if not supabase:
+    if not supabase or not in_cairo_send_window():
         return 0
 
     sent_count = 0
@@ -1250,7 +1204,7 @@ def process_trial_day1() -> int:
 
 def process_trial_day2() -> int:
     """Day-2 analytical case study & split-tier summary for trials nearing their final day."""
-    if not supabase:
+    if not supabase or not in_cairo_send_window():
         return 0
 
     sent_count = 0
@@ -1935,7 +1889,7 @@ def process_portfolio_risk_teaser(max_users: int = 8) -> int:
     return sent_count
 
 
-def run_marketing_lifecycle() -> Dict[str, Any]:
+def _run_marketing_lifecycle() -> Dict[str, Any]:
     """
     Main entry point for automated marketing lifecycle runs.
     Called on a scheduled background cadence from daily_job_scheduler.
@@ -1995,6 +1949,18 @@ def run_marketing_lifecycle() -> Dict[str, Any]:
         "total_sent": total_sent,
         "sent_today": daily_count + total_sent,
     }
+
+
+_LIFECYCLE_RUN_LOCK = threading.Lock()
+
+
+def run_marketing_lifecycle() -> Dict[str, Any]:
+    if not _LIFECYCLE_RUN_LOCK.acquire(blocking=False):
+        return {"status": "already_running", "total_sent": 0}
+    try:
+        return _run_marketing_lifecycle()
+    finally:
+        _LIFECYCLE_RUN_LOCK.release()
 
 
 class MarketingLifecycleEngine:

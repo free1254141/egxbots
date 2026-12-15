@@ -29,7 +29,9 @@ export default function QuickProfitGuideModal({ isOpen, onClose }: Props) {
     market === "tasi"
       ? "2222"
       : market === "uae"
-        ? "إعمار"
+        ? isAr
+          ? "إعمار"
+          : "EMAAR"
         : market === "qatar"
           ? "QNBK"
           : "COMI";
@@ -72,7 +74,7 @@ export default function QuickProfitGuideModal({ isOpen, onClose }: Props) {
   const Arrow = isAr ? ArrowLeft : ArrowRight;
   return (
     <div
-      className="onboarding-overlay"
+      className="onboarding-overlay neobrutal-layout"
       dir={isAr ? "rtl" : "ltr"}
       onClick={onClose}
     >
@@ -85,9 +87,9 @@ export default function QuickProfitGuideModal({ isOpen, onClose }: Props) {
         onClick={(e) => e.stopPropagation()}
         className="onboarding-dialog"
       >
-        <header className="flex items-start justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800 p-5">
+        <header className="flex items-start justify-between gap-3 border-b-2 border-black dark:border-white p-5">
           <div>
-            <p className="mb-2 flex items-center gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-400">
+            <p className="mb-2 flex items-center gap-2 text-xs font-bold onboarding-link">
               <BookOpen className="h-4 w-4" />
               {isAr
                 ? "دليل البداية · 60 ثانية"
@@ -106,7 +108,7 @@ export default function QuickProfitGuideModal({ isOpen, onClose }: Props) {
             type="button"
             onClick={onClose}
             aria-label={isAr ? "إغلاق الدليل" : "Close guide"}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-zinc-100 dark:bg-zinc-900"
+            className="onboarding-icon-button grid h-11 w-11 shrink-0 place-items-center"
           >
             <X className="h-5 w-5" />
           </button>
@@ -122,9 +124,11 @@ export default function QuickProfitGuideModal({ isOpen, onClose }: Props) {
                 type="button"
                 aria-current={step === index ? "step" : undefined}
                 onClick={() => setStep(index)}
-                className={`min-h-14 rounded-xl border px-1 py-2 text-xs font-bold leading-5 ${step === index ? "border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-zinc-200 dark:border-zinc-800 text-zinc-500"}`}
+                className={`onboarding-step min-h-14 px-1 py-2 text-xs font-bold leading-5 ${step === index ? "onboarding-step-current" : ""}`}
               >
-                <span className="block text-xs">{index + 1} / 3</span>
+                <span dir="ltr" className="block text-xs">
+                  {index + 1} / 3
+                </span>
                 {item.label}
               </button>
             ))}
@@ -134,7 +138,7 @@ export default function QuickProfitGuideModal({ isOpen, onClose }: Props) {
             <p className="mt-3 text-sm leading-7 text-zinc-600 dark:text-zinc-300">
               {current.body}
             </p>
-            <div className="mt-4 rounded-2xl border border-emerald-500/20 bg-emerald-50 dark:bg-emerald-950/25 p-4 text-sm font-bold leading-7">
+            <div className="onboarding-example mt-4 p-4 text-sm font-bold leading-7">
               {current.example}
             </div>
           </div>
@@ -149,7 +153,7 @@ export default function QuickProfitGuideModal({ isOpen, onClose }: Props) {
             </p>
           </details>
         </div>
-        <footer className="space-y-3 border-t border-zinc-200 dark:border-zinc-800 p-5">
+        <footer className="space-y-3 border-t-2 border-black dark:border-white p-5">
           {step < 2 ? (
             <button
               type="button"

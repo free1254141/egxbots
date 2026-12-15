@@ -59,8 +59,8 @@ export default function MarketWelcomeDialog() {
       descEn: "Egyptian Exchange · Stocks, signals & disclosures in EGP",
       ctaAr: "الدخول للسوق المصري",
       ctaEn: "Enter EGX Market",
-      cardTone: "bg-[#FFE600]/15 hover:bg-[#FFE600]",
-      badgeTone: "bg-[#FFE600] text-black",
+      cardTone: "bg-white dark:bg-zinc-950 hover:bg-yellow-200 dark:hover:bg-yellow-300",
+      badgeTone: "bg-[#fde047] text-black",
     },
     {
       id: "tasi",
@@ -73,8 +73,8 @@ export default function MarketWelcomeDialog() {
       descEn: "Saudi Exchange (Tadawul) · Stocks & signals in SAR",
       ctaAr: "الدخول للسوق السعودي",
       ctaEn: "Enter Saudi Market",
-      cardTone: "bg-emerald-400/15 hover:bg-emerald-400",
-      badgeTone: "bg-emerald-400 text-black",
+      cardTone: "bg-white dark:bg-zinc-950 hover:bg-yellow-200 dark:hover:bg-yellow-300",
+      badgeTone: "bg-[#fde047] text-black",
     },
     {
       id: "uae",
@@ -86,8 +86,8 @@ export default function MarketWelcomeDialog() {
       descEn: "Dubai (DFM) & Abu Dhabi (ADX) · AI Chat & technical analysis in AED",
       ctaAr: "الدخول لسوق الإمارات",
       ctaEn: "Enter UAE Markets",
-      cardTone: "bg-sky-400/15 hover:bg-sky-400",
-      badgeTone: "bg-sky-400 text-black",
+      cardTone: "bg-white dark:bg-zinc-950 hover:bg-yellow-200 dark:hover:bg-yellow-300",
+      badgeTone: "bg-[#fde047] text-black",
     },
     {
       id: "qatar",
@@ -99,8 +99,8 @@ export default function MarketWelcomeDialog() {
       descEn: "Qatar Stock Exchange · AI Chat & technical analysis in QAR",
       ctaAr: "الدخول لبورصة قطر",
       ctaEn: "Enter Qatar Market",
-      cardTone: "bg-rose-400/15 hover:bg-rose-400",
-      badgeTone: "bg-rose-400 text-black",
+      cardTone: "bg-white dark:bg-zinc-950 hover:bg-yellow-200 dark:hover:bg-yellow-300",
+      badgeTone: "bg-[#fde047] text-black",
     },
   ];
 
@@ -117,19 +117,19 @@ export default function MarketWelcomeDialog() {
         ref={dialogRef}
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-2xl rounded-2xl border-3 border-black dark:border-white bg-white dark:bg-zinc-950 text-zinc-950 dark:text-white shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] dark:shadow-[6px_6px_0px_0px_rgba(255,255,255,0.25)] p-4 sm:p-7 my-auto max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain"
+        className="relative w-full max-w-2xl border-4 border-black dark:border-white bg-white dark:bg-zinc-950 text-zinc-950 dark:text-white shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] dark:shadow-[6px_6px_0px_0px_rgba(255,255,255,0.25)] p-4 sm:p-7 my-auto max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain"
       >
         <button
           type="button"
           onClick={handleDismiss}
           aria-label={isAr ? "إغلاق واختيار السوق المصري افتراضياً" : "Close and default to Egyptian Market"}
-          className="absolute top-4 end-4 w-11 h-11 rounded-lg border-2 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 flex items-center justify-center transition-colors cursor-pointer"
+          className="absolute top-4 end-4 w-11 h-11 border-2 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 flex items-center justify-center transition-colors cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>
 
         <div className="mb-4 pe-11">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-zinc-100 dark:bg-zinc-900 border-2 border-black dark:border-white/30 text-[11px] font-black uppercase tracking-wider mb-3">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-zinc-100 dark:bg-zinc-900 border-2 border-black dark:border-white/30 text-[11px] font-black uppercase tracking-wider mb-3">
             <Sparkles className="w-3.5 h-3.5 text-amber-500" />
             <span>{isAr ? "مرحباً بك في EGX BOTS" : "Welcome to EGX BOTS"}</span>
           </div>
@@ -149,18 +149,18 @@ export default function MarketWelcomeDialog() {
               key={opt.id}
               type="button"
               onClick={() => setMarket(opt.id)}
-              className={`group text-start flex flex-col justify-between p-3 sm:p-4 rounded-xl border-3 border-black dark:border-white ${opt.cardTone} text-zinc-950 dark:text-white hover:text-black shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] dark:shadow-[3px_3px_0px_0px_rgba(255,255,255,0.25)] hover:-translate-y-0.5 transition-all cursor-pointer`}
+              className={`group text-start flex flex-col justify-between p-3 sm:p-4 border-2 border-black dark:border-white ${opt.cardTone} text-zinc-950 dark:text-white hover:text-black shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] dark:shadow-[3px_3px_0px_0px_rgba(255,255,255,0.25)] hover:-translate-y-0.5 transition-all cursor-pointer`}
             >
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
                   {opt.flag}
                   <div className="flex items-center gap-1.5">
                     {opt.betaBadge && (
-                      <span className="px-2 py-0.5 rounded-md bg-black text-[#FFE600] border-2 border-black text-[10px] font-black uppercase tracking-wider">
+                      <span className="px-2 py-0.5 bg-black text-[#FFE600] border-2 border-black text-[10px] font-black uppercase tracking-wider">
                         BETA
                       </span>
                     )}
-                    <span className={`px-2 py-0.5 rounded-md border-2 border-black text-[11px] font-black ${opt.badgeTone}`}>
+                    <span className={`px-2 py-0.5 border-2 border-black text-[11px] font-black ${opt.badgeTone}`}>
                       {opt.badge}
                     </span>
                   </div>
