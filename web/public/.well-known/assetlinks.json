@@ -5,7 +5,8 @@
       "namespace": "android_app",
       "package_name": "com.egxbots.artoro",
       "sha256_cert_fingerprints": [
-        "79:A3:6B:C3:33:A1:01:A0:45:AB:52:D1:BC:14:39:91:D8:CE:3F:B7:0F:E7:32:A2:18:A8:97:6A:23:A1:2F:B7"
+        "79:A3:6B:C3:33:A1:01:A0:45:AB:52:D1:BC:14:39:91:D8:CE:3F:B7:0F:E7:32:A2:18:A8:97:6A:23:A1:2F:B7",
+        "04:51:0B:D4:55:C6:0E:CD:63:C9:85:7B:2A:F0:99:3C:0D:19:1A:17:89:16:E9:43:BF:7C:3C:8F:31:22:32:D7"
       ]
     }
   }
