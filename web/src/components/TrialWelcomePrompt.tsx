@@ -41,6 +41,7 @@ export default function TrialWelcomePrompt() {
   const [dismissed, setDismissed] = useState<boolean>(true);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [telegramUnlinked, setTelegramUnlinked] = useState<boolean>(false);
+  const [trialMessages, setTrialMessages] = useState<number | null>(null);
   const [expiredTrial, setExpiredTrial] = useState<boolean>(false);
 
   useEffect(() => {
@@ -196,6 +197,17 @@ export default function TrialWelcomePrompt() {
     }
   };
 
+  useEffect(() => {
+    setTrialMessages(null);
+    if (!user || !expiredTrial) return;
+    const controller = new AbortController();
+    fetch("/api/subscription/trial/usage", { signal: controller.signal, credentials: "include", cache: "no-store" })
+      .then(r => r.ok ? r.json() : null)
+      .then(data => { if (Number.isInteger(data?.messages)) setTrialMessages(data.messages); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [user?.id, expiredTrial]);
+
   const handleDismiss = () => {
     setDismissed(true);
     if (telegramUnlinked) {
@@ -348,7 +360,10 @@ export default function TrialWelcomePrompt() {
               </div>
 
               <div className="pt-1">
-                <Link
+                {trialMessages !== null && <p className="text-sm">
+                    {isAr ? `استخدمت الشات ${trialMessages} مرة خلال التجربة. كمل متابعة أسهمك مع Pro.` : `You used chat ${trialMessages} times during your trial. Continue with Pro.`}
+                  </p>}
+                  <Link
                   href="/pricing?plan=pro&from=trial_expired"
                   onClick={handleDismiss}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-yellow-300 hover:bg-yellow-200 text-black font-black text-xs uppercase tracking-wider transition-all cursor-pointer shadow-md shadow-emerald-500/30"

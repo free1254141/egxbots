@@ -3577,6 +3577,34 @@ def _log_trial_event(sb: Any, uid: str, event_name: str, metadata: Dict[str, Any
         print(f"[trial] could not record {event_name}: {exc}")
 
 
+@router.get("/api/subscription/trial/usage")
+def get_trial_usage(request: Request):
+    viewer = resolve_verified_viewer(request)
+    if not viewer.get("authenticated"):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401, headers=_PRIVATE_NO_STORE)
+    sb = get_primary_supabase()
+    if sb is None:
+        return JSONResponse({"error": "Unavailable"}, status_code=503, headers=_PRIVATE_NO_STORE)
+    uid = viewer["user_id"]
+    try:
+        trial = _select_one(sb.table("subscription_trials").select("started_at,expires_at").eq("user_id", uid))
+        if not trial:
+            return JSONResponse({"messages": 0}, headers=_PRIVATE_NO_STORE)
+        count = 0
+        for offset in range(0, 10000, 500):
+            page = (sb.table("ai_chat_messages").select("id,content")
+                    .eq("user_id", uid).eq("role", "user")
+                    .gte("created_at", trial["started_at"]).lt("created_at", trial["expires_at"])
+                    .range(offset, offset + 499).execute()).data or []
+            count += sum(not str(row.get("content") or "").startswith("[استشارة مجدولة")
+                         for row in page)
+            if len(page) < 500:
+                break
+        return JSONResponse({"messages": count, "expires_at": trial["expires_at"]}, headers=_PRIVATE_NO_STORE)
+    except Exception:
+        return JSONResponse({"error": "Usage unavailable"}, status_code=503, headers=_PRIVATE_NO_STORE)
+
+
 @router.get("/api/subscription/trial")
 def get_subscription_trial(request: Request):
     viewer = resolve_verified_viewer(request)
@@ -3701,7 +3729,18 @@ async def post_subscription_trial(request: Request):
         rpc_data = getattr(rpc_res, "data", None)
     except Exception as exc:
         first_arg = exc.args[0] if getattr(exc, "args", None) else None
-        if isinstance(first_arg, dict) and "success" in first_arg:
+        # PostgREST clients may wrap a scalar JSON result as a string exception.
+        # Decode data only, never evaluate executable expressions.
+        if isinstance(first_arg, str):
+            import ast
+            try:
+                first_arg = json.loads(first_arg)
+            except (ValueError, TypeError):
+                try:
+                    first_arg = ast.literal_eval(first_arg)
+                except (ValueError, SyntaxError):
+                    first_arg = None
+        if isinstance(first_arg, dict) and isinstance(first_arg.get("success"), bool):
             rpc_data = first_arg
         else:
             _log_trial_event(

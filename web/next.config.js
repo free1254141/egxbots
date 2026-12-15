@@ -144,6 +144,7 @@ const nextConfig = {
           { source: '/api/affiliate/me', destination: `${BACKEND_URL}/api/affiliate/me` },
           { source: '/api/b2b/license', destination: `${BACKEND_URL}/api/b2b/license` },
           { source: '/api/b2b/trial', destination: `${BACKEND_URL}/api/b2b/trial` },
+          { source: '/api/subscription/trial/usage', destination: `${BACKEND_URL}/api/subscription/trial/usage` },
           { source: '/api/subscription/trial', destination: `${BACKEND_URL}/api/subscription/trial` },
           { source: '/api/support/message', destination: `${BACKEND_URL}/api/support/message` },
           { source: '/api/support/messages', destination: `${BACKEND_URL}/api/support/messages` },

@@ -1039,3 +1039,52 @@ def test_cross_listed_adib_stock_page_data_isolation():
         assert adx_snap["fundamentals"]["data"]["currency"] == "AED"
         assert adx_snap["fundamentals"]["data"]["name_ar"] == "مصرف أبوظبي الإسلامي (أبوظبي)"
         assert adx_snap["latestPrice"]["close"] == 13.4
+
+def test_trial_rpc_success_string_is_not_failure():
+    def unavailable(_params):
+        raise RuntimeError(str({"success": True, "expires_at": "2027-01-01T00:00:00Z"}))
+
+    db = _FakeSupabase(
+        tables={
+            "subscription_trials": [],
+            "local_payment_orders": [],
+            "founders_offer_members": [],
+            "profiles": [{"id": "u1", "telegram_chat_id": None}],
+            "user_activity_events": [],
+        },
+        rpc_handlers={"start_pro_trial": unavailable},
+    )
+    client = _build_client()
+
+    with mock.patch("api.routers.offload_user.get_primary_supabase", return_value=db), mock.patch(
+        "api.routers.offload_user.resolve_verified_viewer",
+        return_value={"authenticated": True, "pro": False, "user_id": "u1", "email": "u1@example.com"},
+    ):
+        response = client.post("/api/subscription/trial", json={})
+
+    assert response.status_code == 200
+    assert len([call for call in db.rpc_calls if call[0] == "start_pro_trial"]) == 1
+
+
+def test_trial_usage_is_private_and_counts_only_real_questions():
+    db = _FakeSupabase(tables={
+        "subscription_trials": [{"user_id": "u1", "started_at": "2026-12-01T00:00:00Z",
+                                 "expires_at": "2026-12-04T00:00:00Z"}],
+        "ai_chat_messages": [
+            {"id": "a", "user_id": "u1", "role": "user", "content": "حلل COMI", "created_at": "2026-12-02T00:00:00Z"},
+            {"id": "b", "user_id": "u1", "role": "user", "content": "[استشارة مجدولة: سوق]", "created_at": "2026-12-02T00:00:00Z"},
+            {"id": "c", "user_id": "u2", "role": "user", "content": "other", "created_at": "2026-12-02T00:00:00Z"},
+            {"id": "d", "user_id": "u1", "role": "user", "content": "after", "created_at": "2026-12-05T00:00:00Z"},
+        ],
+    })
+    client = _build_client()
+    with mock.patch("api.routers.offload_user.get_primary_supabase", return_value=db), mock.patch(
+        "api.routers.offload_user.resolve_verified_viewer",
+        return_value={"authenticated": True, "user_id": "u1"}
+    ):
+        result = client.get("/api/subscription/trial/usage")
+        assert result.status_code == 200
+        assert result.json()["messages"] == 1
+        assert "private" in result.headers["cache-control"] and "no-store" in result.headers["cache-control"]
+    with mock.patch("api.routers.offload_user.resolve_verified_viewer", return_value={"authenticated": False}):
+        assert client.get("/api/subscription/trial/usage").status_code == 401

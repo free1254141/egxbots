@@ -87,3 +87,14 @@ export function clearTrialAutostart(): void {
     // ignore
   }
 }
+
+/** Replace the editable first question after a deliberate user choice. */
+export function selectTrialGoal(prompt: string): void {
+  try {
+    sessionStorage.setItem(AUTOSTART_KEY, JSON.stringify({
+      variant: pickTrialVariant(), prompt, at: Date.now(),
+    }));
+  } catch {
+    // Storage may be unavailable in private browsing.
+  }
+}

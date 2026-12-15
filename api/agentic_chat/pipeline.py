@@ -1601,6 +1601,27 @@ def _image_valuation(vision, payloads):
     return result
 
 
+def _select_history_with_image_anchor(history: List[Dict[str, Any]], *, has_new_images: bool = False) -> List[Dict[str, Any]]:
+    """Keep recent dialogue plus the latest older image exchange as historical context."""
+    bounded = history[-24:]
+    recent = bounded[-6:]
+    if has_new_images or len(bounded) <= 6:
+        return recent
+    older = bounded[:-6]
+    for index in range(len(older) - 2, -1, -1):
+        user_turn = older[index]
+        next_turn = older[index + 1]
+        if (user_turn.get("role") == "user" and next_turn.get("role") == "assistant"
+                and (user_turn.get("image_url") or user_turn.get("imageUrl")
+                     or "صورة مرفقة" in str(user_turn.get("content") or ""))):
+            # Preserve the intervening goal and corrections as well. An image
+            # alone can lose the user's later time horizon or preferences.
+            if len(bounded) - index <= 16:
+                return bounded[index:]
+            return recent
+    return recent
+
+
 async def run_agentic_chat_stream(
     message: str,
     history: Optional[List[Dict[str, Any]]] = None,
@@ -1804,11 +1825,17 @@ async def _run_agentic_chat_stream_impl(
         if user_rules_prompt:
             formatted_messages.append({"role": "system", "content": user_rules_prompt})
 
-    # Add bounded conversation history (last 6 turns: recent 2 preserve head+tail up to 2200 chars, older compact to 550 chars)
+    # Keep the latest six turns and one older image exchange when present. Its
+    # analysis is historical context, never proof of currently registered lots.
     has_conversation_history = False
     history_start_idx = len(formatted_messages)
     if history and isinstance(history, list):
-        trimmed_history = history[-6:]
+        trimmed_history = _select_history_with_image_anchor(history, has_new_images=bool(images))
+        if len(trimmed_history) > 6:
+            formatted_messages.append({"role": "system", "content":
+                "قراءة الصورة الأقدم في سجل الحوار تاريخية، وليست مراكز محفوظة أو أسعاراً حالية. "
+                "استخدمه لفهم هدف المستخدم وما سبق طلبه فقط؛ تحقق من أي بيانات تتغير قبل القرار، "
+                "ولا تطلب منه إعادة نفس الصورة أو معلومة سبق ذكرها إن كان يمكنك التقدم بدونها."})
         n_hist = len(trimmed_history)
         for h_idx, msg in enumerate(trimmed_history):
             role = msg.get("role", "user")

@@ -33,6 +33,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   mockQuota.mockReset();
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ messages: 4 }) });
 });
 
 test("expired trial with linked Telegram shows the Pro upgrade card", async () => {
@@ -51,6 +52,7 @@ test("expired trial with linked Telegram shows the Pro upgrade card", async () =
   expect(await screen.findByText(/كمّل من نفس النقطة بباقة Pro/)).toBeTruthy();
   const cta = screen.getByRole("link", { name: /اشترك في Pro الآن/ });
   expect(cta.getAttribute("href")).toBe("/pricing?plan=pro&from=trial_expired");
+  expect(await screen.findByText(/استخدمت الشات 4 مرة/)).toBeTruthy();
 });
 
 test("active paid subscriber gets no floating card at all", async () => {

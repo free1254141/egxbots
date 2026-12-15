@@ -8,6 +8,7 @@ import {
   TRIAL_AUTOSTART_EVENT,
   TRIAL_SUCCESS_EVENT,
   clearTrialAutostart,
+  selectTrialGoal,
   type TrialSuccessEventDetail,
 } from "@/lib/trial-onboarding";
 
@@ -73,6 +74,19 @@ export default function TrialSuccessModal() {
             ? "ابدأ بالأداة اللي تحتاجها. تقدر تجرب ARTORO أو تتصفح أدوات التحليل، وتربط تليجرام وقت ما تحب."
             : "Start with the tool you need. Try ARTORO or explore the research tools, and connect Telegram whenever you like."}
         </p>
+        <fieldset className="mt-5 grid gap-2">
+          <legend className="mb-2 text-sm font-bold">{isAr ? "إيه اللي عايز تجربه أولاً؟" : "What would you like to try first?"}</legend>
+          {[
+            ["تحليل محفظتي", "Review my portfolio", "ساعدني أراجع محفظتي، واسألني عن المراكز الناقصة قبل الحساب"],
+            ["فرص السوق", "Market opportunities", "قارن 3 فرص في السوق مع المخاطر وحداثة الأسعار"],
+            ["القيمة العادلة", "Fair value", "ساعدني أفهم القيمة العادلة لسهم، واسألني عن رمز السهم أولاً"],
+          ].map(([ar, en, prompt]) => (
+            <button key={en} type="button" className="onboarding-choice min-h-12 px-3 py-2 text-sm"
+              onClick={() => { selectTrialGoal(isAr ? prompt : en + ". Ask me for the required details first."); close(true); }}>
+              {isAr ? ar : en}
+            </button>
+          ))}
+        </fieldset>
         <button
           type="button"
           onClick={() => close(true)}

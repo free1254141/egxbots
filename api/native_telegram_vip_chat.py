@@ -777,7 +777,7 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     and session_id
                     and (user_info.get("state_fetch_failed") or user_info.get("linked_user_id"))
                 ):
-                    hydrated_chat_history = _load_recent_session_history_from_db(session_id, limit=10)
+                    hydrated_chat_history = _load_recent_session_history_from_db(session_id, limit=24)
                     chat_history = list(hydrated_chat_history)
                 # Standalone canonical Telegram prompts/buttons don't carry old conversation history into Fast-Track
                 formatted_history = (
@@ -785,7 +785,7 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     if early_cache_key is not None
                     else [
                         {"role": h.get("role", "user"), "content": h.get("content", "")}
-                        for h in chat_history[-10:]
+                        for h in chat_history[-24:]
                     ]
                 )
 
@@ -1031,7 +1031,7 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     )
                 else:
                     base_history = fresh_hist if fresh_hist else initial_history
-                    upsert_payload["chat_history"] = (list(base_history) + new_turn_entries)[-14:]
+                    upsert_payload["chat_history"] = (list(base_history) + new_turn_entries)[-24:]
 
                 _supabase_request(
                     "telegram_vip_chat_state?on_conflict=telegram_user_id",

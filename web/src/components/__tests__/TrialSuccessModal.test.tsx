@@ -3,6 +3,7 @@ import React, { act } from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 import TrialSuccessModal from "../TrialSuccessModal";
 import {
+  consumeTrialAutostart,
   TRIAL_SUCCESS_EVENT,
   TRIAL_AUTOSTART_EVENT,
   triggerTrialSuccessModal,
@@ -18,6 +19,7 @@ jest.mock("@/contexts/LanguageContext", () => ({
 describe("TrialSuccessModal", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    sessionStorage.clear();
   });
 
   it("does not render when closed", () => {
@@ -66,6 +68,18 @@ describe("TrialSuccessModal", () => {
 
     expect(autostartSpy).toHaveBeenCalledTimes(1);
     window.removeEventListener(TRIAL_AUTOSTART_EVENT, autostartSpy);
+  });
+
+  it("keeps the selected goal as an editable chat draft", () => {
+    const handler = jest.fn();
+    window.addEventListener(TRIAL_AUTOSTART_EVENT, handler);
+    render(<TrialSuccessModal />);
+    act(() => triggerTrialSuccessModal({}));
+    fireEvent.click(screen.getByRole("button", { name: "تحليل محفظتي" }));
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(consumeTrialAutostart()?.prompt).toContain("محفظتي");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    window.removeEventListener(TRIAL_AUTOSTART_EVENT, handler);
   });
 });
 
