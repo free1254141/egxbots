@@ -303,6 +303,15 @@ compress: true,
   async headers() {
     return [
       {
+        source: '/artoro.apk',
+        headers: [
+          { key: 'Content-Type', value: 'application/vnd.android.package-archive' },
+          { key: 'Content-Disposition', value: 'attachment; filename="artoro.apk"' },
+          { key: 'Cache-Control', value: 'public, max-age=300, s-maxage=86400, must-revalidate' },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+        ],
+      },
+      {
         source: '/artoro-push-sw.js',
         headers: [
           { key: 'Cache-Control', value: 'no-cache, max-age=0, must-revalidate' },
