@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Briefcase, BarChart3, Home, MessageCircle, UserRound, Menu } from "lucide-react";
+import { Bell, BarChart3, Home, MessageCircle, UserRound, Menu } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { usesMobileBottomNav } from "@/lib/mobile-navigation";
 
@@ -11,7 +11,7 @@ const items = [
     { href: "/", ar: "الرئيسية", en: "Home", icon: Home },
     { href: "/chat", ar: "الشات", en: "Chat", icon: MessageCircle },
     { href: "/scanner/backtests?tab=bots", ar: "الصفقات", en: "Trades", icon: BarChart3 },
-    { href: "/profile#portfolio", ar: "المحفظة", en: "Portfolio", icon: Briefcase },
+    { href: "/profile/android-push", ar: "الإشعارات", en: "Notifications", icon: Bell },
     { href: "/profile#account", ar: "حسابي", en: "Account", icon: UserRound },
 ];
 
