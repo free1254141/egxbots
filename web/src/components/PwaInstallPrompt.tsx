@@ -75,6 +75,7 @@ export default function PwaInstallPrompt() {
             </p>
             <a
               href="/artoro.apk"
+              download="artoro.apk"
               target="_blank"
               rel="noopener noreferrer"
               className="mt-3 inline-flex rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-300"
@@ -139,6 +140,7 @@ export default function PwaInstallPrompt() {
                 <p className="text-[11px] text-zinc-400 mb-2">أو تحميل ملف التطبيق المباشر (APK):</p>
                 <a
                   href="/artoro.apk"
+                  download="artoro.apk"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex items-center justify-center gap-1.5 w-full rounded-xl bg-emerald-500/15 border border-emerald-500/30 py-2 text-xs font-bold text-emerald-400 hover:bg-emerald-500/25 transition-colors"
