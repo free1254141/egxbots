@@ -549,7 +549,7 @@ def handle_b2b_group_message(
                 all_lics = (
                     supabase.table("b2b_group_licenses")
                     .select("id,owner_user_id,order_id,tier,daily_limit,custom_signature,telegram_chat_id,status,expires_at")
-                    .in_("status", ["active", "paused"])
+                    .in_("status", ["active", "paused", "expired"])
                     .execute()
                     .data
                     or []
@@ -567,7 +567,10 @@ def handle_b2b_group_message(
                         matched = lic
                         break
 
-                if matched and _is_license_expired(matched):
+                if matched and _is_license_expired(matched) and not (
+                    str(matched.get("order_id") or "").startswith("B2B-TRIAL-")
+                    and matched.get("telegram_chat_id") is None
+                ):
                     matched = None
 
                 if matched:
