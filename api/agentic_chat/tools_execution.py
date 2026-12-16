@@ -9545,6 +9545,41 @@ def _sync_manage_automations(
         except Exception as e:
             return {"status": "error", "message": f"تعذر جلب المهام المجدولة: {str(e)}"}
 
+    # Stopping automated messages must always be allowed (even without an active
+    # subscription) and must actually update every active automation.
+    if op in {"disable_all", "stop_all"} or (op == "toggle" and not automation_id and is_active is False):
+        try:
+            res = (
+                sb.from_("scheduled_chat_automations")
+                .update({"is_active": False})
+                .eq("user_id", user_id)
+                .eq("is_active", True)
+                .select("id,name,scheduled_time")
+                .execute()
+            )
+            rows = res.data or []
+            try:
+                from api.scheduled_automations_worker import sync_automations_cache
+                threading.Thread(target=sync_automations_cache, daemon=True).start()
+            except Exception:
+                pass
+            names = [str(r.get("name") or "") for r in rows if r.get("name")]
+            if rows:
+                detail = f" ({'، '.join(names[:5])})" if names else ""
+                message = f"تم إيقاف {len(rows)} مهمة مجدولة{detail}. مش هتوصلك رسائل أوتوماتيك تانية، ولو حبيت ترجع تفعّلها اطلب مني."
+            else:
+                message = "مفيش مهام مجدولة نشطة عندك دلوقتي، فمش بيتبعتلك أي رسائل أوتوماتيك."
+            return {
+                "status": "success",
+                "operation": "disable_all",
+                "disabled_count": len(rows),
+                "disabled_names": names,
+                "skip_followup_list": True,
+                "message": message,
+            }
+        except Exception as e:
+            return {"status": "error", "message": f"تعذر إيقاف المهام المجدولة: {str(e)}"}
+
     # Verify Chat Pro subscription (Full Pro or AI Chat Only — excludes vip_only) & Telegram link
     is_pro = False
     try:

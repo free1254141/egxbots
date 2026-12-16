@@ -620,8 +620,8 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "properties": {
                     "operation": {
                         "type": "string",
-                        "enum": ["list", "create", "toggle", "delete"],
-                        "description": "نوع العملية: 'list' لعرض المهام المجدولة الحالية، 'create' لإنشاء مهمة أو عدة مواعيد، 'toggle' لتفعيل أو إيقاف مهمة، 'delete' لحذف مهمة.",
+                        "enum": ["list", "create", "toggle", "disable_all", "delete"],
+                        "description": "نوع العملية: 'list' لعرض المهام المجدولة الحالية، 'create' لإنشاء مهمة أو عدة مواعيد، 'toggle' لتفعيل أو إيقاف مهمة، 'disable_all' لإيقاف كل الرسائل/المهام التلقائية للمستخدم فوراً بدون سؤال، 'delete' لحذف مهمة. لو المستخدم طلب إيقاف الرسائل الأوتوماتيك أو التلقائية استخدم disable_all مباشرة.",
                     },
                     "name": {
                         "type": "string",
