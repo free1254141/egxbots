@@ -26,6 +26,24 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "get_price_history",
+            "description": "جلب أعلى وأدنى سعر يومي وتواريخ حدوثهما خلال فترة يحددها المستخدم لسهم أو قائمة أسهم، من جدول أسعار البورصة التاريخي. استدعها للسؤال عن قمة أو قاع بين تاريخين؛ لقطة get_stock الحالية لا تكفي.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbols": {"type": "array", "items": {"type": "string"}},
+                    "start_date": {"type": "string", "description": "بداية الفترة YYYY-MM-DD"},
+                    "end_date": {"type": "string", "description": "نهاية الفترة YYYY-MM-DD شاملة"},
+                    "market": dict(_MARKET_PARAM_SCHEMA),
+                    "is_contextual_followup": dict(_FOLLOWUP_PARAM_SCHEMA),
+                },
+                "required": ["symbols", "start_date", "end_date", "is_contextual_followup"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "search_stocks",
             "description": (
                 "بحث سريع ومباشر في قاعدة بيانات المنصة عن الرمز الرسمي والاسم العربي والإنجليزي لأي شركة أو قائمة أسهم "

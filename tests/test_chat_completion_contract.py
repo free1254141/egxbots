@@ -8,6 +8,7 @@ from unittest.mock import patch
 from api.agentic_chat import pipeline
 from api.agentic_chat.pipeline import _claims_completed_portfolio_write, _review_tool_free_draft
 from api.agentic_chat.output_guard import _fix_quantity_price_table_subtotals
+from api.agentic_chat import tools_execution
 
 
 @pytest.mark.anyio
@@ -63,6 +64,29 @@ def test_rotation_subtotal_is_recalculated_from_displayed_rows():
     fixed, changed = _fix_quantity_price_table_subtotals(reply)
     assert changed is True
     assert "41,842.87 ج.م" in fixed
+
+
+def test_price_history_returns_peak_date_for_requested_range(monkeypatch):
+    class Query:
+        def select(self, *_): return self
+        def eq(self, *_): return self
+        def gte(self, *_): return self
+        def lte(self, *_): return self
+        def order(self, *_ , **__): return self
+        def limit(self, *_): return self
+        def execute(self): return SimpleNamespace(data=[
+            {"symbol": "HDBK", "date": "2026-12-01", "high": 90, "low": 86},
+            {"symbol": "HDBK", "date": "2026-12-09", "high": 98, "low": 91},
+        ])
+    class DB:
+        def from_(self, table):
+            assert table == "stock_prices"
+            return Query()
+    monkeypatch.setattr(tools_execution, "_get_sb", lambda: DB())
+    result = tools_execution._sync_get_price_history({
+        "symbols": ["HDBK"], "start_date": "2026-12-01", "end_date": "2026-12-15"})
+    assert result["history"][0]["highest_price"] == 98
+    assert result["history"][0]["highest_date"] == "2026-12-09"
 
 
 @pytest.mark.anyio

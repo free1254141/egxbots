@@ -10217,6 +10217,47 @@ def _validate_get_stock_symbols(
 # ---------------------------------------------------------------------------
 # Master Tool Dispatcher
 # ---------------------------------------------------------------------------
+def _sync_get_price_history(arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """Bounded daily OHLC range, with explicit coverage and missing symbols."""
+    from datetime import date
+
+    raw_symbols = arguments.get("symbols") or []
+    symbols = list(dict.fromkeys(str(s).strip().upper() for s in raw_symbols if str(s).strip()))
+    if not symbols or len(symbols) > 30:
+        return {"status": "error", "message": "حدد من سهم إلى 30 سهماً للفترة المطلوبة."}
+    try:
+        start = date.fromisoformat(str(arguments.get("start_date") or ""))
+        end = date.fromisoformat(str(arguments.get("end_date") or ""))
+    except ValueError:
+        return {"status": "error", "message": "تاريخ البداية والنهاية مطلوبان بصيغة YYYY-MM-DD."}
+    if start > end or (end - start).days > 366:
+        return {"status": "error", "message": "الفترة التاريخية يجب ألا تتجاوز سنة وأن تكون البداية قبل النهاية."}
+    market = _normalize_market_code(arguments.get("market") or "EGX")
+    sb = _get_sb() if market == "EGX" else _get_sb_for_market(market)
+    if sb is None:
+        return {"status": "error", "message": "مصدر الأسعار التاريخية لهذا السوق غير متاح."}
+    result = []
+    for symbol in symbols:
+        query = (sb.from_("stock_prices").select("symbol,date,high,low,close")
+                 .eq("symbol", symbol).gte("date", start.isoformat())
+                 .lte("date", end.isoformat()).order("date", desc=False).limit(370))
+        if market != "EGX":
+            query = query.eq("exchange", market)
+        rows = (query.execute().data or [])
+        valid = [r for r in rows if isinstance(r, dict) and r.get("high") is not None and r.get("low") is not None]
+        if not valid:
+            result.append({"symbol": symbol, "status": "missing", "sessions": 0})
+            continue
+        peak = max(valid, key=lambda r: float(r["high"]))
+        trough = min(valid, key=lambda r: float(r["low"]))
+        result.append({"symbol": symbol, "status": "success", "sessions": len(valid),
+                       "first_date": valid[0]["date"], "last_date": valid[-1]["date"],
+                       "highest_price": float(peak["high"]), "highest_date": peak["date"],
+                       "lowest_price": float(trough["low"]), "lowest_date": trough["date"]})
+    return {"status": "success", "market": market, "start_date": start.isoformat(),
+            "end_date": end.isoformat(), "history": result}
+
+
 async def dispatch_tool(
     tool_name: str,
     arguments: Dict[str, Any],
@@ -10246,6 +10287,9 @@ async def dispatch_tool(
                 queries=raw_qs if isinstance(raw_qs, list) else ([str(raw_qs)] if raw_qs else []),
                 market=arguments.get("market"),
             )
+
+        elif tool_name == "get_price_history":
+            result = await asyncio.to_thread(_sync_get_price_history, arguments)
 
         elif tool_name == "get_stock":
             symbols = arguments.get("symbols") or ([arguments["symbol"]] if "symbol" in arguments else [])
