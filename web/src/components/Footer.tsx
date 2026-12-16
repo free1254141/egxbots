@@ -29,7 +29,7 @@ export default function Footer() {
     }
   }, []);
 
-  if (hiddenOnAndroid || pathname === "/antigrafity" || pathname?.startsWith("/antigrafity") || pathname === "/chat" || pathname?.startsWith("/chat") || pathname === "/chart" || pathname?.startsWith("/chart") || pathname === "/profile/android-push" || pathname?.startsWith("/profile/android-push/")) {
+  if (hiddenOnAndroid || pathname === "/antigrafity" || pathname?.startsWith("/antigrafity") || pathname === "/chat" || pathname?.startsWith("/chat") || pathname === "/chart" || pathname?.startsWith("/chart") || pathname === "/profile/android-push" || pathname?.startsWith("/profile/android-push/") || pathname === "/dl/artoro" || pathname?.startsWith("/dl/artoro/")) {
     return null;
   }
 
