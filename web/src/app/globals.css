@@ -1445,3 +1445,20 @@ html.dark .onboarding-example { background: #27230f; color: #fef9c3; }
   .auth-screen { min-height: calc(100dvh - 160px); align-content: start; }
   .auth-screen input { font-size: 16px; }
 }
+
+.artoro-install-launcher {
+  bottom: calc(65px + env(safe-area-inset-bottom, 0px));
+}
+
+@media (min-width: 768px) {
+  .artoro-install-launcher { bottom: 1.5rem; }
+}
+
+@media (orientation: landscape) and (pointer: coarse) and (max-height: 500px) and (max-width: 1023px) {
+  .artoro-install-launcher { bottom: calc(65px + env(safe-area-inset-bottom, 0px)); }
+}
+
+.artoro-install-overlay {
+  padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}

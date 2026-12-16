@@ -7,7 +7,7 @@ import { useLanguage } from "@/contexts/LanguageContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import {
     Globe, BarChart2, Brain, Activity, Menu, X, User, ChevronDown, BadgeDollarSign,
-    Search, Loader2, Sun, Moon, TrendingUp, Heart, Bot, FileText, Wallet, Sparkles, HelpCircle, Bell
+    Search, Loader2, Sun, Moon, TrendingUp, Heart, Bot, FileText, Wallet, Sparkles, HelpCircle, Bell, Download
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
@@ -15,6 +15,7 @@ import { useMarket, type MarketMode } from "@/contexts/MarketContext";
 import { POPULAR_TASI_STOCKS, SAUDI_STOCK_NAMES_AR, isSaudiSymbol } from "@/lib/saudi-stocks";
 import { CANONICAL_STOCK_NAMES } from "@/lib/ai/stock-names";
 import { searchSymbols } from "@/lib/api";
+import { ANDROID_APK_URL } from "@/lib/android-download";
 import { usesMobileBottomNav } from "@/lib/mobile-navigation";
 import PortfolioHeaderChip from "@/components/PortfolioHeaderChip";
 import NotificationBell from "@/components/NotificationBell";
@@ -938,14 +939,14 @@ export default function Header() {
                 {mobileMenuOpen && (
                     <>
                         <div
-                            className="mobile-menu-layer mobile-menu-backdrop md:hidden fixed inset-0 z-[90] bg-black/60 backdrop-blur-sm"
+                            className="mobile-menu-layer mobile-menu-backdrop md:hidden fixed inset-0 z-[90] bg-black/60"
                             onClick={dismissMobileMenu}
                             aria-hidden="true"
                         />
                         <div
                             dir={language === "ar" ? "rtl" : "ltr"}
                             id="mobile-site-menu" role="dialog" aria-label={language === "ar" ? "المزيد" : "More"}
-                            className="mobile-menu-layer md:hidden fixed top-0 left-0 right-0 z-[101] bg-white dark:bg-zinc-950 border-b-4 border-black dark:border-white animate-in slide-in-from-top-2 duration-200 overflow-hidden max-h-[85vh] overflow-y-auto"
+                            className="mobile-menu-layer md:hidden fixed top-0 left-0 right-0 z-[101] bg-white dark:bg-zinc-950 border-b-4 border-black dark:border-white max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] overflow-y-auto overscroll-contain"
                         >
                             {/* Mobile menu header */}
                             <div className="flex items-center justify-between px-4 py-3 border-b-2 border-zinc-200 dark:border-zinc-800">
@@ -963,6 +964,12 @@ export default function Header() {
                                     <X className="h-5 w-5 text-black dark:text-white" />
                                 </button>
                             </div>
+
+                            <a href={ANDROID_APK_URL} download="artoro.apk"
+                                className="mx-3 my-2 flex min-h-11 items-center gap-2 rounded-xl border-2 border-black bg-yellow-300 px-3 text-sm font-black text-black dark:border-white">
+                                <Download size={17} aria-hidden="true" />
+                                {language === "ar" ? "تحميل ARTORO لأندرويد (APK)" : "Download ARTORO for Android (APK)"}
+                            </a>
 
                             {process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT === "1" && (
                                 <Link

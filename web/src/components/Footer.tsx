@@ -1,5 +1,6 @@
 "use client";
 
+import { ANDROID_APK_URL } from "@/lib/android-download";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -199,13 +200,13 @@ export default function Footer() {
               </span>
 
               <a
-                href="/artoro.apk"
+                href={ANDROID_APK_URL}
                 download="artoro.apk"
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-bold rounded transition-colors shadow-2xs"
                 title="تحميل تطبيق أندرويد APK"
               >
                 <Smartphone className="w-3.5 h-3.5 text-emerald-500" />
-                <span>{isAr ? "تطبيق أندرويد APK (3.5 MB)" : "Android App APK (3.5 MB)"}</span>
+                <span>{isAr ? "تطبيق أندرويد APK" : "Android App APK"}</span>
                 <Download className="w-3 h-3" />
               </a>
             </div>
@@ -294,7 +295,7 @@ export default function Footer() {
                 </li>
               <li>
                 <a
-                  href="/artoro.apk"
+                  href={ANDROID_APK_URL}
                   download="artoro.apk"
                   className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-600 dark:text-emerald-400 hover:underline transition-colors"
                 >

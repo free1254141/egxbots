@@ -4,6 +4,8 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { usePathname } from "next/navigation";
 import MobileBottomNav from "../MobileBottomNav";
 import Header from "../Header";
+import PwaInstallPrompt from "../PwaInstallPrompt";
+import { ANDROID_APK_URL } from "@/lib/android-download";
 import TradeStrategyTabs, { strategyFromTab } from "../TradeStrategyTabs";
 
 const mockRouter = { push: jest.fn(), replace: jest.fn() };
@@ -14,6 +16,7 @@ jest.mock("next/navigation", () => ({
 }));
 jest.mock("next/link", () => ({
     __esModule: true,
+    useLinkStatus: () => ({ pending: false }),
     default: ({ prefetch, onClick, ...props }: React.ComponentProps<"a"> & { prefetch?: boolean }) => (
         <a {...props} onClick={(event) => { onClick?.(event); event.preventDefault(); }} />
     ),
@@ -143,5 +146,36 @@ test("More shows the Android pilot link directly, even before sign-in", () => {
     } finally {
         if (flag === undefined) delete process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT;
         else process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT = flag;
+    }
+});
+
+
+test("More and the Android install dialog point to the same bundled APK", () => {
+    jest.mocked(usePathname).mockReturnValue("/");
+    const android = jest.spyOn(navigator, "userAgent", "get").mockReturnValue("Android Chrome");
+    const originalMatchMedia = window.matchMedia;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+    window.matchMedia = jest.fn().mockReturnValue({ matches: false });
+    try {
+        render(<><MobileBottomNav /><Header /><PwaInstallPrompt /></>);
+        fireEvent.click(screen.getByRole("button", { name: "المزيد" }));
+        const more = screen.getByRole("dialog", { name: "المزيد" });
+        const apk = within(more).getByRole("link", { name: /تحميل ARTORO/ });
+        expect(apk.getAttribute("href")).toBe(ANDROID_APK_URL);
+        expect(apk.getAttribute("download")).toBe("artoro.apk");
+
+        fireEvent.click(within(more).getByRole("button", { name: "إغلاق القائمة" }));
+        fireEvent.click(screen.getByRole("button", { name: "تثبيت ARTORO" }));
+        const install = screen.getByRole("dialog", { name: "تثبيت ARTORO على أندرويد" });
+        const download = within(install).getByRole("link", { name: "تحميل APK" });
+        expect(download.getAttribute("href")).toBe(ANDROID_APK_URL);
+        expect(download.getAttribute("download")).toBe("artoro.apk");
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+        android.mockRestore();
+        window.matchMedia = originalMatchMedia;
+        globalThis.ResizeObserver = originalResizeObserver;
     }
 });

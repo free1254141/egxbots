@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Bell, BarChart3, Home, MessageCircle, UserRound, Menu } from "lucide-react";
@@ -14,6 +14,11 @@ const items = [
     { href: "/profile/android-push", ar: "الإشعارات", en: "Notifications", icon: Bell },
     { href: "/profile#account", ar: "حسابي", en: "Account", icon: UserRound },
 ];
+
+function NavigationProgress() {
+    const { pending } = useLinkStatus();
+    return pending ? <span aria-hidden="true" className="absolute inset-x-2 top-0 h-0.5 rounded-full bg-amber-500 motion-safe:animate-pulse" /> : null;
+}
 
 export default function MobileBottomNav() {
     const pathname = usePathname();
@@ -48,7 +53,7 @@ export default function MobileBottomNav() {
                         route === "/scanner/backtests" ? pathname === route && tab !== "similarity" && tab !== "backtests" :
                         pathname === route;
                     return (
-                        <Link key={href} href={href} aria-current={selected ? "page" : undefined} prefetch={false}
+                        <Link key={href} href={href} aria-current={selected ? "page" : undefined} prefetch={!selected && (route === "/" || route === "/chat") ? null : false}
                             onClick={(event) => {
                                 window.dispatchEvent(new Event("close-site-menu"));
                                 if (pathname !== "/profile" || !href.includes("#")) return;
@@ -57,9 +62,10 @@ export default function MobileBottomNav() {
                                 if (location.hash !== hash) location.hash = hash;
                                 else window.dispatchEvent(new HashChangeEvent("hashchange"));
                             }}
-                            className={`flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-0.5 text-center text-[10px] font-bold leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] ${selected ? "bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-300" : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"}`}>
+                            className={`relative flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-0.5 text-center text-[10px] font-bold leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] ${selected ? "bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-300" : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"}`}>
                             <Icon className="h-[19px] w-[19px]" aria-hidden="true" />
                             <span>{ar ? labelAr : en}</span>
+                            <NavigationProgress />
                         </Link>
                     );
                 })}
