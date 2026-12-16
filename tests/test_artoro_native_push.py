@@ -45,17 +45,28 @@ def make_db(devices=None, upserted=None):
         for row in devices
     ]
 
+    reserved_cache_keys = set()
+
     def table(name):
         if name in queries:
             return queries[name]
         query = MagicMock(name=name)
         queries[name] = query
-        if name == "artoro_push_delivery":
-            query.upsert.return_value.execute.return_value.data = upserted
-            query.delete.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock()
-            return query
         if name == "market_cache":
-            query.upsert.return_value.execute.return_value.data = []
+            def upsert_side_effect(items, **kwargs):
+                result = MagicMock()
+                result.execute.return_value.data = []
+                rows = items if isinstance(items, list) else [items]
+                if rows and isinstance(rows[0], dict) and rows[0].get("country") == "ARTORO_PUSH_DELIVERY" and upserted:
+                    inserted = []
+                    for item in rows:
+                        cache_key = item.get("cache_key")
+                        if cache_key not in reserved_cache_keys:
+                            reserved_cache_keys.add(cache_key)
+                            inserted.append({"cache_key": cache_key, "country": item["country"], "payload": item.get("payload")})
+                    result.execute.return_value.data = inserted
+                return result
+            query.upsert.side_effect = upsert_side_effect
             query.delete.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock()
             listing = query.select.return_value.eq.return_value
             listing.order.return_value.limit.return_value.execute.return_value.data = cached_rows
@@ -99,10 +110,9 @@ def test_owner_report_targets_owner_and_reserves_once(monkeypatch):
     result = push.dispatch_event(db, "daily_report", "daily_report:1")
     assert result["accepted"] == 1
     assert result["status"] == "completed"
-    delivery_query = db.table("artoro_push_delivery")
-    upsert = delivery_query.upsert
-    assert upsert.called
-    assert upsert.call_args.kwargs["ignore_duplicates"] is True
+    cache_query = db.table("market_cache")
+    assert cache_query.upsert.called
+    assert any(call.kwargs.get("ignore_duplicates") is True for call in cache_query.upsert.call_args_list)
     assert deliver.call_args.args[3] == "com.egxbots.artoro.pilot"
 
     # Duplicate event was already reserved: no second provider call.

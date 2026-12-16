@@ -419,11 +419,31 @@ def dispatch_event(db: Any, kind: str, event_key: str, *,
                 candidates = {str(r["id"]): r for r in rows_batch if TOKEN_RE.fullmatch(str(r.get("token") or ""))}
                 if not candidates:
                     continue
-                inserted = db.table("artoro_push_delivery").upsert(
-                    [{"event_key": event_key, "device_id": key} for key in candidates],
-                    on_conflict="event_key,device_id", ignore_duplicates=True,
+                reserve_time = datetime.now(timezone.utc).isoformat()
+                reserve_rows = []
+                key_by_cache = {}
+                for key in candidates:
+                    cache_key = "artoro_push_delivered_" + hashlib.sha256(
+                        f"{event_key}:{key}".encode("utf-8")
+                    ).hexdigest()[:32]
+                    key_by_cache[cache_key] = key
+                    reserve_rows.append({
+                        "cache_key": cache_key, "country": "ARTORO_PUSH_DELIVERY",
+                        "payload": {"event_key": event_key, "device_id": key},
+                        "computed_at": reserve_time,
+                    })
+                inserted = db.table("market_cache").upsert(
+                    reserve_rows, on_conflict="cache_key,country", ignore_duplicates=True,
                 ).execute().data or []
-                reserved_keys = [str(row["device_id"]) for row in inserted if isinstance(row, dict) and row.get("device_id")]
+                reserved_keys = []
+                for row in inserted:
+                    if not isinstance(row, dict):
+                        continue
+                    cache_key = row.get("cache_key") or (row.get("payload") or {}).get("cache_key")
+                    if cache_key in key_by_cache:
+                        reserved_keys.append(key_by_cache[cache_key])
+                    elif isinstance(row.get("payload"), dict) and row["payload"].get("device_id"):
+                        reserved_keys.append(str(row["payload"]["device_id"]))
                 reserved = [candidates[key] for key in reserved_keys if key in candidates]
                 if not reserved:
                     continue
@@ -461,7 +481,12 @@ def dispatch_event(db: Any, kind: str, event_key: str, *,
                         # Release the reservation after a final failure so a later
                         # event/job retry can attempt delivery again.
                         try:
-                            db.table("artoro_push_delivery").delete().eq("event_key", event_key).eq("device_id", device["id"]).execute()
+                            cache_key = "artoro_push_delivered_" + hashlib.sha256(
+                                f"{event_key}:{device['id']}".encode("utf-8")
+                            ).hexdigest()[:32]
+                            db.table("market_cache").delete().eq(
+                                "cache_key", cache_key
+                            ).eq("country", "ARTORO_PUSH_DELIVERY").execute()
                         except Exception:
                             pass
         finished_at = datetime.now(timezone.utc).isoformat()
