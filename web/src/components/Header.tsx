@@ -7,7 +7,8 @@ import { useLanguage } from "@/contexts/LanguageContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import {
     Globe, BarChart2, Brain, Activity, Menu, X, User, ChevronDown, BadgeDollarSign,
-    Search, Loader2, Sun, Moon, TrendingUp, Heart, Bot, FileText, Wallet, Sparkles, HelpCircle, Bell, Download
+    Search, Loader2, Sun, Moon, TrendingUp, Heart, Bot, FileText, Wallet, Sparkles, HelpCircle, Bell, Download,
+    ExternalLink
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
@@ -727,9 +728,12 @@ export default function Header() {
                                     ["/dividends/uae","توزيعات الإمارات","UAE dividends"], ["/dividends/qatar","توزيعات قطر","Qatar dividends"],
                                     ...(!isGccChatOnly && !isSaudi ? [["/scanner/backtests?tab=similarity","التشابه التاريخي","Historical similarity"],["/reports","تقارير السوق","Reports"]] : []),
                                     ...(!isGccChatOnly ? [["/scanner/backtests?tab=backtests","الاختبار العكسي","Backtests"],["/scanner/backtests?tab=analytics","تقويم الصفقات","Trade calendar"],["/b2b","الشركات","Business"],["/b2b/dashboard","لوحة الشركات","Business dashboard"]] : []),
+                                    ["/profile","حسابي","Account"],
                                     ["/profile#watchlist","المتابعة","Watchlist"], ["/profile#automations","الأتمتة","Automations"],
                                     ["/profile#telegram","تليجرام","Telegram"], ["/affiliate","الإحالات","Affiliate"],
+                                    ["/affiliate#advertisers","الإعلان والشراكات","Advertise & partnerships"],
                                     ["/blogs","المدونة","Blog"], ["/faq","الأسئلة الشائعة","FAQ"],
+                                    ["/pricing","الأسعار","Pricing"],
                                     ["/legal","الشروط","Terms"], ["/legal-status","الوضع القانوني","Legal status"],
                                     ["/refund","الاسترداد","Refunds"], ["/disclaimer","إخلاء المسؤولية","Disclaimer"],
                                     ...(!user ? [["/signup","إنشاء حساب","Sign up"]] : []),
@@ -744,6 +748,104 @@ export default function Header() {
                                     </Link>
                                 ))}
                             </div>
+
+                            {/* External / support links (same as footer) */}
+                            <div className="px-4 pb-4 space-y-2">
+                                <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
+                                    {language === "ar" ? "روابط وتواصل" : "Links & support"}
+                                </p>
+                                <div className="flex flex-wrap gap-2">
+                                    {[
+                                        {
+                                            href: isSaudi ? "https://web.telegram.org/a/#-1004397045436" : "https://web.telegram.org/a/#-1002083067817_153",
+                                            label: isSaudi ? (language === "ar" ? "قناة تليجرام VIP" : "Saudi VIP Telegram") : (language === "ar" ? "قناة تليجرام" : "Telegram Channel"),
+                                        },
+                                        {
+                                            href: "https://wa.me/201024359109",
+                                            label: language === "ar" ? "الدعم عبر واتساب" : "WhatsApp Support",
+                                        },
+                                        {
+                                            href: "https://www.facebook.com/egxbots",
+                                            label: language === "ar" ? "فيسبوك" : "Facebook",
+                                        },
+                                        {
+                                            href: "https://ewanbot.com",
+                                            label: "Ewan Bot",
+                                        },
+                                        {
+                                            href: "https://wa.me/201024359109?text=مرحباً، أنا صاحب موقع / معلن وأود الاستفسار عن الشراكات الإعلانية والأفلييت والتبادل التسويقي مع منصاتكم",
+                                            label: language === "ar" ? "إعلان وشراكات" : "Advertise with us",
+                                        },
+                                        {
+                                            href: "https://easykash.net",
+                                            label: "EasyKash",
+                                        },
+                                    ].map((item) => (
+                                        <a
+                                            key={item.href}
+                                            href={item.href}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 py-2 text-xs font-bold text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                                        >
+                                            {item.label}
+                                            <ExternalLink className="h-3.5 w-3.5 opacity-70" />
+                                        </a>
+                                    ))}
+                                </div>
+                            </div>
+
+                            {/* Collapsible guides (same as footer) */}
+                            <details className="mx-4 mb-4 rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
+                                <summary className="cursor-pointer text-xs font-black text-zinc-800 dark:text-zinc-200">
+                                    {language === "ar" ? "أدلة ومقالات" : "Guides & articles"}
+                                </summary>
+                                <div className="mt-2 flex flex-col gap-1">
+                                    {[
+                                        ["/blogs/best-ai-chatbot-egyptian-saudi-gulf-stock-market","أفضل شات ذكاء اصطناعي للبورصة المصرية والسعودية والخليجية","Best AI chatbot for EGX, TASI & Gulf markets"],
+                                        ["/blogs/best-tasi-ai-stock-analysis-software","أفضل بوت وأداة ذكاء اصطناعي لتحليل الأسهم السعودية تاسي","Best AI software & bot for Saudi TASI stocks"],
+                                        ["/blogs/aramco-2222-rajhi-1120-ai-stock-analysis-guide","دليل التحليل الفني والكمي لأرامكو (2222) والراجحي (1120)","Aramco (2222) & Al Rajhi (1120) analysis guide"],
+                                        ["/blogs/saudi-tasi-sharia-compliant-stocks-purification-guide","قائمة الأسهم السعودية النقية شرعياً وحاسبة التطهير","Saudi TASI Sharia stocks & purification guide"],
+                                        ["/blogs/best-egx-stock-analysis-software","أفضل برنامج تحليل الأسهم المصرية 2026","Best EGX stock analysis software (2026)"],
+                                        ["/blogs/ai-egyptian-stock-market-analysis","تحليل الأسهم المصرية بالذكاء الاصطناعي والسيولة","AI Egyptian stock market analysis"],
+                                        ["/blogs/egx-telegram-stock-recommendations","قنوات البورصة المصرية على تليجرام والتحليل الآلي","EGX Telegram alerts & scanners"],
+                                        ["/blogs/how-to-invest-in-egyptian-stock-market-beginners","كيفية الاستثمار في البورصة المصرية للمبتدئين","How to invest in EGX for beginners"],
+                                        ["/blogs/egx33-sharia-compliant-stocks-egypt-guide","دليل الأسهم المتوافقة مع الشريعة (EGX33)","EGX33 Sharia-compliant stocks guide"],
+                                        ["/blogs/undervalued-egx-stocks-fair-value-calculation","حساب السعر العادل وأرخص أسهم البورصة","Fair value & undervalued EGX stocks"],
+                                        ["/blogs/real-estate-vs-stocks-egypt-ewanbot-guide","الاستثمار العقاري مقابل البورصة في مصر","Real estate vs stocks in Egypt"],
+                                        ["/blogs/gold-silver-xauusd-ai-technical-analysis-guide","تحليل الذهب (XAUUSD) والفضة بالذكاء الاصطناعي","Gold (XAUUSD) & silver AI analysis"],
+                                        ["/blogs/saudi-tasi-telegram-stock-alerts-ai-guide","قنوات وتنبيهات الأسهم السعودية على تليجرام","Saudi TASI Telegram alerts guide"],
+                                        ["/blogs/undervalued-saudi-tasi-stocks-fair-value-guide","السعر العادل وأرخص أسهم تاسي","Saudi TASI fair value & undervalued stocks"],
+                                        ["/blogs/uae-dfm-adx-qatar-qse-ai-sharia-stocks-guide","دليل أسهم الإمارات وقطر","UAE & Qatar stocks guide"],
+                                    ].map(([href, ar, en]) => (
+                                        <Link key={href} href={href} prefetch={false} onClick={() => setMobileMenuOpen(false)}
+                                            className="rounded-lg px-2 py-2 text-xs font-bold text-zinc-700 hover:bg-zinc-200 dark:text-zinc-300 dark:hover:bg-zinc-800">
+                                            {language === "ar" ? ar : en}
+                                        </Link>
+                                    ))}
+                                </div>
+                            </details>
+
+                            {/* Collapsible popular stocks (same as footer SEO hub) */}
+                            <details className="mx-4 mb-4 rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
+                                <summary className="cursor-pointer text-xs font-black text-zinc-800 dark:text-zinc-200">
+                                    {language === "ar" ? "أبرز الأسهم" : "Popular stocks"}
+                                </summary>
+                                <div className="mt-2 flex flex-wrap gap-1.5">
+                                    {[
+                                        ["alum","ALUM"],["auto","AUTO"],["gbco","GBCO"],["ames","AMES"],["kora","KORA"],["aalr","AALR"],
+                                        ["mfpc","MFPC"],["abuk","ABUK"],["swdy","SWDY"],["comi","COMI"],["fwry","FWRY"],["tmgh","TMGH"],
+                                        ["etel","ETEL"],["amoc","AMOC"],
+                                        ["2222","2222"],["1120","1120"],["2010","2010"],["7010","7010"],["1180","1180"],["1211","1211"],
+                                        ["2082","2082"],["1150","1150"],["2280","2280"],["4013","4013"],["4030","4030"],["4190","4190"],
+                                    ].map(([sym, label]) => (
+                                        <Link key={sym} href={`/stocks/${sym}`} prefetch={false} onClick={() => setMobileMenuOpen(false)}
+                                            className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-zinc-800 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200">
+                                            {label}
+                                        </Link>
+                                    ))}
+                                </div>
+                            </details>
                             {/* Divider */}
                             <div className="h-px bg-zinc-200 dark:bg-zinc-800 mx-4" />
 

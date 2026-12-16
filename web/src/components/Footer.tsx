@@ -4,6 +4,7 @@ import { ANDROID_APK_URL } from "@/lib/android-download";
 import { trackApkDownload } from "@/lib/apk-download-track";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useMarket } from "@/contexts/MarketContext";
 import { ShieldCheck, Lock, Smartphone, ExternalLink, Download } from "lucide-react";
@@ -13,8 +14,22 @@ export default function Footer() {
   const { isSaudi } = useMarket();
   const isAr = language === "ar";
   const pathname = usePathname();
+  const [hiddenOnAndroid, setHiddenOnAndroid] = useState(false);
 
-  if (pathname === "/antigrafity" || pathname?.startsWith("/antigrafity") || pathname === "/chat" || pathname?.startsWith("/chat") || pathname === "/chart" || pathname?.startsWith("/chart") || pathname === "/profile/android-push" || pathname?.startsWith("/profile/android-push/")) {
+  useEffect(() => {
+    try {
+      const ua = navigator.userAgent || "";
+      const inAndroid = /Android/i.test(ua)
+        || document.documentElement.classList.contains("artoro-android")
+        || (document.referrer || "").startsWith("android-app://com.egxbots.artoro")
+        || /[?&]source=twa(?:&|$)/.test(window.location.search || "");
+      if (inAndroid) setHiddenOnAndroid(true);
+    } catch {
+      // Keep the desktop footer if detection is unavailable.
+    }
+  }, []);
+
+  if (hiddenOnAndroid || pathname === "/antigrafity" || pathname?.startsWith("/antigrafity") || pathname === "/chat" || pathname?.startsWith("/chat") || pathname === "/chart" || pathname?.startsWith("/chart") || pathname === "/profile/android-push" || pathname?.startsWith("/profile/android-push/")) {
     return null;
   }
 

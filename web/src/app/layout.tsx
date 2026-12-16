@@ -151,6 +151,24 @@ export default function RootLayout({
             `,
           }}
         />
+        {/* Hide the website footer inside the Android app / Android browsers before first paint. */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
+              (function() {
+                try {
+                  const ua = navigator.userAgent || '';
+                  const ref = document.referrer || '';
+                  const q = window.location.search || '';
+                  if (/Android/i.test(ua) || ref.indexOf('android-app://com.egxbots.artoro') === 0 || /[?&]source=twa(?:&|$)/.test(q)) {
+                    document.documentElement.classList.add('artoro-android');
+                  }
+                } catch (e) {}
+              })();
+            `,
+          }}
+        />
+        <style>{`html.artoro-android .app-footer-surface { display: none !important; }`}</style>
         {/* Script to prevent FOUC (Flash of Unstyled Content) */}
         <script
           dangerouslySetInnerHTML={{
