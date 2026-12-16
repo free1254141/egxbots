@@ -1,6 +1,7 @@
 "use client";
 
 import { ANDROID_APK_URL } from "@/lib/android-download";
+import { trackApkDownload } from "@/lib/apk-download-track";
 import Link from "next/link";
 import Image from "next/image";
 import { useAuth } from "@/contexts/AuthContext";
@@ -690,6 +691,7 @@ export default function LandingClient() {
                         <a
                             href={ANDROID_APK_URL}
                             download="artoro.apk"
+                            onClick={() => trackApkDownload("landing_hero")}
                             className="inline-flex items-center gap-3 px-6 py-3.5 border-4 border-black dark:border-white bg-emerald-400 hover:bg-emerald-300 text-black font-black uppercase tracking-wider text-sm sm:text-base shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_rgba(0,0,0,1)] dark:hover:shadow-[6px_6px_0px_rgba(255,255,255,1)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all duration-100 cursor-pointer"
                             title="تحميل تطبيق أندرويد APK"
                         >
@@ -1599,6 +1601,7 @@ export default function LandingClient() {
                             <a
                                 href={ANDROID_APK_URL}
                                 download="artoro.apk"
+                                onClick={() => trackApkDownload("landing_cta")}
                                 className="h-16 px-8 border-4 border-black bg-emerald-400 hover:bg-emerald-300 text-black font-black text-base sm:text-lg shadow-[4px_4px_0px_rgba(0,0,0,1)] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_rgba(0,0,0,1)] active:translate-x-[4px] active:translate-y-[4px] active:shadow-none transition-all duration-100 cursor-pointer inline-flex items-center justify-center gap-3"
                                 title="تحميل تطبيق أندرويد APK"
                             >

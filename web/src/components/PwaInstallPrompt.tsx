@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { Download, X } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { ANDROID_APK_URL } from "@/lib/android-download";
+import { trackApkDownload } from "@/lib/apk-download-track";
 import { useDialogFocus } from "@/lib/use-dialog-focus";
 
 const DISMISSED_KEY = "artoro_pwa_dismissed";
@@ -73,7 +74,7 @@ export default function PwaInstallPrompt() {
           <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="artoro-install-title" tabIndex={-1}
             className="onboarding-choice m-auto grid w-full max-w-sm gap-3 p-4">
             <h2 id="artoro-install-title" className="text-base font-black">{updating ? (ar ? "تحديث تطبيق ARTORO" : "Update ARTORO") : (ar ? "تثبيت ARTORO على أندرويد" : "Install ARTORO on Android")}</h2>
-            <a href={ANDROID_APK_URL} download="artoro.apk" target={updating ? "_blank" : undefined} rel={updating ? "noopener noreferrer" : undefined}
+            <a href={ANDROID_APK_URL} download="artoro.apk" onClick={() => trackApkDownload(updating ? "pwa_update" : "pwa_install")} target={updating ? "_blank" : undefined} rel={updating ? "noopener noreferrer" : undefined}
               className="onboarding-badge flex min-h-11 items-center justify-center gap-2 px-3 text-sm font-black">
               <Download size={17} aria-hidden="true" />
               {ar ? "تحميل APK" : "Download APK"}

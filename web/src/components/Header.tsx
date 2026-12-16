@@ -16,6 +16,7 @@ import { POPULAR_TASI_STOCKS, SAUDI_STOCK_NAMES_AR, isSaudiSymbol } from "@/lib/
 import { CANONICAL_STOCK_NAMES } from "@/lib/ai/stock-names";
 import { searchSymbols } from "@/lib/api";
 import { ANDROID_APK_URL } from "@/lib/android-download";
+import { trackApkDownload } from "@/lib/apk-download-track";
 import { usesMobileBottomNav } from "@/lib/mobile-navigation";
 import PortfolioHeaderChip from "@/components/PortfolioHeaderChip";
 import NotificationBell from "@/components/NotificationBell";
@@ -641,7 +642,7 @@ export default function Header() {
                                 </button>
                             </div>
 
-                            <a href={ANDROID_APK_URL} download="artoro.apk"
+                            <a href={ANDROID_APK_URL} download="artoro.apk" onClick={() => trackApkDownload("header_mobile")}
                                 className="mx-3 my-2 flex min-h-11 items-center gap-2 rounded-xl border-2 border-black bg-yellow-300 px-3 text-sm font-black text-black dark:border-white">
                                 <Download size={17} aria-hidden="true" />
                                 {language === "ar" ? "تحميل ARTORO لأندرويد (APK)" : "Download ARTORO for Android (APK)"}

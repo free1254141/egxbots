@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { ANDROID_APK_URL } from "@/lib/android-download";
+import { trackApkDownload } from "@/lib/apk-download-track";
 
 const API = "/api/android-push/native";
 
@@ -226,7 +227,7 @@ export default function NativePushAccount() {
         <div className="space-y-3 rounded-xl border border-zinc-500/60 p-3">
           <p className="font-semibold">لسه مفيش جهاز مربوط بالحساب ده.</p>
           <ol className="list-decimal space-y-1 pr-5 text-sm leading-6">
-            <li>نزّل أو حدّث تطبيق ARTORO على الموبايل (إصدار 1.0.2 أو أحدث) <a className="underline" href={ANDROID_APK_URL}>تحميل APK</a>.</li>
+            <li>نزّل أو حدّث تطبيق ARTORO على الموبايل (إصدار 1.0.2 أو أحدث) <a className="underline" href={ANDROID_APK_URL} onClick={() => trackApkDownload("profile_notifications")}>تحميل APK</a>.</li>
             <li>افتح التطبيق وسجّل الدخول بنفس الحساب.</li>
             <li>وافق على إذن الإشعارات لما أندرويد يطلبه.</li>
             <li>الربط بيكتمل تلقائيًا خلال ثواني، وبعدها الصفحة دي هتعرض «التطبيق مربوط».</li>

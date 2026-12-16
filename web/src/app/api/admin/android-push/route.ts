@@ -43,10 +43,12 @@ export async function GET(req: NextRequest) {
     if (auth instanceof Response) return auth;
     const db = getSupabaseServiceClient();
     const cutoff = new Date(Date.now() - ACTIVE_DAYS * 86_400_000).toISOString();
-    const [devicesRes, eventsRes] = await Promise.all([
+    const [devicesRes, eventsRes, apkRes] = await Promise.all([
       db.from("artoro_push_devices").select("id,user_id,seen_at").order("seen_at", { ascending: false }).limit(200),
       db.from("market_cache").select("payload,computed_at").eq("country", "ARTORO_PUSH")
         .like("cache_key", "artoro_push_event_%").order("computed_at", { ascending: false }).limit(100),
+      db.from("market_cache").select("payload,computed_at", { count: "exact" }).eq("country", "ARTORO_APK")
+        .like("cache_key", "artoro_apk_download_%").order("computed_at", { ascending: false }).limit(2000),
     ]);
     if (devicesRes.error) return reply({ error: "not_ready" }, 503);
     const devices = (devicesRes.data || []).map((row: any) => ({
@@ -70,6 +72,25 @@ export async function GET(req: NextRequest) {
     }
     const mode = process.env.ARTORO_NATIVE_PUSH_ENROLLMENT || "disabled";
     const pkg = process.env.ARTORO_ANDROID_PUSH_PACKAGE || "";
+    const apkRows = (apkRes.error ? [] : (apkRes.data || [])) as Array<{ payload?: any; computed_at?: string }>;
+    const apkDownloads = apkRows
+      .map((row) => row.payload)
+      .filter((item: any) => item && typeof item === "object");
+    const todayCairo = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date());
+    const weekCutoff = Date.now() - 7 * 86_400_000;
+    const uniqueVisitors = new Set(apkDownloads.map((item: any) => item.visitor).filter((value: any) => value && value !== "anonymous"));
+    const bySource: Record<string, number> = {};
+    for (const item of apkDownloads) {
+      const source = String((item as any).source || "unknown");
+      bySource[source] = (bySource[source] || 0) + 1;
+    }
+    const recentDownloads = apkRows.slice(0, 30).map((row) => ({
+      at: row.computed_at || null,
+      source: String((row.payload as any)?.source || "unknown"),
+      day: String((row.payload as any)?.day || ""),
+    }));
     return reply({
       ok: true,
       config: {
@@ -85,6 +106,14 @@ export async function GET(req: NextRequest) {
         accepted,
         failed,
         errors: errorCounts,
+      },
+      apk_downloads: {
+        total: typeof apkRes.count === "number" ? apkRes.count : apkDownloads.length,
+        unique_visitors: uniqueVisitors.size,
+        today: apkDownloads.filter((item: any) => item.day === todayCairo).length,
+        last7: apkRows.filter((row) => row.computed_at && new Date(row.computed_at).getTime() >= weekCutoff).length,
+        by_source: bySource,
+        recent: recentDownloads,
       },
       devices,
       events: events.slice(0, 60),

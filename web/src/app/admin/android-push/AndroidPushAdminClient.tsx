@@ -20,6 +20,14 @@ type AdminData = {
   ok: boolean;
   config: { enrollmentMode: string; enrollmentEnabled: boolean; packageName: string; firebase: { configured: boolean; projectId: string | null } };
   summary: { devices_total: number; devices_active: number; events: number; accepted: number; failed: number; errors: Record<string, number> };
+  apk_downloads?: {
+    total: number;
+    unique_visitors: number;
+    today: number;
+    last7: number;
+    by_source: Record<string, number>;
+    recent: Array<{ at: string | null; source: string; day: string }>;
+  };
   devices: AdminDevice[];
   events: AdminEvent[];
 };
@@ -133,6 +141,57 @@ export default function AndroidPushAdminClient() {
                 <p className="text-[11px] opacity-70">{data.summary.events} حدث مسجل</p>
               </div>
             </section>
+
+            {data.apk_downloads && (
+              <section className="space-y-3 rounded-2xl border-2 border-black p-4 dark:border-white">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-black">تحميلات تطبيق ARTORO (APK)</h2>
+                  <p className="text-xs opacity-70">العداد بيبدأ من تاريخ تفعيل التتبع (تحميلات من روابط الموقع)</p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <div className="rounded-xl border p-3">
+                    <p className="text-xs opacity-70">إجمالي التحميلات</p>
+                    <p className="mt-1 text-2xl font-black">{data.apk_downloads.total}</p>
+                  </div>
+                  <div className="rounded-xl border p-3">
+                    <p className="text-xs opacity-70">زوار مختلفون (تقديري)</p>
+                    <p className="mt-1 text-2xl font-black">{data.apk_downloads.unique_visitors}</p>
+                  </div>
+                  <div className="rounded-xl border p-3">
+                    <p className="text-xs opacity-70">اليوم (القاهرة)</p>
+                    <p className="mt-1 text-2xl font-black">{data.apk_downloads.today}</p>
+                  </div>
+                  <div className="rounded-xl border p-3">
+                    <p className="text-xs opacity-70">آخر 7 أيام</p>
+                    <p className="mt-1 text-2xl font-black">{data.apk_downloads.last7}</p>
+                  </div>
+                </div>
+                {Object.keys(data.apk_downloads.by_source || {}).length > 0 && (
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    {Object.entries(data.apk_downloads.by_source).map(([source, count]) => (
+                      <span key={source} className="rounded-full border px-2 py-1 font-mono">{source}: {count}</span>
+                    ))}
+                  </div>
+                )}
+                <div className="overflow-x-auto">
+                  <table className="w-full text-right text-xs">
+                    <thead className="opacity-70">
+                      <tr><th className="p-2">الوقت</th><th className="p-2">المصدر</th><th className="p-2">اليوم</th></tr>
+                    </thead>
+                    <tbody>
+                      {data.apk_downloads.recent.map((item, index) => (
+                        <tr key={`${item.at}-${index}`} className="border-t border-black/20 dark:border-white/20">
+                          <td className="p-2 whitespace-nowrap">{fmt(item.at)}</td>
+                          <td className="p-2 font-mono" dir="ltr">{item.source}</td>
+                          <td className="p-2 font-mono" dir="ltr">{item.day}</td>
+                        </tr>
+                      ))}
+                      {data.apk_downloads.recent.length === 0 && <tr><td colSpan={3} className="p-4 text-center opacity-70">مفيش تحميلات مسجلة لسه.</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
 
             {Object.keys(data.summary.errors).length > 0 && (
               <section className="rounded-2xl border-2 border-black p-4 dark:border-white">

@@ -1,6 +1,7 @@
 "use client";
 
 import { ANDROID_APK_URL } from "@/lib/android-download";
+import { trackApkDownload } from "@/lib/apk-download-track";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -202,6 +203,7 @@ export default function Footer() {
               <a
                 href={ANDROID_APK_URL}
                 download="artoro.apk"
+                onClick={() => trackApkDownload("footer_badge")}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-bold rounded transition-colors shadow-2xs"
                 title="تحميل تطبيق أندرويد APK"
               >
@@ -297,6 +299,7 @@ export default function Footer() {
                 <a
                   href={ANDROID_APK_URL}
                   download="artoro.apk"
+                  onClick={() => trackApkDownload("footer_link")}
                   className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-600 dark:text-emerald-400 hover:underline transition-colors"
                 >
                   <Smartphone className="w-3.5 h-3.5" />
