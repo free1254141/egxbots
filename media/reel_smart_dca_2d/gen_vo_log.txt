@@ -1,0 +1,42 @@
+Arabic voice candidates (in priority order):
+  - library:Abdulaziz Alzahrani - Narrator gsVllkACctYU
+  - library:Abu Hassan - Calm Classical Arabic SHXfKgpWwoux
+  - library:Ahmed Al-Nuaimi - Gentle caR1ean8HmDC
+  - library:Bassam - Saudi natural Nalrct5FLAzv
+  - library:Dawood - Saudi natural 1JBaQCsLgMvV
+  - library:Belal - Content creation ddU0e41OmKXF
+voice library:Abdulaziz Alzahrani - Narrator failed: HTTP 402 — trying next
+voice library:Abu Hassan - Calm Classical Arabic failed: HTTP 402 — trying next
+voice library:Ahmed Al-Nuaimi - Gentle failed: HTTP 402 — trying next
+voice library:Bassam - Saudi natural failed: HTTP 402 — trying next
+voice library:Dawood - Saudi natural failed: HTTP 402 — trying next
+voice library:Belal - Content creation failed: HTTP 402 — trying next
+voice library:Evan - Natural, Warm failed: HTTP 402 — trying next
+voice library:Fares - Warm, Engaging failed: HTTP 402 — trying next
+voice library:Harus Asrar - Calm, Warm failed: HTTP 402 — trying next
+voice library:Ibrahim - Storyteller failed: HTTP 402 — trying next
+voice library:Abdulrahman - Calm failed: HTTP 402 — trying next
+voice library:Kareem - Deep Multilingual failed: HTTP 402 — trying next
+voice library:Bader AlEnezy - Calm & Confident failed: HTTP 402 — trying next
+voice library:Hamad - Natural Gulf failed: HTTP 402 — trying next
+voice library:Hazem - Warm and Steady failed: HTTP 402 — trying next
+voice library:Islam Ahmed - Calm failed: HTTP 402 — trying next
+voice library:Youssef Seleim - Educational failed: HTTP 402 — trying next
+voice library:Tareq Alharbi - Warm Arabic Narrator failed: HTTP 402 — trying next
+voice library:Sultan - Natural, Clear, Friendly failed: HTTP 402 — trying next
+voice library:Tarek Mesalam - Conversational failed: HTTP 402 — trying next
+voice library:Saleh – Saudi Commercial & Narration failed: HTTP 402 — trying next
+voice library:Mousa - Deep & Calm failed: HTTP 402 — trying next
+voice library:Rashed - Saudi Arabic Narrator failed: HTTP 402 — trying next
+voice library:Mohammad - Casual failed: HTTP 402 — trying next
+voice library:Sultan - Casual failed: HTTP 402 — trying next
+voice library:Sattar - Warm Egyptian explainer failed: HTTP 402 — trying next
+voice library:Sallam - Calm failed: HTTP 402 — trying next
+voice library:Masri - Warm, Confident failed: HTTP 402 — trying next
+voice library:Mohammed - Deep Arabic Narrator failed: HTTP 402 — trying next
+voice library:Mghdnour - Neutral failed: HTTP 402 — trying next
+voice library:Maher - Curious & Comedic Character failed: HTTP 402 — trying next
+Traceback (most recent call last):
+  File "E:\stokscan_AI\media\reel_smart_dca_2d\gen_vo_2d.py", line 136, in <module>
+    raise RuntimeError("All Arabic voice candidates failed.")
+RuntimeError: All Arabic voice candidates failed.
