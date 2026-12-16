@@ -139,7 +139,7 @@ test("More shows the Android pilot link directly, even before sign-in", () => {
         render(<><MobileBottomNav /><Header /></>);
         fireEvent.click(screen.getByRole("button", { name: "المزيد" }));
         const dialog = screen.getByRole("dialog", { name: "المزيد" });
-        const pilot = within(dialog).getByRole("link", { name: "اختبار إشعارات أندرويد" });
+        const pilot = within(dialog).getByRole("link", { name: "الإشعارات" });
         expect(pilot.getAttribute("href")).toBe("/profile/android-push");
         fireEvent.click(pilot);
         expect(screen.queryByRole("dialog")).toBeNull();

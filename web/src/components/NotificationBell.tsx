@@ -234,7 +234,7 @@ export default function NotificationBell({ inDrawer = false, onNavigate }: { inD
               onClick={() => { setOpen(false); onNavigate?.(); }}
               className="block border-b border-zinc-200 px-4 py-3 text-sm font-bold dark:border-zinc-800"
             >
-              {isAr ? "اختبار إشعارات أندرويد" : "Android push test"}
+              {isAr ? "إعدادات الإشعارات" : "Notification settings"}
             </Link>
           )}
 

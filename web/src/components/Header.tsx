@@ -656,7 +656,7 @@ export default function Header() {
                                     className="mx-3 mb-2 mt-3 flex min-h-11 items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-sm font-bold text-amber-800 dark:text-amber-300"
                                 >
                                     <Bell size={17} aria-hidden="true" />
-                                    {language === "ar" ? "اختبار إشعارات أندرويد" : "Android push test"}
+                                    {language === "ar" ? "الإشعارات" : "Notifications"}
                                 </Link>
                             )}
 
