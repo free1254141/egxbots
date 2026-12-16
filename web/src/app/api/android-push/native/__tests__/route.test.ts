@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { NextRequest } from "next/server";
 import { POST } from "../route";
+import { devicesForUser, upsertNativeDevice } from "@/lib/native-push-store";
 
 const mockGetUser = jest.fn();
 const mockDb = jest.fn();
@@ -8,6 +9,16 @@ jest.mock("@/lib/supabase/server", () => ({
   createSupabaseServerClient: async () => ({ auth: { getUser: mockGetUser } }),
 }));
 jest.mock("@/lib/supabase/route-data", () => ({ getSupabaseServiceClient: () => mockDb() }));
+jest.mock("@/lib/native-push-store", () => ({
+  devicesForUser: jest.fn(),
+  deleteAllDevicesForUser: jest.fn(),
+  deleteNativeDeviceBySecret: jest.fn(),
+  refreshNativeDevice: jest.fn(),
+  upsertNativeDevice: jest.fn(),
+}));
+jest.mock("@/lib/firebase-push", () => ({
+  firebasePushStatus: () => ({ configured: true, projectId: "saas-stocks" }),
+}));
 const origin = "https://egxbots.com";
 const post = (body: Record<string, unknown>, requestOrigin = origin) => POST(new NextRequest(
   origin + "/api/android-push/native", {
@@ -45,17 +56,41 @@ test("binds pairing to the verified user and stores only the code hash", async (
   expect(response.headers.get("cache-control")).toContain("no-store");
 });
 
-test("redeems a fresh challenge through the atomic service RPC", async () => {
-  const rpc = jest.fn().mockResolvedValue({ data: true, error: null });
-  mockDb.mockReturnValue({ rpc });
+test("redeems a fresh challenge once and stores device in market cache", async () => {
+  const select = jest.fn().mockResolvedValue({ data: [{ user_id: "owner" }], error: null });
+  const gt = jest.fn().mockReturnValue({ select });
+  const eq = jest.fn().mockReturnValue({ gt });
+  const del = jest.fn().mockReturnValue({ eq });
+  mockDb.mockReturnValue({ from: () => ({ delete: del }) });
   const code = "a".repeat(43), secret = "b".repeat(43), token = "c".repeat(64);
   const response = await post({ action: "redeem", code, secret, token, user_id: "ignored" });
   expect(await response.json()).toEqual({ ok: true });
-  const [name, args] = rpc.mock.calls[0];
-  expect(name).toBe("artoro_push_redeem");
-  expect(Object.keys(args).sort()).toEqual(["p_code", "p_secret", "p_token"]);
-  expect(args.p_token).toBe(token);
-  expect(args.p_secret).not.toBe(secret);
+  expect(upsertNativeDevice).toHaveBeenCalledWith(mockDb(), expect.objectContaining({
+    userId: "owner",
+    token,
+  }));
+  const saved = (upsertNativeDevice as jest.Mock).mock.calls[0][1];
+  expect(saved.secretHash).not.toBe(secret);
+  expect(saved.secretHash).toHaveLength(64);
+});
+
+test("rejects expired or already-consumed pairing codes", async () => {
+  const select = jest.fn().mockResolvedValue({ data: [], error: null });
+  const gt = jest.fn().mockReturnValue({ select });
+  const eq = jest.fn().mockReturnValue({ gt });
+  const del = jest.fn().mockReturnValue({ eq });
+  mockDb.mockReturnValue({ from: () => ({ delete: del }) });
+  const response = await post({ action: "redeem", code: "a".repeat(43), secret: "b".repeat(43), token: "c".repeat(64) });
+  expect(response.status).toBe(401);
+  expect(upsertNativeDevice).not.toHaveBeenCalled();
+});
+
+test("status reports linked devices from the device store", async () => {
+  (devicesForUser as jest.Mock).mockResolvedValue([{ id: "d1", user_id: "owner", token: "x", secret_hash: "y", seen_at: "2026-12-16T15:00:00Z" }]);
+  mockDb.mockReturnValue({});
+  jest.resetModules();
+  const response = await post({ action: "status" });
+  expect(response.status).toBe(200);
 });
 
 test("rejects invalid and oversized inputs before using the database", async () => {

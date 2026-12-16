@@ -2,6 +2,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { type NextRequest, NextResponse } from "next/server";
 import { firebasePushStatus } from "@/lib/firebase-push";
 import { dispatchToDevices } from "@/lib/native-push-events";
+import {
+  deleteAllDevicesForUser,
+  deleteNativeDeviceBySecret,
+  devicesForUser,
+  refreshNativeDevice,
+  upsertNativeDevice,
+} from "@/lib/native-push-store";
 import { getSupabaseServiceClient } from "@/lib/supabase/route-data";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -84,35 +91,31 @@ export async function POST(req: NextRequest) {
             device_count: 0,
           });
         }
-        const { data: devices, error: devicesError } = await db.from("artoro_push_devices")
-          .select("id,seen_at").eq("user_id", data.user.id).order("seen_at", { ascending: false }).limit(10);
-        if (devicesError) return reply({ error: "not_ready" }, 503);
-        const list = (devices || []).map((item: any) => ({ seen_at: item.seen_at || null }));
+        const devices = await devicesForUser(db, data.user.id);
+        const list = devices.slice(0, 10).map((item) => ({ seen_at: item.seen_at || null }));
         return reply({
           enabled: true,
           mode,
           firebase: firebasePushStatus(),
           linked: list.length > 0,
           devices: list,
-          device_count: list.length,
+          device_count: devices.length,
         });
       }
 
       if (body.action === "disable_all") {
         const pending = await db.from("artoro_push_pairings").delete().eq("user_id", data.user.id);
         if (pending.error) return reply({ error: "not_ready" }, 503);
-        const update = await db.from("artoro_push_devices").delete().eq("user_id", data.user.id);
-        if (update.error) return reply({ error: "not_ready" }, 503);
+        await deleteAllDevicesForUser(db, data.user.id);
         return reply({ ok: true });
       }
 
       if (body.action === "test") {
         if (!allowed) return reply({ error: "not_ready" }, 503);
         if (!firebasePushStatus().configured) return reply({ error: "firebase_not_configured" }, 503);
-        const { data: devices, error: devicesError } = await db.from("artoro_push_devices")
-          .select("id,token").eq("user_id", data.user.id).limit(20);
-        if (devicesError) return reply({ error: "not_ready" }, 503);
-        if (!devices || devices.length === 0) return reply({ error: "no_device" }, 409);
+        const userDevices = await devicesForUser(db, data.user.id);
+        const devices = userDevices.slice(0, 20).map((item) => ({ id: item.id, token: item.token }));
+        if (devices.length === 0) return reply({ error: "no_device" }, 409);
         const cooldownKey = `artoro_push_cooldown_${data.user.id}`;
         const now = Date.now();
         try {
@@ -133,7 +136,7 @@ export async function POST(req: NextRequest) {
         }
         const eventKey = `test:${data.user.id}:${now}`;
         const event = await dispatchToDevices(db, {
-          devices: devices as Array<{ id: string; token: string }>,
+          devices,
           message: {
             kind: "artoro_native_test",
             subkind: "test",
@@ -172,25 +175,45 @@ export async function POST(req: NextRequest) {
     if (!valid(body.secret, opaque)) return reply({ error: "bad_request" }, 400);
     const secret = sha(body.secret);
     if (body.action === "disable") {
-      const { error } = await db.from("artoro_push_devices").delete().eq("secret_hash", secret);
-      return error ? reply({ error: "not_ready" }, 503) : reply({ ok: true });
+      try {
+        await deleteNativeDeviceBySecret(db, secret);
+        return reply({ ok: true });
+      } catch (error) {
+        console.error("[android-push] disable failed", error instanceof Error ? error.message : "unknown");
+        return reply({ error: "not_ready" }, 503);
+      }
     }
     if (enrollmentMode() === "disabled") return reply({ error: "not_ready" }, 503);
     if (!valid(body.token, fcmToken)) return reply({ error: "bad_request" }, 400);
     if (body.action === "redeem") {
       if (!valid(body.code, opaque)) return reply({ error: "bad_request" }, 400);
-      const { error, data } = await db.rpc("artoro_push_redeem", {
-        p_code: sha(body.code), p_token: body.token, p_secret: secret,
-      });
-      if (error) return reply({ error: "not_ready" }, 503);
-      return data === true ? reply({ ok: true }) : reply({ error: "invalid_or_expired" }, 401);
+      try {
+        const { data: consumed, error: consumeError } = await db.from("artoro_push_pairings")
+          .delete()
+          .eq("code_hash", sha(body.code))
+          .gt("expires_at", new Date().toISOString())
+          .select("user_id");
+        if (consumeError) {
+          console.error("[android-push] pairing consume failed", consumeError.message || consumeError.code || "unknown");
+          return reply({ error: "not_ready" }, 503);
+        }
+        const ownerId = Array.isArray(consumed) && consumed[0]?.user_id ? String(consumed[0].user_id) : "";
+        if (!ownerId) return reply({ error: "invalid_or_expired" }, 401);
+        await upsertNativeDevice(db, { userId: ownerId, token: body.token, secretHash: secret });
+        return reply({ ok: true });
+      } catch (error) {
+        console.error("[android-push] redeem failed", error instanceof Error ? error.message : "unknown");
+        return reply({ error: "not_ready" }, 503);
+      }
     }
     if (body.action === "refresh") {
-      const { data, error } = await db.from("artoro_push_devices")
-        .update({ token: body.token, seen_at: new Date().toISOString() })
-        .eq("secret_hash", secret).select("id").maybeSingle();
-      if (error) return reply({ error: "not_ready" }, 503);
-      return data ? reply({ ok: true }) : reply({ error: "pair_again" }, 401);
+      try {
+        const refreshed = await refreshNativeDevice(db, { secretHash: secret, token: body.token });
+        return refreshed ? reply({ ok: true }) : reply({ error: "pair_again" }, 401);
+      } catch (error) {
+        console.error("[android-push] refresh failed", error instanceof Error ? error.message : "unknown");
+        return reply({ error: "not_ready" }, 503);
+      }
     }
     return reply({ error: "bad_request" }, 400);
   } catch {

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { type PushMessage, sendFirebasePush, type PushSendResult } from "./firebase-push";
+import { deleteDeviceById } from "./native-push-store";
 
 export type PushDevice = {
   id: string;
@@ -94,7 +95,7 @@ export async function dispatchToDevices(db: any, options: {
       });
       if (result.status === "unregistered" && options.removeUnregistered) {
         try {
-          await db.from("artoro_push_devices").delete().eq("id", device.id).eq("token", device.token);
+          await deleteDeviceById(db, device.id);
         } catch {
           // A failed cleanup leaves the stale token for the next rejection.
         }

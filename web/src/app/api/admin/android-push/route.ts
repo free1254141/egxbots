@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/admin-auth";
 import { firebasePushStatus } from "@/lib/firebase-push";
 import { dispatchToDevices, pushEventExists, type PushDevice, type PushEventLog } from "@/lib/native-push-events";
+import { listNativeDevices } from "@/lib/native-push-store";
 import { getSupabaseServiceClient } from "@/lib/supabase/route-data";
 
 export const runtime = "nodejs";
@@ -19,22 +20,10 @@ function reply(body: object, status = 200) {
 
 async function fetchAllDevices(db: any, activeOnly: boolean): Promise<PushDevice[]> {
   const cutoff = new Date(Date.now() - ACTIVE_DAYS * 86_400_000).toISOString();
-  const devices: PushDevice[] = [];
-  let cursor: string | null = null;
-  for (let page = 0; page < 25; page += 1) {
-    let query = db.from("artoro_push_devices").select("id,user_id,token");
-    if (activeOnly) query = query.gte("seen_at", cutoff);
-    if (cursor) query = query.gt("id", cursor);
-    const { data, error } = await query.order("id", { ascending: true }).limit(200);
-    if (error) throw new Error("devices_query_failed");
-    const rows = data || [];
-    for (const row of rows) {
-      devices.push({ id: String(row.id), user_id: row.user_id ? String(row.user_id) : undefined, token: String(row.token || "") });
-    }
-    if (rows.length < 200) break;
-    cursor = String(rows[rows.length - 1].id);
-  }
-  return devices;
+  const all = await listNativeDevices(db);
+  return all
+    .filter((device) => !activeOnly || (device.seen_at && new Date(device.seen_at).toISOString() >= cutoff))
+    .map((device) => ({ id: device.id, user_id: device.user_id, token: device.token }));
 }
 
 export async function GET(req: NextRequest) {
@@ -43,20 +32,22 @@ export async function GET(req: NextRequest) {
     if (auth instanceof Response) return auth;
     const db = getSupabaseServiceClient();
     const cutoff = new Date(Date.now() - ACTIVE_DAYS * 86_400_000).toISOString();
-    const [devicesRes, eventsRes, apkRes] = await Promise.all([
-      db.from("artoro_push_devices").select("id,user_id,seen_at").order("seen_at", { ascending: false }).limit(200),
+    const [allDevices, eventsRes, apkRes] = await Promise.all([
+      listNativeDevices(db),
       db.from("market_cache").select("payload,computed_at").eq("country", "ARTORO_PUSH")
         .like("cache_key", "artoro_push_event_%").order("computed_at", { ascending: false }).limit(100),
       db.from("market_cache").select("payload,computed_at", { count: "exact" }).eq("country", "ARTORO_APK")
         .like("cache_key", "artoro_apk_download_%").order("computed_at", { ascending: false }).limit(2000),
     ]);
-    if (devicesRes.error) return reply({ error: "not_ready" }, 503);
-    const devices = (devicesRes.data || []).map((row: any) => ({
-      id: row.id,
-      user_id: row.user_id,
-      seen_at: row.seen_at,
-      active: Boolean(row.seen_at && new Date(row.seen_at).toISOString() >= cutoff),
-    }));
+    const devices = allDevices
+      .sort((a, b) => String(b.seen_at).localeCompare(String(a.seen_at)))
+      .slice(0, 200)
+      .map((device) => ({
+        id: device.id,
+        user_id: device.user_id,
+        seen_at: device.seen_at,
+        active: Boolean(device.seen_at && new Date(device.seen_at).toISOString() >= cutoff),
+      }));
     const events: PushEventLog[] = (eventsRes.error ? [] : (eventsRes.data || []))
       .map((row: any) => row.payload)
       .filter((payload: any) => payload && typeof payload === "object") as PushEventLog[];
@@ -136,10 +127,9 @@ export async function POST(req: NextRequest) {
     if (body.action === "test_user") {
       const userId = typeof body.user_id === "string" ? body.user_id.trim() : "";
       if (!uuidRe.test(userId)) return reply({ error: "bad_user" }, 400);
-      const { data, error } = await db.from("artoro_push_devices")
-        .select("id,user_id,token").eq("user_id", userId).limit(20);
-      if (error) return reply({ error: "not_ready" }, 503);
-      const devices = (data || []) as PushDevice[];
+      const all = await listNativeDevices(db);
+      const devices: PushDevice[] = all.filter((device) => device.user_id === userId)
+        .slice(0, 20).map((device) => ({ id: device.id, user_id: device.user_id, token: device.token }));
       if (devices.length === 0) return reply({ error: "no_device" }, 404);
       const event = await dispatchToDevices(db, {
         devices,

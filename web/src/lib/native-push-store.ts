@@ -1,0 +1,141 @@
+import { randomUUID } from "node:crypto";
+
+/**
+ * Device storage for native Android push.
+ *
+ * Uses public.market_cache (country = 'ARTORO_PUSH_DEVICE') because the older
+ * artoro_push_devices table has a broken regex CHECK constraint that rejects
+ * every insert at runtime. This avoids requiring DDL access while keeping all
+ * device tokens server-only.
+ */
+export const DEVICE_COUNTRY = "ARTORO_PUSH_DEVICE";
+export const DEVICE_KEY_PREFIX = "artoro_push_device_";
+
+export type StoredDevice = {
+  id: string;
+  user_id: string;
+  token: string;
+  secret_hash: string;
+  seen_at: string;
+  created_at?: string;
+};
+
+export async function listNativeDevices(db: any): Promise<StoredDevice[]> {
+  const devices: StoredDevice[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < 12; page += 1) {
+    let query = db.from("market_cache").select("cache_key,payload")
+      .eq("country", DEVICE_COUNTRY);
+    if (cursor) query = query.gt("cache_key", cursor);
+    const { data, error } = await query.order("cache_key", { ascending: true }).limit(200);
+    if (error) throw new Error("devices_query_failed");
+    const rows = data || [];
+    for (const row of rows) {
+      const payload = row?.payload;
+      if (!payload || typeof payload !== "object") continue;
+      const id = String(payload.id || String(row.cache_key || "").slice(DEVICE_KEY_PREFIX.length));
+      const token = typeof payload.token === "string" ? payload.token : "";
+      const userId = typeof payload.user_id === "string" ? payload.user_id : "";
+      const secretHash = typeof payload.secret_hash === "string" ? payload.secret_hash : "";
+      const seenAt = typeof payload.seen_at === "string" ? payload.seen_at : "";
+      if (!id || !token || !userId || !secretHash) continue;
+      devices.push({
+        id, user_id: userId, token, secret_hash: secretHash, seen_at: seenAt,
+        ...(typeof payload.created_at === "string" ? { created_at: payload.created_at } : {}),
+      });
+    }
+    if (rows.length < 200) break;
+    cursor = String(rows[rows.length - 1].cache_key);
+  }
+  return devices;
+}
+
+export async function devicesForUser(db: any, userId: string): Promise<StoredDevice[]> {
+  const all = await listNativeDevices(db);
+  return all.filter((device) => device.user_id === userId)
+    .sort((a, b) => String(b.seen_at).localeCompare(String(a.seen_at)));
+}
+
+export async function upsertNativeDevice(db: any, input: {
+  userId: string;
+  token: string;
+  secretHash: string;
+}): Promise<StoredDevice> {
+  const all = await listNativeDevices(db);
+  const now = new Date().toISOString();
+  const existingToken = all.find((device) => device.token === input.token);
+  const existingSecret = all.find((device) => device.secret_hash === input.secretHash && !existingToken);
+  const existing = existingToken || existingSecret;
+  const id = existing?.id || randomUUID();
+  const device: StoredDevice = {
+    id,
+    user_id: input.userId,
+    token: input.token,
+    secret_hash: input.secretHash,
+    seen_at: now,
+    created_at: existing?.created_at || now,
+  };
+  const { error } = await db.from("market_cache").upsert({
+    cache_key: `${DEVICE_KEY_PREFIX}${id}`,
+    country: DEVICE_COUNTRY,
+    payload: device,
+    computed_at: now,
+  }, { onConflict: "cache_key,country" });
+  if (error) throw new Error("device_save_failed");
+  // Remove a previous row for this user's old secret if the same secret moved.
+  if (existingSecret && existingSecret.id !== id) {
+    await db.from("market_cache").delete().eq("cache_key", `${DEVICE_KEY_PREFIX}${existingSecret.id}`)
+      .eq("country", DEVICE_COUNTRY);
+  }
+  return device;
+}
+
+export async function refreshNativeDevice(db: any, input: {
+  secretHash: string;
+  token: string;
+}): Promise<boolean> {
+  const all = await listNativeDevices(db);
+  const device = all.find((item) => item.secret_hash === input.secretHash);
+  if (!device) return false;
+  const existingToken = all.find((item) => item.token === input.token && item.id !== device.id);
+  if (existingToken) {
+    await db.from("market_cache").delete().eq("cache_key", `${DEVICE_KEY_PREFIX}${existingToken.id}`)
+      .eq("country", DEVICE_COUNTRY);
+  }
+  const now = new Date().toISOString();
+  const updated: StoredDevice = { ...device, token: input.token, seen_at: now };
+  const { error } = await db.from("market_cache").upsert({
+    cache_key: `${DEVICE_KEY_PREFIX}${device.id}`,
+    country: DEVICE_COUNTRY,
+    payload: updated,
+    computed_at: now,
+  }, { onConflict: "cache_key,country" });
+  if (error) throw new Error("device_refresh_failed");
+  return true;
+}
+
+export async function deleteNativeDeviceBySecret(db: any, secretHash: string): Promise<boolean> {
+  const all = await listNativeDevices(db);
+  const device = all.find((item) => item.secret_hash === secretHash);
+  if (!device) return true;
+  const { error } = await db.from("market_cache").delete()
+    .eq("cache_key", `${DEVICE_KEY_PREFIX}${device.id}`).eq("country", DEVICE_COUNTRY);
+  if (error) throw new Error("device_delete_failed");
+  return true;
+}
+
+export async function deleteAllDevicesForUser(db: any, userId: string): Promise<boolean> {
+  const all = await listNativeDevices(db);
+  const ids = all.filter((item) => item.user_id === userId).map((item) => `${DEVICE_KEY_PREFIX}${item.id}`);
+  if (ids.length === 0) return true;
+  const { error } = await db.from("market_cache").delete()
+    .eq("country", DEVICE_COUNTRY).in("cache_key", ids);
+  if (error) throw new Error("devices_delete_failed");
+  return true;
+}
+
+export async function deleteDeviceById(db: any, id: string): Promise<boolean> {
+  const { error } = await db.from("market_cache").delete()
+    .eq("cache_key", `${DEVICE_KEY_PREFIX}${id}`).eq("country", DEVICE_COUNTRY);
+  return !error;
+}

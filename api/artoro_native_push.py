@@ -18,7 +18,7 @@ import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from threading import Lock
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -254,70 +254,105 @@ def _deliver_with_retry(row: Dict[str, Any], kind: str, event_key: str, package:
     return {"status": status, "error_code": code or None, "attempts": attempts, "message_id": message_id}
 
 
-def _device_rows_user(db: Any, user_id: str) -> Iterable[Dict[str, Any]]:
+def _all_devices(db: Any) -> List[Dict[str, Any]]:
+    """Read linked devices from market_cache (country ARTORO_PUSH_DEVICE).
+
+    The legacy artoro_push_devices table rejects inserts because of an invalid
+    PostgreSQL repetition count in its token CHECK regex, so devices are stored
+    in the existing market_cache key/value table instead.
+    """
+    devices: List[Dict[str, Any]] = []
     cursor = None
-    for _ in range(50):
-        query = db.table("artoro_push_devices").select("id,user_id,token").eq("user_id", user_id)
+    for _ in range(30):
+        query = db.table("market_cache").select("cache_key,payload").eq("country", "ARTORO_PUSH_DEVICE")
         if cursor:
-            query = query.gt("id", cursor)
-        rows = query.order("id").limit(100).execute().data or []
+            query = query.gt("cache_key", cursor)
+        rows = query.order("cache_key").limit(200).execute().data or []
         if not rows:
             break
         for row in rows:
-            yield row
-        if len(rows) < 100:
-            break
-        cursor = rows[-1]["id"]
-
-
-def _pro_device_ids(db: Any) -> set:
-    ids: set = set()
-    cursor = None
-    for _ in range(50):
-        rows = db.rpc("artoro_push_vip_devices", {"p_after": cursor, "p_limit": 200}).execute().data or []
-        if not rows:
-            break
-        for row in rows:
-            if row.get("id"):
-                ids.add(str(row["id"]))
+            payload = row.get("payload") if isinstance(row, dict) else None
+            if not isinstance(payload, dict):
+                continue
+            device_id = str(payload.get("id") or str(row.get("cache_key") or "")[19:])
+            user_id = str(payload.get("user_id") or "")
+            token = str(payload.get("token") or "")
+            seen_at = str(payload.get("seen_at") or "")
+            if not device_id or not user_id or not token:
+                continue
+            try:
+                seen_dt = datetime.fromisoformat(seen_at.replace("Z", "+00:00"))
+            except ValueError:
+                seen_dt = datetime.now(timezone.utc)
+            if seen_dt < datetime.now(timezone.utc) - timedelta(days=60):
+                continue
+            devices.append({"id": device_id, "user_id": user_id, "token": token, "seen_at": seen_at})
         if len(rows) < 200:
             break
-        cursor = rows[-1]["id"]
-    return ids
+        cursor = rows[-1].get("cache_key")
+    return devices
+
+
+def _device_rows_user(db: Any, user_id: str) -> Iterable[Dict[str, Any]]:
+    for row in _all_devices(db):
+        if str(row.get("user_id")) == str(user_id):
+            yield row
+
+
+def _pro_user_ids(db: Any, user_ids: Iterable[str]) -> set:
+    users = sorted({str(uid) for uid in user_ids if uid})
+    result: set = set()
+    if not users:
+        return result
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    for start in range(0, len(users), 100):
+        chunk = users[start:start + 100]
+        try:
+            subs = (db.table("subscriptions")
+                    .select("user_id,plan_id,status,current_period_end")
+                    .in_("user_id", chunk).in_("status", ["active", "trialing"])
+                    .execute().data or [])
+        except Exception:
+            subs = []
+        for sub in subs:
+            if not isinstance(sub, dict):
+                continue
+            plan = str(sub.get("plan_id") or "")
+            if plan not in {"pro", "pro_6m", "pro_1y", "lifetime", "vip_only"}:
+                continue
+            end = sub.get("current_period_end")
+            if plan == "lifetime" or (end and str(end) > now_iso):
+                result.add(str(sub.get("user_id")))
+        try:
+            trials = (db.table("subscription_trials")
+                      .select("user_id,expires_at")
+                      .in_("user_id", chunk).gt("expires_at", now_iso)
+                      .execute().data or [])
+        except Exception:
+            trials = []
+        for trial in trials:
+            if isinstance(trial, dict) and trial.get("user_id"):
+                result.add(str(trial.get("user_id")))
+    return result
 
 
 def _candidate_rows(db: Any, audience: str, user_id: Optional[str]) -> Iterable[Dict[str, Any]]:
+    devices = _all_devices(db)
     if user_id is not None:
-        yield from _device_rows_user(db, user_id)
-        return
-    if audience == "pro":
-        cursor = None
-        for _ in range(50):
-            rows = db.rpc("artoro_push_vip_devices", {"p_after": cursor, "p_limit": 100}).execute().data or []
-            if not rows:
-                break
-            for row in rows:
+        for row in devices:
+            if str(row.get("user_id")) == str(user_id):
                 yield row
-            if len(rows) < 100:
-                break
-            cursor = rows[-1]["id"]
         return
-    excluded = _pro_device_ids(db) if audience == "free" else set()
-    cursor = None
-    for _ in range(50):
-        query = db.table("artoro_push_devices").select("id,user_id,token")
-        if cursor:
-            query = query.gt("id", cursor)
-        rows = query.order("id").limit(100).execute().data or []
-        if not rows:
-            break
-        for row in rows:
-            if audience == "free" and str(row.get("id")) in excluded:
-                continue
+    if audience == "all":
+        for row in devices:
             yield row
-        if len(rows) < 100:
-            break
-        cursor = rows[-1]["id"]
+        return
+    pro_users = _pro_user_ids(db, {str(row.get("user_id")) for row in devices})
+    for row in devices:
+        is_pro = str(row.get("user_id")) in pro_users
+        if (audience == "pro" and is_pro) or (audience == "free" and not is_pro):
+            yield row
 
 
 def _log_event(db: Any, event_key: str, kind: str, subkind: str, copy: Dict[str, str],
@@ -417,7 +452,9 @@ def dispatch_event(db: Any, kind: str, event_key: str, *,
                     failed += 1
                     if status == "unregistered":
                         try:
-                            db.table("artoro_push_devices").delete().eq("id", device["id"]).eq("token", device["token"]).execute()
+                            db.table("market_cache").delete().eq(
+                                "cache_key", f"artoro_push_device_{device['id']}"
+                            ).eq("country", "ARTORO_PUSH_DEVICE").execute()
                         except Exception:
                             pass
                     else:
@@ -512,8 +549,7 @@ def automation_device(user_id: Any) -> bool:
         target = str(UUID(str(user_id)))
         if settings[1] and settings[1] != target:
             return False
-        return bool(_database().table("artoro_push_devices").select("id").eq(
-            "user_id", target).limit(1).execute().data)
+        return any(str(row.get("user_id")) == target for row in _all_devices(_database()))
     except Exception as exc:
         logger.warning("ARTORO native push device lookup failed (%s)", type(exc).__name__)
         return False

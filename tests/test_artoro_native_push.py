@@ -40,25 +40,30 @@ def make_db(devices=None, upserted=None):
     upserted = upserted if upserted is not None else [{"device_id": row["id"]} for row in devices]
     db = MagicMock()
     queries = {}
+    cached_rows = [
+        {"cache_key": f"artoro_push_device_{row['id']}", "payload": {**row, "seen_at": "2026-12-16T15:00:00+00:00"}}
+        for row in devices
+    ]
 
     def table(name):
         if name in queries:
             return queries[name]
         query = MagicMock(name=name)
         queries[name] = query
-        if name == "artoro_push_devices":
-            listing = query.select.return_value
-            listing.order.return_value.limit.return_value.execute.return_value.data = devices
-            listing.eq.return_value.order.return_value.limit.return_value.execute.return_value.data = devices
-            listing.gt.return_value.order.return_value.limit.return_value.execute.return_value.data = []
-            query.delete.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock()
-            return query
         if name == "artoro_push_delivery":
             query.upsert.return_value.execute.return_value.data = upserted
             query.delete.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock()
             return query
         if name == "market_cache":
             query.upsert.return_value.execute.return_value.data = []
+            query.delete.return_value.eq.return_value.eq.return_value.execute.return_value = MagicMock()
+            listing = query.select.return_value.eq.return_value
+            listing.order.return_value.limit.return_value.execute.return_value.data = cached_rows
+            listing.gt.return_value.order.return_value.limit.return_value.execute.return_value.data = []
+            return query
+        if name in {"subscriptions", "subscription_trials"}:
+            query.select.return_value.in_.return_value.in_.return_value.execute.return_value.data = []
+            query.select.return_value.in_.return_value.gt.return_value.execute.return_value.data = []
             return query
         return query
 
@@ -137,8 +142,8 @@ def test_unregistered_device_is_removed_on_rejection(monkeypatch):
     monkeypatch.setattr(push, "_access_token", lambda *a, **k: "mock")
     result = push.dispatch_event(db, "signal", "tg:test:2", audience="all")
     assert result["failed"] == 1
-    devices_query = db.table("artoro_push_devices")
-    assert devices_query.delete.called
+    cache_query = db.table("market_cache")
+    assert cache_query.delete.called
 
 
 def test_payload_contains_only_generic_notification_content():
@@ -176,9 +181,24 @@ def test_telegram_delivery_maps_to_app_audience_and_generic_copy(monkeypatch):
     assert len(captured) == before
 
 
+def test_free_and_pro_audiences_filter_devices(monkeypatch):
+    enabled_mode(monkeypatch)
+    db = make_db(devices=[
+        {"id": DEVICE, "user_id": OWNER, "token": TOKEN},
+        {"id": DEVICE_2, "user_id": OTHER, "token": TOKEN_2},
+    ])
+    monkeypatch.setattr(push, "_pro_user_ids", lambda _db, _users: {OWNER})
+    pro = list(push._candidate_rows(db, "pro", None))
+    free = list(push._candidate_rows(db, "free", None))
+    assert [row["id"] for row in pro] == [DEVICE]
+    assert [row["id"] for row in free] == [DEVICE_2]
+
+
 def test_automation_device_respects_owner_and_enabled_modes(monkeypatch):
-    db = MagicMock()
-    db.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = [{"id": DEVICE}]
+    db = make_db(devices=[
+        {"id": DEVICE, "user_id": OWNER, "token": TOKEN},
+        {"id": DEVICE_2, "user_id": OTHER, "token": TOKEN_2},
+    ])
     monkeypatch.setattr(push, "_database", lambda: db)
     enabled_mode(monkeypatch)
     assert push.automation_device(OTHER) is True
