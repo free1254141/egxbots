@@ -8,10 +8,8 @@ export const metadata = {
 
 export default function AndroidPushPage() {
     const mode = process.env.ARTORO_NATIVE_PUSH_ENROLLMENT;
-    const enabled = mode === "true" || mode === "owner" ||
-        (mode === "enabled" && process.env.ARTORO_ANDROID_PUSH_PACKAGE === "com.egxbots.artoro");
+    const enabled = mode === "enabled" || mode === "true" || mode === "owner";
     return <>
-        <AndroidPushClient />
-        {enabled && <NativePushAccount />}
+        {enabled ? <NativePushAccount /> : <AndroidPushClient />}
     </>;
 }

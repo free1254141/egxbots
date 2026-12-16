@@ -1,0 +1,31 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <service android:name="androidx.browser.customtabs.PostMessageService" android:exported="true" />
+        <!-- No FCM token generation until the user enrolls from the native pilot UI. -->
+        <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
+        <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
+        <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="@string/artoro_native_push_channel_id" />
+        <meta-data android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_artoro_native_notification" />
+
+        <!-- One-time pairing code is accepted only through an explicit ARTORO deep link. -->
+        <activity
+            android:name=".NativePushPilotActivity"
+            android:exported="true"
+            android:label="@string/artoro_native_push_title"
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="artoro" android:host="egxbots" android:pathPrefix="/pair/" />
+            </intent-filter>
+        </activity>
+        <service android:name=".ArtoroMessagingService" android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

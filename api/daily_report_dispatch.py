@@ -696,6 +696,13 @@ def run_daily_report_dispatch(client, dry_run: bool = False) -> Dict[str, Any]:
                 _mark_done(client, channel, today, {"info": info if isinstance(info, (dict, int)) else None})
         except Exception as exc:  # isolate per channel
             result["channels"][channel] = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+    try:
+        from api.artoro_native_push import notify_daily_report
+        native = notify_daily_report(client, today, dry_run=dry_run)
+        if isinstance(native, dict) and native.get("status") != "disabled":
+            result["channels"]["android_native"] = native
+    except Exception as exc:
+        result["channels"]["android_native"] = {"status": "failed", "error": type(exc).__name__}
     failed_channels = [
         ch for ch, info in result["channels"].items()
         if isinstance(info, dict) and info.get("ok") is False

@@ -1,0 +1,21 @@
+<resources>
+    <string name="artoro_native_push_channel_id" translatable="false">artoro_updates</string>
+    <string name="artoro_native_push_channel">ARTORO updates</string>
+    <string name="artoro_native_push_title">ARTORO notifications</string>
+    <string name="artoro_native_push_intro">Link this device to your ARTORO account to receive your eligible reports, updates, and automations.</string>
+    <string name="artoro_native_push_account">Get code from your ARTORO account</string>
+    <string name="artoro_native_push_code">Paste the one-time code</string>
+    <string name="artoro_native_push_invalid">Get a fresh linking code from your signed-in ARTORO account.</string>
+    <string name="artoro_native_push_enroll">Link this device</string>
+    <string name="artoro_native_push_remove">Disconnect this device</string>
+    <string name="artoro_native_push_settings">Android notification settings</string>
+    <string name="artoro_native_push_ready">This device is linked.</string>
+    <string name="artoro_native_push_permission">Allow ARTORO notifications in Android settings.</string>
+    <string name="artoro_native_push_failed">Could not link this device. Check your connection and try again.</string>
+    <string name="artoro_native_push_removed">This device is disconnected.</string>
+    <string name="artoro_native_push_remove_error">Try again online to finish disconnecting.</string>
+    <string name="artoro_native_push_message">ARTORO test notification.</string>
+    <string name="artoro_native_push_report">A new market close report is ready.</string>
+    <string name="artoro_native_push_signal">New analysis is available in ARTORO.</string>
+    <string name="artoro_native_push_automation">Your scheduled ARTORO automation has finished.</string>
+</resources>

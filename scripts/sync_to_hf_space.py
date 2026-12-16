@@ -56,6 +56,7 @@ FILES_TO_SYNC = [
     "api/daily_price_verification.py",
     "api/daily_recovery_state.py",
     "api/daily_report_dispatch.py",
+    "api/artoro_native_push.py",
     "api/dividends_engine.py",
     "api/daily_social_reports.py",
     "api/daily_stage_recovery.py",

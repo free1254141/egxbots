@@ -1,1 +1,6 @@
 include ':app'
+
+// Optional owner-only FCM pilot. The existing TWA build stays independent of Firebase.
+if (gradle.startParameter.projectProperties['artoroNativePushPilot'] == 'true') {
+    include ':nativepush'
+}

@@ -5,3 +5,7 @@ local.properties
 *.apk
 *.aab
 *.idsig
+nativepush/build/
+/app/google-services.json
+*.keystore
+*.jks

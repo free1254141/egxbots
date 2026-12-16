@@ -1,46 +1,65 @@
-# ARTORO Android push pilot
+# ARTORO Android notifications (Firebase Cloud Messaging)
 
-This enables a **manual, generic Android system push test for one account**.
-It does not send trade, portfolio, or dividend alerts automatically and does
-not change Telegram delivery or existing in-app notifications.
+This replaces the manual browser/Web Push enrollment path for the Android app.
+The APK (`com.egxbots.artoro`, version 1.0.2, versionCode 3) uses native
+Firebase Cloud Messaging and the existing Firebase project `saas-stocks`.
 
-## Enable only after release approval
+## Linking flow
 
-1. Apply `supabase/migrations/20261214190000_android_push_pilot.sql` to the
-   project. The table is service-role-only; never expose subscription keys.
-2. Generate one VAPID key pair in an authorized secret-handling environment
-   (`cd web && npm exec -- web-push generate-vapid-keys --json`). Keep the private
-   key in server secrets; do not paste keys into chat, commits, or CI logs.
-3. Configure the same Vercel project / origin that the APK uses:
-   - `ARTORO_PUSH_PILOT_USER_ID`: the owner's **verified Supabase Auth UUID**,
-     server only. Do not use a profile id or a user-supplied email.
-   - `ARTORO_PUSH_PUBLIC_KEY`, `ARTORO_PUSH_PRIVATE_KEY`:
-     the matching VAPID keys, both read as server env values.
-   - `ARTORO_PUSH_VAPID_SUBJECT`: operator contact, e.g. `mailto:ops@example.com`.
-   - `NEXT_PUBLIC_ARTORO_PUSH_PILOT=1`: optional link in the notification drawer.
-     Without it the page remains reachable by URL, scoped by server authorization.
-   - Use the project's existing server Supabase service credential.
-4. Once the approved release is live, open the APK on Android (Chrome as TWA
-   provider), sign in as the pilot, navigate to **More → Android push test**, enroll that phone, and allow notifications if prompted. Enrolling
-   replaces the registered pilot device. No APK rebuild should be needed for a
-   Chrome TWA with the existing notifications declaration/delegation.
-5. Close the app normally (not Android **Force stop**). From a second browser,
-   sign into the same account at `/profile/android-push`, then send the test.
-   Provider acceptance is not proof of delivery: look for the generic ARTORO
-   notification in Android's system tray and confirm tapping it opens the
-   test page, not chat. If not visible, check app/Chrome notification permissions
-   and verify that Chrome is serving the TWA.
-   To isolate Android display from Push transport, select **Test notification
-   display on this phone** on the Android device. It requests a local system
-   notification without sending a push, consuming the send cooldown, or
-   changing the device registration. If local display works but a provider-
-   accepted test isn't visible, check the browser's background delivery and
-   the Chrome/TWA permissions separately.
-6. Use **Unenroll** on the enrolled phone when done. Removing the public link
-   is only cosmetic; unset `ARTORO_PUSH_PILOT_USER_ID` to shut down the pilot.
-   The owner can remove the old subscription record as part of authorized
-   rollback. Key rotation requires re-enrolling the phone.
+1. Sign in inside the ARTORO Android app (or sign in on the website first).
+2. The TWA runs a single origin-bound Custom Tabs session (`NativePushBridge`).
+   Once the authenticated page receives `artoro.native.ready.v1`, it asks the
+   server for a one-time 5-minute pairing grant and posts it to the app over the
+   validated `https://egxbots.com` message port.
+3. The app requests Android 13+ notification permission if needed, obtains the
+   FCM token, and redeems the grant with a device-held secret. Only hashes are
+   stored in Supabase (`artoro_push_pairings` / `artoro_push_devices`).
+4. Fallback: `/profile/android-push` has a one-tap button that creates a grant
+   and opens `artoro://egxbots/pair/<grant>`; the same exported activity handles
+   the deep link and finishes automatically after linking.
+5. Signing out on the website calls `disable_all`, and the native bridge also
+   sends `artoro.signout` to the app so the linked device is revoked.
 
-No market cron, public-page polling, service worker fetch caching, broadcast,
-or triggered send was added. Each test uses a bounded provider request and a
-per-enrollment cooldown; expired subscriptions are removed.
+## Diagnostics and admin monitoring
+
+- `/profile/android-push` shows server/Firebase configuration booleans, linked
+  device count, last seen time, a test-send button and clear errors.
+- `/admin/android-push` (admin only) shows device count, recent devices, recent
+  delivery events (accepted/failed/error codes), and can send a test push to a
+  user or broadcast an app-update notification.
+- Delivery events are logged in `public.market_cache` with
+  `country = 'ARTORO_PUSH'` and `cache_key` prefix `artoro_push_event_` so no
+  schema migration is required. Deduplication/reservations use
+  `artoro_push_delivery`.
+- The Python helper `api/artoro_native_push.py` exposes `/api/artoro-push/health`
+  on HF (requires `x-admin-key`). It sends generic notification copy only;
+  tapping opens the relevant authenticated page.
+
+## Unified Telegram/Firebase events
+
+Successful VIP/free Telegram deliveries in `api/daily_bot_run.py` are mirrored
+to Pro/Free linked app devices via `notify_from_telegram_delivery` (daily
+recommendations, adjustments, exits, short swings, market outlook, buy-hold
+notices, weekly reports). Daily report dispatch and scheduled personal
+automations have explicit hooks. Free devices only receive generic teaser copy,
+never paid details; full content remains gated behind website auth.
+
+## Environment
+
+- Vercel: `ARTORO_NATIVE_PUSH_ENROLLMENT=enabled`,
+  `ARTORO_ANDROID_PUSH_PACKAGE=com.egxbots.artoro`,
+  `FIREBASE_SERVICE_ACCOUNT_JSON` (service account for `saas-stocks`),
+  `NEXT_PUBLIC_ARTORO_PUSH_PILOT=1`.
+- HF Space: `ARTORO_ANDROID_PUSH_MODE=enabled`,
+  `ARTORO_ANDROID_PUSH_PACKAGE=com.egxbots.artoro`, and secret
+  `FIREBASE_SERVICE_ACCOUNT_JSON`.
+
+## APK signing and delivery
+
+The 1.0.2 APK is signed with the same release certificate as 1.0.1
+(`SHA-256 04:51:0B:D4:55:C6:0E:CD:63:C9:85:7B:2A:F0:99:3C:0D:19:1A:17:89:16:E9:43:BF:7C:3C:8F:31:22:32:D7`)
+so it installs as an in-place update. The file is served from the Hugging Face
+CDN because `egxbots.com` WAF returns 429 to Android DownloadManager.
+After installing, open the app, sign in, and allow notifications if prompted.
+Test foreground, background, and locked-screen delivery; provider acceptance is
+not proof of display.

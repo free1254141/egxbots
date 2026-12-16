@@ -116,6 +116,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             window.localStorage.removeItem("egx_pro_active");
             window.localStorage.removeItem("egx_chat_pro_active");
           } catch {}
+          // Signing out must stop account notifications on any linked Android device.
+          try {
+            await fetch("/api/android-push/native", {
+              method: "POST",
+              credentials: "same-origin",
+              cache: "no-store",
+              keepalive: true,
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "disable_all" }),
+            });
+          } catch {}
         }
         await supabase.auth.signOut();
       },

@@ -117,6 +117,12 @@ export default function AdminHeader({ activeMainTab, setActiveMainTab }: AdminHe
                                     </button>
                                 );
                             })}
+                            <a
+                                href="/admin/android-push"
+                                className="min-h-11 shrink-0 border-2 border-black bg-white px-3 py-2 text-[10px] font-black uppercase tracking-wider text-black shadow-[2px_2px_0px_rgba(0,0,0,1)] transition-all hover:translate-x-[-1px] hover:translate-y-[-1px] dark:border-white dark:bg-zinc-900 dark:text-white md:border-4 md:px-4 md:text-xs md:tracking-widest"
+                            >
+                                ANDROID PUSH
+                            </a>
                         </div>
                     </nav>
 

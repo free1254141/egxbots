@@ -20,12 +20,23 @@ plugins {
     id 'com.android.application'
 }
 
+def nativePushPilot = rootProject.findProject(':nativepush') != null
+if (nativePushPilot) {
+    if (!file('google-services.json').isFile()) {
+        throw new GradleException('ARTORO native pilot needs the Firebase Android client configuration at app/google-services.json (com.egxbots.artoro). Never use a service-account key here.')
+    }
+    apply plugin: 'com.google.gms.google-services'
+}
+
+def usePilotIdentity = project.findProperty('artoroExistingPilot') == 'true'
+if (usePilotIdentity && !nativePushPilot) throw new GradleException('The existing pilot identity requires native push')
+
 def twaManifest = [
-    applicationId: 'com.egxbots.artoro',
+    applicationId: usePilotIdentity ? 'com.egxbots.artoro.pilot' : 'com.egxbots.artoro',
     hostName: 'egxbots.com', // The domain being opened in the TWA.
-    launchUrl: '/chat?source=twa', // The start path for the TWA. Must be relative to the domain.
+    launchUrl: nativePushPilot ? '/?source=twa' : '/chat?source=twa', // The start path for the TWA. Must be relative to the domain.
     name: 'ARTORO — البورصة المصرية بالذكاء الاصطناعي', // The application name.
-    launcherName: 'ARTORO', // The name shown on the Android Launcher.
+    launcherName: usePilotIdentity ? 'ARTORO Test' : 'ARTORO', // The name shown on the Android Launcher.
     themeColor: '#09090B', // The color used for the status bar.
     themeColorDark: '#09090B', // The color used for the dark status bar.
     navigationColor: '#09090B', // The color used for the navigation bar.
@@ -54,11 +65,12 @@ android {
     compileSdkVersion 36
     namespace "com.egxbots.artoro"
     defaultConfig {
-        applicationId "com.egxbots.artoro"
+        applicationId twaManifest.applicationId
         minSdkVersion 24
         targetSdkVersion 34
-        versionCode 1
-        versionName "1.0.0"
+        versionCode usePilotIdentity ? 102 : (nativePushPilot ? 3 : 1)
+        versionName usePilotIdentity ? "1.0.2" : (nativePushPilot ? "1.0.2" : "1.0.0")
+        resValue "bool", "artoroNativePushPilot", nativePushPilot.toString()
 
         // The name for the application
         resValue "string", "appName", twaManifest.name
@@ -196,7 +208,7 @@ task generateShorcutsFile {
                     'intent'(
                             'android:action': 'android.intent.action.MAIN',
                             'android:targetPackage': twaManifest.applicationId,
-                            'android:targetClass': twaManifest.applicationId + '.LauncherActivity',
+                            'android:targetClass': 'com.egxbots.artoro.LauncherActivity',
                             'android:data': s.url)
                     'categories'('android:name': 'android.intent.category.LAUNCHER')
                 }
@@ -213,6 +225,9 @@ repositories {
 
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
+    if (nativePushPilot) {
+        implementation project(':nativepush')
+    }
     
         implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.7.4'
     

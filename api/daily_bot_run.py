@@ -1351,6 +1351,11 @@ def _deliver_telegram_message(message: str, chat_id: str, service_type: str, cha
         error = bot.get_last_delivery_error() if not delivered else None
         if delivered:
             print(f"[{channel_label}] Delivered {service_type} to {chat_id} receipts={receipts}")
+            try:
+                from api.artoro_native_push import notify_from_telegram_delivery
+                notify_from_telegram_delivery(supabase, message, service_type, channel_label)
+            except Exception as push_exc:
+                print(f"[{channel_label}] Android push mirror failed ({type(push_exc).__name__})")
         else:
             print(
                 f"[{channel_label}] Failed {service_type} to {chat_id}: "

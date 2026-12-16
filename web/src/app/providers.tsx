@@ -16,6 +16,7 @@ import { TelegramProProvider } from "@/contexts/TelegramProContext";
 import { AffiliateProvider } from "@/contexts/AffiliateContext";
 import { SupportChatProvider } from "@/contexts/SupportChatContext";
 import UserActivityTracker from "@/components/UserActivityTracker";
+import ArtoroNativeBridge from "@/components/ArtoroNativeBridge";
 
 if (typeof window !== "undefined") {
   // Proactive ChunkLoadError auto-recovery (handles deployment skew / stale client chunks)
@@ -101,6 +102,7 @@ export default function Providers({ children }: { children: ReactNode }) {
   return (
     <ThemeProvider>
       <AuthProvider>
+        <ArtoroNativeBridge />
         <UserActivityTracker />
         <TelegramProProvider>
           <AffiliateProvider>

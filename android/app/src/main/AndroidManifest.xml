@@ -80,6 +80,10 @@
             android:alwaysRetainTaskState="true"
             android:label="@string/launcherName"
             android:exported="true">
+            <intent-filter>
+                <action android:name="com.egxbots.artoro.PUSH_OPEN" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <meta-data android:name="android.support.customtabs.trusted.DEFAULT_URL"
                 android:value="@string/launchUrl" />
 

@@ -13,6 +13,9 @@ RUN apt-get update && apt-get install -y \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Firebase Cloud Messaging OAuth token support (added separately to keep pip cache warm)
+RUN pip install --no-cache-dir google-auth==2.40.3
+
 # Copy the rest of the code into an 'api' folder to preserve package structure
 COPY api ./api
 COPY symbols_data ./symbols_data

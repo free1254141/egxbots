@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from api.perf_utils import SingleFlight
+from api.artoro_native_push import automation_device, automation_finished
 
 try:
     import requests
@@ -2333,8 +2334,9 @@ def execute_single_automation(automation: Dict[str, Any], is_test: bool = False)
 
     # 2. Resolve Telegram Target
     chat_id = _resolve_user_telegram(user_id, automation.get("telegram_chat_id"))
-    if not chat_id:
-        logger.info(f"[AUTOMATIONS_WORKER] Skipped {auto_id}: user {user_id} has no Telegram connected.")
+    native_device = not is_test and automation_device(user_id)
+    if not chat_id and not native_device:
+        logger.info(f"[AUTOMATIONS_WORKER] Skipped {auto_id}: user {user_id} has no notification destination.")
         _supabase_request(
             f"scheduled_chat_automations?id=eq.{auto_id}",
             method="PATCH",
@@ -2352,7 +2354,8 @@ def execute_single_automation(automation: Dict[str, Any], is_test: bool = False)
             f"لتجديد الرصيد أو الترقية: [اضغط هنا](https://egxbots.com/pricing)\n"
             f"لإدارة مواعيد استشاراتك: [الملف الشخصي](https://egxbots.com/profile)"
         )
-        send_telegram_direct(chat_id, msg)
+        if chat_id:
+            send_telegram_direct(chat_id, msg)
         patch_payload: Dict[str, Any] = {
             "last_status": "quota_exceeded",
             "last_error": "Monthly quota exhausted",
@@ -2387,7 +2390,8 @@ def execute_single_automation(automation: Dict[str, Any], is_test: bool = False)
     )
 
     # 6. Deliver to Telegram
-    sent = send_telegram_direct(chat_id, telegram_message)
+    telegram_sent = bool(chat_id and send_telegram_direct(chat_id, telegram_message))
+    sent = telegram_sent
 
     # 7. Record in DB (only set last_run_date on real scheduled runs that succeeded)
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -2422,6 +2426,14 @@ def execute_single_automation(automation: Dict[str, Any], is_test: bool = False)
         cache_key=auto_cache_key,
     )
 
+    if native_device and automation_finished(user_id, f"automation:{auto_id}:{today_cairo}"):
+        if not telegram_sent:
+            sent, status, err = True, "success", None
+            _supabase_request(
+                f"scheduled_chat_automations?id=eq.{auto_id}",
+                method="PATCH",
+                payload={"last_status": status, "last_error": err},
+            )
     return {"ok": sent, "status": status, "chat_id": chat_id, "error": err}
 
 

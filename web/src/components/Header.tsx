@@ -612,13 +612,181 @@ export default function Header() {
         router.push(`/stocks/${baseSym}`);
     };
 
+    const mobileMenuBlock = mobileMenuOpen ? (
+                    <>
+                        <div
+                            className="mobile-menu-layer mobile-menu-backdrop md:hidden fixed inset-0 z-[90] bg-black/60"
+                            onClick={dismissMobileMenu}
+                            aria-hidden="true"
+                        />
+                        <div
+                            dir={language === "ar" ? "rtl" : "ltr"}
+                            id="mobile-site-menu" role="dialog" aria-label={language === "ar" ? "المزيد" : "More"}
+                            className="mobile-menu-layer md:hidden fixed top-0 left-0 right-0 z-[101] bg-white dark:bg-zinc-950 border-b-4 border-black dark:border-white max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] overflow-y-auto overscroll-contain"
+                        >
+                            {/* Mobile menu header */}
+                            <div className="flex items-center justify-between px-4 py-3 border-b-2 border-zinc-200 dark:border-zinc-800">
+                                <button type="button" onClick={() => { setMobileMenuOpen(false); setSearchModalOpen(true); }}
+                                    className="flex items-center gap-2 rounded-xl bg-zinc-100 px-4 py-3 text-sm font-bold dark:bg-zinc-800">
+                                    <Search size={18} />{language === "ar" ? "بحث عن سهم" : "Search stocks"}
+                                </button>
+                                <button
+                                    ref={menuCloseRef}
+                                    type="button"
+                                    onClick={dismissMobileMenu}
+                                    className="h-10 w-10 flex items-center justify-center rounded-xl bg-zinc-100 dark:bg-zinc-800 border-2 border-black dark:border-zinc-600 active:scale-95 transition-transform"
+                                    aria-label={language === "ar" ? "إغلاق القائمة" : "Close menu"}
+                                >
+                                    <X className="h-5 w-5 text-black dark:text-white" />
+                                </button>
+                            </div>
+
+                            <a href={ANDROID_APK_URL} download="artoro.apk"
+                                className="mx-3 my-2 flex min-h-11 items-center gap-2 rounded-xl border-2 border-black bg-yellow-300 px-3 text-sm font-black text-black dark:border-white">
+                                <Download size={17} aria-hidden="true" />
+                                {language === "ar" ? "تحميل ARTORO لأندرويد (APK)" : "Download ARTORO for Android (APK)"}
+                            </a>
+
+                            {process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT === "1" && (
+                                <Link
+                                    href="/profile/android-push"
+                                    prefetch={false}
+                                    onClick={() => setMobileMenuOpen(false)}
+                                    className="mx-3 mb-2 mt-3 flex min-h-11 items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-sm font-bold text-amber-800 dark:text-amber-300"
+                                >
+                                    <Bell size={17} aria-hidden="true" />
+                                    {language === "ar" ? "اختبار إشعارات أندرويد" : "Android push test"}
+                                </Link>
+                            )}
+
+                            <MarketSwitcher
+                                market={market}
+                                setMarket={setMarket}
+                                language={language}
+                                variant="drawer"
+                            />
+
+                            {user && (
+                                <div className="px-3 pt-2">
+                                    <NotificationBell inDrawer onNavigate={() => setMobileMenuOpen(false)} />
+                                </div>
+                            )}
+
+                            {/* Nav links */}
+                            <div className="px-3 py-2 flex flex-col gap-1">
+                                {!isGccChatOnly && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setMobileMenuOpen(false);
+                                        setProfitGuideOpen(true);
+                                    }}
+                                    className="flex items-center gap-3 px-4 py-3.5 rounded-xl text-sm font-black tracking-wide bg-gradient-to-r from-amber-400 to-yellow-400 text-black border-2 border-black shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] active:scale-95 transition-all text-right"
+                                >
+                                    <Sparkles className="w-4 h-4 fill-black shrink-0" />
+                                    <span>{language === "ar" ? "دليل البداية (60 ثانية)" : "Getting Started (60s Guide)"}</span>
+                                </button>
+                                )}
+                                {navItems.map((item) => {
+                                    const isActive = checkActive(item.href, item.activePath);
+                                    return (
+                                        <Link
+                                            key={item.href}
+                                            href={item.href}
+                                            onClick={() => setMobileMenuOpen(false)}
+                                            className={`flex items-center gap-3 px-4 py-3.5 rounded-xl text-sm font-bold tracking-wide transition-all ${
+                                                isActive 
+                                                    ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-2 border-amber-500/30" 
+                                                    : "text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 border-2 border-transparent"
+                                            }`}
+                                            prefetch={false}
+                                        >
+                                            {item.icon}
+                                            <span className="flex items-center gap-2">
+                                                {item.label}
+                                                {item.badge && (
+                                                    <span className="px-1.5 py-0.5 rounded-md bg-indigo-600 text-white text-[9px] font-black uppercase">
+                                                        {item.badge}
+                                                    </span>
+                                                )}
+                                            </span>
+                                        </Link>
+                                    );
+                                })}
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 px-4 pb-4 sm:grid-cols-3">
+                                {[
+                                    ["/stocks","دليل الأسهم","Stocks"], ["/chart","الشارت","Chart"],
+                                    ["/scanner/ai","تقييم الأسهم","AI scores"], ["/markets","الأسواق","Markets"],
+                                    ["/markets/uae","الإمارات","UAE"], ["/markets/qatar","قطر","Qatar"],
+                                    ["/markets/gold-silver","الذهب والفضة","Gold & silver"],
+                                    ["/fair-value","القيمة العادلة","Fair value"], ["/sharia","الأسهم الحلال","Sharia"],
+                                    ["/dividends","توزيعات مصر","EGX dividends"], ["/dividends/tasi","توزيعات السعودية","Saudi dividends"],
+                                    ["/dividends/uae","توزيعات الإمارات","UAE dividends"], ["/dividends/qatar","توزيعات قطر","Qatar dividends"],
+                                    ...(!isGccChatOnly && !isSaudi ? [["/scanner/backtests?tab=similarity","التشابه التاريخي","Historical similarity"],["/reports","تقارير السوق","Reports"]] : []),
+                                    ...(!isGccChatOnly ? [["/scanner/backtests?tab=backtests","الاختبار العكسي","Backtests"],["/scanner/backtests?tab=analytics","تقويم الصفقات","Trade calendar"],["/b2b","الشركات","Business"],["/b2b/dashboard","لوحة الشركات","Business dashboard"]] : []),
+                                    ["/profile#watchlist","المتابعة","Watchlist"], ["/profile#automations","الأتمتة","Automations"],
+                                    ["/profile#telegram","تليجرام","Telegram"], ["/affiliate","الإحالات","Affiliate"],
+                                    ["/blogs","المدونة","Blog"], ["/faq","الأسئلة الشائعة","FAQ"],
+                                    ["/legal","الشروط","Terms"], ["/legal-status","الوضع القانوني","Legal status"],
+                                    ["/refund","الاسترداد","Refunds"], ["/disclaimer","إخلاء المسؤولية","Disclaimer"],
+                                    ...(!user ? [["/signup","إنشاء حساب","Sign up"]] : []),
+                                ].map(([href, ar, en]) => (
+                                    <Link key={href} href={href} prefetch={false} onClick={() => {
+                                        setMobileMenuOpen(false);
+                                        if (pathname === "/profile" && href.startsWith("/profile#")) {
+                                            window.location.hash = href.split("#")[1];
+                                        }
+                                    }} className="flex min-h-11 items-center rounded-xl bg-zinc-100 px-3 py-2 text-xs font-bold text-zinc-900 dark:bg-zinc-800 dark:text-white">
+                                        {language === "ar" ? ar : en}
+                                    </Link>
+                                ))}
+                            </div>
+                            {/* Divider */}
+                            <div className="h-px bg-zinc-200 dark:bg-zinc-800 mx-4" />
+
+                            {/* Bottom actions */}
+                            <div className="flex items-center gap-2 p-3">
+                                <button onClick={toggleTheme} className="flex items-center justify-center h-11 w-11 rounded-xl bg-zinc-100 dark:bg-zinc-800 border-2 border-zinc-300 dark:border-zinc-700 active:scale-95 transition-transform" aria-label="Toggle theme">
+                                    {theme === "dark" ? <Sun className="h-4 w-4 text-amber-500" /> : <Moon className="h-4 w-4 text-zinc-600" />}
+                                </button>
+                                <button
+                                    onClick={() => setLanguage(language === "ar" ? "en" : "ar")}
+                                    className="flex items-center gap-2 h-11 px-4 rounded-xl bg-zinc-100 dark:bg-zinc-800 border-2 border-zinc-300 dark:border-zinc-700 text-sm font-bold flex-1 justify-center text-black dark:text-white active:scale-95 transition-transform"
+                                >
+                                    <Globe className="h-4 w-4" />
+                                    <span>{language === "ar" ? "English" : "العربية"}</span>
+                                </button>
+                                {!user ? (
+                                    <Link href="/login" onClick={() => setMobileMenuOpen(false)} className="flex items-center justify-center h-11 px-5 rounded-xl bg-amber-500 text-black text-sm font-black uppercase flex-1 border-2 border-black active:scale-95 transition-transform shadow-[3px_3px_0px_0px_#000]" prefetch={false}>
+                                        {t("auth.login")}
+                                    </Link>
+                                ) : (
+                                    <>
+                                        <Link href="/profile" onClick={() => setMobileMenuOpen(false)} className="flex items-center justify-center h-11 px-4 rounded-xl bg-zinc-100 dark:bg-zinc-800 border-2 border-zinc-300 dark:border-zinc-700 text-sm font-bold flex-1 text-black dark:text-white active:scale-95 transition-transform" prefetch={false}>
+                                            <User className="h-4 w-4" />
+                                        </Link>
+                                        <button onClick={() => signOut()} className="flex items-center justify-center h-11 px-4 rounded-xl bg-red-500/10 text-red-500 border-2 border-red-500/30 text-sm font-bold flex-1 active:scale-95 transition-transform">
+                                            {t("auth.logout")}
+                                        </button>
+                                    </>
+                                )}
+                            </div>
+                        </div>
+                    </>
+    ) : null;
+
     if (["/login", "/signup", "/forgot-password", "/update-password"].includes(pathname || "")) {
-        return <header ref={headerRef} className="header-stable fixed inset-x-0 top-0 z-[100] border-b-4 border-black dark:border-white bg-white dark:bg-zinc-950" dir="ltr">
+        return <>
+        <header ref={headerRef} className="header-stable fixed inset-x-0 top-0 z-[100] border-b-4 border-black dark:border-white bg-white dark:bg-zinc-950" dir="ltr">
             <div ref={shellRef} className="mx-auto flex min-h-16 max-w-5xl items-center justify-between gap-3 px-5">
                 <Link href="/" prefetch={false} className="text-lg font-black tracking-tight">EGX <span className="bg-[#fde047] px-1 text-black">BOTS</span></Link>
                 <div className="flex items-center gap-2"><button type="button" onClick={toggleTheme} aria-label={language === "ar" ? "تغيير المظهر" : "Toggle theme"} className="grid h-11 w-11 place-items-center border-2 border-black dark:border-white">{theme === "dark" ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}</button><button type="button" onClick={() => setLanguage(language === "ar" ? "en" : "ar")} className="h-11 min-w-11 border-2 border-black dark:border-white px-3 text-xs font-bold">{language === "ar" ? "EN" : "عربي"}</button></div>
             </div>
-        </header>;
+        </header>
+        {mobileMenuBlock}
+        </>;
     }
 
     if (pathname?.startsWith("/antigrafity") || (pathname?.startsWith("/chat") && !mobileMenuOpen && !searchModalOpen && !profitGuideOpen)) {
@@ -935,171 +1103,7 @@ export default function Header() {
                 </div>
             )}
 
-                {/* Mobile menu */}
-                {mobileMenuOpen && (
-                    <>
-                        <div
-                            className="mobile-menu-layer mobile-menu-backdrop md:hidden fixed inset-0 z-[90] bg-black/60"
-                            onClick={dismissMobileMenu}
-                            aria-hidden="true"
-                        />
-                        <div
-                            dir={language === "ar" ? "rtl" : "ltr"}
-                            id="mobile-site-menu" role="dialog" aria-label={language === "ar" ? "المزيد" : "More"}
-                            className="mobile-menu-layer md:hidden fixed top-0 left-0 right-0 z-[101] bg-white dark:bg-zinc-950 border-b-4 border-black dark:border-white max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] overflow-y-auto overscroll-contain"
-                        >
-                            {/* Mobile menu header */}
-                            <div className="flex items-center justify-between px-4 py-3 border-b-2 border-zinc-200 dark:border-zinc-800">
-                                <button type="button" onClick={() => { setMobileMenuOpen(false); setSearchModalOpen(true); }}
-                                    className="flex items-center gap-2 rounded-xl bg-zinc-100 px-4 py-3 text-sm font-bold dark:bg-zinc-800">
-                                    <Search size={18} />{language === "ar" ? "بحث عن سهم" : "Search stocks"}
-                                </button>
-                                <button
-                                    ref={menuCloseRef}
-                                    type="button"
-                                    onClick={dismissMobileMenu}
-                                    className="h-10 w-10 flex items-center justify-center rounded-xl bg-zinc-100 dark:bg-zinc-800 border-2 border-black dark:border-zinc-600 active:scale-95 transition-transform"
-                                    aria-label={language === "ar" ? "إغلاق القائمة" : "Close menu"}
-                                >
-                                    <X className="h-5 w-5 text-black dark:text-white" />
-                                </button>
-                            </div>
-
-                            <a href={ANDROID_APK_URL} download="artoro.apk"
-                                className="mx-3 my-2 flex min-h-11 items-center gap-2 rounded-xl border-2 border-black bg-yellow-300 px-3 text-sm font-black text-black dark:border-white">
-                                <Download size={17} aria-hidden="true" />
-                                {language === "ar" ? "تحميل ARTORO لأندرويد (APK)" : "Download ARTORO for Android (APK)"}
-                            </a>
-
-                            {process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT === "1" && (
-                                <Link
-                                    href="/profile/android-push"
-                                    prefetch={false}
-                                    onClick={() => setMobileMenuOpen(false)}
-                                    className="mx-3 mb-2 mt-3 flex min-h-11 items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-sm font-bold text-amber-800 dark:text-amber-300"
-                                >
-                                    <Bell size={17} aria-hidden="true" />
-                                    {language === "ar" ? "اختبار إشعارات أندرويد" : "Android push test"}
-                                </Link>
-                            )}
-
-                            <MarketSwitcher
-                                market={market}
-                                setMarket={setMarket}
-                                language={language}
-                                variant="drawer"
-                            />
-
-                            {user && (
-                                <div className="px-3 pt-2">
-                                    <NotificationBell inDrawer onNavigate={() => setMobileMenuOpen(false)} />
-                                </div>
-                            )}
-
-                            {/* Nav links */}
-                            <div className="px-3 py-2 flex flex-col gap-1">
-                                {!isGccChatOnly && (
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setMobileMenuOpen(false);
-                                        setProfitGuideOpen(true);
-                                    }}
-                                    className="flex items-center gap-3 px-4 py-3.5 rounded-xl text-sm font-black tracking-wide bg-gradient-to-r from-amber-400 to-yellow-400 text-black border-2 border-black shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] active:scale-95 transition-all text-right"
-                                >
-                                    <Sparkles className="w-4 h-4 fill-black shrink-0" />
-                                    <span>{language === "ar" ? "دليل البداية (60 ثانية)" : "Getting Started (60s Guide)"}</span>
-                                </button>
-                                )}
-                                {navItems.map((item) => {
-                                    const isActive = checkActive(item.href, item.activePath);
-                                    return (
-                                        <Link
-                                            key={item.href}
-                                            href={item.href}
-                                            onClick={() => setMobileMenuOpen(false)}
-                                            className={`flex items-center gap-3 px-4 py-3.5 rounded-xl text-sm font-bold tracking-wide transition-all ${
-                                                isActive 
-                                                    ? "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-2 border-amber-500/30" 
-                                                    : "text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 border-2 border-transparent"
-                                            }`}
-                                            prefetch={false}
-                                        >
-                                            {item.icon}
-                                            <span className="flex items-center gap-2">
-                                                {item.label}
-                                                {item.badge && (
-                                                    <span className="px-1.5 py-0.5 rounded-md bg-indigo-600 text-white text-[9px] font-black uppercase">
-                                                        {item.badge}
-                                                    </span>
-                                                )}
-                                            </span>
-                                        </Link>
-                                    );
-                                })}
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-2 px-4 pb-4 sm:grid-cols-3">
-                                {[
-                                    ["/stocks","دليل الأسهم","Stocks"], ["/chart","الشارت","Chart"],
-                                    ["/scanner/ai","تقييم الأسهم","AI scores"], ["/markets","الأسواق","Markets"],
-                                    ["/markets/uae","الإمارات","UAE"], ["/markets/qatar","قطر","Qatar"],
-                                    ["/markets/gold-silver","الذهب والفضة","Gold & silver"],
-                                    ["/fair-value","القيمة العادلة","Fair value"], ["/sharia","الأسهم الحلال","Sharia"],
-                                    ["/dividends","توزيعات مصر","EGX dividends"], ["/dividends/tasi","توزيعات السعودية","Saudi dividends"],
-                                    ["/dividends/uae","توزيعات الإمارات","UAE dividends"], ["/dividends/qatar","توزيعات قطر","Qatar dividends"],
-                                    ...(!isGccChatOnly && !isSaudi ? [["/scanner/backtests?tab=similarity","التشابه التاريخي","Historical similarity"],["/reports","تقارير السوق","Reports"]] : []),
-                                    ...(!isGccChatOnly ? [["/scanner/backtests?tab=backtests","الاختبار العكسي","Backtests"],["/scanner/backtests?tab=analytics","تقويم الصفقات","Trade calendar"],["/b2b","الشركات","Business"],["/b2b/dashboard","لوحة الشركات","Business dashboard"]] : []),
-                                    ["/profile#watchlist","المتابعة","Watchlist"], ["/profile#automations","الأتمتة","Automations"],
-                                    ["/profile#telegram","تليجرام","Telegram"], ["/affiliate","الإحالات","Affiliate"],
-                                    ["/blogs","المدونة","Blog"], ["/faq","الأسئلة الشائعة","FAQ"],
-                                    ["/legal","الشروط","Terms"], ["/legal-status","الوضع القانوني","Legal status"],
-                                    ["/refund","الاسترداد","Refunds"], ["/disclaimer","إخلاء المسؤولية","Disclaimer"],
-                                    ...(!user ? [["/signup","إنشاء حساب","Sign up"]] : []),
-                                ].map(([href, ar, en]) => (
-                                    <Link key={href} href={href} prefetch={false} onClick={() => {
-                                        setMobileMenuOpen(false);
-                                        if (pathname === "/profile" && href.startsWith("/profile#")) {
-                                            window.location.hash = href.split("#")[1];
-                                        }
-                                    }} className="flex min-h-11 items-center rounded-xl bg-zinc-100 px-3 py-2 text-xs font-bold text-zinc-900 dark:bg-zinc-800 dark:text-white">
-                                        {language === "ar" ? ar : en}
-                                    </Link>
-                                ))}
-                            </div>
-                            {/* Divider */}
-                            <div className="h-px bg-zinc-200 dark:bg-zinc-800 mx-4" />
-
-                            {/* Bottom actions */}
-                            <div className="flex items-center gap-2 p-3">
-                                <button onClick={toggleTheme} className="flex items-center justify-center h-11 w-11 rounded-xl bg-zinc-100 dark:bg-zinc-800 border-2 border-zinc-300 dark:border-zinc-700 active:scale-95 transition-transform" aria-label="Toggle theme">
-                                    {theme === "dark" ? <Sun className="h-4 w-4 text-amber-500" /> : <Moon className="h-4 w-4 text-zinc-600" />}
-                                </button>
-                                <button
-                                    onClick={() => setLanguage(language === "ar" ? "en" : "ar")}
-                                    className="flex items-center gap-2 h-11 px-4 rounded-xl bg-zinc-100 dark:bg-zinc-800 border-2 border-zinc-300 dark:border-zinc-700 text-sm font-bold flex-1 justify-center text-black dark:text-white active:scale-95 transition-transform"
-                                >
-                                    <Globe className="h-4 w-4" />
-                                    <span>{language === "ar" ? "English" : "العربية"}</span>
-                                </button>
-                                {!user ? (
-                                    <Link href="/login" onClick={() => setMobileMenuOpen(false)} className="flex items-center justify-center h-11 px-5 rounded-xl bg-amber-500 text-black text-sm font-black uppercase flex-1 border-2 border-black active:scale-95 transition-transform shadow-[3px_3px_0px_0px_#000]" prefetch={false}>
-                                        {t("auth.login")}
-                                    </Link>
-                                ) : (
-                                    <>
-                                        <Link href="/profile" onClick={() => setMobileMenuOpen(false)} className="flex items-center justify-center h-11 px-4 rounded-xl bg-zinc-100 dark:bg-zinc-800 border-2 border-zinc-300 dark:border-zinc-700 text-sm font-bold flex-1 text-black dark:text-white active:scale-95 transition-transform" prefetch={false}>
-                                            <User className="h-4 w-4" />
-                                        </Link>
-                                        <button onClick={() => signOut()} className="flex items-center justify-center h-11 px-4 rounded-xl bg-red-500/10 text-red-500 border-2 border-red-500/30 text-sm font-bold flex-1 active:scale-95 transition-transform">
-                                            {t("auth.logout")}
-                                        </button>
-                                    </>
-                                )}
-                            </div>
-                        </div>
-                    </>
-                )}
+                {mobileMenuBlock}
         </header>
         <QuickProfitGuideModal
             isOpen={profitGuideOpen}

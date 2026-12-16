@@ -1,0 +1,20 @@
+<resources>
+    <string name="artoro_native_push_channel">تحديثات ARTORO</string>
+    <string name="artoro_native_push_title">إشعارات ARTORO</string>
+    <string name="artoro_native_push_intro">اربط الجهاز بحسابك لاستلام التقارير والتنبيهات والأتمتة المتاحة لاشتراكك.</string>
+    <string name="artoro_native_push_account">هات كود الربط من حسابك</string>
+    <string name="artoro_native_push_code">الصق كود الربط</string>
+    <string name="artoro_native_push_invalid">هات كود جديد من حسابك في ARTORO.</string>
+    <string name="artoro_native_push_enroll">اربط الجهاز</string>
+    <string name="artoro_native_push_remove">افصل الجهاز</string>
+    <string name="artoro_native_push_settings">إعدادات إشعارات أندرويد</string>
+    <string name="artoro_native_push_ready">الجهاز مربوط بحسابك.</string>
+    <string name="artoro_native_push_permission">اسمح بإشعارات ARTORO في إعدادات أندرويد.</string>
+    <string name="artoro_native_push_failed">الربط ما تمش. تأكد من الإنترنت وحاول تاني.</string>
+    <string name="artoro_native_push_removed">تم فصل الجهاز.</string>
+    <string name="artoro_native_push_remove_error">حاول تاني وأنت متصل عشان تكمل فصل الجهاز.</string>
+    <string name="artoro_native_push_message">إشعار تجريبي من ARTORO.</string>
+    <string name="artoro_native_push_report">تقرير إغلاق السوق الجديد جاهز.</string>
+    <string name="artoro_native_push_signal">فيه تحليل جديد في ARTORO.</string>
+    <string name="artoro_native_push_automation">الأتمتة المجدولة خلصت.</string>
+</resources>

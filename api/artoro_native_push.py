@@ -1,0 +1,552 @@
+"""Event-driven Firebase Cloud Messaging delivery for ARTORO Android.
+
+Sends generic, non-sensitive notifications that mirror Telegram event delivery.
+All state lives in the existing Supabase tables:
+  * artoro_push_devices  - linked FCM tokens (service-role only)
+  * artoro_push_delivery - per-event/per-device dedupe reservations
+  * market_cache         - diagnostics/event log rows (country='ARTORO_PUSH')
+No tokens, secrets, endpoints or paid content are ever placed in logs or
+notification copy.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from functools import lru_cache
+from threading import Lock
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+from uuid import UUID
+
+import requests
+
+logger = logging.getLogger(__name__)
+PROJECT = "saas-stocks"
+PACKAGES = {"com.egxbots.artoro", "com.egxbots.artoro.pilot"}
+TOKEN_RE = re.compile(r"[A-Za-z0-9:_-]{32,1024}")
+EVENT_KEY_RE = re.compile(r"[A-Za-z0-9:_-]{1,160}")
+_auth_lock = Lock()
+_auth_force_generation = 0
+
+# Generic copy only; details stay behind the authenticated website.
+MESSAGES: Dict[str, Tuple[str, str]] = {
+    "daily_report": ("التقرير اليومي", "تقرير إغلاق السوق اليومي جاهز — افتح ARTORO لقراءته."),
+    "signal": ("تحديث تحليلي", "فيه تحديث جديد في ARTORO — افتح التطبيق للمتابعة."),
+    "automation": ("الأتمتة", "الأتمتة الشخصية خلصت — افتح ARTORO لمراجعة النتيجة."),
+    "artoro_native_test": ("إشعار تجريبي", "إشعار تجريبي من ARTORO — الإشعارات شغالة."),
+}
+
+# service_type prefix -> (kind, subkind, title, body, href)
+TELEGRAM_RULES: List[Tuple[str, Tuple[str, str, str, str, str]]] = [
+    ("daily_recommendations", ("signal", "recommendation_new", "توصيات جديدة",
+        "صدرت توصيات جديدة — افتح سجل الصفقات لمتابعة التفاصيل المتاحة لحسابك.",
+        "/scanner/backtests?tab=bots")),
+    ("recommendation_adjustment", ("signal", "recommendation_update", "تحديث توصية",
+        "فيه تحديث جديد على توصية قائمة — راجع التفاصيل في ARTORO.",
+        "/scanner/backtests?tab=bots")),
+    ("recommendation_exit", ("signal", "recommendation_exit", "إغلاق صفقة",
+        "تم إغلاق صفقة في سجل التداول — راجع التفاصيل في ARTORO.",
+        "/scanner/backtests?tab=bots")),
+    ("short_swings_", ("signal", "short_swing", "صفقات قصيرة",
+        "فيه تحديث جديد في الصفقات القصيرة — افتح ARTORO للمتابعة.",
+        "/scanner/backtests?tab=short_swings")),
+    ("market_buy_hold", ("signal", "no_buy", "امتناع عن الشراء",
+        "لا توجد توصيات شراء جديدة اليوم — اعرف السبب في ARTORO.", "/chat")),
+    ("daily_market_outlook", ("signal", "market_outlook", "نظرة السوق",
+        "نظرة السوق اليومية جاهزة — افتح ARTORO لقراءتها.", "/chat")),
+    ("weekly_performance_report", ("signal", "weekly_report", "التقرير الأسبوعي",
+        "التقرير الأسبوعي للأداء جاهز — راجع النتائج في ARTORO.",
+        "/scanner/backtests?tab=bots")),
+    ("daily_report", ("daily_report", "daily_report", "التقرير اليومي",
+        "تقرير إغلاق السوق اليومي جاهز — افتح ARTORO لقراءته.", "/reports")),
+    ("scanner_alert", ("signal", "scanner_alert", "تنبيه سكانر",
+        "فيه تنبيه جديد من السكانر — افتح ARTORO للمتابعة.", "/scanner/technical")),
+]
+SKIPPED_SERVICE_TYPES = {"central", "system_log", "vip", "free_summary"}
+
+
+@lru_cache(maxsize=1)
+def _google_credentials():
+    from google.oauth2 import service_account
+    raw = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
+    if raw:
+        try:
+            info = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("FIREBASE_SERVICE_ACCOUNT_JSON is invalid JSON") from exc
+        if info.get("project_id") != PROJECT or not info.get("client_email") or not info.get("private_key"):
+            raise RuntimeError("FIREBASE_SERVICE_ACCOUNT_JSON is not a valid saas-stocks service account")
+        return service_account.Credentials.from_service_account_info(
+            info, scopes=["https://www.googleapis.com/auth/firebase.messaging"]
+        )
+    import google.auth
+    return google.auth.default(scopes=["https://www.googleapis.com/auth/firebase.messaging"])[0]
+
+
+def _clear_credentials_cache() -> None:
+    _google_credentials.cache_clear()
+
+
+def _access_token(force: bool = False) -> str:
+    global _auth_force_generation
+    from google.auth.transport.requests import Request
+    with _auth_lock:
+        creds = _google_credentials()
+        generation = _auth_force_generation
+        if force and creds.valid:
+            creds.token = None
+            creds.expiry = None
+        if not creds.valid:
+            creds.refresh(Request())
+        token = creds.token
+        if not token:
+            raise RuntimeError("Firebase access token unavailable")
+        _auth_force_generation = generation
+        return token
+
+
+def _settings() -> Optional[Tuple[str, Optional[str]]]:
+    """Returns (package, owner_user_id_or_none) or None when disabled."""
+    mode = os.getenv("ARTORO_ANDROID_PUSH_MODE", "").strip()
+    package = os.getenv("ARTORO_ANDROID_PUSH_PACKAGE", "").strip()
+    if mode not in {"owner", "enabled"} or package not in PACKAGES:
+        return None
+    # A debug/test package is never a subscriber distribution channel.
+    if mode == "enabled" and package != "com.egxbots.artoro":
+        return None
+    if mode == "owner":
+        try:
+            owner = str(UUID(os.getenv("ARTORO_PUSH_PILOT_USER_ID", "")))
+        except ValueError:
+            return None
+        return (package, owner)
+    return (package, None)
+
+
+def _cairo_date() -> str:
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("Africa/Cairo")).strftime("%Y%m%d")
+    except Exception:
+        return datetime.now(timezone.utc).strftime("%Y%m%d")
+
+
+def _copy_for(kind: str, subkind: Optional[str] = None,
+              title: Optional[str] = None, body: Optional[str] = None,
+              href: Optional[str] = None) -> Tuple[str, str, str, str]:
+    base_title, base_body = MESSAGES.get(kind, MESSAGES["signal"])
+    final_href = href or "/"
+    if not final_href.startswith("/") or final_href.startswith("//"):
+        final_href = "/"
+    return (
+        (title or base_title)[:120],
+        (body or base_body)[:500],
+        final_href[:300],
+        (subkind or kind)[:60],
+    )
+
+
+def _payload(device_token: str, kind: str, event_key: str, package: str,
+             *, subkind: Optional[str] = None, title: Optional[str] = None,
+             body: Optional[str] = None, href: Optional[str] = None) -> Dict[str, Any]:
+    copy_title, copy_body, copy_href, copy_subkind = _copy_for(kind, subkind, title, body, href)
+    return {"message": {
+        "token": device_token,
+        "notification": {"title": f"ARTORO | {copy_title}", "body": copy_body},
+        "data": {
+            "kind": kind,
+            "subkind": copy_subkind,
+            "event": event_key,
+            "title": copy_title,
+            "body": copy_body,
+            "href": copy_href,
+            "click_action": "com.egxbots.artoro.PUSH_OPEN",
+        },
+        "android": {
+            "restricted_package_name": package,
+            "priority": "HIGH",
+            "ttl": "3600s" if kind != "signal" else "900s",
+            "notification": {
+                "channel_id": "artoro_updates", "visibility": "PRIVATE",
+                "tag": event_key, "click_action": "com.egxbots.artoro.PUSH_OPEN",
+            },
+        },
+    }}
+
+
+def _error_code(response: requests.Response) -> str:
+    try:
+        data = response.json()
+        error = data.get("error") if isinstance(data, dict) else None
+        details = error.get("details") if isinstance(error, dict) else None
+        if isinstance(details, list):
+            for item in details:
+                if isinstance(item, dict) and item.get("errorCode"):
+                    return str(item["errorCode"])[:60]
+        if isinstance(error, dict) and error.get("status"):
+            return str(error["status"])[:60]
+    except ValueError:
+        pass
+    return f"HTTP_{response.status_code}"
+
+
+def _send_once(row: Dict[str, Any], kind: str, event_key: str, package: str,
+               access: Optional[str], copy: Dict[str, Any]) -> Tuple[str, str, Optional[str], Optional[str]]:
+    """Returns (status, error_code, access_token_if_refreshed, message_id)."""
+    if access is None:
+        try:
+            access = _access_token()
+        except Exception:
+            return "auth_error", "firebase_auth_failed", None, None
+    try:
+        response = requests.post(
+            f"https://fcm.googleapis.com/v1/projects/{PROJECT}/messages:send",
+            json=_payload(row["token"], kind, event_key, package, **copy),
+            headers={"Authorization": f"Bearer {access}"},
+            timeout=(3, 7), allow_redirects=False,
+        )
+    except requests.RequestException:
+        return "retryable", "NETWORK", access, None
+    if response.ok:
+        try:
+            message_id = str((response.json() or {}).get("name") or "")[:200] or None
+        except ValueError:
+            message_id = None
+        return "accepted", "", access, message_id
+    code = _error_code(response)
+    if response.status_code == 401 or code in {"UNAUTHENTICATED", "ACCESS_TOKEN_EXPIRED"}:
+        try:
+            refreshed = _access_token(force=True)
+            return "retryable", "AUTH_REFRESH", refreshed, None
+        except Exception:
+            return "auth_error", "firebase_auth_failed", None, None
+    if response.status_code == 404 or code in {"UNREGISTERED", "SENDER_ID_MISMATCH"}:
+        return "unregistered", code, access, None
+    if response.status_code == 429 or response.status_code >= 500 or code in {"UNAVAILABLE", "INTERNAL", "QUOTA_EXCEEDED"}:
+        return "retryable", code, access, None
+    return "rejected", code, access, None
+
+
+def _deliver_with_retry(row: Dict[str, Any], kind: str, event_key: str, package: str,
+                        copy: Dict[str, Any], max_attempts: int = 3) -> Dict[str, Any]:
+    access: Optional[str] = None
+    status, code, message_id = "retryable", "NO_ATTEMPT", None
+    attempts = 0
+    for attempt in range(1, max(1, min(max_attempts, 4)) + 1):
+        attempts = attempt
+        status, code, new_access, message_id = _send_once(row, kind, event_key, package, access, copy)
+        if new_access:
+            access = new_access
+        if status == "accepted":
+            break
+        if status not in {"retryable"}:
+            break
+        if code == "AUTH_REFRESH" and attempt == 1:
+            continue
+        if attempt < max_attempts:
+            time.sleep(0.35 * (2 ** (attempt - 1)))
+    return {"status": status, "error_code": code or None, "attempts": attempts, "message_id": message_id}
+
+
+def _device_rows_user(db: Any, user_id: str) -> Iterable[Dict[str, Any]]:
+    cursor = None
+    for _ in range(50):
+        query = db.table("artoro_push_devices").select("id,user_id,token").eq("user_id", user_id)
+        if cursor:
+            query = query.gt("id", cursor)
+        rows = query.order("id").limit(100).execute().data or []
+        if not rows:
+            break
+        for row in rows:
+            yield row
+        if len(rows) < 100:
+            break
+        cursor = rows[-1]["id"]
+
+
+def _pro_device_ids(db: Any) -> set:
+    ids: set = set()
+    cursor = None
+    for _ in range(50):
+        rows = db.rpc("artoro_push_vip_devices", {"p_after": cursor, "p_limit": 200}).execute().data or []
+        if not rows:
+            break
+        for row in rows:
+            if row.get("id"):
+                ids.add(str(row["id"]))
+        if len(rows) < 200:
+            break
+        cursor = rows[-1]["id"]
+    return ids
+
+
+def _candidate_rows(db: Any, audience: str, user_id: Optional[str]) -> Iterable[Dict[str, Any]]:
+    if user_id is not None:
+        yield from _device_rows_user(db, user_id)
+        return
+    if audience == "pro":
+        cursor = None
+        for _ in range(50):
+            rows = db.rpc("artoro_push_vip_devices", {"p_after": cursor, "p_limit": 100}).execute().data or []
+            if not rows:
+                break
+            for row in rows:
+                yield row
+            if len(rows) < 100:
+                break
+            cursor = rows[-1]["id"]
+        return
+    excluded = _pro_device_ids(db) if audience == "free" else set()
+    cursor = None
+    for _ in range(50):
+        query = db.table("artoro_push_devices").select("id,user_id,token")
+        if cursor:
+            query = query.gt("id", cursor)
+        rows = query.order("id").limit(100).execute().data or []
+        if not rows:
+            break
+        for row in rows:
+            if audience == "free" and str(row.get("id")) in excluded:
+                continue
+            yield row
+        if len(rows) < 100:
+            break
+        cursor = rows[-1]["id"]
+
+
+def _log_event(db: Any, event_key: str, kind: str, subkind: str, copy: Dict[str, str],
+               audience: str, source: str, outcomes: List[Dict[str, Any]],
+               started_at: str, finished_at: str, sent: int, failed: int, devices: int) -> None:
+    try:
+        payload = {
+            "event_key": event_key, "kind": kind, "subkind": subkind,
+            "title": copy.get("title"), "body": copy.get("body"), "href": copy.get("href"),
+            "audience": audience, "source": source,
+            "status": "failed" if devices == 0 else ("completed" if failed == 0 else ("partial_failure" if sent else "failed")),
+            "devices": devices, "accepted": sent, "failed": failed,
+            "started_at": started_at, "finished_at": finished_at,
+            "results": outcomes[:200],
+        }
+        db.table("market_cache").upsert({
+            "cache_key": "artoro_push_event_" + hashlib.sha256(event_key.encode("utf-8")).hexdigest()[:32],
+            "country": "ARTORO_PUSH",
+            "payload": payload,
+            "computed_at": finished_at,
+        }, on_conflict="cache_key,country").execute()
+    except Exception as exc:
+        logger.warning("ARTORO push event log failed (%s)", type(exc).__name__)
+
+
+def dispatch_event(db: Any, kind: str, event_key: str, *,
+                   audience: str = "all", user_id: Optional[str] = None,
+                   subkind: Optional[str] = None, title: Optional[str] = None,
+                   body: Optional[str] = None, href: Optional[str] = None,
+                   source: str = "event") -> Dict[str, Any]:
+    """Send one event to eligible linked devices, deduped per event/device."""
+    try:
+        settings = _settings()
+        if not settings:
+            return {"status": "disabled"}
+        package, owner = settings
+        if not EVENT_KEY_RE.fullmatch(event_key or ""):
+            return {"status": "bad_event"}
+        kind = kind if kind in MESSAGES else "signal"
+        audience = (audience or "all").strip().lower()
+        if user_id is not None:
+            try:
+                user_id = str(UUID(str(user_id)))
+            except ValueError:
+                return {"status": "bad_user"}
+            if owner and owner != user_id:
+                return {"status": "outside_owner_test"}
+            audience = "user"
+        elif owner:
+            # Owner-mode safety: never fan out to other accounts.
+            user_id = owner
+            audience = "user"
+        elif audience not in {"all", "pro", "free"}:
+            return {"status": "bad_audience"}
+
+        copy_title, copy_body, copy_href, copy_subkind = _copy_for(kind, subkind, title, body, href)
+        copy = {"subkind": copy_subkind, "title": copy_title, "body": copy_body, "href": copy_href}
+        started_at = datetime.now(timezone.utc).isoformat()
+        sent = failed = devices = 0
+        outcomes: List[Dict[str, Any]] = []
+        access = None
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for rows_batch in _iter_candidate_batches(db, audience, user_id, owner):
+                candidates = {str(r["id"]): r for r in rows_batch if TOKEN_RE.fullmatch(str(r.get("token") or ""))}
+                if not candidates:
+                    continue
+                inserted = db.table("artoro_push_delivery").upsert(
+                    [{"event_key": event_key, "device_id": key} for key in candidates],
+                    on_conflict="event_key,device_id", ignore_duplicates=True,
+                ).execute().data or []
+                reserved_keys = [str(row["device_id"]) for row in inserted if isinstance(row, dict) and row.get("device_id")]
+                reserved = [candidates[key] for key in reserved_keys if key in candidates]
+                if not reserved:
+                    continue
+                if access is None:
+                    try:
+                        access = _access_token()
+                    except Exception:
+                        access = None
+                devices += len(reserved)
+                for device, result in zip(reserved, pool.map(
+                        lambda item: _deliver_with_retry(item, kind, event_key, package, copy), reserved)):
+                    status = result["status"]
+                    device_id = str(device["id"])
+                    outcome = {
+                        "device_id": device_id,
+                        "status": status,
+                        "attempts": result["attempts"],
+                        **({"error_code": result["error_code"]} if result["error_code"] else {}),
+                    }
+                    if device.get("user_id"):
+                        outcome["user_id"] = str(device["user_id"])
+                    outcomes.append(outcome)
+                    if status == "accepted":
+                        sent += 1
+                        continue
+                    failed += 1
+                    if status == "unregistered":
+                        try:
+                            db.table("artoro_push_devices").delete().eq("id", device["id"]).eq("token", device["token"]).execute()
+                        except Exception:
+                            pass
+                    else:
+                        # Release the reservation after a final failure so a later
+                        # event/job retry can attempt delivery again.
+                        try:
+                            db.table("artoro_push_delivery").delete().eq("event_key", event_key).eq("device_id", device["id"]).execute()
+                        except Exception:
+                            pass
+        finished_at = datetime.now(timezone.utc).isoformat()
+        _log_event(db, event_key, kind, copy_subkind, copy, audience, source, outcomes,
+                   started_at, finished_at, sent, failed, devices)
+        status = "completed" if failed == 0 and sent > 0 else ("skipped" if devices == 0 else ("partial_failure" if sent else "failed"))
+        return {"status": status, "accepted": sent, "failed": failed, "devices": devices}
+    except Exception as exc:
+        logger.warning("ARTORO native push event failed (%s)", type(exc).__name__)
+        return {"status": "failed"}
+
+
+def _iter_candidate_batches(db: Any, audience: str, user_id: Optional[str], owner: Optional[str]):
+    """Yield batches of devices, keeping each fetch bounded."""
+    if user_id is not None:
+        rows = list(_device_rows_user(db, user_id))
+        yield rows
+        return
+    # Gather in bounded pages of 100; dispatch uses reservations for dedupe.
+    batch: List[Dict[str, Any]] = []
+    for row in _candidate_rows(db, audience, None):
+        batch.append(row)
+        if len(batch) >= 100:
+            yield batch
+            batch = []
+    if batch:
+        yield batch
+
+
+def notify_from_telegram_delivery(db: Any, message: str, service_type: str,
+                                  channel_label: str) -> Dict[str, Any]:
+    """Mirror a successful Telegram channel delivery to the matching app audience."""
+    try:
+        service = (service_type or "").strip()
+        if not service or service in SKIPPED_SERVICE_TYPES or service.endswith(("_digest", "_job_report", "_run_report", "similarity_report")):
+            return {"status": "skipped"}
+        if service.startswith("step_failure"):
+            return {"status": "skipped"}
+        rule = next((mapping for prefix, mapping in TELEGRAM_RULES if service.startswith(prefix)), None)
+        if not rule:
+            return {"status": "skipped"}
+        label = (channel_label or "").upper()
+        if "VIP" in label:
+            audience = "pro"
+        elif "FREE" in label:
+            audience = "free"
+        else:
+            return {"status": "skipped"}
+        kind, subkind, title, body, href = rule
+        digest = hashlib.sha256((message or "").encode("utf-8")).hexdigest()[:16]
+        event_key = f"tg:{service}:{_cairo_date()}:{digest}"[:160]
+        return dispatch_event(db, kind, event_key, audience=audience, subkind=subkind,
+                              title=title, body=body, href=href, source="telegram")
+    except Exception as exc:
+        logger.warning("ARTORO telegram->push mapping failed (%s)", type(exc).__name__)
+        return {"status": "failed"}
+
+
+def notify_daily_report(db: Any, day: str, dry_run: bool = False) -> Dict[str, Any]:
+    if dry_run:
+        return {"status": "skipped"}
+    return dispatch_event(
+        db, "daily_report", f"daily_report:{day}", audience="all",
+        subkind="daily_report", title="التقرير اليومي",
+        body="تقرير إغلاق السوق اليومي جاهز — افتح ARTORO لقراءته.",
+        href="/reports", source="daily_report",
+    )
+
+
+@lru_cache(maxsize=1)
+def _database():
+    from supabase import create_client
+    url = os.getenv("SUPABASE_URL") or os.getenv("NEXT_PUBLIC_SUPABASE_URL")
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_SERVICE_KEY")
+    if not url or not key:
+        raise RuntimeError("ARTORO push database is not configured")
+    return create_client(url, key)
+
+
+def automation_device(user_id: Any) -> bool:
+    try:
+        settings = _settings()
+        if not settings:
+            return False
+        target = str(UUID(str(user_id)))
+        if settings[1] and settings[1] != target:
+            return False
+        return bool(_database().table("artoro_push_devices").select("id").eq(
+            "user_id", target).limit(1).execute().data)
+    except Exception as exc:
+        logger.warning("ARTORO native push device lookup failed (%s)", type(exc).__name__)
+        return False
+
+
+def automation_finished(user_id: Any, event_key: str) -> bool:
+    try:
+        result = dispatch_event(
+            _database(), "automation", event_key, user_id=user_id,
+            subkind="automation", title="الأتمتة المجدولة",
+            body="الأتمتة الشخصية خلصت — افتح ARTORO لمراجعة النتيجة.",
+            href="/chat", source="automation",
+        )
+        return bool(result.get("accepted"))
+    except Exception as exc:
+        logger.warning("ARTORO native push automation failed (%s)", type(exc).__name__)
+        return False
+
+
+def health(check_auth: bool = False) -> Dict[str, Any]:
+    settings = _settings()
+    configured = bool(os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON")) or os.getenv("GOOGLE_APPLICATION_CREDENTIALS") is not None
+    result: Dict[str, Any] = {
+        "enabled": settings is not None,
+        "mode": os.getenv("ARTORO_ANDROID_PUSH_MODE", ""),
+        "package": os.getenv("ARTORO_ANDROID_PUSH_PACKAGE", ""),
+        "firebase_configured": configured,
+    }
+    if check_auth:
+        try:
+            _access_token()
+            result["firebase_auth"] = True
+        except Exception as exc:
+            result["firebase_auth"] = False
+            result["firebase_error"] = type(exc).__name__
+    return result

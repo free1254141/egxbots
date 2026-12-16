@@ -1,0 +1,231 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+
+type AdminDevice = { id: string; user_id: string; seen_at: string | null; active: boolean };
+type AdminEvent = {
+  event_key: string;
+  kind: string;
+  subkind?: string;
+  title?: string;
+  status: string;
+  devices: number;
+  accepted: number;
+  failed: number;
+  finished_at?: string;
+  source?: string;
+  results?: Array<{ status: string; error_code?: string }>;
+};
+type AdminData = {
+  ok: boolean;
+  config: { enrollmentMode: string; enrollmentEnabled: boolean; packageName: string; firebase: { configured: boolean; projectId: string | null } };
+  summary: { devices_total: number; devices_active: number; events: number; accepted: number; failed: number; errors: Record<string, number> };
+  devices: AdminDevice[];
+  events: AdminEvent[];
+};
+
+function fmt(value?: string | null) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("ar-EG", { dateStyle: "medium", timeStyle: "short" });
+}
+
+export default function AndroidPushAdminClient() {
+  const [data, setData] = useState<AdminData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [testUserId, setTestUserId] = useState("");
+  const [version, setVersion] = useState("1.0.2");
+  const [confirmBroadcast, setConfirmBroadcast] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const response = await fetch("/api/admin/android-push", { cache: "no-store", credentials: "same-origin" });
+      const body = await response.json().catch(() => ({}));
+      if (response.ok) setData(body as AdminData);
+      else setNotice("تعذر تحميل بيانات الإشعارات.");
+    } catch {
+      setNotice("فيه مشكلة في الاتصال.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  async function postAction(body: object) {
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await fetch("/api/admin/android-push", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (response.ok && result.ok) {
+        setNotice(`تم قبول الإشعار: ${result.event?.accepted || 0} من ${result.event?.devices || 0} جهاز.`);
+        await load();
+      } else if (result.error === "already_sent") {
+        setNotice("إشعار التحديث ده اتبعت النهارده بالفعل. استخدم «إعادة الإرسال» لو متأكد.");
+      } else if (result.error === "no_device") {
+        setNotice("مفيش أجهزة مرتبطة بالحساب ده.");
+      } else if (result.error === "no_devices") {
+        setNotice("مفيش أجهزة نشطة.");
+      } else if (result.error === "firebase_not_configured") {
+        setNotice("إعدادات Firebase مش مكتملة على السيرفر.");
+      } else {
+        setNotice("العملية ما كملتش. راجع الحالة وحاول تاني.");
+      }
+    } catch {
+      setNotice("فيه مشكلة في الاتصال.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const button = "min-h-10 rounded-lg border-2 border-black dark:border-white px-4 py-2 text-xs font-black";
+
+  return (
+    <main dir="rtl" className="min-h-screen bg-white dark:bg-zinc-950 px-4 py-6 text-black dark:text-white md:px-8">
+      <div className="mx-auto max-w-6xl space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-black">إشعارات أندرويد (Firebase)</h1>
+            <p className="text-xs opacity-70">متابعة الأجهزة المرتبطة ونتائج الإرسال والأخطاء.</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <a href="/admin" className={button}>رجوع للأدمن</a>
+            <button type="button" className={button} disabled={loading} onClick={() => void load()}>تحديث</button>
+          </div>
+        </div>
+
+        {notice && <p role="status" className="rounded-xl border-2 border-black dark:border-white p-3 text-sm">{notice}</p>}
+
+        {loading && !data && <p>جارٍ التحميل…</p>}
+
+        {data && (
+          <>
+            <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-2xl border-2 border-black p-4 dark:border-white">
+                <p className="text-xs opacity-70">Firebase</p>
+                <p className={`mt-1 text-lg font-black ${data.config.firebase.configured ? "text-emerald-600" : "text-red-600"}`}>
+                  {data.config.firebase.configured ? "مُعد بالكامل" : "ناقص الإعدادات"}
+                </p>
+                <p className="text-[11px] opacity-70">{data.config.firebase.projectId || "saas-stocks"}</p>
+              </div>
+              <div className="rounded-2xl border-2 border-black p-4 dark:border-white">
+                <p className="text-xs opacity-70">تفعيل التسجيل</p>
+                <p className="mt-1 text-lg font-black">{data.config.enrollmentEnabled ? "مفعّل لكل المستخدمين" : data.config.enrollmentMode}</p>
+                <p className="text-[11px] opacity-70">{data.config.packageName || "—"}</p>
+              </div>
+              <div className="rounded-2xl border-2 border-black p-4 dark:border-white">
+                <p className="text-xs opacity-70">الأجهزة</p>
+                <p className="mt-1 text-lg font-black">{data.summary.devices_active} نشط / {data.summary.devices_total}</p>
+                <p className="text-[11px] opacity-70">نشط خلال 60 يوم</p>
+              </div>
+              <div className="rounded-2xl border-2 border-black p-4 dark:border-white">
+                <p className="text-xs opacity-70">آخر 100 حدث</p>
+                <p className="mt-1 text-lg font-black">{data.summary.accepted} مقبول / {data.summary.failed} فشل</p>
+                <p className="text-[11px] opacity-70">{data.summary.events} حدث مسجل</p>
+              </div>
+            </section>
+
+            {Object.keys(data.summary.errors).length > 0 && (
+              <section className="rounded-2xl border-2 border-black p-4 dark:border-white">
+                <h2 className="font-black">توزيع الأخطاء</h2>
+                <div className="mt-2 flex flex-wrap gap-2 text-xs">
+                  {Object.entries(data.summary.errors).map(([code, count]) => (
+                    <span key={code} className="rounded-full border px-2 py-1 font-mono">{code}: {count}</span>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <section className="grid gap-4 lg:grid-cols-2">
+              <div className="space-y-2 rounded-2xl border-2 border-black p-4 dark:border-white">
+                <h2 className="font-black">إرسال إشعار تجريبي لحساب</h2>
+                <div className="flex flex-wrap gap-2">
+                  <input value={testUserId} onChange={(event) => setTestUserId(event.target.value)} dir="ltr"
+                    placeholder="Supabase user UUID" className="min-h-10 flex-1 rounded-lg border px-3 text-xs" />
+                  <button type="button" className={button} disabled={busy || !testUserId.trim()}
+                    onClick={() => void postAction({ action: "test_user", user_id: testUserId })}>إرسال تجريبي</button>
+                </div>
+              </div>
+              <div className="space-y-2 rounded-2xl border-2 border-black p-4 dark:border-white">
+                <h2 className="font-black">بث إشعار تحديث التطبيق</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input value={version} onChange={(event) => setVersion(event.target.value)} dir="ltr"
+                    className="min-h-10 w-28 rounded-lg border px-3 text-xs" />
+                  <button type="button" className={button} disabled={busy}
+                    onClick={() => {
+                      if (!confirmBroadcast) { setConfirmBroadcast(true); return; }
+                      setConfirmBroadcast(false);
+                      void postAction({ action: "broadcast_update", version });
+                    }}>{confirmBroadcast ? "تأكيد الإرسال للكل" : "إرسال تحديث"}</button>
+                  <button type="button" className={button} disabled={busy}
+                    onClick={() => {
+                      if (!confirmBroadcast) { setConfirmBroadcast(true); return; }
+                      setConfirmBroadcast(false);
+                      void postAction({ action: "broadcast_update", version, force: true });
+                    }}>{confirmBroadcast ? "تأكيد إعادة الإرسال" : "إعادة الإرسال (قسري)"}</button>
+                </div>
+              </div>
+            </section>
+
+            <section className="rounded-2xl border-2 border-black p-4 dark:border-white">
+              <h2 className="font-black">آخر الأجهزة</h2>
+              <div className="mt-2 overflow-x-auto">
+                <table className="w-full text-right text-xs">
+                  <thead className="opacity-70">
+                    <tr><th className="p-2">User ID</th><th className="p-2">Device</th><th className="p-2">آخر ظهور</th><th className="p-2">الحالة</th></tr>
+                  </thead>
+                  <tbody>
+                    {data.devices.map((device) => (
+                      <tr key={device.id} className="border-t border-black/20 dark:border-white/20">
+                        <td className="p-2 font-mono" dir="ltr">{device.user_id}</td>
+                        <td className="p-2 font-mono" dir="ltr">{device.id.slice(0, 8)}</td>
+                        <td className="p-2">{fmt(device.seen_at)}</td>
+                        <td className="p-2">{device.active ? "نشط" : "قديم"}</td>
+                      </tr>
+                    ))}
+                    {data.devices.length === 0 && <tr><td colSpan={4} className="p-4 text-center opacity-70">مفيش أجهزة مسجلة.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section className="rounded-2xl border-2 border-black p-4 dark:border-white">
+              <h2 className="font-black">آخر عمليات الإرسال</h2>
+              <div className="mt-2 overflow-x-auto">
+                <table className="w-full text-right text-xs">
+                  <thead className="opacity-70">
+                    <tr><th className="p-2">الوقت</th><th className="p-2">النوع</th><th className="p-2">الحالة</th><th className="p-2">مقبول / فشل</th><th className="p-2">الأخطاء</th><th className="p-2">المصدر</th></tr>
+                  </thead>
+                  <tbody>
+                    {data.events.map((event) => (
+                      <tr key={event.event_key} className="border-t border-black/20 dark:border-white/20">
+                        <td className="p-2 whitespace-nowrap">{fmt(event.finished_at)}</td>
+                        <td className="p-2">{event.kind}{event.subkind ? ` / ${event.subkind}` : ""}</td>
+                        <td className="p-2">{event.status}</td>
+                        <td className="p-2 font-mono" dir="ltr">{event.accepted} / {event.failed}</td>
+                        <td className="p-2 font-mono" dir="ltr">
+                          {Array.from(new Set((event.results || []).map((item) => item.error_code).filter(Boolean))).join(", ") || "—"}
+                        </td>
+                        <td className="p-2">{event.source || "—"}</td>
+                      </tr>
+                    ))}
+                    {data.events.length === 0 && <tr><td colSpan={6} className="p-4 text-center opacity-70">مفيش عمليات إرسال مسجلة.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        )}
+      </div>
+    </main>
+  );
+}

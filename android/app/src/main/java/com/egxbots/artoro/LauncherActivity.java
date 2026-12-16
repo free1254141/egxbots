@@ -1,5 +1,5 @@
 /*
- * Copyright 2020 Google Inc.
+ * Copyright 2020 Google Inc. All Rights Reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,22 +15,62 @@
  */
 package com.egxbots.artoro;
 
+import android.content.ComponentName;
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-
-
+import java.util.Collections;
 
 public class LauncherActivity
         extends com.google.androidbrowserhelper.trusted.LauncherActivity {
-    
+    private static final String ORIGIN = "https://egxbots.com";
+    private Object nativeBridge;
 
-    
+    @Override
+    protected boolean shouldLaunchImmediately() {
+        return !getResources().getBoolean(R.bool.artoroNativePushPilot);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code == 992 && nativeBridge != null) {
+            String method = results.length > 0
+                    && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ? "enroll" : "permissionDenied";
+            try { nativeBridge.getClass().getMethod(method).invoke(nativeBridge); }
+            catch (ReflectiveOperationException ignored) {}
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (nativeBridge != null) {
+            try { nativeBridge.getClass().getMethod("destroy").invoke(nativeBridge); }
+            catch (ReflectiveOperationException ignored) {}
+        }
+        super.onDestroy();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (getResources().getBoolean(R.bool.artoroNativePushPilot)) {
+            try {
+                nativeBridge = Class.forName("com.egxbots.artoro.push.NativePushBridge")
+                        .getConstructor(android.app.Activity.class, Uri.class)
+                        .newInstance(this, getLaunchingUrl());
+            } catch (ReflectiveOperationException error) {
+                try { super.launchTwa(); } catch (Throwable ignored) { finish(); }
+            }
+        }
+        publishNativePushShortcut();
+        refreshNativePushLink();
         // Setting an orientation crashes the app due to the transparent background on Android 8.0
         // Oreo and below. We only set the orientation on Oreo and above. This only affects the
         // splash screen and Chrome will still respect the orientation.
@@ -42,13 +82,73 @@ public class LauncherActivity
         }
     }
 
+    private void refreshNativePushLink() {
+        if (!getResources().getBoolean(R.bool.artoroNativePushPilot)) return;
+        try {
+            Class.forName("com.egxbots.artoro.push.NativePushLink")
+                    .getMethod("onLaunch", android.content.Context.class).invoke(null, this);
+        } catch (ReflectiveOperationException | LinkageError ignored) {}
+    }
+
+    private void publishNativePushShortcut() {
+        if (!getResources().getBoolean(R.bool.artoroNativePushPilot)
+                || Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) {
+            return;
+        }
+        ShortcutManager shortcuts = getSystemService(ShortcutManager.class);
+        if (shortcuts == null || shortcuts.isRateLimitingActive()) {
+            return;
+        }
+        String id = "artoro-native-push-settings";
+        for (ShortcutInfo existing : shortcuts.getDynamicShortcuts()) {
+            if (id.equals(existing.getId())) {
+                return;
+            }
+        }
+        Intent pilot = new Intent(Intent.ACTION_VIEW);
+        pilot.setClassName(this, "com.egxbots.artoro.push.NativePushPilotActivity");
+        String label = getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ar")
+                ? "الإشعارات" : "Notifications";
+        try {
+            shortcuts.addDynamicShortcuts(Collections.singletonList(
+                    new ShortcutInfo.Builder(this, id)
+                            .setActivity(new ComponentName(this, LauncherActivity.class))
+                            .setShortLabel(label)
+                            .setIcon(Icon.createWithResource(this, R.drawable.shortcut_0))
+                            .setIntent(pilot)
+                            .build()));
+        } catch (IllegalArgumentException | IllegalStateException ignored) {
+            // A launcher lacking a free shortcut slot must not block opening ARTORO.
+        }
+    }
+
+    private static String pathFor(String kind, String subkind) {
+        String sub = subkind == null ? "" : subkind;
+        if ("daily_report".equals(sub) || "daily_report".equals(kind)) return "/reports";
+        if ("update".equals(sub)) return "/profile/android-push";
+        if ("short_swing".equals(sub)) return "/scanner/backtests?tab=short_swings";
+        if ("scanner_alert".equals(sub)) return "/scanner/technical";
+        if ("no_buy".equals(sub) || "market_outlook".equals(sub)) return "/chat";
+        if ("weekly_report".equals(sub) || "recommendation_new".equals(sub)
+                || "recommendation_update".equals(sub) || "recommendation_exit".equals(sub)
+                || "signal".equals(kind)) return "/scanner/backtests?tab=bots";
+        if ("automation".equals(kind)) return "/chat?source=twa";
+        return "/";
+    }
+
     @Override
     protected Uri getLaunchingUrl() {
-        // Get the original launch Url.
-        Uri uri = super.getLaunchingUrl();
-
-        
-
-        return uri;
+        if ("com.egxbots.artoro.PUSH_OPEN".equals(getIntent().getAction())
+                || getIntent().getStringExtra("href") != null) {
+            String href = getIntent().getStringExtra("href");
+            String path;
+            if (href != null && href.length() <= 300 && href.startsWith("/") && !href.startsWith("//")) {
+                path = href;
+            } else {
+                path = pathFor(getIntent().getStringExtra("kind"), getIntent().getStringExtra("subkind"));
+            }
+            return Uri.parse(ORIGIN + path);
+        }
+        return super.getLaunchingUrl();
     }
 }

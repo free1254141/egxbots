@@ -314,6 +314,25 @@ def release_dispatch_slot(dispatch_id: Optional[str]):
         logger.warning(f"[SCANNER_LOCK] release_dispatch_slot error: {e}")
 
 
+def _mirror_scanner_alert_push(chat_id: str, text: str) -> None:
+    try:
+        from api.artoro_native_push import _database, _settings, notify_from_telegram_delivery
+        if not _settings():
+            return
+        target = str(chat_id or "").split("_", 1)[0].strip()
+        vip = str(os.getenv("TELEGRAM_PRO_CHAT_ID") or "-1003906516349").split("_", 1)[0].strip()
+        free = str(os.getenv("TELEGRAM_FREE_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID") or "-1002083067817").split("_", 1)[0].strip()
+        if target == vip:
+            label = "VIP_NOTIFY"
+        elif target == free:
+            label = "TELEGRAM_FREE"
+        else:
+            return
+        notify_from_telegram_delivery(_database(), text, "scanner_alert", label)
+    except Exception:
+        pass
+
+
 def send_telegram_alert(chat_id: str, text: str, timeout: int = 15) -> Any:
     """Send a Telegram message. Returns True on success, the real message id when the
     provider returns one, and False on failure. Callers must use `_message_id_of`."""
@@ -341,6 +360,7 @@ def send_telegram_alert(chat_id: str, text: str, timeout: int = 15) -> Any:
                 wait_for_delivery=True,
             )
             if sent:
+                _mirror_scanner_alert_push(chat_id, text)
                 return True
     except Exception as e:
         logger.warning(f"[SCANNER_PY] get_telegram_bot delivery failed: {e}")
@@ -382,6 +402,7 @@ def send_telegram_alert(chat_id: str, text: str, timeout: int = 15) -> Any:
 
             if resp.status_code == 200 and res_json.get("ok"):
                 msg_id = res_json.get("result", {}).get("message_id")
+                _mirror_scanner_alert_push(chat_id, text)
                 return msg_id if msg_id else True
 
             # If HTML parse error or rejected, retry without parse_mode
