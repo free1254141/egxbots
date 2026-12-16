@@ -14,7 +14,7 @@ export default function Footer() {
   const isAr = language === "ar";
   const pathname = usePathname();
 
-  if (pathname === "/antigrafity" || pathname?.startsWith("/antigrafity") || pathname === "/chat" || pathname?.startsWith("/chat") || pathname === "/chart" || pathname?.startsWith("/chart")) {
+  if (pathname === "/antigrafity" || pathname?.startsWith("/antigrafity") || pathname === "/chat" || pathname?.startsWith("/chat") || pathname === "/chart" || pathname?.startsWith("/chart") || pathname === "/profile/android-push" || pathname?.startsWith("/profile/android-push/")) {
     return null;
   }
 
