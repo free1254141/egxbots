@@ -43,7 +43,7 @@ test("chat history has one intentional toggle at a time", () => {
 });
 
 
-test("loading auth and entitlements never flashes login, free quota or a composer", () => {
+test("signed-in users can draft while access loads without sending or showing a quota", () => {
     chat.isInitializing = true; mockUser = null;
     const {rerender}=render(<ChatWidget />);
     expect(screen.getByRole("status").textContent).toContain("جاري تجهيز الشات");
@@ -51,16 +51,23 @@ test("loading auth and entitlements never flashes login, free quota or a compose
     expect(screen.queryByPlaceholderText("اسأل ARTORO...")).toBeNull();
     mockUser={id:"user",email:"test@example.com"}; rerender(<ChatWidget />);
     expect(screen.queryByText("Unlimited ♾️")).toBeNull();
-    expect(screen.queryByPlaceholderText("اسأل ARTORO...")).toBeNull();
+    const input = screen.getByPlaceholderText("اسأل ARTORO...") as HTMLTextAreaElement;
+    sendMessage.mockClear();
+    fireEvent.change(input, {target:{value:"حلل سهم COMI"}});
+    fireEvent.keyDown(input, {key:"Enter"});
+    expect((screen.getByTitle("إرسال") as HTMLButtonElement).disabled).toBe(true);
+    expect(sendMessage).not.toHaveBeenCalled();
     chat.isInitializing=false; rerender(<ChatWidget />);
-    expect(screen.getByPlaceholderText("اسأل ARTORO...")).toBeTruthy();
+    expect(screen.getByPlaceholderText("اسأل ARTORO...")).toBe(input);
+    expect(input.value).toBe("حلل سهم COMI");
+    expect((screen.getByTitle("إرسال") as HTMLButtonElement).disabled).toBe(false);
 });
 test("confirmed guests see login; access failure offers retry rather than login", () => {
     mockUser=null; const {rerender}=render(<ChatWidget />);
     expect(screen.getByText("تسجيل الدخول مطلوب")).toBeTruthy();
     mockUser={id:"user",email:"test@example.com"}; chat.accessError=true; rerender(<ChatWidget />);
     expect(screen.queryByText("تسجيل الدخول مطلوب")).toBeNull();
-    expect(screen.queryByPlaceholderText("اسأل ARTORO...")).toBeNull();
+    expect((screen.getByTitle("إرسال") as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button",{name:"إعادة المحاولة"}));
     expect(chat.retryAccess).toHaveBeenCalledTimes(1);
     chat.accessError=false;

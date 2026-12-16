@@ -27,6 +27,8 @@ export type AnswerStageItem = {
     status: "pending" | "in_progress" | "done";
 };
 
+const CHAT_ACCESS_TIMEOUT_MS = 12_000;
+
 const _RAW_STATUS_CODES = new Set(["thinking", "vision", "executing_tools", "quant_engine", "generating", "cached"]);
 
 export function createInitialAnswerStages(opts?: { hasImages?: boolean; isVoiceNote?: boolean }): AnswerStageItem[] {
@@ -1524,16 +1526,26 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         accessRequestRef.current = request;
 
         request.promise = (async () => {
+            const controller = new AbortController();
+            let timeout: ReturnType<typeof setTimeout> | undefined;
+            const deadline = new Promise<never>((_, reject) => {
+                timeout = setTimeout(() => {
+                    reject(new Error("CHAT_ACCESS_TIMEOUT"));
+                    controller.abort();
+                }, CHAT_ACCESS_TIMEOUT_MS);
+            });
 
             try {
+                const loadAccess = async () => {
+                    const res = await hfAuthFetch("/api/ai-chat?action=sessions", {
+                        headers: getAuthHeaders(),
+                        signal: controller.signal,
+                    }, { requireToken: true });
 
-                const res = await hfAuthFetch("/api/ai-chat?action=sessions", {
-                    headers: { ...getAuthHeaders() },
-                }, { requireToken: true });
-
-                if (!res.ok) throw new Error("CHAT_ACCESS_UNAVAILABLE");
-
-                const data = await res.json();
+                    if (!res.ok) throw new Error("CHAT_ACCESS_UNAVAILABLE");
+                    return res.json();
+                };
+                const data = await Promise.race([loadAccess(), deadline]);
 
                 if (accessOwnerRef.current !== owner) return;
 
@@ -1673,6 +1685,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
             } finally {
 
+                clearTimeout(timeout);
                 if (accessRequestRef.current === request) accessRequestRef.current = null;
 
             }
@@ -1681,7 +1694,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
         return request.promise;
 
-    }, [setActiveSessionId, setSessions, fetchSessionMessages]);
+    }, [setActiveSessionId, setSessions, fetchSessionMessages, getAuthHeaders]);
 
 
 

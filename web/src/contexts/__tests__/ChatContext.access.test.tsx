@@ -67,3 +67,20 @@ test('returning to an open chat refreshes stale quota once in the background',as
   await act(async()=>{resolve(response(4));});expect(chat.remainingQuota).toBe(4);
  } finally {now.mockRestore();}
 });
+
+test('a stalled access request times out and leaves a working retry', async () => {
+ jest.useFakeTimers();
+ try {
+  mockAuth={user:{id:'A'},loading:false};
+  (fetch as jest.Mock).mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce(response(3));
+  render(tree());
+  expect(chat.isInitializing).toBe(true);
+  await act(async () => { jest.advanceTimersByTime(12_000); });
+  expect((fetch as jest.Mock).mock.calls[0][1].signal.aborted).toBe(true);
+  expect(chat.isInitializing).toBe(false);
+  expect(chat.accessError).toBe(true);
+  await act(async () => { chat.retryAccess(); });
+  expect(chat.accessError).toBe(false);
+  expect(chat.remainingQuota).toBe(3);
+ } finally { jest.useRealTimers(); }
+});

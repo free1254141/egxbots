@@ -124,6 +124,13 @@ const chatSchema = {
 export default function ChatPage() {
   return (
     <>
+      {process.env.NEXT_PUBLIC_DIRECT_HF !== "false" && (
+        <link
+          rel="preconnect"
+          href={process.env.NEXT_PUBLIC_HF_DIRECT_URL || "https://weeasdwee-ai-bot.hf.space"}
+          crossOrigin="anonymous"
+        />
+      )}
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(chatSchema).replace(/</g, "\\u003c") }}

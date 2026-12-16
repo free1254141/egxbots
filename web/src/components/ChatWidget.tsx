@@ -483,6 +483,7 @@ export default function ChatWidget() {
     }, [sendMessage]);
 
     const handleSendVoiceNote = async (audioBlob: Blob, transcript: string, duration: number) => {
+        if (!user || isInitializing || accessError) return;
         setIsRecordingVoiceNote(false);
         const localBlobUrl = URL.createObjectURL(audioBlob);
         let resolvedTranscript = (transcript || "").trim();
@@ -901,6 +902,8 @@ export default function ChatWidget() {
         );
     }
 
+    const waitingForAccess = isInitializing || accessError;
+
     return (
         <div
             data-artoro-update-block
@@ -1165,7 +1168,7 @@ export default function ChatWidget() {
                     {isInitializing ? (
                         <div role="status" aria-live="polite" className="h-full min-h-[220px] flex flex-col items-center justify-center gap-3 text-sm text-zinc-500 dark:text-zinc-400">
                             <Loader2 aria-hidden="true" className="h-6 w-6 motion-safe:animate-spin text-amber-500" />
-                            <span>جاري تجهيز الشات...</span>
+                            <span>{language === "ar" ? "جاري تجهيز الشات..." : "Getting chat ready..."}</span>
                         </div>
                     ) : accessError ? (
                         <div role="alert" className="h-full min-h-[220px] flex flex-col items-center justify-center gap-3 text-sm text-zinc-500 dark:text-zinc-400">
@@ -1601,7 +1604,7 @@ export default function ChatWidget() {
 
                 {/* Input Form */}
                 <div className="p-3 sm:p-4 border-t border-slate-200/80 dark:border-white/20 bg-white/95 dark:bg-black shrink-0 min-w-0 overflow-hidden">
-                    {isInitializing || accessError ? null : user ? (
+                    {user ? (
                         <>
                         <form onSubmit={handleSubmit} className={`space-y-2 mx-auto w-full transition-all duration-300 ${isWideView ? "max-w-[96%] lg:max-w-[94%] xl:max-w-[1560px] 2xl:max-w-[1720px]" : "max-w-3xl lg:max-w-4xl"}`}>
                             {/* Image Previews List */}
@@ -1659,7 +1662,7 @@ export default function ChatWidget() {
                                         }
                                         fileInputRef.current?.click();
                                     }}
-                                    disabled={isLoading}
+                                    disabled={isLoading || waitingForAccess}
                                     className="h-9 w-9 shrink-0 rounded-xl bg-slate-100 dark:bg-black hover:bg-slate-200 dark:hover:bg-zinc-900 border border-slate-200 dark:border-white/30 text-slate-600 dark:text-white flex items-center justify-center transition-all disabled:opacity-50 relative mb-0.5"
                                     title={language === "ar" ? "إرفاق صور للتحليل" : "Attach images for analysis"}
                                 >
@@ -1675,7 +1678,7 @@ export default function ChatWidget() {
                                 <button
                                     type="button"
                                     onClick={() => setIsRecordingVoiceNote(true)}
-                                    disabled={isLoading}
+                                    disabled={isLoading || waitingForAccess}
                                     className="h-9 w-9 shrink-0 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center transition-all disabled:opacity-50 cursor-pointer shadow-xs active:scale-95 relative mb-0.5"
                                     title={language === "ar" ? "تسجيل رسالة صوتية (Voice Note)" : "Record voice note"}
                                     aria-label="تسجيل فويس نوت"
@@ -1707,7 +1710,7 @@ export default function ChatWidget() {
                                 <button
                                     type={isLoading ? "button" : "submit"}
                                     onClick={isLoading ? () => stopResponding() : undefined}
-                                    disabled={!isLoading && (!input.trim() && imagePreviews.length === 0)}
+                                    disabled={!isLoading && (waitingForAccess || (!input.trim() && imagePreviews.length === 0))}
                                     className={`h-10 w-10 shrink-0 rounded-xl border border-transparent dark:border-white/20 flex items-center justify-center transition-all mb-0.5 ${
                                         isLoading
                                             ? "bg-red-500 hover:bg-red-600 text-white cursor-pointer shadow-sm active:scale-95"
@@ -1818,7 +1821,7 @@ export default function ChatWidget() {
                                 : "ℹ️ AI outputs are for educational technical analysis only and not financial advice."}
                         </div>
                         </>
-                    ) : (
+                    ) : isInitializing ? null : (
                         <div className="text-center text-xs text-zinc-500 dark:text-zinc-400 py-1">
                             🔒 سجل الدخول أولاً لتتمكن من كتابة وإرسال الأسئلة.
                         </div>
