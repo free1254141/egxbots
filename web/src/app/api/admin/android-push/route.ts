@@ -154,7 +154,7 @@ export async function POST(req: NextRequest) {
       if (!uuidRe.test(userId) || !/^\\d{4}-\\d{2}-\\d{2}$/.test(day)
           || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) return reply({ error: "bad_request" }, 400);
       const { data: report, error: reportError } = await db.from("daily_social_reports")
-        .select("session_date,kind,job_run_id")
+        .select("session_date,kind,job_run_id,image_url,image_status")
         .eq("session_date", day).eq("kind", "market").eq("status", "ready")
         .eq("validation->>ok", "true").maybeSingle();
       if (reportError || !report) return reply({ error: "report_not_ready" }, 404);
@@ -166,6 +166,9 @@ export async function POST(req: NextRequest) {
       const devices: PushDevice[] = all.filter((device) => device.user_id === userId)
         .slice(0, 20).map((device) => ({ id: device.id, user_id: device.user_id, token: device.token }));
       if (devices.length === 0) return reply({ error: "no_device" }, 404);
+      const brandedImage = report.image_status === "ready" && typeof report.image_url === "string"
+        && report.image_url.startsWith(`https://gfcmaxbtscmizsakarvc.supabase.co/storage/v1/object/public/social-reports/${day}/`)
+        ? report.image_url : undefined;
       const event = await dispatchToDevices(db, {
         devices,
         message: {
@@ -174,7 +177,7 @@ export async function POST(req: NextRequest) {
           title: `تقرير وضع السوق — ${day}`,
           body: `تقرير جلسة ${day} جاهز للقراءة. افتح ARTORO للاطلاع على التحليل الكامل.`,
           href: `/reports/${day}/market`,
-          imageUrl: "https://egxbots.com/favicon_io/android-chrome-512x512.png",
+          imageUrl: brandedImage,
           eventKey: `admin_report_preview:${userId}:${day}:${Date.now()}`,
         },
         audience: `user:${userId}`,
