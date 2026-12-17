@@ -46,7 +46,8 @@ export async function GET(req: NextRequest) {
       const accepted = events.map((row: { payload: any }) => row.payload).filter((event: any) =>
         event && typeof event.event_key === "string" &&
         typeof event.href === "string" && event.href.startsWith("/") && !event.href.startsWith("//") &&
-        (event.results || []).some((result: any) => result.user_id === userId && result.status === "accepted"));
+        ((event.results || []).some((result: any) => result.user_id === userId && result.status === "accepted") ||
+         (event.audience === `user:${userId}` && Number(event.accepted) > 0)));
       if (accepted.length) {
         const { error } = await db.from("user_notifications").upsert(accepted.map((event: any) => ({
           user_id: userId, event_key: event.event_key, kind: event.kind || "push",
