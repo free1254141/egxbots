@@ -124,6 +124,24 @@ describe("hf-browser-client", () => {
     expect(shouldUseDirectHf()).toBe(false);
   });
 
+  it("loads authenticated chat through the same origin on Android", async () => {
+    delete process.env.JEST_WORKER_ID;
+    (global as any).window = { location: { hostname: "egxbots.com" } };
+    const priorAgent = navigator.userAgent;
+    Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Mozilla/5.0 (Linux; Android 14) Chrome/120" });
+    try {
+      const fetchMock = jest.fn().mockResolvedValue(new Response('{"sessions":[]}', { status: 200 }));
+      global.fetch = fetchMock as any;
+      const res = await hfAuthFetch("/api/ai-chat?action=sessions", undefined, { requireToken: true });
+      expect(res.ok).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith("/api/ai-chat?action=sessions", undefined);
+      expect(mockGetSession).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(navigator, "userAgent", { configurable: true, value: priorAgent });
+    }
+  });
+
   it("hfAuthFetch attaches Bearer token and credentials: omit on egxbots.com", async () => {
     delete process.env.JEST_WORKER_ID;
     (global as any).window = { location: { hostname: "egxbots.com" } };

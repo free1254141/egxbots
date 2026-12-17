@@ -27,7 +27,7 @@ export type AnswerStageItem = {
     status: "pending" | "in_progress" | "done";
 };
 
-const CHAT_ACCESS_TIMEOUT_MS = 12_000;
+const CHAT_ACCESS_TIMEOUT_MS = 24_000;
 
 const _RAW_STATUS_CODES = new Set(["thinking", "vision", "executing_tools", "quant_engine", "generating", "cached"]);
 
@@ -1545,7 +1545,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                     if (!res.ok) throw new Error("CHAT_ACCESS_UNAVAILABLE");
                     return res.json();
                 };
-                const data = await Promise.race([loadAccess(), deadline]);
+                const loadWithRetry = async () => {
+                    try {
+                        return await loadAccess();
+                    } catch (firstError) {
+                        if (controller.signal.aborted) throw firstError;
+                        await new Promise<void>((resolve) => setTimeout(resolve, 700));
+                        if (controller.signal.aborted) throw firstError;
+                        return loadAccess();
+                    }
+                };
+                const data = await Promise.race([loadWithRetry(), deadline]);
 
                 if (accessOwnerRef.current !== owner) return;
 
@@ -1762,13 +1772,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
     useEffect(() => {
 
-        if (!authLoading && userId && isOpen && Date.now() - accessCheckedAtRef.current >= 4_000) {
+        if (!authLoading && userId && isOpen && Date.now() - accessCheckedAtRef.current >= (accessError ? 60_000 : 4_000)) {
 
             void fetchSessions(userId, true);
 
         }
 
-    }, [isOpen, authLoading, userId, fetchSessions]);
+    }, [isOpen, authLoading, userId, accessError, fetchSessions]);
 
     useEffect(() => {
 
@@ -1778,7 +1788,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
             if (!isOpen && !window.location.pathname.startsWith("/chat")) return;
 
-            if (Date.now() - accessCheckedAtRef.current < 4_000) return;
+            if (Date.now() - accessCheckedAtRef.current < (accessError ? 60_000 : 4_000)) return;
 
             void fetchSessions(userId, true);
 
@@ -1796,7 +1806,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
         };
 
-    }, [authLoading, userId, isOpen, fetchSessions]);
+    }, [authLoading, userId, isOpen, accessError, fetchSessions]);
 
 
 
