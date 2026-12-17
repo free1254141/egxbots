@@ -492,6 +492,19 @@ def dispatch_event(db: Any, kind: str, event_key: str, *,
         finished_at = datetime.now(timezone.utc).isoformat()
         _log_event(db, event_key, kind, copy_subkind, copy, audience, source, outcomes,
                    started_at, finished_at, sent, failed, devices)
+        # Persist one inbox item per account even when several devices accepted it.
+        accepted_users = {row.get("user_id") for row in outcomes
+                          if row.get("status") == "accepted" and row.get("user_id")}
+        if accepted_users:
+            try:
+                db.table("user_notifications").upsert([{
+                    "user_id": uid, "event_key": event_key, "kind": kind,
+                    "title": copy_title, "body": copy_body, "href": copy_href,
+                    "created_at": finished_at,
+                } for uid in accepted_users], on_conflict="user_id,event_key",
+                    ignore_duplicates=True).execute()
+            except Exception as exc:
+                logger.warning("ARTORO notification inbox failed (%s)", type(exc).__name__)
         status = "completed" if failed == 0 and sent > 0 else ("skipped" if devices == 0 else ("partial_failure" if sent else "failed"))
         return {"status": status, "accepted": sent, "failed": failed, "devices": devices}
     except Exception as exc:
