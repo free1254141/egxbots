@@ -1772,13 +1772,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
     useEffect(() => {
 
-        if (!authLoading && userId && isOpen && Date.now() - accessCheckedAtRef.current >= 4_000) {
+        if (!authLoading && userId && isOpen && Date.now() - accessCheckedAtRef.current >= (accessError ? 60_000 : 4_000)) {
 
             void fetchSessions(userId, true);
 
         }
 
-    }, [isOpen, authLoading, userId, fetchSessions]);
+    }, [isOpen, authLoading, userId, accessError, fetchSessions]);
 
     useEffect(() => {
 
@@ -1788,7 +1788,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
             if (!isOpen && !window.location.pathname.startsWith("/chat")) return;
 
-            if (Date.now() - accessCheckedAtRef.current < 4_000) return;
+            if (Date.now() - accessCheckedAtRef.current < (accessError ? 60_000 : 4_000)) return;
 
             void fetchSessions(userId, true);
 
@@ -1806,7 +1806,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
         };
 
-    }, [authLoading, userId, isOpen, fetchSessions]);
+    }, [authLoading, userId, isOpen, accessError, fetchSessions]);
 
 
 
