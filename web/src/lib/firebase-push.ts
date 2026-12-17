@@ -21,6 +21,7 @@ export type PushMessage = {
   body: string;
   href: string;
   eventKey: string;
+  imageUrl?: string;
 };
 
 export type PushSendResult = {
@@ -148,7 +149,7 @@ export function buildPushPayload(token: string, message: PushMessage) {
   return {
     message: {
       token,
-      notification: { title, body },
+      notification: { title, body, ...(message.imageUrl ? { image: message.imageUrl } : {}) },
       data,
       android: {
         priority: "HIGH",
@@ -159,6 +160,7 @@ export function buildPushPayload(token: string, message: PushMessage) {
           visibility: "PRIVATE",
           tag: message.eventKey.slice(0, 160),
           click_action: "com.egxbots.artoro.PUSH_OPEN",
+          ...(message.imageUrl ? { image: message.imageUrl } : {}),
         },
       },
     },
