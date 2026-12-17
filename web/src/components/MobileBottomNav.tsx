@@ -5,6 +5,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Bell, BarChart3, Home, MessageCircle, UserRound, Menu } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
+import { useAuth } from "@/contexts/AuthContext";
 import { usesMobileBottomNav } from "@/lib/mobile-navigation";
 
 const items = [
@@ -24,6 +25,31 @@ export default function MobileBottomNav() {
     const pathname = usePathname();
     const tab = useSearchParams()?.get("tab");
     const [profileTab, setProfileTab] = useState("portfolio");
+    const [unread, setUnread] = useState(0);
+    const { user } = useAuth();
+    useEffect(() => {
+        if (!user?.id) { setUnread(0); return; }
+        let mounted = true;
+        const refresh = () => {
+            if (document.visibilityState !== "visible") return;
+            fetch("/api/notifications/inbox?count=1", { credentials: "same-origin", cache: "no-store" })
+                .then((response) => response.ok ? response.json() : null)
+                .then((data) => { if (mounted && data) setUnread(Number(data.unread) || 0); })
+                .catch(() => {});
+        };
+        const onCount = (event: Event) => setUnread(Number((event as CustomEvent<number>).detail) || 0);
+        refresh();
+        window.addEventListener("focus", refresh);
+        window.addEventListener("artoro-inbox-count", onCount);
+        document.addEventListener("visibilitychange", refresh);
+        return () => {
+            mounted = false;
+            window.removeEventListener("focus", refresh);
+            window.removeEventListener("artoro-inbox-count", onCount);
+            document.removeEventListener("visibilitychange", refresh);
+        };
+    }, [user?.id]);
+
     useEffect(() => {
         const sync = (event?: Event) => setProfileTab(
             event instanceof CustomEvent ? event.detail : window.location.hash.slice(1) || "portfolio"
@@ -63,7 +89,10 @@ export default function MobileBottomNav() {
                                 else window.dispatchEvent(new HashChangeEvent("hashchange"));
                             }}
                             className={`relative flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-0.5 text-center text-[10px] font-bold leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] ${selected ? "bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-300" : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"}`}>
-                            <Icon className="h-[19px] w-[19px]" aria-hidden="true" />
+                            <span className="relative">
+                                <Icon className="h-[19px] w-[19px]" aria-hidden="true" />
+                                {route === "/profile/android-push" && unread > 0 && <span className="absolute -end-3 -top-2 min-w-4 rounded-full bg-rose-500 px-0.5 text-[9px] leading-4 text-white" aria-label={ar ? unread + " إشعارات غير مقروءة" : unread + " unread notifications"}>{unread > 9 ? "9+" : unread}</span>}
+                            </span>
                             <span>{ar ? labelAr : en}</span>
                             <NavigationProgress />
                         </Link>

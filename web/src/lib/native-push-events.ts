@@ -123,5 +123,16 @@ export async function dispatchToDevices(db: any, options: {
     results: outcomes,
   };
   await logPushEvent(db, event);
+  // One inbox entry per user, even when two devices accept the same push.
+  const audienceUser = /^user:([0-9a-f-]{36})$/i.exec(options.audience)?.[1];
+  const users = [...new Set(outcomes.filter((item) => item.status === "accepted")
+    .map((item) => item.user_id || audienceUser).filter((id): id is string => Boolean(id)))];
+  if (users.length && event.href.startsWith("/") && !event.href.startsWith("//")) {
+    const { error } = await db.from("user_notifications").upsert(users.map((userId) => ({
+      user_id: userId, event_key: event.event_key, kind: event.kind,
+      title: event.title, body: event.body, href: event.href, created_at: event.finished_at,
+    })), { onConflict: "user_id,event_key", ignoreDuplicates: true });
+    if (error) console.error("[android-push] inbox persistence failed", error.message);
+  }
   return event;
 }

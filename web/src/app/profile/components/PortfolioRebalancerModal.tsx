@@ -198,7 +198,7 @@ export default function PortfolioRebalancerModal({
             ) : result ? (
               <div className="space-y-6 mt-5">
                 {/* Summary KPI Row */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
                   <div className="bg-zinc-50 dark:bg-zinc-900 border-2 border-zinc-200 dark:border-zinc-800 rounded-xl p-3.5 shadow-sm">
                     <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-bold">
                       {isAr ? "كفاءة وتوازن المحفظة" : "Portfolio Health"}
@@ -274,8 +274,8 @@ export default function PortfolioRebalancerModal({
                       </span>
                     </div>
 
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-[11px] sm:text-xs font-mono border-collapse">
+                    <div className="max-w-full overflow-x-auto rounded-xl" role="region" aria-label={isAr ? "جدول توزيع المحفظة" : "Portfolio allocation table"} tabIndex={0}>
+                      <table className="min-w-[620px] text-[11px] sm:text-xs font-mono border-collapse">
                         <thead>
                           <tr className="border-b border-indigo-200 dark:border-indigo-800 text-zinc-500 dark:text-zinc-400">
                             <th className="py-1.5 text-start font-black">{isAr ? "السهم" : "Stock"}</th>
@@ -402,11 +402,11 @@ export default function PortfolioRebalancerModal({
                       </span>
                     </h4>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div className="grid min-w-0 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
                       {result.replacements.map((rep) => (
                         <div
                           key={rep.symbol}
-                          className="bg-zinc-50 dark:bg-zinc-900 border-2 border-emerald-300 dark:border-emerald-500/40 rounded-xl p-4 flex flex-col justify-between space-y-3 shadow-sm"
+                          className="min-w-0 bg-zinc-50 dark:bg-zinc-900 border-2 border-emerald-300 dark:border-emerald-500/40 rounded-xl p-3 sm:p-4 flex flex-col justify-between space-y-3 shadow-sm"
                         >
                           <div>
                             <div className="flex items-center justify-between">

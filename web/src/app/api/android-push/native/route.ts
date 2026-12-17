@@ -118,7 +118,7 @@ export async function POST(req: NextRequest) {
         if (!allowed) return reply({ error: "not_ready" }, 503);
         if (!firebasePushStatus().configured) return reply({ error: "firebase_not_configured" }, 503);
         const userDevices = await devicesForUser(db, data.user.id);
-        const devices = userDevices.slice(0, 20).map((item) => ({ id: item.id, token: item.token }));
+        const devices = userDevices.slice(0, 20).map((item) => ({ id: item.id, user_id: data.user.id, token: item.token }));
         if (devices.length === 0) return reply({ error: "no_device" }, 409);
         const cooldownKey = `artoro_push_cooldown_${data.user.id}`;
         const now = Date.now();
