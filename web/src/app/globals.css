@@ -1462,3 +1462,61 @@ html.dark .onboarding-example { background: #27230f; color: #fef9c3; }
   padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
     max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
 }
+
+
+/* Strategy detail controls: keep complete labels readable on narrow Android screens. */
+@media (max-width: 639px) {
+  .strategy-subtabs {
+    gap: 0.5rem;
+    padding: 0.5rem;
+  }
+  .strategy-subtabs > button {
+    min-width: 0;
+    min-height: 76px;
+    padding: 0.55rem;
+    align-items: stretch;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.35rem;
+    border-radius: 0.65rem;
+    text-align: start;
+  }
+  .strategy-subtabs > button > div {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
+    overflow: visible;
+    white-space: normal;
+    align-items: flex-start;
+    gap: 0.4rem;
+  }
+  .strategy-subtabs > button > div > svg { flex: none; margin-top: 0.15rem; }
+  .strategy-subtabs > button > div > span {
+    display: block;
+    min-width: 0;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
+    font-size: 0.75rem;
+  }
+  .strategy-subtabs > button > span {
+    align-self: flex-end;
+    font-size: 0.7rem;
+    line-height: 1.25rem;
+  }
+  .strategy-kpis { gap: 0.65rem; }
+  .strategy-kpis > div { min-width: 0; padding: 0.8rem; }
+  .strategy-kpis > div > div:first-child { gap: 0.4rem; align-items: flex-start; }
+  .strategy-kpis > div > div:first-child > span {
+    min-width: 0;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+  .strategy-kpis > div > div:first-child > div { flex: none; }
+  .strategy-kpis > div > div:nth-child(2) { overflow-wrap: anywhere; }
+}
+@media (max-width: 390px) {
+  .strategy-kpis { grid-template-columns: minmax(0, 1fr); }
+}
