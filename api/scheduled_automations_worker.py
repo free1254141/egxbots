@@ -1006,6 +1006,22 @@ def _build_automation_snapshot_context(
                     entry_f = 0.0
                 raw_port_positions.append((psym, pname, pos_curr, p.get("quantity"), entry_f))
 
+        held_symbols = set()
+        for p in raw_port_positions:
+            try:
+                if float(p[3] or 0) > 0:
+                    held_symbols.add(p[0])
+            except (TypeError, ValueError):
+                continue
+        stale_targets = [s for s in extracted_syms if s not in held_symbols]
+        if stale_targets:
+            sections.append(
+                "تنبيه مراكز حالية: الرموز الواردة في نص المهمة التالية ليست مراكز مفتوحة مسجلة الآن: "
+                + ", ".join(stale_targets[:15])
+                + ". تعامل معها كقائمة متابعة ثابتة فقط؛ لا تقل للمشترك أن يبيع منها مركزاً يملكه. "
+                "لا تغيّر المهمة المحفوظة تلقائياً."
+            )
+
     # 2. Specific Symbols (all up to 30, deduplicated to latest row per symbol) or Top Bullish Market Indicators.
     # CRITICAL: If this is a personal portfolio check for an account with 0 open positions and no explicit symbols,
     # NEVER inject 10 random market stocks into `rows` (causes false "portfolio/candidate holdings" analysis).

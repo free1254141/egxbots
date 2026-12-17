@@ -6,6 +6,7 @@ never blocks.
 """
 
 import asyncio
+import base64
 import contextvars
 import json
 import math
@@ -15,8 +16,10 @@ import sys
 import threading
 import time
 import urllib.request
+import urllib.error
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Sequence, Set, Tuple
+from uuid import NAMESPACE_URL, uuid5
 import pytz
 
 from api.stock_ai import _init_supabase, supabase
@@ -83,6 +86,24 @@ _TG_PORTFOLIO_CTX: contextvars.ContextVar[Optional[int]] = contextvars.ContextVa
 )
 _TG_PORTFOLIO_LOCKS: Dict[int, threading.Lock] = {}
 _TG_PORTFOLIO_META_LOCK = threading.Lock()
+
+_PORTFOLIO_TRANSACTION_CTX: contextvars.ContextVar[Optional[Dict[str, str]]] = contextvars.ContextVar(
+    "artoro_portfolio_transaction", default=None
+)
+
+
+def set_portfolio_transaction_context(
+    user_id: Optional[str], client_message_id: Optional[str], access_token: Optional[str]
+) -> contextvars.Token:
+    return _PORTFOLIO_TRANSACTION_CTX.set({
+        "user_id": str(user_id or ""),
+        "client_message_id": str(client_message_id or "")[:180],
+        "access_token": str(access_token or ""),
+    } if user_id else None)
+
+
+def reset_portfolio_transaction_context(token: contextvars.Token) -> None:
+    _PORTFOLIO_TRANSACTION_CTX.reset(token)
 
 
 def set_telegram_portfolio_context(telegram_user_id: Optional[int]) -> contextvars.Token:
@@ -4118,7 +4139,7 @@ async def execute_get_stock_levels(
 def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
     eff_mkt = _resolve_effective_market(market=market)
     cache_key = f"get_market:{eff_mkt}"
-    cached = _get_tool_cached(cache_key)
+    cached = _get_tool_cached(cache_key) if eff_mkt != "EGX" else None
     if cached is not None:
         return cached
 
@@ -4345,7 +4366,9 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
     egx30_change_pct = None
     m_date = None
     try:
-        res_egx30 = sb.from_("stock_prices").select("close,date").eq("symbol", "EGX30").order("date", desc=True).limit(2).execute()
+        res_egx30 = (sb.from_("stock_prices").select("close,date")
+                     .eq("symbol", "EGX30").eq("exchange", "INDX")
+                     .order("date", desc=True).limit(2).execute())
         if res_egx30.data and len(res_egx30.data) >= 1:
             egx30_close = _safe_float(res_egx30.data[0].get("close"))
             m_date = res_egx30.data[0].get("date")
@@ -4355,6 +4378,19 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
                     egx30_change_pct = round(((egx30_close - prev) / prev) * 100, 2)
     except Exception:
         pass
+
+    index_close_verified = False
+    if m_date:
+        try:
+            job_rows = (sb.from_("daily_job_runs")
+                        .select("job_type,status,started_at")
+                        .eq("job_type", "daily_bot")
+                        .gte("started_at", f"{m_date}T00:00:00Z")
+                        .lt("started_at", f"{m_date}T23:59:59Z")
+                        .order("started_at", desc=True).limit(1).execute()).data or []
+            index_close_verified = bool(job_rows and job_rows[0].get("status") == "completed")
+        except Exception:
+            index_close_verified = False
 
     # Every market stat below (index, breadth, movers) must describe the SAME
     # snapshot date. Previously the movers fallback queried change_pct without
@@ -4396,9 +4432,10 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
             top_losers = res_l.data or []
         except Exception:
             pass
-    if not top_gainers:
+    payload_matches_snapshot = bool(b_date and str(payload.get("date") or "")[:10] == str(b_date)[:10])
+    if not top_gainers and payload_matches_snapshot:
         top_gainers = payload.get("top_gainers") or []
-    if not top_losers:
+    if not top_losers and payload_matches_snapshot:
         top_losers = payload.get("top_losers") or []
 
     breadth = None
@@ -4427,7 +4464,7 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
                 }
         except Exception:
             breadth = None
-    if not breadth:
+    if not breadth and payload_matches_snapshot:
         breadth = payload.get("breadth")
 
     res = {
@@ -4438,8 +4475,10 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
         "index_unit": "نقطة",
         "is_official_benchmark": True,
         "currency": "ج.م",
-        "egx30_close": egx30_close or payload.get("egx30_close"),
-        "egx30_change_pct": egx30_change_pct or payload.get("egx30_change_pct"),
+        "egx30_close": egx30_close if egx30_close is not None else payload.get("egx30_close"),
+        "egx30_change_pct": egx30_change_pct if egx30_change_pct is not None else payload.get("egx30_change_pct"),
+        "index_close_verified": index_close_verified,
+        "index_quote_label_ar": "إغلاق جلسة مكتملة" if index_close_verified else "آخر لقطة متاحة؛ إغلاق اليوم لم يتأكد بعد",
         "date": m_date or payload.get("date"),
         "breadth_date": b_date,
         "breadth": breadth,
@@ -4448,7 +4487,8 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
         "top_losers": top_losers,
         "liquidity_summary": payload.get("liquidity", "سيولة متوازنة في جلسة اليوم"),
     }
-    _set_tool_cached(cache_key, res)
+    if index_close_verified:
+        _set_tool_cached(cache_key, res)
     return res
 
 
@@ -6177,11 +6217,25 @@ def _load_dividends_calendar_cached(market_key: str) -> Dict[str, Any]:
     return {"market": market_key, "dividends": [], "summary": {}}
 
 
-def _dividend_entitlement_rule_ar(ex_date: Any, record_date: Any = None) -> str:
+def _dividend_entitlement_rule_ar(ex_date: Any, record_date: Any = None, market: str = "EGX") -> str:
     ex_s = str(ex_date or "غير محدد")[:10]
     rec_s = str(record_date or "غير محدد")[:10]
+    last_session = ""
+    try:
+        if _div_market_key(market) == "egx":
+            from datetime import date, timedelta
+            from api.egx_trading_calendar import is_egx_session
+            candidate = date.fromisoformat(ex_s) - timedelta(days=1)
+            for _ in range(14):
+                if is_egx_session(candidate):
+                    last_session = candidate.isoformat()
+                    break
+                candidate -= timedelta(days=1)
+    except (ValueError, TypeError):
+        pass
     return (
         f"قاعدة استحقاق الكوبون الحتمية: يوم التداول بدون كوبون (Ex-Date: {ex_s}) هو أول جلسة لا يستحق فيها المشتري الجديد الكوبون؛ "
+        + (f"آخر جلسة بحق الكوبون وفق تقويم التداول المصري المتاح: {last_session}. " if last_session else "") +
         f"أما مالك السهم عند إغلاق آخر جلسة تسبق الـ Ex-Date فيستحق الكوبون كاملاً حتى لو باع أسهمه في يوم الـ Ex-Date نفسه ({ex_s}) أو بعده. "
         f"تاريخ التسجيل (Record Date: {rec_s}) تاريخ مقاصة إداري وليس آخر يوم للشراء أو البيع."
     )
@@ -6224,7 +6278,7 @@ def _lookup_upcoming_dividend(symbol: str, market: Optional[str] = "EGX") -> Opt
                 "yield_pct": item.get("yield_pct"),
                 "days_until_ex": item.get("days_until_ex"),
                 "status": item.get("status"),
-                "entitlement_rule_ar": _dividend_entitlement_rule_ar(item.get("ex_date"), item.get("record_date")),
+                "entitlement_rule_ar": _dividend_entitlement_rule_ar(item.get("ex_date"), item.get("record_date"), mkey),
             }
     return None
 
@@ -6246,7 +6300,7 @@ def _sync_get_dividends(
             if not isinstance(r, dict):
                 continue
             item = dict(r)
-            item["entitlement_rule_ar"] = _dividend_entitlement_rule_ar(r.get("ex_date"), r.get("record_date"))
+            item["entitlement_rule_ar"] = _dividend_entitlement_rule_ar(r.get("ex_date"), r.get("record_date"), mkey)
             out_rows.append(item)
         return out_rows
 
@@ -7935,7 +7989,7 @@ def _build_portfolio_view_payload(
                 "pay_date": udiv.get("pay_date"),
                 "days_until_ex": udiv.get("days_until_ex"),
                 "status": udiv.get("status"),
-                "entitlement_rule_ar": _dividend_entitlement_rule_ar(udiv.get("ex_date"), udiv.get("record_date")),
+                "entitlement_rule_ar": _dividend_entitlement_rule_ar(udiv.get("ex_date"), udiv.get("record_date"), pmkt),
             })
     if port_divs:
         res_payload["upcoming_dividends"] = port_divs
@@ -8148,6 +8202,13 @@ def _manage_tg_json_portfolio(
                         "لا يُسمح بافتراض كمية أو سعر تلقائياً."
                     ),
                 }
+            if deduct_from_cash and curr_lbl == "ج.م":
+                trade_value_required_tg = round(add_qty * new_entry, 2)
+                available_cash_tg = _safe_float(state.get("cash_balance"), 2) or 0.0
+                if available_cash_tg + 0.001 < trade_value_required_tg:
+                    return {"status": "error", "operation": op, "symbol": clean_sym,
+                            "cash_balance": available_cash_tg, "required_cash": trade_value_required_tg,
+                            "message": "الكاش المسجل أقل من قيمة الشراء؛ لم أسجل العملية."}
             old_qty_snap = _safe_float(existing.get("quantity"), 4) or 0.0 if existing is not None else 0.0
             old_entry_snap = _safe_float(existing.get("entry_price"), 4) if existing is not None else None
             if existing is not None:
@@ -8362,6 +8423,112 @@ def _fetch_compact_portfolio_summary(sb: Any, user_id: str) -> Dict[str, Any]:
         return {}
 
 
+def _atomic_egx_portfolio_trade(
+    sb: Any, user_id: str, operation: str, symbol: str, quantity: float,
+    price: float, existing: Optional[Dict[str, Any]], request_context: Dict[str, str],
+) -> Dict[str, Any]:
+    """Use the existing authenticated ledger RPC for an all-or-nothing web trade."""
+    token = request_context.get("access_token") or ""
+    message_id = request_context.get("client_message_id") or ""
+    if request_context.get("user_id") != user_id or not token or not message_id:
+        return {"status": "error", "operation": operation, "symbol": symbol,
+                "message": "تعذر تأكيد هوية العملية؛ سجل المركز والرصيد بنفسك من قسم محفظتي في البروفايل: https://egxbots.com/profile#my-portfolio"}
+    try:
+        jwt_part = token.split(".")[1]
+        jwt_data = json.loads(base64.urlsafe_b64decode(jwt_part + "=" * (-len(jwt_part) % 4)))
+        if str(jwt_data.get("sub") or "") != user_id:
+            raise ValueError("token_user_mismatch")
+        match = re.search(r":(\d{13})$", message_id)
+        if not match:
+            raise ValueError("missing_stable_message_time")
+        occurred_at = datetime.fromtimestamp(int(match.group(1)) / 1000, timezone.utc).isoformat()
+        if datetime.fromisoformat(occurred_at) > datetime.now(timezone.utc):
+            raise ValueError("message_time_in_future")
+    except (IndexError, ValueError, TypeError, json.JSONDecodeError):
+        return {"status": "error", "operation": operation, "symbol": symbol,
+                "message": "تعذر التحقق من طلب المحفظة. أعد تسجيل الدخول أو استخدم قسم محفظتي في البروفايل."}
+
+    supabase_url = (os.getenv("SUPABASE_URL") or os.getenv("NEXT_PUBLIC_SUPABASE_URL") or "").rstrip("/")
+    api_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or ""
+    if not supabase_url or not api_key:
+        return {"status": "error", "operation": operation, "symbol": symbol,
+                "message": "خدمة تسجيل عمليات المحفظة غير متاحة الآن؛ لم أسجل العملية."}
+
+    action = "buy" if operation in ("add", "buy") else "sell"
+    request_id = str(uuid5(NAMESPACE_URL, f"artoro:{user_id}:{message_id}:{action}:{symbol}:{quantity}:{price}"))
+    payload = {
+        "p_action": action, "p_symbol": symbol, "p_quantity": quantity,
+        "p_price": price, "p_amount": None, "p_fees": 0,
+        "p_occurred_at": occurred_at, "p_request_id": request_id,
+    }
+    request = urllib.request.Request(
+        f"{supabase_url}/rest/v1/rpc/record_portfolio_transaction",
+        data=json.dumps(payload).encode("utf-8"), method="POST",
+        headers={"apikey": api_key, "Authorization": f"Bearer {token}",
+                 "Content-Type": "application/json", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            rpc_result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raw_error = exc.read(1024).decode("utf-8", errors="ignore")
+        reason = ""
+        try:
+            reason = str(json.loads(raw_error).get("message") or "")
+        except (ValueError, TypeError):
+            pass
+        if "insufficient_cash" in reason:
+            message = "الكاش المسجل لا يكفي قيمة الشراء؛ لم أسجل العملية."
+        elif "holding_limit" in reason:
+            message = "وصلت للحد المسموح من المراكز؛ لم أسجل العملية."
+        elif "quantity_exceeds_holding" in reason:
+            message = "كمية البيع أكبر من المركز المفتوح؛ لم أسجل العملية."
+        elif "unknown_symbol" in reason:
+            message = "لم أجد الرمز في سجل الأسهم المتاح؛ لم أسجل العملية."
+        else:
+            message = "تعذر تسجيل العملية في المحفظة. راجع قسم محفظتي في البروفايل قبل إعادة الطلب."
+        return {"status": "error", "operation": operation, "symbol": symbol, "message": message}
+    except (OSError, ValueError):
+        # A timeout may happen AFTER the DB committed. The stable request id makes
+        # a retry safe; never claim that this request definitely failed.
+        return {"status": "uncertain", "operation": operation, "symbol": symbol,
+                "message": "لم يصلني تأكيد العملية. راجع محفظتي قبل تكرار الطلب؛ إن أعدته بنفس الرسالة فلن تتكرر الصفقة."}
+
+    if not isinstance(rpc_result, dict) or rpc_result.get("ok") is not True:
+        return {"status": "error", "operation": operation, "symbol": symbol,
+                "message": "لم تؤكد قاعدة البيانات تسجيل العملية؛ راجع محفظتي في البروفايل."}
+
+    duplicate = bool(rpc_result.get("duplicate"))
+    summary = _fetch_compact_portfolio_summary(sb, user_id)
+    event_payload: Dict[str, Any] = {}
+    try:
+        event_rows = (sb.from_("position_events").select("payload")
+                      .eq("user_id", user_id).eq("payload->>request_id", request_id)
+                      .limit(1).execute()).data or []
+        event_payload = event_rows[0].get("payload") or {} if event_rows else {}
+    except Exception:
+        pass
+    trade_summary = {
+        "action": action, "symbol": symbol, "quantity": quantity,
+        "execution_price": price, "trade_value": round(quantity * price, 2),
+        "cash_before": event_payload.get("previous_cash"),
+        "cash_after": event_payload.get("updated_cash", summary.get("cash_balance")),
+        "cash_after_already_deducted": action == "buy",
+        "duplicate": duplicate,
+    }
+    return {
+        "status": "success", "operation": operation, "symbol": symbol,
+        "duplicate": duplicate, "skip_followup_view": True,
+        "message": ("هذه العملية مسجلة بالفعل؛ لم أكررها. راجع الرصيد الحالي في محفظتي."
+                    if duplicate else f"تم تسجيل {'شراء' if action == 'buy' else 'بيع'} {quantity:g} سهم من {symbol} بسعر {price:g} ج.م، وتحديث الكاش وسجل العمليات معاً."),
+        "old_quantity": _safe_float(existing.get("quantity"), 4) if existing else 0.0,
+        "updated_portfolio_totals": summary,
+        "trade_summary": trade_summary,
+        "cash_after_already_deducted": action == "buy",
+        "atomic_ledger_recorded": True,
+    }
+
+
 def _sync_manage_portfolio(
     user_id: Optional[str],
     operation: str,
@@ -8451,7 +8618,36 @@ def _sync_manage_portfolio(
             except Exception:
                 cash = 0.0
 
-            return _build_portfolio_view_payload(sb, holdings, watchlist_only, cash)
+            view_payload = _build_portfolio_view_payload(sb, holdings, watchlist_only, cash)
+            # Full sales are retained as closed positions. Include them in every
+            # session so a follow-up summary does not omit a sale from another chat.
+            try:
+                cairo_midnight_utc = (datetime.now(CAIRO_TZ).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                ).astimezone(timezone.utc).isoformat())
+                closed = (sb.from_("positions")
+                          .select("symbol,quantity,entry_price,status,status_at,status_price")
+                          .eq("user_id", user_id).in_("status", ["closed_manual", "closed"])
+                          .gte("status_at", cairo_midnight_utc)
+                          .order("status_at", desc=True).limit(30).execute()).data or []
+                view_payload["recent_closed_positions"] = closed
+                try:
+                    events = (sb.from_("position_events")
+                              .select("event_type,event_at,payload")
+                              .eq("user_id", user_id)
+                              .gte("event_at", cairo_midnight_utc)
+                              .order("event_at", desc=True).limit(40).execute()).data or []
+                except Exception:
+                    events = []
+                view_payload["recent_portfolio_events"] = events
+                view_payload["activity_coverage_note_ar"] = (
+                    "هذه سجلات عمليات المحفظة المتاحة ومراكز أُغلقت بالكامل اليوم. "
+                    "البيوع الجزئية وتغييرات الكاش عبر الشات قد لا تظهر في السجل؛ "
+                    "لا تستخدم هذه القائمة وحدها لحساب إجمالي عمليات اليوم."
+                )
+            except Exception:
+                view_payload["activity_coverage_note_ar"] = "تعذر جلب سجل إغلاق المراكز؛ لا تجزم بشمول ملخص عمليات اليوم."
+            return view_payload
         except Exception as e:
             return {"status": "error", "message": f"تعذر استرجاع المحفظة: {str(e)}"}
 
@@ -8519,6 +8715,24 @@ def _sync_manage_portfolio(
                     ),
                 }
 
+            if deduct_from_cash and curr_lbl == "ج.م":
+                transaction_ctx = _PORTFOLIO_TRANSACTION_CTX.get()
+                if transaction_ctx is not None and sym_mkt == "EGX":
+                    return _atomic_egx_portfolio_trade(
+                        sb, user_id, op, clean_sym, add_qty, new_entry, existing, transaction_ctx
+                    )
+                trade_value_required = round(add_qty * new_entry, 2)
+                cash_row = (sb.from_("profiles").select("cash_balance")
+                            .eq("id", user_id).limit(1).execute()).data or []
+                if not cash_row:
+                    return {"status": "error", "message": "تعذر تأكيد رصيد الكاش؛ لم أسجل عملية الشراء."}
+                available_cash = _safe_float(cash_row[0].get("cash_balance"), 2) or 0.0
+                if available_cash + 0.001 < trade_value_required:
+                    return {"status": "error", "operation": op, "symbol": clean_sym,
+                            "cash_balance": available_cash, "required_cash": trade_value_required,
+                            "message": (f"الكاش المسجل {available_cash:,.2f} ج.م أقل من قيمة الشراء "
+                                        f"{trade_value_required:,.2f} ج.م؛ لم أسجل العملية. "
+                                        "راجع أي إيداع أو تعديل كاش من البروفايل ثم أعد الطلب.")}
             old_qty_snap = _safe_float(existing.get("quantity"), 4) or 0.0 if existing else 0.0
             old_entry_snap = _safe_float(existing.get("entry_price"), 4) if existing else None
             if existing:
@@ -8570,10 +8784,19 @@ def _sync_manage_portfolio(
                 cash_before_b, cash_after_b, cash_deducted_b, shortfall_b, buy_cash_note_b = _apply_buy_cash_accounting(
                     curr_lbl, cur_cash_b, trade_val, bool(deduct_from_cash)
                 )
+                if shortfall_b > 0:
+                    raise RuntimeError("insufficient_cash_after_position_update")
                 if cash_deducted_b:
-                    sb.from_("profiles").update({"cash_balance": cash_after_b}).eq("id", user_id).execute()
-            except Exception:
-                pass
+                    cash_write = (sb.from_("profiles").update({"cash_balance": cash_after_b})
+                                  .eq("id", user_id).eq("cash_balance", cur_cash_b)
+                                  .select("cash_balance").execute())
+                    if not (cash_write.data or []):
+                        raise RuntimeError("cash_changed_during_purchase")
+            except Exception as cash_exc:
+                return {"status": "error", "operation": op, "symbol": clean_sym,
+                        "position_may_have_changed": True,
+                        "message": ("تعذر تأكيد خصم الكاش بعد تحديث المركز. راجع المحفظة قبل إعادة الطلب "
+                                    "لتجنب تكرار تسجيل الشراء."), "error_type": type(cash_exc).__name__}
             return {
                 "status": "success",
                 "operation": op,
@@ -8672,6 +8895,14 @@ def _sync_manage_portfolio(
             sell_qty = _safe_float(quantity) if quantity is not None else held
             if sell_qty <= 0:
                 return {"status": "error", "message": "كمية البيع يجب أن تكون أكبر من الصفر."}
+            transaction_ctx = _PORTFOLIO_TRANSACTION_CTX.get()
+            execution_price = _safe_float(price, 4)
+            if transaction_ctx is not None and curr_lbl == "ج.م" and sym_mkt == "EGX" and execution_price and execution_price > 0:
+                if sell_qty > held:
+                    return {"status": "error", "message": "كمية البيع أكبر من المركز المفتوح؛ لم أسجل العملية."}
+                return _atomic_egx_portfolio_trade(
+                    sb, user_id, op, clean_sym, sell_qty, execution_price, existing, transaction_ctx
+                )
             if sell_qty >= held:
                 remaining_qty = 0.0
                 update_data: Dict[str, Any] = {
@@ -8695,16 +8926,26 @@ def _sync_manage_portfolio(
             if proceeds is not None:
                 try:
                     p_res = sb.from_("profiles").select("cash_balance").eq("id", user_id).limit(1).execute()
-                    current_cash = _safe_float(p_res.data[0].get("cash_balance")) or 0.0 if p_res.data else 0.0
+                    if not p_res.data:
+                        raise RuntimeError("profile_unavailable_after_sale")
+                    current_cash = _safe_float(p_res.data[0].get("cash_balance")) or 0.0
                     cash_before = round(current_cash, 2)
                     if curr_lbl == "ج.م":
                         cash_after = round(current_cash + proceeds, 2)
-                        sb.from_("profiles").update({"cash_balance": cash_after}).eq("id", user_id).execute()
+                        cash_write = (sb.from_("profiles").update({"cash_balance": cash_after})
+                                      .eq("id", user_id).eq("cash_balance", current_cash)
+                                      .select("cash_balance").execute())
+                        if not (cash_write.data or []):
+                            raise RuntimeError("cash_changed_during_sale")
                         cash_added = True
                     else:
                         cash_after = cash_before
-                except Exception:
-                    pass
+                except Exception as cash_exc:
+                    return {"status": "error", "operation": op, "symbol": clean_sym,
+                            "position_may_have_changed": True,
+                            "message": ("تعذر تأكيد إضافة عائد البيع للكاش بعد تحديث المركز. "
+                                        "راجع المحفظة قبل إعادة الطلب لتجنب تكرار البيع."),
+                            "error_type": type(cash_exc).__name__}
 
             realized_pnl = (
                 round((float(price) - float(old_entry_sell)) * sell_qty, 2)
@@ -9558,6 +9799,20 @@ def _sync_manage_automations(
                 .execute()
             )
             rows = res.data or []
+            remaining = (
+                sb.from_("scheduled_chat_automations")
+                .select("id")
+                .eq("user_id", user_id)
+                .eq("is_active", True)
+                .limit(6)
+                .execute()
+            ).data or []
+            if remaining:
+                return {
+                    "status": "error", "operation": "disable_all",
+                    "disabled_count": len(rows), "remaining_active_count": len(remaining),
+                    "message": "تعذر تأكيد إيقاف كل المهام المجدولة؛ توجد مهام نشطة متبقية. لم أؤكد اكتمال الإيقاف.",
+                }
             try:
                 from api.scheduled_automations_worker import sync_automations_cache
                 threading.Thread(target=sync_automations_cache, daemon=True).start()
@@ -10276,8 +10531,7 @@ def _sync_get_price_history(arguments: Dict[str, Any]) -> Dict[str, Any]:
         query = (sb.from_("stock_prices").select("symbol,date,high,low,close")
                  .eq("symbol", symbol).gte("date", start.isoformat())
                  .lte("date", end.isoformat()).order("date", desc=False).limit(370))
-        if market != "EGX":
-            query = query.eq("exchange", market)
+        query = query.eq("exchange", market)
         rows = (query.execute().data or [])
         valid = [r for r in rows if isinstance(r, dict) and r.get("high") is not None and r.get("low") is not None]
         if not valid:
@@ -10288,7 +10542,10 @@ def _sync_get_price_history(arguments: Dict[str, Any]) -> Dict[str, Any]:
         result.append({"symbol": symbol, "status": "success", "sessions": len(valid),
                        "first_date": valid[0]["date"], "last_date": valid[-1]["date"],
                        "highest_price": float(peak["high"]), "highest_date": peak["date"],
-                       "lowest_price": float(trough["low"]), "lowest_date": trough["date"]})
+                       "lowest_price": float(trough["low"]), "lowest_date": trough["date"],
+                       "range_drop_from_peak_pct": round(
+                           (float(peak["high"]) - float(trough["low"])) / float(peak["high"]) * 100, 2
+                       ) if float(peak["high"]) > 0 else None})
     return {"status": "success", "market": market, "start_date": start.isoformat(),
             "end_date": end.isoformat(), "history": result}
 

@@ -87,6 +87,107 @@ def test_price_history_returns_peak_date_for_requested_range(monkeypatch):
         "symbols": ["HDBK"], "start_date": "2026-12-01", "end_date": "2026-12-15"})
     assert result["history"][0]["highest_price"] == 98
     assert result["history"][0]["highest_date"] == "2026-12-09"
+    assert result["history"][0]["range_drop_from_peak_pct"] == 12.24
+    assert result["history"][0]["lowest_date"] == "2026-12-01"
+
+
+def test_egx_dividend_entitlement_uses_previous_trading_session():
+    rule = tools_execution._dividend_entitlement_rule_ar("2026-12-21", "2026-12-22", "EGX")
+    assert "2026-12-20" in rule
+    assert "2026-12-17" not in rule
+
+
+def test_egx_dividend_entitlement_skips_exceptional_closed_session(monkeypatch):
+    from api import egx_trading_calendar
+    monkeypatch.setattr(
+        egx_trading_calendar, "is_egx_session",
+        lambda day: day.isoformat() == "2026-12-17",
+    )
+    rule = tools_execution._dividend_entitlement_rule_ar("2026-12-21", None, "EGX")
+    assert "2026-12-17" in rule
+
+
+def test_egx_market_quote_requires_completed_close_job(monkeypatch):
+    class Query:
+        def __init__(self, table, completed, payload):
+            self.table, self.completed, self.payload = table, completed, payload
+        def select(self, *_): return self
+        def eq(self, *_): return self
+        def gte(self, *_): return self
+        def lt(self, *_): return self
+        def order(self, *_ , **__): return self
+        def limit(self, *_): return self
+        @property
+        def not_(self): return self
+        def is_(self, *_): return self
+        def execute(self):
+            data = {
+                "market_cache": [{"payload": self.payload}],
+                "stock_prices": [{"close": 49005.8, "date": "2026-12-16"},
+                                 {"close": 49371.5, "date": "2026-12-15"}],
+                "daily_job_runs": ([{"status": "completed"}] if self.completed else []),
+                "stock_technical_indicators": [],
+            }
+            return SimpleNamespace(data=data[self.table])
+    class DB:
+        def __init__(self, completed, payload=None):
+            self.completed, self.payload = completed, payload or {}
+        def from_(self, table): return Query(table, self.completed, self.payload)
+    monkeypatch.setattr(tools_execution, "_get_latest_table_date", lambda *_: None)
+    monkeypatch.setattr(tools_execution, "_get_sb", lambda: DB(False, {
+        "date": "2026-12-15", "top_gainers": [{"symbol": "STALE"}],
+        "breadth": {"advancing": 99},
+    }))
+    provisional = tools_execution._sync_get_market("EGX")
+    assert provisional["index_close_verified"] is False
+    assert "لقطة" in provisional["index_quote_label_ar"]
+    assert provisional["top_gainers"] == []
+    assert provisional["breadth"] is None
+    monkeypatch.setattr(tools_execution, "_get_sb", lambda: DB(True))
+    final = tools_execution._sync_get_market("EGX")
+    assert final["index_close_verified"] is True
+    assert final["egx30_close"] == 49005.8
+
+
+def test_stop_all_automations_verifies_remaining_and_is_user_scoped(monkeypatch):
+    from api import scheduled_automations_worker
+    monkeypatch.setattr(scheduled_automations_worker, "sync_automations_cache", lambda: None)
+    class Query:
+        def __init__(self, db):
+            self.db, self.filters, self.action = db, {}, None
+        def update(self, data): self.action = data; return self
+        def select(self, *_): return self
+        def eq(self, key, value): self.filters[key] = value; return self
+        def limit(self, *_): return self
+        def execute(self):
+            matched = [r for r in self.db.rows if all(r.get(k) == v for k, v in self.filters.items())]
+            if self.action is not None and not self.db.fail_update:
+                for row in matched:
+                    row.update(self.action)
+            return SimpleNamespace(data=[dict(r) for r in matched])
+    class DB:
+        def __init__(self):
+            self.fail_update = False
+            self.rows = [
+            {"id": "a", "user_id": "owner", "is_active": True},
+            {"id": "b", "user_id": "owner", "is_active": True},
+            {"id": "c", "user_id": "other", "is_active": True},
+            ]
+        def from_(self, table):
+            assert table == "scheduled_chat_automations"
+            return Query(self)
+    db = DB()
+    monkeypatch.setattr(tools_execution, "_get_sb", lambda: db)
+    first = tools_execution._sync_manage_automations("owner", operation="disable_all")
+    assert first["status"] == "success" and first["disabled_count"] == 2
+    assert db.rows[-1]["is_active"] is True
+    second = tools_execution._sync_manage_automations("owner", operation="disable_all")
+    assert second["status"] == "success" and second["disabled_count"] == 0
+    failing_db = DB()
+    failing_db.fail_update = True
+    monkeypatch.setattr(tools_execution, "_get_sb", lambda: failing_db)
+    failed = tools_execution._sync_manage_automations("owner", operation="disable_all")
+    assert failed["status"] == "error" and failed["remaining_active_count"] == 2
 
 
 @pytest.mark.anyio

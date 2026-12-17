@@ -142,9 +142,7 @@ FILES_TO_SYNC = [
     "api/data/saudi_short_swings_cache.json",
     "api/data/short_swings_cache.json",
     "api/stock_ai.py",
-    "api/models/KING_TASI.pkl",
     "api/models/KING_TASI.pkl.model_card.json",
-    "api/models/model_TADAWUL.pkl",
     "api/models/model_TADAWUL.pkl.model_card.json",
     "api/models/model_EGX.bin",
     "api/models/model_EGX.pkl.model_card.json",
@@ -230,10 +228,7 @@ def main():
         print("[INFO] No operations to commit.")
         return
 
-    commit_msg = (
-        "feat(chat,quant,offload,saudi): GARCH/Jump MC, HRP, single-source consistency, "
-        "fair-value fixes & Saudi/HF offload updates"
-    )
+    commit_msg = "fix(chat): atomic portfolio ledger and verified market replies"
     print(f"\n[DEPLOY] Committing {len(operations)} files to HF Space '{repo_id}'...")
 
     api = HfApi(token=token)

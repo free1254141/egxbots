@@ -30,10 +30,12 @@ from api.agentic_chat.tools_execution import (
     reset_allow_recommendations_context,
     reset_group_portfolio_blocked_context,
     reset_telegram_portfolio_context,
+    reset_portfolio_transaction_context,
     set_active_market_context,
     set_allow_recommendations_context,
     set_group_portfolio_blocked_context,
     set_telegram_portfolio_context,
+    set_portfolio_transaction_context,
 )
 from api.agentic_chat.auth_guard import filter_output, strip_dsml
 from api.agentic_chat.output_guard import verify_and_guard_reply
@@ -1683,6 +1685,8 @@ async def run_agentic_chat_stream(
     is_b2b: bool = False,
     telegram_user_id: Optional[int] = None,
     block_group_portfolio: Optional[bool] = None,
+    client_message_id: Optional[str] = None,
+    portfolio_access_token: Optional[str] = None,
 ):
     """
     Main agentic streaming generator (supports EGX & Saudi TASI simultaneously).
@@ -1694,6 +1698,7 @@ async def run_agentic_chat_stream(
     tg_pf_token = set_telegram_portfolio_context(telegram_user_id)
     recs_token = set_allow_recommendations_context(allow_recommendations)
     group_pf_token = set_group_portfolio_blocked_context(eff_block_group_pf)
+    portfolio_tx_token = set_portfolio_transaction_context(user_id, client_message_id, portfolio_access_token)
     try:
         async for ev in _run_agentic_chat_stream_impl(
             message=message,
@@ -1714,6 +1719,7 @@ async def run_agentic_chat_stream(
         ):
             yield ev
     finally:
+        reset_portfolio_transaction_context(portfolio_tx_token)
         reset_group_portfolio_blocked_context(group_pf_token)
         reset_allow_recommendations_context(recs_token)
         reset_telegram_portfolio_context(tg_pf_token)

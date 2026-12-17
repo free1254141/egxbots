@@ -23,6 +23,7 @@ from api.agentic_chat.pipeline import run_agentic_chat_stream, _build_tools_stag
 from api.agentic_chat.vision import prepare_image_data_url
 from api.agentic_chat.tools_execution import _normalize_market_code, _ui_market_label
 from api.agentic_chat.auth_guard import (
+    extract_jwt_token,
     get_authenticated_user,
     check_and_consume_quota,
     get_user_chat_quota,
@@ -757,6 +758,8 @@ async def chat_stream_endpoint(
                 remaining_quota=remaining_quota,
                 quota_limit=quota_limit,
                 market=active_market,
+                client_message_id=body.clientMessageId,
+                portfolio_access_token=extract_jwt_token(request),
             ):
                 line = sse_chunk.strip()
                 if line.startswith("data:"):
@@ -850,6 +853,8 @@ async def chat_stream_endpoint(
             remaining_quota=remaining_quota,
             quota_limit=quota_limit,
             market=active_market,
+            client_message_id=body.clientMessageId,
+            portfolio_access_token=extract_jwt_token(request),
         ):
             line = sse_chunk.strip()
             if line.startswith("data:"):

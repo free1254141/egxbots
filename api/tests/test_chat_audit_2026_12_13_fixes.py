@@ -233,6 +233,25 @@ def test_telegram_per_user_lock_serializes_concurrent_messages(monkeypatch):
     assert any("20" in str(item.get("content") or "") for item in hist2)
 
 
+def test_personal_automation_marks_sold_static_symbol_as_watchlist(monkeypatch):
+    import api.scheduled_automations_worker as saw
+
+    def fake_request(endpoint, **_kwargs):
+        if endpoint.startswith("positions?"):
+            return [{"symbol": "EFIC", "quantity": 100, "entry_price": 120}]
+        return []
+
+    monkeypatch.setattr(saw, "_supabase_request", fake_request)
+    monkeypatch.setattr(saw, "_extract_symbols_from_text", lambda *_a, **_kw: (["OIH"], {"OIH": "OIH"}))
+    ctx = saw._build_automation_snapshot_context(
+        ["OIH"], prompt="تابع مراكز محفظتي وخطة بيع OIH", task_name="خطة المحفظة",
+        user_id="00000000-0000-0000-0000-000000000999", market="EGX",
+    )
+    assert "OIH" in ctx.brief_text
+    assert "ليست مراكز مفتوحة مسجلة" in ctx.brief_text
+    assert "لا تقل للمشترك أن يبيع" in ctx.brief_text
+
+
 def test_empty_portfolio_automation_skips_random_stocks_and_singleflight_coalesces(monkeypatch):
     import api.scheduled_automations_worker as saw
 

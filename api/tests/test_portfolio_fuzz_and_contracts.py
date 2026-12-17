@@ -480,6 +480,8 @@ def test_manage_portfolio_llm_driven_zero_regex_cash_deduction_and_update() -> N
         def execute(self):
             if self.tbl == "profiles":
                 if self._op == "update":
+                    if cash_state.get("_fail_write"):
+                        return type("R", (), {"data": []})()
                     cash_state.update(self._payload)
                     return type("R", (), {"data": [dict(cash_state)]})()
                 return type("R", (), {"data": [dict(cash_state)]})()
@@ -510,7 +512,16 @@ def test_manage_portfolio_llm_driven_zero_regex_cash_deduction_and_update() -> N
         assert res_ded["cash_before"] == pytest.approx(11740.81, abs=0.01)
         assert res_ded["cash_after"] == pytest.approx(8422.45, abs=0.01)
 
-        # Atomic buy with deduct_from_cash=True below old avg reports "decreased" and syncs updated_portfolio_totals.cash_balance
+        cash_state["cash_balance"] = 10.0
+        denied_buy = _sync_manage_portfolio(
+            "u-ahm", "buy", symbol="HDBK", quantity=33, price=100.29, deduct_from_cash=True
+        )
+        assert denied_buy["status"] == "error"
+        assert positions[0]["quantity"] == 62.0
+        assert cash_state["cash_balance"] == 10.0
+        cash_state["cash_balance"] = 8422.45
+
+        # Buy with deduct_from_cash=True below old avg reports "decreased" and syncs updated_portfolio_totals.cash_balance
         res_buy = _sync_manage_portfolio(
             "u-ahm", "buy", symbol="HDBK", quantity=33, price=100.29, user_prompt="", deduct_from_cash=True
         )
@@ -536,6 +547,14 @@ def test_manage_portfolio_llm_driven_zero_regex_cash_deduction_and_update() -> N
         res_upd = _sync_manage_portfolio("u-ahm", "update", symbol="HDBK", quantity=62, user_prompt="")
         assert res_upd["status"] == "success"
         assert "note_ar" in res_upd and res_upd["trade_summary"]["old_avg_price"] is not None
+
+        cash_state["_fail_write"] = True
+        partial = _sync_manage_portfolio(
+            "u-ahm", "buy", symbol="HDBK", quantity=1, price=100.29,
+            deduct_from_cash=True,
+        )
+        assert partial["status"] == "error"
+        assert partial["position_may_have_changed"] is True
 
 
 def test_output_guard_check_e2_missing_rotation_trades_and_space_leaks() -> None:

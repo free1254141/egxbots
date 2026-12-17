@@ -235,8 +235,8 @@ class TestMarketSnapshotConsistency:
             {
                 "market_cache": [{"cache_key": "market_status_Egypt", "payload": {}}],
                 "stock_prices": [
-                    {"symbol": "EGX30", "date": "2026-12-08", "close": 51230.10},
-                    {"symbol": "EGX30", "date": "2026-12-07", "close": 51327.55},
+                    {"symbol": "EGX30", "exchange": "INDX", "date": "2026-12-08", "close": 51230.10},
+                    {"symbol": "EGX30", "exchange": "INDX", "date": "2026-12-07", "close": 51327.55},
                 ],
                 "stock_technical_indicators": [
                     # Latest snapshot (must be the only source).
@@ -280,8 +280,8 @@ class TestMarketSnapshotConsistency:
         cached_breadth = {"advancing": 10, "declining": 5, "unchanged": 1, "total_stocks": 16}
         fake_sb = _FilteringSB(
             {
-                "market_cache": [{"cache_key": "market_status_Egypt", "payload": {"breadth": cached_breadth, "top_gainers": [{"symbol": "CACHED", "change_pct": 4.0}]}}],
-                "stock_prices": [{"symbol": "EGX30", "date": "2026-12-08", "close": 51230.10}],
+                "market_cache": [{"cache_key": "market_status_Egypt", "payload": {"date": "2026-12-08", "breadth": cached_breadth, "top_gainers": [{"symbol": "CACHED", "change_pct": 4.0}]}}],
+                "stock_prices": [{"symbol": "EGX30", "exchange": "INDX", "date": "2026-12-08", "close": 51230.10}],
                 "stock_technical_indicators": [],
             }
         )
