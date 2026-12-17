@@ -185,7 +185,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   const saudiLandingPages: MetadataRoute.Sitemap = [
     { url: `${baseUrl}/markets`, changeFrequency: 'daily', priority: 0.90 },
-    { url: `${baseUrl}/stocks?market=tasi`, changeFrequency: 'daily', priority: 0.90 },
+    { url: `${baseUrl}/markets/saudi`, changeFrequency: 'weekly', priority: 0.90 },
     { url: `${baseUrl}/scanner/ai?market=tasi`, changeFrequency: 'daily', priority: 0.90 },
     { url: `${baseUrl}/scanner/technical?market=tasi`, changeFrequency: 'daily', priority: 0.85 },
     { url: `${baseUrl}/scanner/market?market=tasi`, changeFrequency: 'daily', priority: 0.85 },

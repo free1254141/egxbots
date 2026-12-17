@@ -180,7 +180,7 @@ async function fetchGccMetalsDirectoryUncached(tags?: string[]): Promise<TasiSto
         for (const row of data) {
             const sym = String(row?.symbol ?? '').trim().toUpperCase();
             if (!sym) continue;
-            bySym.set(sym, {
+            bySym.set(`${String(row?.exchange || '').trim().toUpperCase()}:${sym}`, {
                 symbol: sym,
                 name: String(row?.name || sym).trim(),
                 nameAr: row?.name_ar ? String(row.name_ar).trim() : (GCC_STOCK_NAMES[sym]?.name_ar ?? undefined),
@@ -235,12 +235,14 @@ export const getPublicGccMetalsDirectoryWithPrices = unstable_cache(
                     .from('stock_technical_indicators')
                     .select('symbol,exchange,close,change_pct,rsi_14,date')
                     .in('exchange', [...GCC_METALS_EXCHANGES])
+                    .order('date', { ascending: false })
                     .limit(500),
             ]);
             const indMap = new Map<string, any>();
             for (const row of indRes.data || []) {
                 const k = `${String(row?.exchange || '').toUpperCase()}:${String(row?.symbol || '').toUpperCase()}`;
-                indMap.set(k, row);
+                const previous = indMap.get(k);
+                if (!previous || String(row.date || '') > String(previous.date || '')) indMap.set(k, row);
             }
             return stocks.map((st) => {
                 const ind = indMap.get(`${String(st.exchange || '').toUpperCase()}:${st.symbol.toUpperCase()}`);

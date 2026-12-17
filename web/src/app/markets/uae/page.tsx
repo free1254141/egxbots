@@ -36,7 +36,7 @@ export const metadata: Metadata = {
 };
 
 export default async function UaeMarketPage() {
-  const all = await getPublicGccMetalsDirectoryWithPrices().catch(() => []);
+  const all = await getPublicGccMetalsDirectoryWithPrices();
   const items = all.filter((s) => s.exchange === "DFM" || s.exchange === "ADX");
 
   return (
@@ -44,18 +44,21 @@ export default async function UaeMarketPage() {
       canonicalUrl="https://egxbots.com/markets/uae"
       badge="🇦🇪 سوق دبي المالي (DFM) وسوق أبوظبي (ADX)"
       title="دليل أسهم الإمارات (دبي وأبوظبي) بالذكاء الاصطناعي"
-      subtitle="تابع أسعار ومؤشرات أبرز أسهم سوق دبي المالي وسوق أبوظبي للأوراق المالية (إعمار، الدار، العالمية القابضة، أدنوك، بنك أبوظبي الأول، سالك، ديوا) مع تحليل فني ومستويات دعم ومقاومة محدثة يومياً."
+      subtitle="دليل أسهم دبي وأبوظبي مثل إعمار والدار وأدنوك وبنك أبوظبي الأول. قارن آخر أسعار ومؤشرات محفوظة بالدرهم الإماراتي، وراجع تاريخ كل سهم؛ البيانات ليست أسعارًا لحظية."
       currencyLabel="د.إ"
       items={items}
       otherMarketLinks={[
         { href: "/markets/qatar", label: "🇶🇦 بورصة قطر (QSE)" },
+        { href: "/markets/saudi", label: "🇸🇦 الأسهم السعودية" },
+        { href: "/dividends/uae", label: "توزيعات أسهم الإمارات" },
+        { href: "/blogs/uae-dfm-adx-qatar-qse-ai-sharia-stocks-guide", label: "دليل التحليل والشرعي للأسهم الخليجية" },
         { href: "/markets/gold-silver", label: "🥇 الذهب والفضة" },
         { href: "/stocks", label: "🇪🇬🇸🇦 مصر والسعودية" },
       ]}
       faqs={[
         {
           q: "ما هي الأسواق الإماراتية المدعومة في EGX BOTS؟",
-          a: "يدعم EGX BOTS كلاً من سوق دبي المالي (DFM) وسوق أبوظبي للأوراق المالية (ADX) ببيانات تاريخية تمتد حتى عام 2010 وتحديث يومي للأسعار والمؤشرات الفنية.",
+          a: "يغطي الدليل سوق دبي المالي (DFM) وسوق أبوظبي للأوراق المالية (ADX). تختلف التغطية والتواريخ بين الأسهم؛ راجع الرمز والسوق وتاريخ السعر الظاهر بدل افتراض تحديث جميع الشركات معًا.",
         },
         {
           q: "هل يمكنني تحليل أي سهم إماراتي عبر الشات بوت؟",

@@ -412,7 +412,7 @@ export default async function StockDetailPage({ params }: PageProps) {
             "@type": "ListItem",
             "position": 2,
             "name": isGccPage ? gccDirectoryNameAr : isSaudi ? "دليل الأسهم السعودية" : "دليل الأسهم المصرية",
-            "item": isGccPage ? `https://egxbots.com${gccDirectoryHref}` : isSaudi ? "https://egxbots.com/stocks?market=tasi" : "https://egxbots.com/stocks"
+            "item": isGccPage ? `https://egxbots.com${gccDirectoryHref}` : isSaudi ? "https://egxbots.com/markets/saudi" : "https://egxbots.com/stocks"
           },
           { "@type": "ListItem", "position": 3, "name": `سهم ${nameAr} (${symbol})`, "item": `https://egxbots.com/stocks/${canonicalSlug}` }
         ]

@@ -13,6 +13,12 @@ const nextConfig = {
   async redirects() {
     return [
       {
+        source: '/stocks',
+        has: [{ type: 'query', key: 'market', value: 'tasi' }],
+        destination: '/markets/saudi',
+        permanent: true,
+      },
+      {
         // Existing ARTORO APKs open this URL. Open Home without mounting the chat.
         source: '/chat',
         has: [{ type: 'query', key: 'source', value: 'twa' }],
@@ -302,6 +308,13 @@ compress: true,
 
   async headers() {
     return [
+      {
+        source: '/:discovery(robots.txt|llms.txt|llms-full.txt)',
+        headers: [
+          { key: 'Cache-Control', value: 'public, max-age=3600, s-maxage=604800, stale-while-revalidate=86400' },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+        ],
+      },
       {
         source: '/artoro.apk',
         headers: [

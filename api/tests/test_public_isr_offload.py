@@ -165,6 +165,28 @@ def test_gcc_metals_directory_merges_indicators_and_caches():
     assert "gcc_metals_dir" in cleared
 
 
+def test_gcc_directory_keeps_latest_indicator_and_cross_listed_exchange():
+    fake_sb = _FakeSupabase({
+        "stocks": [
+            {"symbol": "ADIB", "exchange": "ADX", "currency": "AED"},
+            {"symbol": "ADIB", "exchange": "QSE", "currency": "QAR"},
+        ],
+        "stock_technical_indicators": [
+            {"symbol": "ADIB", "exchange": "ADX", "close": 15, "date": "2026-12-16"},
+            {"symbol": "ADIB", "exchange": "ADX", "close": 10, "date": "2026-11-16"},
+            {"symbol": "ADIB", "exchange": "QSE", "close": 7, "date": "2026-12-15"},
+        ],
+    })
+    with mock.patch("api.routers.offload_public.get_market_supabase", return_value=fake_sb):
+        rows = offload_public._load_gcc_metals_directory_with_prices()
+    by_exchange = {row["exchange"]: row for row in rows}
+    assert len(rows) == 2
+    assert by_exchange["ADX"]["close"] == 15
+    assert by_exchange["ADX"]["priceDate"] == "2026-12-16"
+    assert by_exchange["QSE"]["close"] == 7
+    assert len(fake_sb.recorded_selects) == 2
+
+
 def test_default_cooldown_is_900_and_recommendation_reval_uses_cache_invalidation():
     ci.reset_revalidation_cooldown()
     with mock.patch.dict(os.environ, {"REVALIDATE_COOLDOWN_SECONDS": ""}, clear=False):
