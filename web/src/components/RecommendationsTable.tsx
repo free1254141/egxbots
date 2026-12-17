@@ -2633,7 +2633,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
                     {/* Medium Swings Sub-Tabs Navigation Bar (At Top) */}
                     {limit === Infinity && (!isLandingPage || user) && (
-                        <div className="grid grid-cols-2 sm:grid-cols-4 border-4 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] p-1.5 gap-2 select-none">
+                        <div className="strategy-subtabs grid grid-cols-2 sm:grid-cols-4 border-4 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] p-1.5 gap-2 select-none">
                             {[
                                 { id: "active", label: isAr ? "الإشارات النشطة (المفتوحة)" : "Active Signals", count: tabCounts.activeCount, icon: Activity },
                                 { id: "closed", label: isAr ? "أرشيف الإشارات (المغلقة)" : "Closed Signals", count: tabCounts.closedCount, icon: History },
@@ -2696,7 +2696,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
                     {/* Performance Summary Cards (Neo-Brutalist 4 KPI Cards - Consistent across Medium, Short & Fast) */}
                     {limit === Infinity && (!isLandingPage || user) && activeTab !== "analytics" && (
-                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                        <div className="strategy-kpis grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                             {/* KPI 1: Profit Factor */}
                             <div className="p-4 border-4 border-black dark:border-white bg-white dark:bg-zinc-950 shadow-[4px_4px_0px_#000] dark:shadow-[4px_4px_0px_#fff]">
                                 <div className="flex items-center justify-between mb-2">
