@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
     const db = getSupabaseServiceClient();
     // Archive entries are read by default; an old report does not create a new alert.
     // A soft-deleted entry still occupies its unique key, so it cannot reappear.
-    const reports = (await getPublicReports()).slice(0, 60);
+    const reports = (await getPublicReports()).slice(0, 300);
     if (reports.length) {
       const { error } = await db.from("user_notifications").upsert(reports.map((report) => ({
         user_id: userId,
@@ -60,7 +60,7 @@ export async function GET(req: NextRequest) {
     const { data, error } = await db.from("user_notifications")
       .select("id,kind,title,body,href,created_at,read_at")
       .eq("user_id", userId).is("deleted_at", null)
-      .order("created_at", { ascending: false }).limit(100);
+      .order("created_at", { ascending: false }).limit(350);
     if (error) throw error;
     return response({ items: data || [], unread: (data || []).filter((item: any) => !item.read_at).length });
   } catch (error) {
