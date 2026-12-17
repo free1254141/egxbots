@@ -205,7 +205,7 @@ export async function hfAuthFetch(
   const targetPath = normalizePath(pathAndQuery);
   // Android's installed app shares the site's origin. Avoid a cross-origin HF
   // attempt (and its subsequent fallback) before loading account chat data.
-  if (!shouldUseDirectHf() || /Android/i.test(navigator.userAgent)) {
+  if (!shouldUseDirectHf() || (/Android/i.test(navigator.userAgent) && targetPath.startsWith("/api/ai-chat"))) {
     return fetch(targetPath, init);
   }
 
