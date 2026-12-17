@@ -900,7 +900,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
       </div>}
 
       {/* ── 4. SUB-TABS NAVIGATION BAR (Identical to Medium Swings) ── */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 border-4 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] p-1.5 gap-2 select-none">
+      <div className="strategy-subtabs grid grid-cols-2 sm:grid-cols-4 border-4 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] p-1.5 gap-2 select-none">
         {[
           { id: "active", label: isAr ? "الإشارات النشطة (المفتوحة)" : "Active Swings", count: activeTrades.length, icon: Zap },
           { id: "closed", label: isAr ? "أرشيف الإشارات (المغلقة)" : "Closed Trades", count: closedTrades.length, icon: History },
@@ -952,7 +952,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
 
       {/* ── 5. KEY SYSTEM KPIs (Neo-Brutalist Grid - Hidden on Calendar to avoid duplicate stats) ── */}
       {viewMode !== "calendar" && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="strategy-kpis grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {/* KPI 1 */}
           <div className="p-4 border-4 border-black dark:border-white bg-white dark:bg-zinc-950 shadow-[4px_4px_0px_#000] dark:shadow-[4px_4px_0px_#fff]">
             <div className="flex items-center justify-between mb-2">
