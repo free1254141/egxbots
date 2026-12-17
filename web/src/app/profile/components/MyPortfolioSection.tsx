@@ -289,10 +289,10 @@ export default function MyPortfolioSection({
                     )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
                     <button
                         onClick={() => void load()}
-                        className="h-10 w-10 flex items-center justify-center border-4 border-black dark:border-white bg-white dark:bg-zinc-800 text-black dark:text-white shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:shadow-[2px_2px_0px_rgba(255,255,255,1)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none"
+                        className="h-11 w-full sm:w-10 flex items-center justify-center border-4 border-black dark:border-white bg-white dark:bg-zinc-800 text-black dark:text-white shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:shadow-[2px_2px_0px_rgba(255,255,255,1)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none"
                         title={isAr ? "تحديث" : "Refresh"}
                     >
                         <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
@@ -310,7 +310,7 @@ export default function MyPortfolioSection({
                                         return next;
                                     });
                                 }}
-                                className="h-10 px-4 flex items-center justify-center gap-2 border-4 border-black dark:border-white bg-emerald-400 text-black font-black text-xs uppercase tracking-widest shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:shadow-[2px_2px_0px_rgba(255,255,255,1)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none"
+                                className="min-h-11 min-w-0 px-2 sm:px-4 flex items-center justify-center gap-2 border-4 border-black dark:border-white bg-emerald-400 text-black font-black text-xs uppercase tracking-widest shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:shadow-[2px_2px_0px_rgba(255,255,255,1)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none"
                             >
                                 <Plus className="h-4 w-4" />
                                 {isAr ? "إضافة حيازة" : "Add Holding"}
@@ -320,7 +320,7 @@ export default function MyPortfolioSection({
                                     window.dispatchEvent(new CustomEvent("open-chat-with-message", { detail: "حلل محفظتي" }));
                                 }}
                                 disabled={positions.length === 0}
-                                className="h-10 px-4 flex items-center justify-center gap-2 border-4 border-black dark:border-white bg-sky-300 text-black font-black text-xs uppercase tracking-widest shadow-[2px_2px_0px_rgba(0,0,0,1)] disabled:opacity-40 disabled:cursor-not-allowed"
+                                className="min-h-11 min-w-0 px-2 sm:px-4 flex items-center justify-center gap-2 border-4 border-black dark:border-white bg-sky-300 text-black font-black text-xs uppercase tracking-widest shadow-[2px_2px_0px_rgba(0,0,0,1)] disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                                 <MessageSquare className="h-4 w-4" />
                                 {isAr ? "حلل محفظتي" : "Analyze Portfolio"}
@@ -522,7 +522,7 @@ export default function MyPortfolioSection({
                             </div>
                         </div>
                     ) : (
-                        <button onClick={() => setEditingCash(true)} className="text-left group" title={isAr ? "اضغط للتعديل" : "Click to edit"}>
+                        <button onClick={() => setEditingCash(true)} className="min-w-0 max-w-full text-start group" title={isAr ? "اضغط للتعديل" : "Click to edit"}>
                             <span className="text-lg font-black text-black dark:text-white font-mono flex items-center gap-1.5 group-hover:text-amber-500 transition-colors">
                                 <Coins className="w-4 h-4 text-amber-500" />
                                 <bdi dir="ltr" className={styles.amount}>{money(snapshot?.cash_balance)}</bdi>
