@@ -139,3 +139,22 @@ export async function deleteDeviceById(db: any, id: string): Promise<boolean> {
     .eq("cache_key", `${DEVICE_KEY_PREFIX}${id}`).eq("country", DEVICE_COUNTRY);
   return !error;
 }
+
+const PUSH_PREFERENCE_COUNTRY = "ARTORO_PUSH_PREFERENCE";
+
+export async function nativePushDisabledForUser(db: any, userId: string): Promise<boolean> {
+  const { data, error } = await db.from("market_cache").select("payload")
+    .eq("country", PUSH_PREFERENCE_COUNTRY).eq("cache_key", userId).maybeSingle();
+  if (error) throw new Error("push_preference_query_failed");
+  return data?.payload?.disabled === true;
+}
+
+export async function setNativePushDisabledForUser(db: any, userId: string, disabled: boolean): Promise<void> {
+  const { error } = await db.from("market_cache").upsert({
+    cache_key: userId,
+    country: PUSH_PREFERENCE_COUNTRY,
+    payload: { disabled },
+    computed_at: new Date().toISOString(),
+  }, { onConflict: "cache_key,country" });
+  if (error) throw new Error("push_preference_save_failed");
+}
