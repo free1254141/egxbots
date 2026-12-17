@@ -346,7 +346,7 @@ export default function ScheduledAutomationsCard({
     <section className="relative z-10 min-w-0 rounded-xl sm:rounded-2xl p-4 sm:p-6 bg-white dark:bg-zinc-900 border-2 sm:border-4 border-black dark:border-white shadow-[4px_4px_0px_rgba(0,0,0,1)] sm:shadow-[6px_6px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] transition-all space-y-5">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b-4 border-black dark:border-white pb-4">
-        <div className="flex items-center gap-3">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
           <div className="h-11 w-11 border-4 border-black dark:border-white bg-[#FFE600] text-black flex items-center justify-center shadow-[3px_3px_0px_rgba(0,0,0,1)] shrink-0">
             <Clock className="h-6 w-6" />
           </div>
@@ -376,7 +376,7 @@ export default function ScheduledAutomationsCard({
         </div>
 
         {/* Counter & Action */}
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="border-2 border-black dark:border-white bg-zinc-100 dark:bg-zinc-800 px-3 py-1.5 font-mono text-sm font-black text-black dark:text-white shadow-[2px_2px_0px_rgba(0,0,0,1)]">
             {automations.length} / 5 {isAr ? "مهام" : "tasks"}
           </div>
@@ -466,7 +466,7 @@ export default function ScheduledAutomationsCard({
 
       {/* Add / Edit Form Modal / Inline */}
       {showAddForm && (
-        <form ref={formRef} onSubmit={handleSave} className="p-4 sm:p-5 border-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-800/80 rounded-xl space-y-4 shadow-[4px_4px_0px_rgba(0,0,0,1)]">
+        <form ref={formRef} onSubmit={handleSave} className="min-w-0 p-3 sm:p-5 border-2 sm:border-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-800/80 rounded-xl space-y-4 shadow-[4px_4px_0px_rgba(0,0,0,1)]">
           <div className="flex items-center justify-between border-b-2 border-black dark:border-white pb-3">
             <h3 className="font-black text-base flex items-center gap-2 text-black dark:text-white">
               <Bot className="w-5 h-5 text-sky-500" />
@@ -581,7 +581,7 @@ export default function ScheduledAutomationsCard({
           </div>
 
           {/* Form Actions */}
-          <div className="flex items-center justify-end gap-3 pt-2">
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
             <button
               type="button"
               onClick={resetForm}

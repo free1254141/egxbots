@@ -347,6 +347,7 @@ export default function ProfilePage() {
   const tabs: Array<{
     id: ProfileTab;
     label: string;
+    mobileLabel: string;
     icon: typeof Briefcase;
     badge?: string | number | null;
     alert?: boolean;
@@ -354,24 +355,28 @@ export default function ProfilePage() {
     {
       id: "portfolio",
       label: isAr ? "محفظتي" : "Portfolio",
+      mobileLabel: isAr ? "محفظتي" : "Portfolio",
       icon: Briefcase,
       badge: portfolioPositionsCount > 0 ? portfolioPositionsCount : null,
     },
     {
       id: "automations",
       label: isAr ? "الأتمتة اليومية" : "Automations",
+      mobileLabel: isAr ? "الأتمتة" : "Automations",
       icon: Clock,
       badge: automationsCount !== null ? `${automationsCount}/5` : null,
     },
     {
       id: "watchlist",
       label: isAr ? "قائمة المراقبة" : "Watchlist",
+      mobileLabel: isAr ? "المراقبة" : "Watchlist",
       icon: Star,
       badge: watchlist.length > 0 ? watchlist.length : null,
     },
     {
       id: "account",
       label: isAr ? "الحساب والباقة وتليجرام" : "Account & Telegram",
+      mobileLabel: isAr ? "الحساب والباقة" : "Account",
       icon: Settings,
       badge: !proInvite.bot_active && !isGccChatOnly ? "!" : null,
       alert: !proInvite.bot_active && !isGccChatOnly,
@@ -381,7 +386,7 @@ export default function ProfilePage() {
   return (
     <div
       dir={isAr ? "rtl" : "ltr"}
-      className="profile-page-shell neobrutal-layout flex flex-col gap-4 sm:gap-5 pb-20 max-w-[1600px] mx-auto mt-2 px-2 sm:px-4 neobrutal-grid-bg min-h-screen"
+      className="profile-page-shell neobrutal-layout flex flex-col gap-4 sm:gap-5 pb-32 max-w-[1600px] mx-auto mt-2 px-2 sm:px-4 neobrutal-grid-bg min-h-screen min-w-0"
     >
       {/* ── Founding Member Announcement Banner ── */}
       {quotaData?.plan?.is_founding_member && (
@@ -551,18 +556,18 @@ export default function ProfilePage() {
       )}
 
       {/* ── Compact 4-Card Live Summary Strip ── */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 relative z-10">
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 relative z-10 min-w-0">
         {/* Card 1: Portfolio */}
         <button
           type="button"
           onClick={() => setActiveTab("portfolio")}
-          className={`text-start rounded-xl border-2 p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
+          className={`min-w-0 text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
             activeTab === "portfolio"
               ? "border-emerald-500 shadow-[3px_3px_0px_rgba(16,185,129,0.35)]"
               : "border-zinc-200 dark:border-zinc-800 hover:border-black dark:hover:border-white"
           }`}
         >
-          <div className="flex items-center justify-between gap-2 text-xs font-black text-zinc-500 dark:text-zinc-400">
+          <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] sm:text-xs font-black text-zinc-500 dark:text-zinc-400">
             <span className="flex items-center gap-1.5">
               <Briefcase className="w-3.5 h-3.5 text-emerald-500" />
               {isAr ? "المحفظة" : "Portfolio"}
@@ -571,8 +576,8 @@ export default function ProfilePage() {
               {portfolioPositionsCount} {isAr ? "سهم" : "stocks"}
             </span>
           </div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="text-lg sm:text-xl font-black font-mono text-black dark:text-white" dir="ltr">
+          <div className="mt-2 flex flex-col sm:flex-row sm:items-baseline justify-between gap-0.5 sm:gap-2">
+            <span className="text-base sm:text-xl font-black font-mono text-black dark:text-white" dir="ltr">
               {money(portfolioEquity)} <span className="text-[11px] font-bold text-zinc-500">{currencyLabel}</span>
             </span>
             {portfolioProfitPct !== null && (
@@ -594,13 +599,13 @@ export default function ProfilePage() {
         <button
           type="button"
           onClick={() => setActiveTab("account")}
-          className={`text-start rounded-xl border-2 p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
+          className={`min-w-0 text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
             activeTab === "account"
               ? "border-indigo-500 shadow-[3px_3px_0px_rgba(99,102,241,0.35)]"
               : "border-zinc-200 dark:border-zinc-800 hover:border-black dark:hover:border-white"
           }`}
         >
-          <div className="flex items-center justify-between gap-2 text-xs font-black text-zinc-500 dark:text-zinc-400">
+          <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] sm:text-xs font-black text-zinc-500 dark:text-zinc-400">
             <span className="flex items-center gap-1.5">
               <Zap className="w-3.5 h-3.5 text-indigo-500" />
               {isAr ? "الكوتا والباقة" : "Plan & Quota"}
@@ -609,7 +614,7 @@ export default function ProfilePage() {
           </div>
           <div className="mt-2 space-y-1.5">
             <div className="flex items-baseline justify-between">
-              <span className="text-lg sm:text-xl font-black font-mono text-black dark:text-white" dir="ltr">
+              <span className="text-base sm:text-xl font-black font-mono text-black dark:text-white" dir="ltr">
                 {chatQuota ? `${chatQuota.used} / ${chatQuota.limit}` : "—"}
               </span>
               <span className="text-[11px] font-bold text-zinc-500">
@@ -635,13 +640,13 @@ export default function ProfilePage() {
         <button
           type="button"
           onClick={() => setActiveTab("automations")}
-          className={`text-start rounded-xl border-2 p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
+          className={`min-w-0 text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
             activeTab === "automations"
               ? "border-amber-500 shadow-[3px_3px_0px_rgba(245,158,11,0.35)]"
               : "border-zinc-200 dark:border-zinc-800 hover:border-black dark:hover:border-white"
           }`}
         >
-          <div className="flex items-center justify-between gap-2 text-xs font-black text-zinc-500 dark:text-zinc-400">
+          <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] sm:text-xs font-black text-zinc-500 dark:text-zinc-400">
             <span className="flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-amber-500" />
               {isAr ? "الأتمتة اليومية" : "Automations"}
@@ -650,8 +655,8 @@ export default function ProfilePage() {
               {hasChatPro ? "ACTIVE" : "PRO"}
             </span>
           </div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="text-lg sm:text-xl font-black font-mono text-black dark:text-white" dir="ltr">
+          <div className="mt-2 flex flex-col sm:flex-row sm:items-baseline justify-between gap-0.5 sm:gap-2">
+            <span className="text-base sm:text-xl font-black font-mono text-black dark:text-white" dir="ltr">
               {automationsCount !== null ? `${automationsCount} / 5` : "— / 5"}
             </span>
             <span className="text-[11px] font-bold text-zinc-500 truncate">
@@ -664,13 +669,13 @@ export default function ProfilePage() {
         <button
           type="button"
           onClick={() => setActiveTab("watchlist")}
-          className={`text-start rounded-xl border-2 p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
+          className={`min-w-0 text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
             activeTab === "watchlist"
               ? "border-sky-500 shadow-[3px_3px_0px_rgba(14,165,233,0.35)]"
               : "border-zinc-200 dark:border-zinc-800 hover:border-black dark:hover:border-white"
           }`}
         >
-          <div className="flex items-center justify-between gap-2 text-xs font-black text-zinc-500 dark:text-zinc-400">
+          <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] sm:text-xs font-black text-zinc-500 dark:text-zinc-400">
             <span className="flex items-center gap-1.5">
               <Star className="w-3.5 h-3.5 text-sky-500 fill-sky-500" />
               {isAr ? "قائمة المراقبة" : "Watchlist"}
@@ -679,8 +684,8 @@ export default function ProfilePage() {
               {isAr ? "سريع" : "Quick"}
             </span>
           </div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="text-lg sm:text-xl font-black font-mono text-black dark:text-white">
+          <div className="mt-2 flex flex-col sm:flex-row sm:items-baseline justify-between gap-0.5 sm:gap-2">
+            <span className="text-base sm:text-xl font-black font-mono text-black dark:text-white">
               {watchlist.length}{" "}
               <span className="text-xs font-bold text-zinc-500">{isAr ? "سهم" : "symbols"}</span>
             </span>
@@ -695,7 +700,7 @@ export default function ProfilePage() {
       <nav
         role="tablist"
         aria-label={isAr ? "أقسام الملف الشخصي" : "Profile workspace sections"}
-        className="sticky top-[calc(var(--header-offset,88px)+8px)] z-20 flex items-center gap-2 overflow-x-auto rounded-2xl border-2 sm:border-3 border-black dark:border-white bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md p-2 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)]"
+        className="sticky top-[calc(var(--header-offset,88px)+8px)] z-20 grid grid-cols-2 sm:flex sm:flex-wrap gap-1.5 sm:gap-2 rounded-2xl border-2 sm:border-3 border-black dark:border-white bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md p-2 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)]"
       >
         {tabs.map((tab) => {
           const Icon = tab.icon;
@@ -706,18 +711,21 @@ export default function ProfilePage() {
               type="button"
               role="tab"
               aria-selected={isActive}
+              aria-controls={`profile-panel-${tab.id}`}
+              id={`profile-tab-${tab.id}`}
               onClick={() => setActiveTab(tab.id)}
-              className={`flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-black whitespace-nowrap transition-all cursor-pointer border-2 ${
+              className={`min-w-0 min-h-12 flex items-center justify-center gap-1.5 sm:gap-2 px-1.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-sm font-black text-center sm:text-start transition-all cursor-pointer border-2 ${
                 isActive
                   ? "border-black dark:border-white bg-[#FFE600] text-black shadow-[2px_2px_0px_rgba(0,0,0,1)]"
                   : "border-transparent text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />
-              <span>{tab.label}</span>
+              <span className="min-w-0 leading-tight sm:hidden">{tab.mobileLabel}</span>
+              <span className="hidden sm:inline">{tab.label}</span>
               {tab.badge !== null && tab.badge !== undefined && (
                 <span
-                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-black ${
+                  className={`shrink-0 px-1 py-0.5 rounded-full text-[9px] sm:text-[10px] font-mono font-black ${
                     tab.alert
                       ? "bg-amber-500 text-black"
                       : isActive
@@ -734,7 +742,7 @@ export default function ProfilePage() {
       </nav>
 
       {/* ── Active Tab Workspace Panel ── */}
-      <div role="tabpanel" className="min-w-0">
+      <div role="tabpanel" id={`profile-panel-${activeTab}`} aria-labelledby={`profile-tab-${activeTab}`} className="min-w-0 w-full">
         {/* TAB 1: PORTFOLIO */}
         {activeTab === "portfolio" && (
           <div id="portfolio" className="scroll-mt-24">
@@ -920,9 +928,9 @@ export default function ProfilePage() {
               hideCollapseToggle
             />
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start min-w-0">
               {/* Left 5 cols: Account Info + WhatsApp + Affiliate Card */}
-              <div className="lg:col-span-5 space-y-5">
+              <div className="lg:col-span-5 space-y-5 min-w-0">
                 <section className="rounded-2xl p-5 bg-white dark:bg-zinc-900 border-2 sm:border-4 border-black dark:border-white shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] space-y-4">
                   <div className="flex items-center gap-3 border-b-2 border-zinc-200 dark:border-zinc-800 pb-3">
                     <div className="h-9 w-9 border-2 border-black dark:border-white bg-zinc-800 text-white flex items-center justify-center shrink-0">
@@ -1038,7 +1046,7 @@ export default function ProfilePage() {
               {/* Right 7 cols: Unified Telegram Hub (Bot DM + VIP/Free Channels) */}
               <section
                 id="telegram"
-                className="lg:col-span-7 scroll-mt-24 rounded-2xl p-5 sm:p-6 bg-white dark:bg-zinc-900 border-2 sm:border-4 border-black dark:border-white shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] space-y-5"
+                className="lg:col-span-7 min-w-0 scroll-mt-24 rounded-2xl p-4 sm:p-6 bg-white dark:bg-zinc-900 border-2 sm:border-4 border-black dark:border-white shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] space-y-5"
               >
                 {/* Section A: Private Telegram Bot */}
                 <div className="space-y-3 border-b-2 border-zinc-200 dark:border-zinc-800 pb-5">
