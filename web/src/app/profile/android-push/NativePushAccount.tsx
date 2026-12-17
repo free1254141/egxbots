@@ -56,7 +56,7 @@ export default function NativePushAccount() {
 
   async function changeItem(item: InboxItem, action: "read" | "delete") {
     const result = await fetch("/api/notifications/inbox", {
-      method: "PATCH", credentials: "same-origin",
+      method: "PATCH", credentials: "same-origin", keepalive: true,
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: item.id, action }),
     }).catch(() => null);
     if (!result?.ok) { setInboxError(true); return; }
