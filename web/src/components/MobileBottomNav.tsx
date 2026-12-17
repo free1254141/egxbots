@@ -32,7 +32,7 @@ export default function MobileBottomNav() {
         let mounted = true;
         const refresh = () => {
             if (document.visibilityState !== "visible") return;
-            fetch("/api/notifications/inbox", { credentials: "same-origin", cache: "no-store" })
+            fetch("/api/notifications/inbox?count=1", { credentials: "same-origin", cache: "no-store" })
                 .then((response) => response.ok ? response.json() : null)
                 .then((data) => { if (mounted && data) setUnread(Number(data.unread) || 0); })
                 .catch(() => {});
