@@ -6,6 +6,8 @@ import {
   deleteAllDevicesForUser,
   deleteNativeDeviceBySecret,
   devicesForUser,
+  nativePushDisabledForUser,
+  setNativePushDisabledForUser,
   refreshNativeDevice,
   upsertNativeDevice,
 } from "@/lib/native-push-store";
@@ -69,7 +71,7 @@ export async function POST(req: NextRequest) {
   try {
     const db = getSupabaseServiceClient();
 
-    if (body.action === "pair" || body.action === "disable_all" || body.action === "status" || body.action === "test") {
+    if (body.action === "pair" || body.action === "enable" || body.action === "disable_all" || body.action === "status" || body.action === "test") {
       if (req.headers.get("origin") !== req.nextUrl.origin) {
         return reply({ error: "bad_origin" }, 403);
       }
@@ -91,7 +93,8 @@ export async function POST(req: NextRequest) {
             device_count: 0,
           });
         }
-        const devices = await devicesForUser(db, data.user.id);
+        const disabled = await nativePushDisabledForUser(db, data.user.id);
+        const devices = disabled ? [] : await devicesForUser(db, data.user.id);
         const list = devices.slice(0, 10).map((item) => ({ seen_at: item.seen_at || null }));
         return reply({
           enabled: true,
@@ -106,6 +109,7 @@ export async function POST(req: NextRequest) {
       if (body.action === "disable_all") {
         const pending = await db.from("artoro_push_pairings").delete().eq("user_id", data.user.id);
         if (pending.error) return reply({ error: "not_ready" }, 503);
+        await setNativePushDisabledForUser(db, data.user.id, true);
         await deleteAllDevicesForUser(db, data.user.id);
         return reply({ ok: true });
       }
@@ -164,6 +168,10 @@ export async function POST(req: NextRequest) {
 
       if (mode === "owner" && !isPilot) return reply({ error: "not_ready" }, 503);
       if (mode === "disabled") return reply({ error: "not_ready" }, 503);
+      if (body.action === "pair" && await nativePushDisabledForUser(db, data.user.id)) {
+        return reply({ error: "push_disabled" }, 409);
+      }
+      if (body.action === "enable") await setNativePushDisabledForUser(db, data.user.id, false);
       const code = randomBytes(32).toString("base64url");
       const update = await db.from("artoro_push_pairings").upsert({
         user_id: data.user.id, code_hash: sha(code),
@@ -199,6 +207,7 @@ export async function POST(req: NextRequest) {
         }
         const ownerId = Array.isArray(consumed) && consumed[0]?.user_id ? String(consumed[0].user_id) : "";
         if (!ownerId) return reply({ error: "invalid_or_expired" }, 401);
+        if (await nativePushDisabledForUser(db, ownerId)) return reply({ error: "push_disabled" }, 409);
         await upsertNativeDevice(db, { userId: ownerId, token: body.token, secretHash: secret });
         return reply({ ok: true });
       } catch (error) {
