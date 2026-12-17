@@ -45,6 +45,7 @@ export default function AndroidPushAdminClient() {
   const [notice, setNotice] = useState("");
   const [testUserId, setTestUserId] = useState("");
   const [version, setVersion] = useState("1.0.2");
+  const [reportDate, setReportDate] = useState(() => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(Date.now() - 86_400_000)));
   const [confirmBroadcast, setConfirmBroadcast] = useState(false);
 
   const load = useCallback(async () => {
@@ -79,6 +80,8 @@ export default function AndroidPushAdminClient() {
         await load();
       } else if (result.error === "already_sent") {
         setNotice("إشعار التحديث ده اتبعت النهارده بالفعل. استخدم «إعادة الإرسال» لو متأكد.");
+      } else if (result.error === "report_not_ready") {
+        setNotice("تقرير الجلسة المختارة مش جاهز للنشر.");
       } else if (result.error === "no_device") {
         setNotice("مفيش أجهزة مرتبطة بالحساب ده.");
       } else if (result.error === "no_devices") {
@@ -212,6 +215,16 @@ export default function AndroidPushAdminClient() {
                     placeholder="Supabase user UUID" className="min-h-10 flex-1 rounded-lg border px-3 text-xs" />
                   <button type="button" className={button} disabled={busy || !testUserId.trim()}
                     onClick={() => void postAction({ action: "test_user", user_id: testUserId })}>إرسال تجريبي</button>
+                </div>
+              </div>
+              <div className="space-y-2 rounded-2xl border-2 border-black p-4 dark:border-white">
+                <h2 className="font-black">معاينة إشعار تقرير السوق</h2>
+                <p className="text-xs opacity-70">يرسل رابط التقرير المعتمد للحساب المحدد بالأعلى مع شعار الموقع داخل الإشعار.</p>
+                <div className="flex flex-wrap gap-2">
+                  <input type="date" value={reportDate} onChange={(event) => setReportDate(event.target.value)}
+                    aria-label="تاريخ جلسة التقرير" className="min-h-10 rounded-lg border px-3 text-xs" />
+                  <button type="button" className={button} disabled={busy || !testUserId.trim() || !reportDate}
+                    onClick={() => void postAction({ action: "test_report", user_id: testUserId, date: reportDate })}>إرسال تقرير تجريبي</button>
                 </div>
               </div>
               <div className="space-y-2 rounded-2xl border-2 border-black p-4 dark:border-white">
