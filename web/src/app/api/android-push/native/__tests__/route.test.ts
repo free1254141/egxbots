@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { NextRequest } from "next/server";
 import { POST } from "../route";
-import { devicesForUser, upsertNativeDevice } from "@/lib/native-push-store";
+import { devicesForUser, nativePushDisabledForUser, setNativePushDisabledForUser, upsertNativeDevice } from "@/lib/native-push-store";
 
 const mockGetUser = jest.fn();
 const mockDb = jest.fn();
@@ -11,6 +11,8 @@ jest.mock("@/lib/supabase/server", () => ({
 jest.mock("@/lib/supabase/route-data", () => ({ getSupabaseServiceClient: () => mockDb() }));
 jest.mock("@/lib/native-push-store", () => ({
   devicesForUser: jest.fn(),
+  nativePushDisabledForUser: jest.fn(),
+  setNativePushDisabledForUser: jest.fn(),
   deleteAllDevicesForUser: jest.fn(),
   deleteNativeDeviceBySecret: jest.fn(),
   refreshNativeDevice: jest.fn(),
@@ -32,6 +34,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   process.env = { ...oldEnv, ARTORO_NATIVE_PUSH_ENROLLMENT: "true", ARTORO_PUSH_PILOT_USER_ID: "owner" };
   mockGetUser.mockResolvedValue({ data: { user: { id: "owner" } } });
+  (nativePushDisabledForUser as jest.Mock).mockResolvedValue(false);
 });
 afterEach(() => { process.env = oldEnv; });
 
@@ -96,4 +99,16 @@ test("status reports linked devices from the device store", async () => {
 test("rejects invalid and oversized inputs before using the database", async () => {
   expect((await post({ action: "redeem", code: "x".repeat(4096) })).status).toBe(400);
   expect(mockDb).not.toHaveBeenCalled();
+});
+
+
+test("automatic pairing stays disabled after opting out until explicit enable", async () => {
+  const upsert = jest.fn().mockResolvedValue({ error: null });
+  mockDb.mockReturnValue({ from: () => ({ upsert }) });
+  (nativePushDisabledForUser as jest.Mock).mockResolvedValue(true);
+  expect((await post({ action: "pair" })).status).toBe(409);
+  expect(upsert).not.toHaveBeenCalled();
+  const response = await post({ action: "enable" });
+  expect(response.status).toBe(200);
+  expect(setNativePushDisabledForUser).toHaveBeenCalledWith(mockDb(), "owner", false);
 });
