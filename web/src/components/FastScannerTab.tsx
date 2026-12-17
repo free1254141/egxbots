@@ -694,7 +694,7 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
       </div>
 
       {/* ── 2. SUB-TABS NAVIGATION BAR (Identical to Medium & Short Swings from Left to Right) ── */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 border-4 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] p-1.5 gap-2 select-none">
+      <div className="strategy-subtabs grid grid-cols-2 sm:grid-cols-4 border-4 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] p-1.5 gap-2 select-none">
         {[
           {
             id: "active",
@@ -778,7 +778,7 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
 
       {/* ── 3. TOP 4 SPOTLIGHT KPI CARDS (Neo-Brutalist Grid - Consistent across Medium, Short & Fast) ── */}
       {viewMode !== "calendar" && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="strategy-kpis grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {/* Card 1: Profit Factor */}
           <div className="p-4 border-4 border-black dark:border-white bg-white dark:bg-zinc-950 shadow-[4px_4px_0px_#000] dark:shadow-[4px_4px_0px_#fff]">
             <div className="flex items-center justify-between mb-2">
