@@ -21,6 +21,13 @@ export async function GET(req: NextRequest) {
   if (!userId) return response({ error: "sign_in" }, 401);
   try {
     const db = getSupabaseServiceClient();
+    if (req.nextUrl.searchParams.get("count") === "1") {
+      const { count, error } = await db.from("user_notifications")
+        .select("id", { count: "exact", head: true }).eq("user_id", userId)
+        .is("read_at", null).is("deleted_at", null);
+      if (error) throw error;
+      return response({ unread: count || 0 });
+    }
     // Archive entries are read by default; an old report does not create a new alert.
     // A soft-deleted entry still occupies its unique key, so it cannot reappear.
     const reports = (await getPublicReports()).slice(0, 300);
