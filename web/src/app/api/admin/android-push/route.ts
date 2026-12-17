@@ -151,7 +151,7 @@ export async function POST(req: NextRequest) {
     if (body.action === "test_report") {
       const userId = typeof body.user_id === "string" ? body.user_id.trim() : "";
       const day = typeof body.date === "string" ? body.date.trim() : "";
-      if (!uuidRe.test(userId) || !/^\\d{4}-\\d{2}-\\d{2}$/.test(day)
+      if (!uuidRe.test(userId) || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(day)
           || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) return reply({ error: "bad_request" }, 400);
       const { data: report, error: reportError } = await db.from("daily_social_reports")
         .select("session_date,kind,job_run_id,image_url,image_status")
