@@ -312,13 +312,6 @@ compress: true,
         ],
       },
       {
-        source: '/artoro-push-sw.js',
-        headers: [
-          { key: 'Cache-Control', value: 'no-cache, max-age=0, must-revalidate' },
-          { key: 'X-Content-Type-Options', value: 'nosniff' },
-        ],
-      },
-      {
         // Cache public stock pages across Vercel Edge CDN for 7 days (weekend-proof), invalidated via /api/revalidate
         source: '/stocks/:symbol*',
         headers: [
