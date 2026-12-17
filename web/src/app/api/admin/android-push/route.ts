@@ -148,6 +148,42 @@ export async function POST(req: NextRequest) {
       return reply({ ok: event.accepted > 0, event: { status: event.status, accepted: event.accepted, failed: event.failed, devices: event.devices } });
     }
 
+    if (body.action === "test_report") {
+      const userId = typeof body.user_id === "string" ? body.user_id.trim() : "";
+      const day = typeof body.date === "string" ? body.date.trim() : "";
+      if (!uuidRe.test(userId) || !/^\\d{4}-\\d{2}-\\d{2}$/.test(day)
+          || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) return reply({ error: "bad_request" }, 400);
+      const { data: report, error: reportError } = await db.from("daily_social_reports")
+        .select("session_date,kind,job_run_id")
+        .eq("session_date", day).eq("kind", "market").eq("status", "ready")
+        .eq("validation->>ok", "true").maybeSingle();
+      if (reportError || !report) return reply({ error: "report_not_ready" }, 404);
+      const { data: job } = await db.from("daily_job_runs")
+        .select("status,job_type").eq("id", report.job_run_id).maybeSingle();
+      if (job?.status !== "completed" || job?.job_type !== "daily_bot")
+        return reply({ error: "report_not_ready" }, 404);
+      const all = await listNativeDevices(db);
+      const devices: PushDevice[] = all.filter((device) => device.user_id === userId)
+        .slice(0, 20).map((device) => ({ id: device.id, user_id: device.user_id, token: device.token }));
+      if (devices.length === 0) return reply({ error: "no_device" }, 404);
+      const event = await dispatchToDevices(db, {
+        devices,
+        message: {
+          kind: "daily_report",
+          subkind: "daily_report",
+          title: `تقرير وضع السوق — ${day}`,
+          body: `تقرير جلسة ${day} جاهز للقراءة. افتح ARTORO للاطلاع على التحليل الكامل.`,
+          href: `/reports/${day}/market`,
+          imageUrl: "https://egxbots.com/favicon_io/android-chrome-512x512.png",
+          eventKey: `admin_report_preview:${userId}:${day}:${Date.now()}`,
+        },
+        audience: `user:${userId}`,
+        source: "admin_report_preview",
+        removeUnregistered: true,
+      });
+      return reply({ ok: event.accepted > 0, event: { status: event.status, accepted: event.accepted, failed: event.failed, devices: event.devices } });
+    }
+
     if (body.action === "broadcast_update") {
       const version = typeof body.version === "string" && /^[A-Za-z0-9._-]{1,20}$/.test(body.version.trim())
         ? body.version.trim() : "1.0.2";
