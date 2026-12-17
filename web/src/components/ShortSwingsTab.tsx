@@ -708,7 +708,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="strategy-header-actions flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               onClick={() => loadData(true)}
               disabled={refreshing}
