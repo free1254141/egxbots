@@ -42,9 +42,14 @@ export default function NativePushAccount() {
     }
     try {
       const { response, data } = await post({ action: "status" });
-      if (response.ok) setStatus({ enabled: Boolean(data?.enabled), linked: Boolean(data?.linked) });
+      if (response.ok) {
+        setStatus({ enabled: Boolean(data?.enabled), linked: Boolean(data?.linked) });
+        setNotice("");
+      } else {
+        setNotice("تعذر قراءة حالة الإشعارات. جرّب تحديث الحالة.");
+      }
     } catch {
-      // Keep the page quiet; the user can try again by reopening it.
+      setNotice("فيه مشكلة في الاتصال. جرّب تحديث الحالة.");
     } finally {
       setLoading(false);
     }
@@ -76,7 +81,7 @@ export default function NativePushAccount() {
     setBusy(true);
     setNotice("");
     try {
-      const { response, data } = await post({ action: "pair" });
+      const { response, data } = await post({ action: "enable" });
       if (response.ok && typeof data?.code === "string" && /^[A-Za-z0-9_-]{43}$/.test(data.code)) {
         const webFallback = `artoro://egxbots/pair/${data.code}`;
         const intentLink = `intent://egxbots/pair/${data.code}#Intent;scheme=artoro;package=com.egxbots.artoro;end`;
@@ -142,6 +147,12 @@ export default function NativePushAccount() {
     <section dir="rtl" className="mx-auto my-8 max-w-lg space-y-4 rounded-2xl border border-zinc-500 p-5">
       <h1 className="text-xl font-bold">الإشعارات</h1>
       <p className="text-sm leading-6">خليك على اطلاع بكل جديد: التقارير والتوصيات والتنبيهات المهمة لحسابك.</p>
+
+      {!status && (
+        <button type="button" className="min-h-11 rounded-xl border border-zinc-500 px-4 py-2 text-sm font-semibold" onClick={() => void loadStatus()}>
+          تحديث الحالة
+        </button>
+      )}
 
       {status && !status.enabled && (
         <p role="status" className="rounded-xl border border-zinc-500/60 p-3 text-sm">
