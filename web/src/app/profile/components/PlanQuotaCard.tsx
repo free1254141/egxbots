@@ -201,7 +201,7 @@ export default function PlanQuotaCard({ refreshTrigger = 0, onQuotaLoaded, hideC
 
   return (
     <div
-      className={`neobrutal-card p-6 sm:p-7 border-4 border-black dark:border-white shadow-[6px_6px_0px_rgba(0,0,0,1)] dark:shadow-[6px_6px_0px_rgba(255,255,255,1)] relative transition-all ${
+      className={`neobrutal-card min-w-0 p-4 sm:p-7 border-2 sm:border-4 border-black dark:border-white shadow-[6px_6px_0px_rgba(0,0,0,1)] dark:shadow-[6px_6px_0px_rgba(255,255,255,1)] relative transition-all ${
         isPro
           ? "bg-gradient-to-br from-emerald-50/80 via-white to-emerald-50/40 dark:from-emerald-950/20 dark:via-zinc-900 dark:to-emerald-950/10"
           : "bg-white dark:bg-zinc-900"
@@ -211,7 +211,7 @@ export default function PlanQuotaCard({ refreshTrigger = 0, onQuotaLoaded, hideC
       <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-all ${
         effectiveCollapsed ? "mb-0 pb-0 border-b-0" : "border-b-4 border-black dark:border-zinc-800 pb-5 mb-6"
       }`}>
-        <div className="flex items-center gap-3">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
           <div
             className={`h-11 w-11 border-4 border-black dark:border-white flex items-center justify-center shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:shadow-[3px_3px_0px_rgba(255,255,255,1)] shrink-0 ${
               isPro ? "bg-emerald-500 text-white" : "bg-zinc-800 text-white"
@@ -219,9 +219,9 @@ export default function PlanQuotaCard({ refreshTrigger = 0, onQuotaLoaded, hideC
           >
             {isPro ? <Crown className="h-6 w-6" /> : <Zap className="h-6 w-6" />}
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-2xl font-black text-black dark:text-white uppercase tracking-tight">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="min-w-0 text-lg sm:text-2xl leading-snug font-black text-black dark:text-white uppercase tracking-tight">
                 {isAr ? "الخطة والكوتا الحالية" : "Current Plan & Quota"}
               </h2>
               <span
@@ -308,7 +308,7 @@ export default function PlanQuotaCard({ refreshTrigger = 0, onQuotaLoaded, hideC
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-stretch sm:self-auto">
           <button
             onClick={() => fetchQuota(false, false, true)}
             disabled={refreshing}
@@ -565,7 +565,7 @@ export default function PlanQuotaCard({ refreshTrigger = 0, onQuotaLoaded, hideC
       {/* ── Pro / Lifetime Subscription Details Footer ── */}
       {isPro && (
         <div className="mt-5 pt-4 border-t-2 border-emerald-500/30 space-y-2">
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-bold text-zinc-600 dark:text-zinc-300">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-bold text-zinc-600 dark:text-zinc-300">
             <div className="flex items-center gap-2">
               <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               <span>
