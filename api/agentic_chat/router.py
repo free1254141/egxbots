@@ -376,13 +376,30 @@ async def get_chat_root(
                 logger.warning(f"[agentic_chat] Error fetching sessions: {e}")
                 sessions_list = []
 
+        autonomous_recommendations = False
+        if user_id and user_is_pro:
+            try:
+                setting = (
+                    supabase.from_("user_settings")
+                    .select("app_state")
+                    .eq("user_id", user_id)
+                    .limit(1)
+                    .execute()
+                )
+                app_state = (setting.data or [{}])[0].get("app_state") or {}
+                autonomous_recommendations = bool(
+                    (app_state.get("chat") or {}).get("autonomous_recommendations", False)
+                )
+            except Exception as exc:
+                logger.warning("[agentic_chat] Could not load autonomous setting: %s", exc)
+
         _used, remaining, limit = get_user_chat_quota(user_id, user_is_pro)
         return JSONResponse({
             "sessions": sessions_list,
             "remaining_quota": remaining,
             "quota_limit": limit,
             "is_pro": user_is_pro,
-            "autonomous_recommendations": False,
+            "autonomous_recommendations": autonomous_recommendations,
         })
 
     if action == "settings":
@@ -589,15 +606,31 @@ async def chat_stream_endpoint(
     if action == "settings" or body.action == "update_settings":
         auto_enabled = bool(body.autonomous_recommendations or body.autonomousRecommendations)
         auth_user = get_authenticated_user(request)
-        if auth_user and auth_user.get("id"):
-            try:
-                _init_supabase()
-                supabase.from_("user_settings").upsert({
-                    "user_id": auth_user["id"],
-                    "app_state": {"chat": {"autonomous_recommendations": auto_enabled}},
-                }).execute()
-            except Exception:
-                pass
+        if not auth_user or not auth_user.get("id"):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        try:
+            _init_supabase()
+            user_id = auth_user["id"]
+            if auto_enabled and not has_chat_pro_user(user_id, supabase):
+                return JSONResponse({"error": "PRO_REQUIRED"}, status_code=403)
+            existing = (
+                supabase.from_("user_settings")
+                .select("app_state")
+                .eq("user_id", user_id)
+                .limit(1)
+                .execute()
+            )
+            app_state = dict((existing.data or [{}])[0].get("app_state") or {})
+            chat_state = dict(app_state.get("chat") or {})
+            chat_state["autonomous_recommendations"] = auto_enabled
+            app_state["chat"] = chat_state
+            supabase.from_("user_settings").upsert({
+                "user_id": user_id,
+                "app_state": app_state,
+            }, on_conflict="user_id").execute()
+        except Exception as exc:
+            logger.warning("[agentic_chat] Could not save autonomous setting: %s", exc)
+            return JSONResponse({"error": "SETTINGS_SAVE_FAILED"}, status_code=503)
         return JSONResponse({"ok": True, "autonomous_recommendations": auto_enabled})
 
     # Validate and sanitize input
