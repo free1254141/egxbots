@@ -36,6 +36,7 @@ export default function NativePushAccount() {
   const [notice, setNotice] = useState("");
   const [confirmDisable, setConfirmDisable] = useState(false);
   const [items, setItems] = useState<InboxItem[]>([]);
+  const [visibleCount, setVisibleCount] = useState(25);
   const [inboxLoading, setInboxLoading] = useState(true);
   const [inboxError, setInboxError] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -195,7 +196,7 @@ export default function NativePushAccount() {
       {inboxLoading && <p role="status" className="p-4 text-sm">جارٍ تحميل الإشعارات…</p>}
       {!inboxLoading && !items.length && !inboxError && <p className="rounded-2xl border border-zinc-700 p-6 text-center text-sm">مفيش إشعارات أو تقارير حالياً.</p>}
       <div className="space-y-2">
-        {items.map((item) => (
+        {items.slice(0, visibleCount).map((item) => (
           <article key={item.id} className={item.read_at ? "min-w-0 rounded-2xl border border-zinc-700/50 bg-zinc-500/5 p-3 sm:p-4" : "min-w-0 rounded-2xl border border-amber-500/70 bg-amber-500/10 p-3 sm:p-4"}>
             <div className="flex min-w-0 items-start gap-3">
               <span aria-hidden="true" className={item.read_at ? "mt-1 h-2.5 w-2.5 shrink-0 rounded-full bg-transparent" : "mt-1 h-2.5 w-2.5 shrink-0 rounded-full bg-amber-400"} />
@@ -218,6 +219,7 @@ export default function NativePushAccount() {
           </article>
         ))}
       </div>
+      {items.length > visibleCount && <button type="button" onClick={() => setVisibleCount((n) => n + 25)} className="min-h-11 w-full rounded-xl border border-zinc-600 text-sm font-bold">عرض المزيد من التقارير</button>}
       <button type="button" onClick={() => setShowSettings((v) => !v)}
         aria-expanded={showSettings} className="flex min-h-12 w-full items-center gap-2 rounded-xl border border-zinc-600 px-4 text-sm font-bold">
         <Smartphone size={18} /> إعدادات إشعارات الموبايل <span className="ms-auto">{showSettings ? "−" : "+"}</span>
