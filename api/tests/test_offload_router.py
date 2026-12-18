@@ -1249,3 +1249,17 @@ def test_market_status_includes_gold_and_silver_across_all_4_markets():
 
 
 
+
+
+def test_disclosure_pdf_policy_preserves_document_identity():
+    from api.routers import offload
+    url = "https://beta.egx.com.eg/api/news-attachments/348636_1.pdf"
+    assert offload._is_allowed_pdf_url(url)
+    assert offload._official_pdf_candidates(url) == [
+        url, "https://www.egx.com.eg/downloads/Bulletins/348636_1.pdf"
+    ]
+    assert offload._is_allowed_pdf_url("https://static.mubasher.info/File.Story_File/%D8%B3.pdf")
+    mirror = "https://foudalens.com/disclosures/EGTS.CA/board_agm/2026-12-13_299376_1.pdf"
+    assert offload._is_allowed_mirror_pdf_url(mirror, "egx:299376")
+    assert not offload._is_allowed_mirror_pdf_url(mirror, "egx:299366")
+    assert not offload._is_allowed_pdf_url("https://unknown.example/path.pdf")

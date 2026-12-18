@@ -1,202 +1,124 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase/route-data";
-import fs from "fs";
-import { disclosureSourceUrl } from "@/lib/disclosures-analytics";
-import path from "path";
+import { officialDisclosureSource, type DisclosureItem } from "@/lib/disclosures-analytics";
 
 export const revalidate = 604800;
 
+const MAX_PDF_BYTES = 15 * 1024 * 1024;
 const PDF_CACHE_HEADERS = {
   "Cache-Control": "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=2592000, immutable",
   "Vercel-CDN-Cache-Control": "public, s-maxage=2592000, stale-while-revalidate=2592000, immutable",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
 };
 
-function isAllowedMirrorPdf(url: string): boolean {
+function publicPdfUrl(value: string | null | undefined): URL | null {
+  if (!value || !/^https:\/\/[a-z0-9.-]+\/[!-~]+$/i.test(value) || value.length > 1500) return null;
+  if (/\\|[?#]|%(?:2f|5c|0[0-9a-f]|1[0-9a-f])/i.test(value)) return null;
   try {
-    const parsed = new URL(url);
-    return (
-      parsed.protocol === "https:" &&
-      parsed.hostname.toLowerCase() === "foudalens.com" &&
-      !parsed.search &&
-      !parsed.hash &&
-      parsed.pathname.startsWith("/disclosures/") &&
-      parsed.pathname.toLowerCase().endsWith(".pdf")
-    );
-  } catch {
-    return false;
-  }
-}
-
-async function fetchPdfBytes(url: string): Promise<ArrayBuffer | null> {
-  try {
-    const resp = await fetch(url, {
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        Accept: "application/pdf,*/*",
-      },
-      signal: AbortSignal.timeout(12000),
-    });
-    if (!resp.ok) return null;
-    const buffer = await resp.arrayBuffer();
-    const head = Buffer.from(buffer, 0, Math.min(5, buffer.byteLength)).toString("ascii");
-    return head === "%PDF-" ? buffer : null;
+    const rawPath = decodeURIComponent(value.slice(value.indexOf("/", 8)));
+    if (rawPath.split("/").some(p => p === "." || p === "..")) return null;
+    return new URL(value);
   } catch {
     return null;
   }
 }
 
-export async function GET(
-  _req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
-  const { id } = await context.params;
+function officialCandidates(url: URL) {
+  const paths = [
+    ["beta.egx.com.eg", "/api/news-attachments/"],
+    ["www.egx.com.eg", "/downloads/Bulletins/"],
+    ["egx.com.eg", "/downloads/Bulletins/"],
+  ];
+  const original = url.href;
+  const name = /\/(\d+_\d+\.pdf)$/.exec(url.pathname)?.[1];
+  if (!name || !paths.some(([host, prefix]) => url.hostname === host && url.pathname === prefix + name)) return [original];
+  const [target, prefix] = url.hostname === "beta.egx.com.eg" ? paths[1] : paths[0];
+  return [original, "https://" + target + prefix + name];
+}
 
-  let item: any = null;
-  if (id) {
-    try {
-      const supabase = getSupabaseClient();
-      const { data } = await supabase
-        .from("egx_disclosures")
-        .select("id, symbol, disclosure_date, disclosure_type, source_url, metadata")
-        .eq("id", id)
-        .maybeSingle();
-      item = data;
-    } catch (e) {
-      console.warn("Error looking up disclosure in pdf route:", e);
-    }
-  }
-
-  // A grounded filing must never fall through to another session's generic PDF.
-  // Proxy the official source first; if the exchange endpoint is unavailable, use only
-  // the approved FoudaLens mirror URL recorded in the verified grounding metadata.
-  if (item?.metadata?.grounded_disclosure) {
-    const officialSource = disclosureSourceUrl(item);
-    const mirrorUrl = item.metadata.grounded_disclosure?.mirror_url;
-    const candidates: string[] = [];
-    if (officialSource) candidates.push(officialSource);
-    if (typeof mirrorUrl === "string" && isAllowedMirrorPdf(mirrorUrl) && !candidates.includes(mirrorUrl)) {
-      candidates.push(mirrorUrl);
-    }
-    for (const url of candidates) {
-      const pdfBytes = await fetchPdfBytes(url);
-      if (pdfBytes) {
-        return new NextResponse(pdfBytes, {
-          headers: {
-            "Content-Type": "application/pdf",
-            "Content-Disposition": `inline; filename="egx_disclosure_${item?.symbol || 'official'}.pdf"`,
-            ...PDF_CACHE_HEADERS,
-          },
-        });
-      }
-    }
-    return NextResponse.json(
-      { error: "Official source unavailable" },
-      { status: 404, headers: { "Cache-Control": "no-store" } }
-    );
-  }
-
-  // 1. Determine target PDF URL — only the record's own stored PDF; never substitute
-  // an unrelated session bulletin when the record has no PDF of its own.
-  const targetPdfUrl = typeof item?.source_url === "string" ? item.source_url : "";
-  const isPdf = targetPdfUrl.toLowerCase().includes(".pdf");
-  if (!isPdf) {
-    return NextResponse.json({ error: "PDF document unavailable" }, { status: 404 });
-  }
-  const allowedPdfHosts = new Set(["static.mubasher.info", "www.egx.com.eg", "egx.com.eg", "beta.egx.com.eg"]);
-  let parsedPdf: URL;
+async function fetchPdfBytes(url: string): Promise<ArrayBuffer | null> {
   try {
-    parsedPdf = new URL(targetPdfUrl);
+    const response = await fetch(url, {
+      headers: { Accept: "application/pdf,*/*" },
+      redirect: "error",
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok || !response.body || Number(response.headers.get("content-length")) > MAX_PDF_BYTES) return null;
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > MAX_PDF_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return Buffer.from(bytes.subarray(0, 5)).toString("ascii") === "%PDF-" ? bytes.buffer : null;
   } catch {
-    return NextResponse.json({ error: "PDF document unavailable" }, { status: 404 });
+    return null;
   }
-  if (parsedPdf.protocol !== "https:" || !allowedPdfHosts.has(parsedPdf.hostname.toLowerCase())) {
-    return NextResponse.json({ error: "PDF document unavailable" }, { status: 404 });
+}
+
+function allowedCandidates(item: Pick<DisclosureItem, "source_url" | "metadata">): string[] {
+  const grounding = item.metadata?.grounded_disclosure;
+  const source = publicPdfUrl(grounding?.source_url ?? item.source_url);
+  if (!source) return [];
+  if (grounding) {
+    if (grounding.status !== "verified" || !officialDisclosureSource(source.href)) return [];
+    const [primary, ...fallback] = officialCandidates(source);
+    const mirror = publicPdfUrl(grounding.mirror_url);
+    const id = mirror?.hostname === "foudalens.com"
+      ? /^\/disclosures\/[A-Z0-9_-]+\.CA\/[a-z0-9_-]+\/\d{4}-\d{2}-\d{2}_(\d{1,12})_\d+\.pdf$/.exec(mirror.pathname)?.[1]
+      : null;
+    return [primary, ...(mirror && id && (!grounding.announcement_id || grounding.announcement_id === "egx:" + id) ? [mirror.href] : []), ...fallback];
+  }
+  if (
+    (source.hostname === "static.mubasher.info" && /^\/File\.(Mix_Announcement_File|Story_File)\//.test(source.pathname))
+    || (source.hostname === "beta.egx.com.eg" && source.pathname.startsWith("/api/news-attachments/"))
+    || (["egx.com.eg", "www.egx.com.eg"].includes(source.hostname) && source.pathname.startsWith("/downloads/Bulletins/"))
+  ) {
+    if (source.pathname.toLowerCase().endsWith(".pdf")) return officialCandidates(source);
+  }
+  return [];
+}
+
+export async function GET(_req: NextRequest, context: { params: Promise<{ id: string }> }) {
+  const { id } = await context.params;
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) {
+    return NextResponse.json({ error: "Invalid disclosure ID" }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }
 
-  // 2. Check local scratch cache first for fast response
-  if (targetPdfUrl.includes("3F6C910C")) {
-    const localPath = path.resolve(process.cwd(), "../scratch/insider_05_11_2026.pdf");
-    const altLocal = path.resolve(process.cwd(), "scratch/insider_05_11_2026.pdf");
-    const chosen = fs.existsSync(localPath) ? localPath : fs.existsSync(altLocal) ? altLocal : null;
-    if (chosen) {
-      try {
-        const buf = fs.readFileSync(chosen);
-        return new NextResponse(buf, {
-          headers: {
-            "Content-Type": "application/pdf",
-            "Content-Disposition": `inline; filename="egx_disclosure_${item?.symbol || 'official'}.pdf"`,
-            ...PDF_CACHE_HEADERS,
-          },
-        });
-      } catch (err) {
-        console.warn("Error reading local PDF file:", err);
-      }
-    }
-  }
-
-  if (targetPdfUrl.includes("06152F35")) {
-    const localPath = path.resolve(process.cwd(), "../scratch/insider_2.pdf");
-    const altLocal = path.resolve(process.cwd(), "scratch/insider_2.pdf");
-    const chosen = fs.existsSync(localPath) ? localPath : fs.existsSync(altLocal) ? altLocal : null;
-    if (chosen) {
-      try {
-        const buf = fs.readFileSync(chosen);
-        return new NextResponse(buf, {
-          headers: {
-            "Content-Type": "application/pdf",
-            "Content-Disposition": `inline; filename="egx_disclosure_${item?.symbol || 'official'}.pdf"`,
-            ...PDF_CACHE_HEADERS,
-          },
-        });
-      } catch (err) {
-        console.warn("Error reading local PDF file:", err);
-      }
-    }
-  }
-
-  // 3. Fetch from remote CDN
   try {
-    const resp = await fetch(targetPdfUrl, {
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        Accept: "application/pdf,*/*",
-      },
-    });
-
-    if (!resp.ok) {
-      throw new Error(`Remote PDF returned status ${resp.status}`);
-    }
-
-    const arrayBuffer = await resp.arrayBuffer();
-    return new NextResponse(Buffer.from(arrayBuffer), {
-      headers: {
-        "Content-Type": "application/pdf",
-        "Content-Disposition": `inline; filename="egx_disclosure_${item?.symbol || 'official'}.pdf"`,
-        ...PDF_CACHE_HEADERS,
-      },
-    });
-  } catch (e: any) {
-    console.error("Failed to proxy remote PDF:", e);
-    // Last resort fallback to local scratch/insider_05_11_2026.pdf
-    const localFallbacks = [
-      path.resolve(process.cwd(), "../scratch/insider_05_11_2026.pdf"),
-      path.resolve(process.cwd(), "scratch/insider_05_11_2026.pdf"),
-      path.resolve(process.cwd(), "../scratch/insider_2.pdf"),
-    ];
-    for (const fb of localFallbacks) {
-      if (fs.existsSync(fb)) {
-        const buf = fs.readFileSync(fb);
-        return new NextResponse(buf, {
-          headers: {
-            "Content-Type": "application/pdf",
-            "Content-Disposition": `inline; filename="egx_disclosure_${item?.symbol || 'official'}.pdf"`,
-            ...PDF_CACHE_HEADERS,
-          },
-        });
+    const { data } = await getSupabaseClient().from("egx_disclosures")
+      .select("symbol, source_url, metadata").eq("id", id).maybeSingle();
+    if (data) {
+      for (const url of allowedCandidates(data)) {
+        const pdf = await fetchPdfBytes(url);
+        if (pdf) {
+          const symbol = String(data.symbol ?? "").replace(/[^A-Za-z0-9_-]/g, "") || "official";
+          return new NextResponse(pdf, {
+            headers: {
+              ...PDF_CACHE_HEADERS,
+              "Content-Type": "application/pdf",
+              "Content-Disposition": 'inline; filename="egx_disclosure_' + symbol + '.pdf"',
+            },
+          });
+        }
       }
     }
-    return NextResponse.json({ error: "PDF document unavailable" }, { status: 404 });
+  } catch {
+    console.warn("Disclosure PDF lookup failed");
   }
+  return NextResponse.json({ error: "PDF document unavailable" }, { status: 404, headers: { "Cache-Control": "no-store" } });
 }

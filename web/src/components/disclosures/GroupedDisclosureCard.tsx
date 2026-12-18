@@ -1,9 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   FileText,
-  Download,
   Bot,
   ExternalLink,
   Calendar,
@@ -16,8 +15,9 @@ import {
 } from "lucide-react";
 import StockLogo from "@/components/StockLogo";
 import { useMarket } from "@/contexts/MarketContext";
-import { resolveHfAssetUrl } from "@/lib/hf-browser-client";
-import { disclosureSourceUrl, groundedDisclosureDisplay } from "@/lib/disclosures-analytics";
+import { DisclosurePdfActions, DisclosurePdfPreview, useDisclosurePdf } from "./DisclosurePdfPreview";
+import { disclosureDocumentLinks } from "@/lib/disclosure-document-links";
+import { groundedDisclosureDisplay } from "@/lib/disclosures-analytics";
 import type {
   GroupedStockDisclosure,
   DisclosureItem,
@@ -49,15 +49,10 @@ export default function GroupedDisclosureCard({
   const fallbackSymbol = isSaudi ? "TASI" : "EGX";
   const [activeIdx, setActiveIdx] = useState<number>(0);
   const [showInlinePdf, setShowInlinePdf] = useState<boolean>(false);
-  const [isHydrated, setIsHydrated] = useState<boolean>(false);
-
-  useEffect(() => {
-    setIsHydrated(true);
-  }, []);
-
   const activeItem = group.items[activeIdx] || group.items[0];
   const groundedDisplay = activeItem ? groundedDisclosureDisplay(activeItem, isAr) : null;
-  const activeSource = activeItem ? disclosureSourceUrl(activeItem) : null;
+  const documentLinks = activeItem ? disclosureDocumentLinks(activeItem, isAr) : null;
+  const activeSource = documentLinks?.sourcePage;
   const activeQuantity = activeItem?.metadata?.grounded_disclosure
     ? groundedDisplay?.quantity
     : activeItem?.shares_count != null
@@ -79,11 +74,7 @@ export default function GroupedDisclosureCard({
       )}
     </div>
   );
-  const pdfUrl = activeItem
-    ? isHydrated
-      ? resolveHfAssetUrl(`/api/disclosures/pdf/${activeItem.id}`)
-      : `/api/disclosures/pdf/${activeItem.id}`
-    : "";
+  const inlinePdf = useDisclosurePdf(showInlinePdf && documentLinks?.pdf ? activeItem?.id ?? null : null);
   const shortCode = activeItem ? activeItem.id.slice(0, 8).toUpperCase() : "";
   const formatPrice = (value: number) => (value > 0 && value < 1 ? String(Number(value.toFixed(4))) : value.toFixed(2));
 
@@ -413,7 +404,7 @@ export default function GroupedDisclosureCard({
           </div>
 
           {/* On-Demand PDF Bar inside Grid Card */}
-          <div className="border-2 border-black dark:border-white bg-zinc-100 dark:bg-zinc-950 overflow-hidden shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]">
+          {documentLinks?.pdf && <div className="border-2 border-black dark:border-white bg-zinc-100 dark:bg-zinc-950 overflow-hidden shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]">
             <div className="flex items-center justify-between px-2.5 py-1.5 bg-black text-white text-[10px] font-black gap-1.5">
               <span className="flex items-center gap-1 text-[#FFE600] truncate">
                 <FileText className="w-3 h-3 shrink-0" />
@@ -438,14 +429,10 @@ export default function GroupedDisclosureCard({
               </div>
             </div>
             {showInlinePdf && (
-              <iframe
-                src={`${pdfUrl}#view=FitH&toolbar=0&navpanes=0`}
-                title={activeItem.title}
-                loading="lazy"
-                className="w-full h-[220px] border-0 bg-white"
-              />
+              <DisclosurePdfPreview pdf={inlinePdf} title={activeItem.title} isAr={isAr} compact className="w-full h-[220px] border-0 bg-white" />
             )}
-          </div>
+            {inlinePdf.url && <div className="p-2"><DisclosurePdfActions url={inlinePdf.url} symbol={activeItem.symbol} isAr={isAr} /></div>}
+          </div>}
         </div>
 
         {/* Bottom Actions */}
@@ -714,7 +701,7 @@ export default function GroupedDisclosureCard({
         </div>
 
         {/* Column 2: Authentic PDF Viewer (5 cols) */}
-        <div className="lg:col-span-5 flex flex-col justify-between border-4 border-black dark:border-white bg-zinc-100 dark:bg-zinc-950 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] overflow-hidden">
+        {documentLinks?.pdf && <div className="lg:col-span-5 flex flex-col justify-between border-4 border-black dark:border-white bg-zinc-100 dark:bg-zinc-950 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] overflow-hidden">
           <div className="flex items-center justify-between px-3 py-2 bg-black text-white text-xs font-black border-b-2 border-black">
             <span className="flex items-center gap-1.5 text-[#FFE600]">
               <FileText className="w-4 h-4" />
@@ -740,12 +727,7 @@ export default function GroupedDisclosureCard({
           </div>
 
           {showInlinePdf ? (
-            <iframe
-              src={`${pdfUrl}#view=FitH&toolbar=0&navpanes=0`}
-              title={activeItem.title}
-              loading="lazy"
-              className="w-full h-[360px] border-0 bg-white"
-            />
+            <DisclosurePdfPreview pdf={inlinePdf} title={activeItem.title} isAr={isAr} compact className="w-full h-[360px] border-0 bg-white" />
           ) : (
             <div className="flex-1 min-h-[150px] p-4 flex flex-col items-center justify-center text-center bg-zinc-50 dark:bg-zinc-900/60 gap-2">
               <FileText className="w-8 h-8 text-amber-500" />
@@ -784,14 +766,7 @@ export default function GroupedDisclosureCard({
                 : (isAr ? "ملف الإفصاح الأصلي - البورصة المصرية" : "Authentic EGX Filing Document")}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
-              <a
-                href={pdfUrl}
-                download={`egx_disclosure_${activeItem.symbol || 'official'}.pdf`}
-                className="px-2 py-1 bg-white dark:bg-zinc-800 text-black dark:text-white border border-black dark:border-white font-black text-[10px] hover:bg-[#FFE600] hover:text-black transition-all flex items-center gap-1"
-              >
-                <Download className="w-3 h-3" />
-                {isAr ? "تحميل PDF" : "Download"}
-              </a>
+              <DisclosurePdfActions url={inlinePdf.url} symbol={activeItem.symbol} isAr={isAr} />
               <button
                 type="button"
                 onClick={() => onPreviewPdf(activeItem)}
@@ -802,7 +777,7 @@ export default function GroupedDisclosureCard({
               </button>
             </div>
           </div>
-        </div>
+        </div>}
       </div>
     </article>
   );

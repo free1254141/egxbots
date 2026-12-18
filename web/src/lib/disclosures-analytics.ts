@@ -27,6 +27,7 @@ export interface GroundedDisclosure {
   quantity?: number | null;
   unit?: "shares" | "egp" | "percent" | null;
   source_url?: string | null;
+  announcement_id?: string | null;
   mirror_url?: string | null;
   mirror_source?: string | null;
   fetched_via?: string | null;

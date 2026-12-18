@@ -15,8 +15,9 @@ import os
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 import urllib.error
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, urlparse
 import urllib.request
+import urllib.error
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -2457,32 +2458,63 @@ _EGX_DISCLOSURE_SECTORS: Dict[str, Tuple[str, ...]] = {
     "energy_utilities": ("TAQA", "EGAS", "EGTS", "CSAG", "ETRS", "ALCN", "KORA"),
 }
 
-_ALLOWED_PDF_HOSTS = ("static.mubasher.info", "www.egx.com.eg", "egx.com.eg", "beta.egx.com.eg", "foudalens.com")
-_ALLOWED_PDF_SUFFIXES = (".mubasher.info", ".supabase.co")
+def _pdf_source_parts(url: str):
+    """Accept only canonical HTTPS authorities and unambiguous public paths."""
+    if not url or len(url) > 1500 or not re.fullmatch(r"[!-~]+", url):
+        return None
+    try:
+        parsed = urlparse(url)
+        path = unquote(parsed.path)
+        if (
+            parsed.scheme != "https" or not parsed.hostname
+            or parsed.netloc.lower() != parsed.hostname
+            or parsed.query or parsed.params or parsed.fragment
+            or any(part in (".", "..") for part in path.split("/"))
+            or path.count("/") != parsed.path.count("/")
+            or "\\" in path or any(ord(c) < 32 for c in path)
+        ):
+            return None
+        return parsed
+    except ValueError:
+        return None
 
 
 def _is_allowed_pdf_url(url: str) -> bool:
-    try:
-        parsed = urlparse(url)
-    except Exception:
+    parsed = _pdf_source_parts(url)
+    if not parsed or not parsed.path.lower().endswith(".pdf"):
         return False
-    if parsed.scheme != "https" or not parsed.hostname:
-        return False
-    host = parsed.hostname.lower()
-    return host in _ALLOWED_PDF_HOSTS or any(host.endswith(sfx) for sfx in _ALLOWED_PDF_SUFFIXES)
+    paths = {
+        "static.mubasher.info": ("/File.Mix_Announcement_File/", "/File.Story_File/"),
+        "www.egx.com.eg": ("/downloads/Bulletins/",),
+        "egx.com.eg": ("/downloads/Bulletins/",),
+        "beta.egx.com.eg": ("/api/news-attachments/",),
+    }
+    return parsed.path.startswith(paths.get(parsed.hostname, ()))
 
 
-def _is_allowed_mirror_pdf_url(url: str) -> bool:
-    """Only the reviewed FoudaLens archive path for a grounded filing is allowed as fallback."""
-    try:
-        parsed = urlparse(url)
-    except Exception:
-        return False
-    if parsed.scheme != "https" or (parsed.hostname or "").lower() != "foudalens.com":
-        return False
-    if parsed.query or parsed.fragment or not parsed.path.startswith("/disclosures/"):
-        return False
-    return parsed.path.lower().endswith(".pdf")
+def _is_allowed_mirror_pdf_url(url: str, announcement_id=None) -> bool:
+    parsed = _pdf_source_parts(url)
+    match = re.fullmatch(
+        r"/disclosures/[A-Z0-9_-]+\.CA/[a-z0-9_-]+/\d{4}-\d{2}-\d{2}_(\d{1,12})_\d+\.pdf",
+        parsed.path if parsed and parsed.hostname == "foudalens.com" else "",
+    )
+    return bool(match and (announcement_id is None or announcement_id == "egx:" + match.group(1)))
+
+
+def _official_pdf_candidates(url: str) -> list[str]:
+    """Fallback between EGX hosts only for the exact same published attachment."""
+    parsed = _pdf_source_parts(url)
+    if parsed is None:
+        return []
+    candidates = [url]
+    name = parsed.path.rsplit("/", 1)[-1]
+    if not re.fullmatch(r"\d+_\d+\.pdf", name):
+        return candidates
+    if parsed.hostname == "beta.egx.com.eg" and parsed.path == "/api/news-attachments/" + name:
+        candidates.append("https://www.egx.com.eg/downloads/Bulletins/" + name)
+    elif parsed.hostname in ("www.egx.com.eg", "egx.com.eg") and parsed.path == "/downloads/Bulletins/" + name:
+        candidates.append("https://beta.egx.com.eg/api/news-attachments/" + name)
+    return candidates
 
 
 def _fetch_safe_pdf_bytes(url: str, timeout: float = 12.0) -> bytes:
@@ -2505,15 +2537,10 @@ def _fetch_safe_pdf_bytes(url: str, timeout: float = 12.0) -> bytes:
 
 
 class _SafePdfRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Enforce SSRF host/scheme allowlist across every HTTP redirect hop."""
-
-    max_redirections = 3
+    """Never follow a redirect to a different document or origin."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        resolved_url = urljoin(req.full_url, newurl)
-        if not _is_allowed_pdf_url(resolved_url):
-            raise urllib.error.URLError(f"Disallowed PDF redirect target: {resolved_url}")
-        return super().redirect_request(req, fp, code, msg, headers, resolved_url)
+        raise urllib.error.URLError("PDF redirects are not allowed")
 
 
 _SAFE_PDF_OPENER = urllib.request.build_opener(_SafePdfRedirectHandler())
@@ -2652,10 +2679,12 @@ async def api_disclosures_list(
 @router.get("/api/disclosures/pdf/{item_id}")
 async def api_disclosure_pdf(item_id: str):
     """SSRF-guarded disclosure PDF proxy: official grounded source or stored PDF only."""
-    if not _DISCLOSURE_ID_RE.match(item_id):
-        return JSONResponse({"error": "Invalid disclosure ID"}, status_code=400)
+    if not _DISCLOSURE_ID_RE.fullmatch(item_id):
+        return JSONResponse({"error": "Invalid disclosure ID"}, status_code=400, headers={"Cache-Control": "no-store"})
 
     pdf_headers_base = {
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
         "Cache-Control": "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=2592000, immutable",
         "Vercel-CDN-Cache-Control": "public, s-maxage=2592000, stale-while-revalidate=2592000, immutable",
     }
@@ -2695,23 +2724,29 @@ async def api_disclosure_pdf(item_id: str):
             official = str(grounded.get("source_url") or item.get("source_url") or "")
             mirror = str(grounded.get("mirror_url") or "")
             candidates: List[str] = []
-            if official_url(official):
-                candidates.append(official)
-            if mirror and _is_allowed_mirror_pdf_url(mirror) and mirror not in candidates:
+            official_candidates = _official_pdf_candidates(official) if official_url(official) else []
+            candidates.extend(official_candidates[:1])
+            if official_candidates and mirror and _is_allowed_mirror_pdf_url(mirror, grounded.get("announcement_id")):
                 candidates.append(mirror)
-            last_error: Optional[Exception] = None
+            candidates.extend(official_candidates[1:])
+
             for candidate in candidates:
                 try:
-                    return _fetch_safe_pdf_bytes(candidate, timeout=12.0), sym
-                except Exception as exc:  # noqa: BLE001 - try the reviewed mirror before failing
-                    last_error = exc
-            raise RuntimeError(f"Grounded PDF unavailable: {last_error}")
+                    return _fetch_safe_pdf_bytes(candidate, timeout=8.0), sym
+                except Exception:  # Try the reviewed mirror without exposing upstream URLs.
+                    continue
+            raise RuntimeError("Grounded PDF unavailable")
 
         target_url = str(item.get("source_url") or "")
         if ".pdf" not in target_url.lower() or not _is_allowed_pdf_url(target_url):
             # Never substitute an unrelated session bulletin for a record without its own PDF.
             raise LookupError("No stored PDF for this disclosure")
-        return _fetch_safe_pdf_bytes(target_url, timeout=12.0), sym
+        for candidate in _official_pdf_candidates(target_url):
+            try:
+                return _fetch_safe_pdf_bytes(candidate, timeout=8.0), sym
+            except (OSError, RuntimeError):
+                continue
+        raise LookupError("Stored PDF unavailable")
 
     try:
         pdf_bytes, sym = _PDF_SF.do(item_id, _load_pdf)
@@ -2723,5 +2758,5 @@ async def api_disclosure_pdf(item_id: str):
             headers={**pdf_headers_base, "Content-Disposition": f'inline; filename="egx_disclosure_{sym}.pdf"'},
         )
     except Exception as exc:
-        print(f"[api/disclosures/pdf] {exc}")
-        return JSONResponse({"error": "PDF document unavailable"}, status_code=404)
+        print(f"[api/disclosures/pdf] {type(exc).__name__}")
+        return JSONResponse({"error": "PDF document unavailable"}, status_code=404, headers={"Cache-Control": "no-store"})

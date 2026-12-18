@@ -1,5 +1,6 @@
 "use client";
 
+import { disclosureDocumentLinks } from "@/lib/disclosure-document-links";
 import React, { useEffect } from "react";
 import Link from "next/link";
 import {
@@ -29,7 +30,7 @@ import {
   CompanyOwnershipStructure,
   getSymbolSector,
   disclosureExecutionValue,
-  disclosureSourceUrl,
+
   groundedDisclosureDisplay,
   DisclosureItem,
 } from "@/lib/disclosures-analytics";
@@ -713,7 +714,8 @@ export default function StockDetailModal({
                     const shares = Math.abs(item.shares_count || 0);
                     const hasGrounding = Boolean(item.metadata?.grounded_disclosure);
                     const grounded = groundedDisclosureDisplay(item, isAr);
-                    const sourceUrl = disclosureSourceUrl(item);
+                    const document = disclosureDocumentLinks(item, isAr);
+                    const sourceUrl = document.sourcePage;
                     const val = disclosureExecutionValue(item, currentPrice);
 
                     return (
@@ -796,7 +798,7 @@ export default function StockDetailModal({
                           )}
                         </td>
                         <td className="p-2.5 text-center">
-                          {onOpenPdfModal && (!hasGrounding || sourceUrl) ? (
+                          {onOpenPdfModal && document.pdf ? (
                             <button
                               type="button"
                               onClick={() => onOpenPdfModal(item)}

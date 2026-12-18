@@ -36,7 +36,9 @@ import {
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useMarket } from "@/contexts/MarketContext";
 import { useChat } from "@/contexts/ChatContext";
-import { hfPublicFetch, resolveHfAssetUrl } from "@/lib/hf-browser-client";
+import { hfPublicFetch } from "@/lib/hf-browser-client";
+import { DisclosurePdfActions, DisclosurePdfPreview, useDisclosurePdf } from "@/components/disclosures/DisclosurePdfPreview";
+import { disclosureDocumentLinks } from "@/lib/disclosure-document-links";
 import BrandedPageHeader from "@/components/BrandedPageHeader";
 import StockLogo from "@/components/StockLogo";
 import {
@@ -50,7 +52,6 @@ import {
   groupDisclosuresByStock,
   GroupedStockDisclosure,
   countedDisclosureSide,
-  disclosureSourceUrl,
   groundedDisclosureDisplay,
 } from "@/lib/disclosures-analytics";
 import InsiderHeatmap from "@/components/disclosures/InsiderHeatmap";
@@ -183,8 +184,9 @@ export default function DisclosuresClient({
 
   // Modal state for full-screen disclosure image / PDF inspection
   const [previewItem, setPreviewItem] = useState<DisclosureItem | null>(null);
-  const previewSource = previewItem ? disclosureSourceUrl(previewItem) : null;
-  const previewPdfUrl = previewItem ? resolveHfAssetUrl(`/api/disclosures/pdf/${previewItem.id}`) : null;
+  const previewLinks = previewItem ? disclosureDocumentLinks(previewItem, isAr) : null;
+  const previewSource = previewLinks?.sourcePage;
+  const previewPdf = useDisclosurePdf(previewLinks?.pdf ? previewItem?.id ?? null : null);
   const [previewMode, setPreviewMode] = useState<"image" | "pdf">("pdf");
 
   const loadMoreTriggerRef = useRef<HTMLDivElement | null>(null);
@@ -1447,14 +1449,7 @@ export default function DisclosuresClient({
               </div>
 
               <div className="flex items-center gap-2">
-                <a
-                  href={previewPdfUrl ?? undefined}
-                  download={`egx_disclosure_${previewItem.symbol || 'official'}.pdf`}
-                  className="px-3 py-1 text-xs font-black bg-[#FFE600] text-black border-2 border-white hover:bg-white transition-all flex items-center gap-1 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">{isAr ? "تحميل الـ PDF" : "Download PDF"}</span>
-                </a>
+                <DisclosurePdfActions url={previewPdf.url} symbol={previewItem.symbol} isAr={isAr} />
 
                 {previewSource && (
                   <a
@@ -1464,7 +1459,7 @@ export default function DisclosuresClient({
                     className="px-2.5 py-1 text-xs font-black bg-zinc-800 text-white border-2 border-white hover:bg-[#FFE600] hover:text-black transition-all flex items-center gap-1"
                   >
                     <ExternalLink className="w-3 h-3" />
-                    <span className="hidden sm:inline">{isAr ? "المصدر الأصلي" : "Original"}</span>
+                    <span className="hidden sm:inline">{isAr ? "صفحة المصدر" : "Source page"}</span>
                   </a>
                 )}
 
@@ -1493,12 +1488,9 @@ export default function DisclosuresClient({
             </div>
 
             {/* Modal Body: Full Live PDF Iframe (HF/Next proxy handles official + approved mirror fallback) */}
-            <div className="flex-1 w-full h-full bg-zinc-800 p-2 overflow-hidden">
-              {previewPdfUrl ? <iframe
-                src={`${previewPdfUrl}#view=FitH`}
-                title={previewItem.title}
-                className="w-full h-full border-2 border-black bg-white shadow-2xl"
-              /> : <p className="p-6 text-white">{isAr ? "المصدر الرسمي غير متاح." : "Official source unavailable."}</p>}
+            <div className="flex-1 w-full h-full bg-zinc-100 dark:bg-zinc-800 p-2 overflow-hidden">
+              <DisclosurePdfPreview pdf={previewPdf} title={previewItem.title} isAr={isAr}
+                className="w-full h-full border-2 border-black bg-white shadow-2xl" />
             </div>
           </div>
         </div>
