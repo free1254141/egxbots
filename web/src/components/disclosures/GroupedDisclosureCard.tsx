@@ -17,6 +17,7 @@ import {
 import StockLogo from "@/components/StockLogo";
 import { useMarket } from "@/contexts/MarketContext";
 import { resolveHfAssetUrl } from "@/lib/hf-browser-client";
+import { disclosureSourceUrl, groundedDisclosureDisplay } from "@/lib/disclosures-analytics";
 import type {
   GroupedStockDisclosure,
   DisclosureItem,
@@ -55,12 +56,36 @@ export default function GroupedDisclosureCard({
   }, []);
 
   const activeItem = group.items[activeIdx] || group.items[0];
+  const groundedDisplay = activeItem ? groundedDisclosureDisplay(activeItem, isAr) : null;
+  const activeSource = activeItem ? disclosureSourceUrl(activeItem) : null;
+  const activeQuantity = activeItem?.metadata?.grounded_disclosure
+    ? groundedDisplay?.quantity
+    : activeItem?.shares_count != null
+      ? Number(activeItem.shares_count).toLocaleString() + (isAr ? " سهم" : " sh")
+      : null;
+  const unverifiedGrounding = Boolean(activeItem?.metadata?.grounded_disclosure) && !groundedDisplay;
+  const reviewLabel = isAr ? "قيد المراجعة" : "Under review";
+  const groundedDetails = unverifiedGrounding ? (
+    <span className="text-xs font-bold">{reviewLabel}</span>
+  ) : groundedDisplay && (
+    <div className="flex flex-wrap gap-x-2 gap-y-1 text-[11px] font-bold text-zinc-700 dark:text-zinc-200">
+      <span>{groundedDisplay.statusLabel}</span>
+      <span>{isAr ? "النشر:" : "Published:"} {groundedDisplay.publicationDate}</span>
+      {groundedDisplay.quantityPage != null && (
+        <span>{isAr ? "صفحة دليل الكمية:" : "Quantity evidence page:"} {groundedDisplay.quantityPage}</span>
+      )}
+      {groundedDisplay.transactionDate && (
+        <span>{isAr ? "تاريخ العملية:" : "Transaction date:"} {groundedDisplay.transactionDate}</span>
+      )}
+    </div>
+  );
   const pdfUrl = activeItem
     ? isHydrated
       ? resolveHfAssetUrl(`/api/disclosures/pdf/${activeItem.id}`)
       : `/api/disclosures/pdf/${activeItem.id}`
     : "";
   const shortCode = activeItem ? activeItem.id.slice(0, 8).toUpperCase() : "";
+  const formatPrice = (value: number) => (value > 0 && value < 1 ? String(Number(value.toFixed(4))) : value.toFixed(2));
 
   const getTypeLabel = (type: string) => {
     switch (type) {
@@ -85,6 +110,17 @@ export default function GroupedDisclosureCard({
   };
 
   const getItemSentimentBadge = (item: DisclosureItem) => {
+    if (item.metadata?.grounded_disclosure) {
+      const state = groundedDisclosureDisplay(item, isAr);
+      const action = item.action_type === "buy"
+        ? (isAr ? "شراء" : "Buy")
+        : item.action_type === "sell" ? (isAr ? "بيع" : "Sell") : null;
+      return (
+        <span className="px-2 py-0.5 text-[10px] font-black bg-zinc-100 text-zinc-900 border border-zinc-400">
+          {state ? (action ? action + " · " : "") + state.statusLabel : (isAr ? "قيد المراجعة" : "Under review")}
+        </span>
+      );
+    }
     if (item.action_type === "buy" || item.sentiment === "bullish") {
       return (
         <span className="px-2 py-0.5 text-[10px] font-black bg-[#00FF66] text-black border border-black shadow-[1px_1px_0px_#000]">
@@ -140,7 +176,7 @@ export default function GroupedDisclosureCard({
   };
 
   const getRealityCheckBadge = (item?: DisclosureItem) => {
-    const rc = item?.reality_check;
+    const rc = item?.metadata?.grounded_disclosure ? null : item?.reality_check;
     if (!rc || !rc.label_ar) return null;
     const toneClass =
       rc.tone === "positive"
@@ -220,7 +256,7 @@ export default function GroupedDisclosureCard({
             </button>
             <span className="flex items-center gap-1 shrink-0 text-[11px] font-black">
               <Calendar className="w-3 h-3" />
-              {group.latest_date}
+              {groundedDisplay?.publicationDate || group.latest_date}
             </span>
           </div>
 
@@ -317,13 +353,13 @@ export default function GroupedDisclosureCard({
                     {isAr ? "متوسط تكلفة الداخلي:" : "Insider VWAP:"}
                   </span>
                   <span className="font-mono font-black text-black dark:text-white">
-                    {metric.insider_vwap.toFixed(2)} ج.م
+                    {formatPrice(metric.insider_vwap)} ج.م
                   </span>
                 </div>
               </div>
 
               <div className="text-right">
-                {metric.discount_pct <= 0 && metric.net_shares > 0 ? (
+                {metric.discount_pct < 0 && metric.net_shares > 0 ? (
                   <span className="px-2 py-0.5 rounded border border-emerald-500 bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-black text-[10px]">
                     {isAr ? `خصم -${Math.abs(metric.discount_pct)}% 🟢` : `-${Math.abs(metric.discount_pct)}% Discount`}
                   </span>
@@ -333,15 +369,16 @@ export default function GroupedDisclosureCard({
                   </span>
                 ) : (
                   <span className="text-[10px] font-mono text-zinc-600 dark:text-zinc-400">
-                    {isAr ? `سعر اليوم: ${metric.current_price.toFixed(2)} ج` : `${metric.current_price.toFixed(2)} EGP`}
+                    {isAr ? `سعر اليوم: ${formatPrice(metric.current_price)} ج` : `${formatPrice(metric.current_price)} EGP`}
                   </span>
                 )}
               </div>
             </div>
           )}
 
+          {groundedDetails}
           {/* Quant chips if present on active filing */}
-          {(activeItem.party_name || activeItem.shares_count || activeItem.stake_before != null || activeItem.stake_after != null) && (
+          {(activeItem.party_name || activeQuantity || activeItem.stake_before != null || activeItem.stake_after != null) && (
             <div className="flex flex-wrap items-center gap-1.5 p-2 bg-zinc-50 dark:bg-zinc-950 border border-black dark:border-zinc-700 text-[11px] font-bold text-black dark:text-white">
               {activeItem.party_name && (
                 <span className="truncate max-w-full">
@@ -349,12 +386,12 @@ export default function GroupedDisclosureCard({
                   <strong className="font-black">{activeItem.party_name}</strong>
                 </span>
               )}
-              {activeItem.shares_count != null && (
+              {activeQuantity != null && (
                 <span className="px-1.5 py-0.5 bg-[#FFE600] text-black font-black text-[10px] border border-black">
-                  {Number(activeItem.shares_count).toLocaleString()} {isAr ? "سهم" : "sh"}
+                  {activeQuantity}
                 </span>
               )}
-              {(activeItem.stake_before != null || activeItem.stake_after != null) && (
+              {!unverifiedGrounding && (activeItem.stake_before != null || activeItem.stake_after != null) && (
                 <span className="font-black text-[10px]">
                   {activeItem.stake_before ?? "—"}% → {activeItem.stake_after ?? "—"}%
                 </span>
@@ -371,7 +408,7 @@ export default function GroupedDisclosureCard({
               </span>
             </div>
             <p className="text-xs font-bold text-zinc-800 dark:text-zinc-200 line-clamp-3 leading-relaxed">
-              {activeItem.ai_summary}
+              {unverifiedGrounding ? (isAr ? "الملخص غير متاح قبل التحقق من المصدر." : "Summary withheld until the source is verified.") : activeItem.ai_summary}
             </p>
           </div>
 
@@ -422,9 +459,9 @@ export default function GroupedDisclosureCard({
             <span>{isAr ? "ناقش في الشات" : "Discuss"}</span>
           </button>
 
-          {activeItem.source_url && (
+          {activeSource && (
             <a
-              href={activeItem.source_url}
+              href={activeSource}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 text-[11px] font-black text-zinc-600 dark:text-zinc-400 hover:text-black dark:hover:text-white"
@@ -483,7 +520,7 @@ export default function GroupedDisclosureCard({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-black text-zinc-500 flex items-center gap-1">
                   <Calendar className="w-3.5 h-3.5" />
-                  {group.latest_date}
+                  {groundedDisplay?.publicationDate || group.latest_date}
                 </span>
                 {getRealityCheckBadge(activeItem)}
                 {getGroupSentimentBadge()}
@@ -564,12 +601,12 @@ export default function GroupedDisclosureCard({
                     {isAr ? "متوسط تكلفة شراء الداخليين:" : "Insider VWAP Cost:"}
                   </span>
                   <span className="font-mono font-black text-sm text-black dark:text-white">
-                    {metric.insider_vwap.toFixed(2)} ج.م
+                    {formatPrice(metric.insider_vwap)} ج.م
                   </span>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {metric.discount_pct <= 0 && metric.net_shares > 0 ? (
+                  {metric.discount_pct < 0 && metric.net_shares > 0 ? (
                     <span className="px-2.5 py-0.5 rounded border border-emerald-500 bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-black text-xs">
                       {isAr ? `فرصة: يتداول بأقل من التكلفة بـ -${Math.abs(metric.discount_pct)}% 🟢` : `-${Math.abs(metric.discount_pct)}% Discount`}
                     </span>
@@ -579,7 +616,7 @@ export default function GroupedDisclosureCard({
                     </span>
                   ) : (
                     <span className="text-xs font-mono text-zinc-600 dark:text-zinc-400">
-                      {isAr ? `السعر الحالي: ${metric.current_price.toFixed(2)} ج.م` : `Price: ${metric.current_price.toFixed(2)} EGP`}
+                      {isAr ? `السعر الحالي: ${formatPrice(metric.current_price)} ج.م` : `Price: ${formatPrice(metric.current_price)} EGP`}
                     </span>
                   )}
 
@@ -590,8 +627,9 @@ export default function GroupedDisclosureCard({
               </div>
             )}
 
+            {groundedDetails}
             {/* Quant details */}
-            {(activeItem.party_name || activeItem.shares_count || activeItem.stake_before != null || activeItem.stake_after != null) && (
+            {(activeItem.party_name || activeQuantity || activeItem.stake_before != null || activeItem.stake_after != null) && (
               <div className="flex flex-wrap items-center gap-2 p-2.5 mb-2 bg-zinc-100 dark:bg-zinc-950 border-2 border-black dark:border-zinc-700 text-xs font-bold text-black dark:text-white">
                 {activeItem.party_name && (
                   <span>
@@ -601,12 +639,12 @@ export default function GroupedDisclosureCard({
                     </strong>
                   </span>
                 )}
-                {activeItem.shares_count != null && (
+                {activeQuantity != null && (
                   <span className="px-2 py-0.5 bg-[#FFE600] text-black font-black text-xs border border-black">
-                    {isAr ? "الكمية:" : "Shares:"} {Number(activeItem.shares_count).toLocaleString()} {isAr ? "سهم" : "sh"}
+                    {isAr ? "الكمية:" : "Quantity:"} {activeQuantity}
                   </span>
                 )}
-                {(activeItem.stake_before != null || activeItem.stake_after != null) && (
+                {!unverifiedGrounding && (activeItem.stake_before != null || activeItem.stake_after != null) && (
                   <span className="font-black text-xs">
                     {isAr ? "نسبة المساهمة:" : "Stake:"} {activeItem.stake_before ?? "—"}% → {activeItem.stake_after ?? "—"}%
                   </span>
@@ -623,7 +661,7 @@ export default function GroupedDisclosureCard({
                 </span>
               </div>
               <p className="text-xs font-bold text-zinc-800 dark:text-zinc-200 leading-relaxed">
-                {activeItem.ai_summary}
+                {unverifiedGrounding ? (isAr ? "الملخص غير متاح قبل التحقق من المصدر." : "Summary withheld until the source is verified.") : activeItem.ai_summary}
               </p>
             </div>
           </div>
@@ -661,9 +699,9 @@ export default function GroupedDisclosureCard({
               </button>
             )}
 
-            {activeItem.source_url && (
+            {activeSource && (
               <a
-                href={activeItem.source_url}
+                href={activeSource}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-xs font-black text-zinc-600 dark:text-zinc-400 hover:text-black dark:hover:text-white ms-auto"

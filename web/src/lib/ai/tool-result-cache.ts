@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { resolveCacheValidity } from "./analysis-cache";
+import { groundedDisclosureChatEnabled } from "./grounded-disclosure-chat";
 
 /**
  * Day-level cache for read-only agentic tool results.
@@ -84,6 +85,9 @@ export function isToolResultCacheEnabled(): boolean {
 
 /** Allowlist check only — the env switch is separate so it stays testable. */
 export function isToolResultCacheable(toolName: string): boolean {
+  if (groundedDisclosureChatEnabled() && (toolName === "get_disclosures" || toolName === "get_news")) {
+    return false;
+  }
   return CACHEABLE_TOOLS.has(toolName);
 }
 

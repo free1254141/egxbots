@@ -16,6 +16,15 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Firebase Cloud Messaging OAuth token support (added separately to keep pip cache warm)
 RUN pip install --no-cache-dir google-auth==2.40.3
 
+# Grounded disclosure OCR (Poppler + Tesseract with Arabic) in its own layer so the
+# cached dependency layer above is reused by builders that cannot reach GitHub.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    poppler-utils \
+    tesseract-ocr \
+    tesseract-ocr-ara \
+    tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/*
+
 # Copy the rest of the code into an 'api' folder to preserve package structure
 COPY api ./api
 COPY symbols_data ./symbols_data

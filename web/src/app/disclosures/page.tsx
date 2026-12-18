@@ -2,7 +2,7 @@ import { Metadata } from "next";
 import Link from "next/link";
 import { createClient } from "@supabase/supabase-js";
 import DisclosuresClient, { DisclosuresInitialStats } from "./DisclosuresClient";
-import type { DisclosureItem } from "@/lib/disclosures-analytics";
+import { countedDisclosureSide, type DisclosureItem } from "@/lib/disclosures-analytics";
 import type { SymbolPriceInfo } from "@/lib/disclosures-analytics";
 import { DAILY_CACHE_TAGS } from "@/lib/cache/daily";
 import { fetchHfPublicJson } from "@/lib/hf-public-read";
@@ -89,11 +89,11 @@ async function getInitialDisclosuresData(): Promise<{
     const items = Array.isArray(hf.items) && hf.items.length > 0
       ? hf.items.slice(0, INITIAL_PAGE_SIZE)
       : hf.allPool.slice(0, INITIAL_PAGE_SIZE);
-    const stats = hf.stats || {
-      total: hf.allPool.length,
-      buys: hf.allPool.filter((d) => d.action_type === "buy" || d.sentiment === "bullish").length,
-      sells: hf.allPool.filter((d) => d.action_type === "sell" || d.sentiment === "bearish").length,
-      shareholding: hf.allPool.filter((d) => d.disclosure_type === "major_shareholders" || d.stake_after != null).length,
+    const stats = {
+      total: hf.stats?.total ?? hf.allPool.length,
+      buys: hf.allPool.filter((d) => countedDisclosureSide(d, "buy")).length,
+      sells: hf.allPool.filter((d) => countedDisclosureSide(d, "sell")).length,
+      shareholding: hf.stats?.shareholding ?? hf.allPool.filter((d) => d.disclosure_type === "major_shareholders" || d.stake_after != null).length,
     };
     return {
       items,
@@ -129,7 +129,7 @@ async function getInitialDisclosuresData(): Promise<{
       .limit(INITIAL_PAGE_SIZE),
     supabase
       .from("egx_disclosures")
-      .select("disclosure_type, sentiment, action_type, stake_after")
+      .select("disclosure_type, sentiment, action_type, stake_after, metadata, source_url")
       .order("disclosure_date", { ascending: false })
       .limit(2000),
   ]);
@@ -157,10 +157,10 @@ async function getInitialDisclosuresData(): Promise<{
     }
   }
 
-  const statRows = (statsRes.data || []) as Array<Pick<DisclosureItem, "disclosure_type" | "sentiment" | "action_type" | "stake_after">>;
+  const statRows = (statsRes.data || []) as Array<Pick<DisclosureItem, "disclosure_type" | "sentiment" | "action_type" | "stake_after" | "metadata" | "source_url">>;
   const total = pageRes.count ?? statRows.length;
-  const buys = statRows.filter((d) => d.action_type === "buy" || d.sentiment === "bullish").length;
-  const sells = statRows.filter((d) => d.action_type === "sell" || d.sentiment === "bearish").length;
+  const buys = statRows.filter((d) => countedDisclosureSide(d, "buy")).length;
+  const sells = statRows.filter((d) => countedDisclosureSide(d, "sell")).length;
   const shareholding = statRows.filter(
     (d) => d.disclosure_type === "major_shareholders" || d.stake_after != null
   ).length;

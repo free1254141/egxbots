@@ -49,6 +49,9 @@ import {
   SymbolPriceInfo,
   groupDisclosuresByStock,
   GroupedStockDisclosure,
+  countedDisclosureSide,
+  disclosureSourceUrl,
+  groundedDisclosureDisplay,
 } from "@/lib/disclosures-analytics";
 import InsiderHeatmap from "@/components/disclosures/InsiderHeatmap";
 import InsiderCharts from "@/components/disclosures/InsiderCharts";
@@ -180,6 +183,8 @@ export default function DisclosuresClient({
 
   // Modal state for full-screen disclosure image / PDF inspection
   const [previewItem, setPreviewItem] = useState<DisclosureItem | null>(null);
+  const previewSource = previewItem ? disclosureSourceUrl(previewItem) : null;
+  const previewPdfUrl = previewItem ? resolveHfAssetUrl(`/api/disclosures/pdf/${previewItem.id}`) : null;
   const [previewMode, setPreviewMode] = useState<"image" | "pdf">("pdf");
 
   const loadMoreTriggerRef = useRef<HTMLDivElement | null>(null);
@@ -371,6 +376,13 @@ export default function DisclosuresClient({
   };
 
   const getSentimentBadge = (item: DisclosureItem) => {
+    if (item.metadata?.grounded_disclosure) {
+      return (
+        <span className="px-3 py-1 text-xs font-black border-2 border-zinc-500">
+          {groundedDisclosureDisplay(item, isAr)?.statusLabel ?? (isAr ? "قيد المراجعة" : "Needs review")}
+        </span>
+      );
+    }
     const hasInsiderShares = !isNonEgx && (item.shares_count ?? 0) > 0;
     if ((hasInsiderShares && item.action_type === "buy") || item.sentiment === "bullish") {
       return (
@@ -660,7 +672,7 @@ export default function DisclosuresClient({
                 <TrendingUp className="w-4 h-4 text-emerald-700 dark:text-[#00FF66]" />
               </div>
               <div className="text-2xl sm:text-3xl font-black text-emerald-800 dark:text-[#00FF66]">
-                {filteredPool.filter((d) => d.sentiment === "bullish" || d.action_type === "buy").length}
+                {filteredPool.filter((d) => countedDisclosureSide(d, "buy")).length}
               </div>
               <span className="text-[11px] font-bold text-emerald-800/80 dark:text-emerald-300/80">
                 {isAr ? "توزيعات، عقود ونمو أرباح" : "Dividends, contracts & growth"}
@@ -676,7 +688,7 @@ export default function DisclosuresClient({
                 <TrendingDown className="w-4 h-4 text-rose-600 dark:text-rose-400" />
               </div>
               <div className="text-2xl sm:text-3xl font-black text-rose-800 dark:text-rose-300">
-                {filteredPool.filter((d) => d.sentiment === "bearish" || d.action_type === "sell").length}
+                {filteredPool.filter((d) => countedDisclosureSide(d, "sell")).length}
               </div>
               <span className="text-[11px] font-bold text-rose-800/80 dark:text-rose-300/80">
                 {isAr ? "تراجع نتائج أو مخاطر" : "Earnings drop or risk alerts"}
@@ -692,7 +704,7 @@ export default function DisclosuresClient({
                 <Users className="w-4 h-4 text-black dark:text-[#FFE600]" />
               </div>
               <div className="text-2xl sm:text-3xl font-black text-black dark:text-[#FFE600]">
-                {filteredPool.filter((d) => d.sentiment !== "bullish" && d.sentiment !== "bearish" && d.action_type !== "buy" && d.action_type !== "sell").length}
+                {filteredPool.filter((d) => !countedDisclosureSide(d, "buy") && !countedDisclosureSide(d, "sell")).length}
               </div>
               <span className="text-[11px] font-bold text-zinc-700 dark:text-zinc-300">
                 {isAr ? "جمعيات، مجالس إدارة وتنظيم" : "Board & general notices"}
@@ -1436,7 +1448,7 @@ export default function DisclosuresClient({
 
               <div className="flex items-center gap-2">
                 <a
-                  href={resolveHfAssetUrl(`/api/disclosures/pdf/${previewItem.id}`)}
+                  href={previewPdfUrl ?? undefined}
                   download={`egx_disclosure_${previewItem.symbol || 'official'}.pdf`}
                   className="px-3 py-1 text-xs font-black bg-[#FFE600] text-black border-2 border-white hover:bg-white transition-all flex items-center gap-1 cursor-pointer"
                 >
@@ -1444,9 +1456,9 @@ export default function DisclosuresClient({
                   <span className="hidden sm:inline">{isAr ? "تحميل الـ PDF" : "Download PDF"}</span>
                 </a>
 
-                {previewItem.source_url && (
+                {previewSource && (
                   <a
-                    href={previewItem.source_url}
+                    href={previewSource}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="px-2.5 py-1 text-xs font-black bg-zinc-800 text-white border-2 border-white hover:bg-[#FFE600] hover:text-black transition-all flex items-center gap-1"
@@ -1480,13 +1492,13 @@ export default function DisclosuresClient({
               </div>
             </div>
 
-            {/* Modal Body: Full Live PDF Iframe */}
+            {/* Modal Body: Full Live PDF Iframe (HF/Next proxy handles official + approved mirror fallback) */}
             <div className="flex-1 w-full h-full bg-zinc-800 p-2 overflow-hidden">
-              <iframe
-                src={`${resolveHfAssetUrl(`/api/disclosures/pdf/${previewItem.id}`)}#view=FitH`}
+              {previewPdfUrl ? <iframe
+                src={`${previewPdfUrl}#view=FitH`}
                 title={previewItem.title}
                 className="w-full h-full border-2 border-black bg-white shadow-2xl"
-              />
+              /> : <p className="p-6 text-white">{isAr ? "المصدر الرسمي غير متاح." : "Official source unavailable."}</p>}
             </div>
           </div>
         </div>

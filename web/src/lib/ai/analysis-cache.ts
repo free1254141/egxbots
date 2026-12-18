@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { normalizeArabicIntent } from "./intent-policy";
+import { groundedDisclosureChatEnabled } from "./grounded-disclosure-chat";
 
 /**
  * Shared AI answer cache (website chat + Telegram VIP chat).
@@ -490,6 +491,11 @@ export function getMinimumRequiredAnalysisLength(cacheKey: string): number {
     return 800;
 }
 
+// The TS fallback is EGX-only. Any legacy compound answer could contain
+// raw disclosure evidence, even if its top-level key names a stock/market tool.
+const scopedAnalysisStorageKey = (key: string) =>
+    groundedDisclosureChatEnabled() ? `ts_grounded_egx_v1__${key}` : key;
+
 export async function getVipAnalysisCache(
     cacheKey: string,
     supabase: any,
@@ -506,9 +512,10 @@ export async function getVipAnalysisCache(
     const isFresh = (computedAt: number) =>
         ttlMs !== undefined ? now - computedAt < ttlMs : resolveCacheValidity(computedAt, now);
     const minLength = getMinimumRequiredAnalysisLength(cacheKey);
+    const storageKey = scopedAnalysisStorageKey(cacheKey);
 
     // Tier 1: in-memory
-    const mem = memoryCache.get(cacheKey);
+    const mem = memoryCache.get(storageKey);
     if (mem) {
         if (isFresh(mem.computed_at_ms) && mem.reply && mem.reply.length >= minLength) {
             return {
@@ -520,7 +527,7 @@ export async function getVipAnalysisCache(
                 age_ms: now - mem.computed_at_ms,
             };
         }
-        memoryCache.delete(cacheKey);
+        memoryCache.delete(storageKey);
     }
 
     // Tier 2: Supabase market_cache (cross-instance, survives cold starts)
@@ -529,7 +536,7 @@ export async function getVipAnalysisCache(
         const { data: row, error } = await supabase
             .from("market_cache")
             .select("payload, computed_at")
-            .eq("cache_key", cacheKey)
+            .eq("cache_key", storageKey)
             .maybeSingle();
 
         if (error || !row?.payload || !row.computed_at) return null;
@@ -544,7 +551,7 @@ export async function getVipAnalysisCache(
                 extra: row.payload.extra || null,
                 computed_at_ms: computedAtMs,
             };
-            memoryCache.set(cacheKey, entry);
+            memoryCache.set(storageKey, entry);
             pruneMemoryCache();
             return { ...entry, age_ms: now - computedAtMs };
         }
@@ -569,6 +576,7 @@ export async function setVipAnalysisCache(
     supabase: any
 ): Promise<void> {
     const minLength = getMinimumRequiredAnalysisLength(cacheKey);
+    const storageKey = scopedAnalysisStorageKey(cacheKey);
     if (!payload.reply || payload.reply.length < minLength) return;
 
     const reply = sanitizeAnalysisForCache(payload.reply, cacheKey.startsWith("vip_stock_"));
@@ -584,13 +592,13 @@ export async function setVipAnalysisCache(
         computed_at_ms: now,
     };
 
-    memoryCache.set(cacheKey, entry);
+    memoryCache.set(storageKey, entry);
     pruneMemoryCache();
 
     if (!supabase) return;
     try {
         await supabase.from("market_cache").upsert({
-            cache_key: cacheKey,
+            cache_key: storageKey,
             country: "Egypt",
             payload: {
                 reply: entry.reply,
@@ -676,6 +684,7 @@ export function resolveToolCallToCacheKey(toolName: string, args: any): string |
 
     // 9. Market News
     if (toolName === "get_news") {
+        if (groundedDisclosureChatEnabled()) return null;
         const sym = safeArgs.symbol ? String(safeArgs.symbol).trim().toUpperCase().replace(/\.CA$/, "") : null;
         return sym ? `vip_news_${sym}` : "vip_market_news";
     }

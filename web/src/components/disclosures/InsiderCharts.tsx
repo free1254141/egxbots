@@ -59,13 +59,18 @@ export default function InsiderCharts({
     return `${shares.toLocaleString()} ${isAr ? "سهم" : "shares"}`;
   };
 
+  const formatPrice = (val: number) => {
+    if (val > 0 && val < 1) return String(Number(val.toFixed(4)));
+    return val.toFixed(2);
+  };
+
   const belowCostItems = useMemo(
-    () => costDiscounts.filter((item) => item.is_below_cost || item.price_diff_pct <= 0),
+    () => costDiscounts.filter((item) => item.is_below_cost),
     [costDiscounts]
   );
 
   const aboveCostItems = useMemo(
-    () => costDiscounts.filter((item) => !item.is_below_cost && item.price_diff_pct > 0),
+    () => costDiscounts.filter((item) => !item.is_below_cost),
     [costDiscounts]
   );
 
@@ -101,15 +106,15 @@ export default function InsiderCharts({
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>
                     {isAr
-                      ? `محتفظ بـ ${costDiscounts.length} سهم مفحوص بلا إفصاح بيع يلغيها`
-                      : `${costDiscounts.length} Verified Held Stocks`}
+                      ? `${costDiscounts.length} سهم موثق بسعر تنفيذ معلن`
+                      : `${costDiscounts.length} Verified Priced Stocks`}
                   </span>
                 </span>
               </div>
               <p className="text-xs text-zinc-600 dark:text-zinc-400 font-bold leading-relaxed">
                 {isAr
-                  ? "يحتفظ هذا القسم تلقائياً بجميع الأسهم التي فحصها الرادار وثبت فيها شراء الداخليين أو كبار المساهمين دون صدور أي إفصاح بيع يلغي التجميع — حتى لو مر على الإفصاح عدة أسابيع."
-                  : "Automatically retains all examined stocks with positive net insider accumulation and zero cancelling sell filings across the entire historical archive."}
+                  ? "يعرض هذا القسم فقط الأسهم التي لها سعر تنفيذ موثق من الإفصاحات المتحققة (grounded) وصافي تجميع داخلي دون إفصاح بيع لاحق يلغيه. الصفوف القديمة التي لا تحتوي على سعر تنفيذ لا تُستخدم في حساب تكلفة الداخلي."
+                  : "Shows only stocks with a recorded execution price from verified (grounded) filings, positive net insider accumulation, and no cancelling sell filing. Legacy rows without a recorded execution price are excluded from insider-cost calculations."}
               </p>
             </div>
           </div>
@@ -128,8 +133,8 @@ export default function InsiderCharts({
               <Layers className="w-3.5 h-3.5" />
               <span>
                 {isAr
-                  ? `كل الأسهم المحتفظ بها (${costDiscounts.length})`
-                  : `All Retained (${costDiscounts.length})`}
+                  ? `كل الأسهم الموثقة (${costDiscounts.length})`
+                  : `All Verified (${costDiscounts.length})`}
               </span>
             </button>
 
@@ -179,11 +184,10 @@ export default function InsiderCharts({
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
             {displayedList.map((item) => {
-              const isDiscount = item.is_below_cost || item.price_diff_pct <= 0;
+              const isDiscount = item.is_below_cost;
               const maxPrice = Math.max(item.insider_vwap, item.current_price, 0.01) * 1.12;
               const costWidth = Math.min(100, Math.max(18, (item.insider_vwap / maxPrice) * 100));
               const curWidth = Math.min(100, Math.max(18, (item.current_price / maxPrice) * 100));
-              const pricePrecision = item.insider_vwap < 1 || item.current_price < 1 ? 3 : 2;
 
               return (
                 <div
@@ -252,7 +256,7 @@ export default function InsiderCharts({
                           />
                         </div>
                         <span className="font-mono font-black text-amber-700 dark:text-amber-300 w-18 text-left shrink-0">
-                          {item.insider_vwap.toFixed(pricePrecision)} {isAr ? "ج" : "EGP"}
+                          {formatPrice(item.insider_vwap)} {isAr ? "ج" : "EGP"}
                         </span>
                       </div>
 
@@ -274,7 +278,7 @@ export default function InsiderCharts({
                               : "text-sky-700 dark:text-sky-300"
                           }`}
                         >
-                          {item.current_price.toFixed(pricePrecision)} {isAr ? "ج" : "EGP"}
+                          {formatPrice(item.current_price)} {isAr ? "ج" : "EGP"}
                         </span>
                       </div>
                     </div>
@@ -310,8 +314,8 @@ export default function InsiderCharts({
           <div className="text-[11px] text-zinc-600 dark:text-zinc-400 font-bold flex items-center gap-2">
             <span>
               {isAr
-                ? "💡 يتم الاحتفاظ بالسهم في هذه القائمة طالما لم يصدر إفصاح بيع يلغي كمية الشراء المجمعة. اضغط على أي سهم لفتح ملفه الكامل."
-                : "💡 Stocks remain in this list as long as no subsequent sell filing cancels out the accumulated shares. Click any card for full details."}
+                ? "💡 يتم الاحتفاظ بالسهم الموثق طالما لم يصدر إفصاح بيع يلغي كمية الشراء المجمعة وبشرط وجود سعر تنفيذ معلن في الإفصاح. اضغط على أي سهم لفتح ملفه الكامل."
+                : "💡 Verified stocks remain here while no later sell filing cancels the accumulated purchase and the filing records an execution price. Click any card for full details."}
             </span>
           </div>
 
@@ -373,8 +377,8 @@ export default function InsiderCharts({
               </div>
               <p className="text-[11px] text-zinc-600 dark:text-zinc-400 font-bold">
                 {isAr
-                  ? `مقارنة إجمالي الشراء مقابل البيع لـ ${flowDistribution.total_companies_tracked} شركة`
-                  : `Buy vs Sell volume across ${flowDistribution.total_companies_tracked} companies`}
+                  ? `مقارنة إجمالي الشراء مقابل البيع في التعاملات المنفذة الموثقة (${flowDistribution.total_companies_tracked} شركة)`
+                  : `Buy vs Sell volume of verified executed trades (${flowDistribution.total_companies_tracked} companies)`}
               </p>
             </div>
           </div>

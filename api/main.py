@@ -568,6 +568,62 @@ async def trigger_daily_bot(request: Request, background_tasks: BackgroundTasks)
     return {"status": "started", "message": "Daily bot run job has been started in the background."}
 
 
+@app.get("/api/admin/grounded-ocr-selftest")
+async def grounded_ocr_selftest(request: Request):
+    """Admin-only check that Poppler + Tesseract (Arabic) can OCR a raster PDF."""
+    require_internal_admin(request)
+    import io
+    import shutil
+    import subprocess
+
+    from scripts.disclosures.grounded_sources import DisclosureRunBudget, document_from_pdf
+
+    result = {
+        "pdftoppm": bool(shutil.which("pdftoppm")),
+        "tesseract": bool(shutil.which("tesseract")),
+    }
+    try:
+        raw = subprocess.run(["tesseract", "--list-langs"], capture_output=True, check=True, timeout=10).stdout
+        langs = raw.decode("utf-8", errors="replace").splitlines()
+        result["tesseract_langs"] = [line.strip() for line in langs if line.strip() and not line.startswith("List of")]
+    except Exception as exc:
+        result["tesseract_langs_error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+    if not (result["pdftoppm"] and result["tesseract"] and {"ara", "eng"}.issubset(set(result.get("tesseract_langs") or []))):
+        result["ok"] = False
+        return result
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+
+        image = Image.new("RGB", (1200, 600), "white")
+        drawer = ImageDraw.Draw(image)
+        try:
+            font = ImageFont.load_default(size=46)
+        except TypeError:
+            font = ImageFont.load_default()
+        lines = ("GROUNDED OCR TEST", "Grounded shares: 7123456", "Date: 18 December 2026")
+        for index, line in enumerate(lines):
+            drawer.text((80, 110 + index * 100), line, fill="black", font=font)
+        buffer = io.BytesIO()
+        image.save(buffer, format="PDF", resolution=144)
+        document = document_from_pdf({
+            "source_url": "https://www.egx.com.eg/grounded-ocr-selftest.pdf",
+            "published_date": "2026-12-18",
+            "title": "Grounded OCR selftest",
+            "allowed_symbols": ["TEST"],
+        }, buffer.getvalue(), budget=DisclosureRunBudget(seconds=45))
+        page, = document["pages"]
+        text = page.get("text") or ""
+        result.update({
+            "ok": page.get("method") == "ocr" and "7123456" in text,
+            "method": page.get("method"),
+            "ocr_chars": len(text),
+            "excerpt": text[:160],
+        })
+    except Exception as exc:
+        result.update({"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+    return result
+
+
 @app.post("/api/admin/run-subscription-reminders")
 async def trigger_subscription_reminders(request: Request):
     require_internal_admin(request)

@@ -23,6 +23,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from api.daily_job_outcome import effective_daily_steps
+from api.daily_report_dispatch import has_grounded_disclosure, verified_disclosure_metadata
 from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
 from api.perf_utils import (
     BoundedTTLCache,
@@ -3493,6 +3494,44 @@ def _wrap_svg_lines(text: str, max_chars: int, max_lines: int) -> List[str]:
     return lines
 
 
+def _public_disclosure_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep legacy rows intact; sanitize stale derived fields on grounded rows."""
+    if not has_grounded_disclosure(row):
+        return row
+    row_copy = dict(row)
+    metadata = dict(row["metadata"])
+    row_copy["metadata"] = metadata
+    metadata.pop("key_takeaway", None)
+    grounded = verified_disclosure_metadata(row)
+    if grounded is None:
+        metadata["grounded_disclosure"] = {"status": "needs_review"}
+        row_copy.update(
+            action_type="general", shares_count=None, stake_before=None, stake_after=None,
+            sentiment="neutral", ai_summary=None, source_url=None, party_name=None, party_role=None,
+        )
+    else:
+        row_copy["source_url"] = grounded.get("source_url") or row.get("source_url")
+        if grounded.get("transaction_status") != "executed" or grounded.get("unit") != "shares":
+            row_copy["shares_count"] = None
+        if grounded.get("transaction_status") != "executed":
+            row_copy["sentiment"] = "neutral"
+    if grounded is None or grounded.get("transaction_status") != "executed":
+        metadata.pop("execution_price", None)
+        metadata.pop("transaction_currency", None)
+    return row_copy
+
+
+def _disclosure_buy_sell(row: Dict[str, Any]) -> Tuple[bool, bool]:
+    if has_grounded_disclosure(row):
+        grounded = verified_disclosure_metadata(row)
+        if not grounded or grounded.get("transaction_status") != "executed":
+            return False, False
+        action = row.get("action_type")
+        return action == "buy", action == "sell"
+    action, sentiment = row.get("action_type"), row.get("sentiment")
+    return action == "buy" or sentiment == "bullish", action == "sell" or sentiment == "bearish"
+
+
 @router.get("/api/disclosures/image/{item_id}")
 async def api_disclosure_image(item_id: str):
     if not _DISCLOSURE_ID_RE.match(item_id):
@@ -3502,7 +3541,7 @@ async def api_disclosure_image(item_id: str):
         sb = get_primary_supabase()
         item = None
         if sb is not None:
-            rows = getattr(sb.table("egx_disclosures").select("id,symbol,company_name,disclosure_type,disclosure_date,title,raw_content,ai_summary,sentiment,action_type,party_name,party_role,shares_count,stake_before,stake_after,metadata").eq("id", item_id).limit(1).execute(), "data", None) or []
+            rows = getattr(sb.table("egx_disclosures").select("id,symbol,company_name,disclosure_type,disclosure_date,title,raw_content,ai_summary,sentiment,action_type,party_name,party_role,shares_count,stake_before,stake_after,source_url,metadata").eq("id", item_id).limit(1).execute(), "data", None) or []
             item = rows[0] if rows else None
         if not item:
             item = {
@@ -3512,6 +3551,9 @@ async def api_disclosure_image(item_id: str):
                 "raw_content": "تم أرشفة هذا الإفصاح في سجل إفصاحات البورصة المصرية.",
                 "ai_summary": "إفصاح رسمي مسجل.", "sentiment": "neutral",
             }
+        item = _public_disclosure_row(item)
+        grounded_mode = has_grounded_disclosure(item)
+        grounding = verified_disclosure_metadata(item)
         dt = item.get("disclosure_type")
         type_map = {
             "insider_trading": "نموذج إفصاح تعاملات داخليين ومجموعات مرتبطة",
@@ -3524,10 +3566,52 @@ async def api_disclosure_image(item_id: str):
         is_bear = item.get("sentiment") == "bearish" or item.get("action_type") == "sell"
         accent = "#00C853" if is_bull else ("#FF1744" if is_bear else "#D97706")
         stamp = "إشارة إيجابية • تجميع / دعم" if is_bull else ("إشارة بيعية • تسييل / تخارج" if is_bear else "إفصاح رسمي محايد • موثق")
+        if grounded_mode:
+            accent = "#D97706"
+            stamp = "الإفصاح قيد التحقق"
+            if grounding:
+                action = item.get("action_type")
+                state = grounding.get("transaction_status")
+                if state == "executed" and action == "sell":
+                    stamp = "بيع منفّذ • للسياق"
+                    accent = "#B45309"
+                elif state == "executed" and action == "buy":
+                    stamp = "شراء منفّذ • واقعة موثّقة"
+                elif action in ("buy", "sell"):
+                    state_labels = {"requested": "طلب", "planned": "مخطط له", "cancelled": "ملغى"}
+                    stamp = f"{'شراء' if action == 'buy' else 'بيع'} • {state_labels.get(state, 'التنفيذ غير مؤكد')}"
+                else:
+                    stamp = "إفصاح موثّق • للسياق"
         shares_str = f"{int(_num(item.get('shares_count'))):,} سهم" if item.get("shares_count") else "غير محدد كمياً"
         stake_str = f"{item.get('stake_before') or '—'}% ← {item.get('stake_after') or '—'}%" if (item.get("stake_before") is not None or item.get("stake_after") is not None) else "وفق هيكل الملكية المودع"
         t_lines = _wrap_svg_lines(str(item.get("title") or ""), 68, 3)
-        r_lines = _wrap_svg_lines(str(item.get("raw_content") or item.get("title") or ""), 74, 4)
+        raw = item.get("raw_content") or item.get("title")
+        party_fallback, role_fallback = "إدارة الشركة / المساهمون", "مفصح رسمي"
+        source_svg = ""
+        footer_label = "VERIFIED BY EGXBOTS.COM"
+        if grounded_mode:
+            party_fallback, role_fallback = "غير محدد", "غير محددة"
+            raw = None
+            footer_label = "SOURCE VERIFIED" if grounding else "PENDING VERIFICATION"
+            if grounding:
+                facts = grounding.get("facts")
+                if isinstance(facts, dict):
+                    for field in ("quantity", "transaction_status", "direction"):
+                        evidence = facts.get(field)
+                        if isinstance(evidence, dict) and type(evidence.get("page")) is int and evidence.get("quote"):
+                            raw = f"صفحة {evidence['page']}: {evidence['quote']}"
+                            break
+                href = xml_escape(str(item["source_url"]), quote=True)
+                source_svg = f'<a href="{href}"><text x="840" y="431" font-family="Tahoma, sans-serif" font-size="12" text-anchor="end" fill="#1d4ed8">المستند الرسمي</text></a>'
+                quantity = grounding.get("quantity")
+                unit = {"shares": "سهم", "egp": "ج.م", "percent": "%"}.get(str(grounding.get("unit")))
+                if grounding.get("transaction_status") == "executed" and unit and type(quantity) in (int, float) and 0 < quantity < float("inf"):
+                    shares_str = f"{quantity:,} {unit}"
+            if not grounding:
+                shares_str = "غير متحقق منه"
+            elif grounding.get("transaction_status") != "executed":
+                shares_str = "لا توجد كمية منفّذة مؤكدة"
+        r_lines = _wrap_svg_lines(str(raw or ""), 74, 4)
         a_lines = _wrap_svg_lines(str(item.get("ai_summary") or ""), 72, 4)
         meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
         takeaway = xml_escape(str(meta.get("key_takeaway") or ""))
@@ -3555,8 +3639,8 @@ async def api_disclosure_image(item_id: str):
   <rect x="42" y="202" width="816" height="68" fill="#ffffff" stroke="#111827" stroke-width="2" />
   <line x1="314" y1="202" x2="314" y2="270" stroke="#111827" stroke-width="2" /><line x1="586" y1="202" x2="586" y2="270" stroke="#111827" stroke-width="2" />
   <text x="842" y="224" font-family="Tahoma, Arial, sans-serif" font-size="11" font-weight="bold" fill="#6b7280" text-anchor="end" direction="rtl">الطرف المفصح / الصفة:</text>
-  <text x="842" y="246" font-family="Tahoma, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111827" text-anchor="end" direction="rtl">{xml_escape(str(item.get('party_name') or 'إدارة الشركة / المساهمون'))}</text>
-  <text x="842" y="263" font-family="Tahoma, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="end" direction="rtl">({xml_escape(str(item.get('party_role') or 'مفصح رسمي'))})</text>
+  <text x="842" y="246" font-family="Tahoma, Arial, sans-serif" font-size="13" font-weight="bold" fill="#111827" text-anchor="end" direction="rtl">{xml_escape(str(item.get('party_name') or party_fallback))}</text>
+  <text x="842" y="263" font-family="Tahoma, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="end" direction="rtl">({xml_escape(str(item.get('party_role') or role_fallback))})</text>
   <text x="570" y="224" font-family="Tahoma, Arial, sans-serif" font-size="11" font-weight="bold" fill="#6b7280" text-anchor="end" direction="rtl">حجم التعامل / الكمية المسجلة:</text>
   <text x="570" y="250" font-family="Tahoma, Arial, sans-serif" font-size="15" font-weight="bold" fill="{accent}" text-anchor="end" direction="rtl">{xml_escape(shares_str)}</text>
   <text x="298" y="224" font-family="Tahoma, Arial, sans-serif" font-size="11" font-weight="bold" fill="#6b7280" text-anchor="end" direction="rtl">نسبة المساهمة (قبل / بعد):</text>
@@ -3566,6 +3650,7 @@ async def api_disclosure_image(item_id: str):
   <text x="773" y="302" font-family="Tahoma, Arial, sans-serif" font-size="12" font-weight="bold" fill="#FFE600" text-anchor="middle" direction="rtl">نص بيان الإفصاح الرسمي</text>
   {t_svg}
   {r_svg}
+  {source_svg}
   <rect x="42" y="454" width="816" height="145" fill="#fffbeb" stroke="#111827" stroke-width="2.5" />
   <rect x="648" y="454" width="210" height="28" fill="#FFE600" stroke="#111827" stroke-width="2" />
   <text x="753" y="473" font-family="Tahoma, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#111827" text-anchor="middle" direction="rtl">تحليل الذكاء الاصطناعي • EGX BOTS</text>
@@ -3573,7 +3658,7 @@ async def api_disclosure_image(item_id: str):
   {tk_svg}
   <rect x="42" y="610" width="260" height="34" fill="{accent}" stroke="#111827" stroke-width="2" />
   <text x="172" y="632" font-family="Tahoma, Arial, sans-serif" font-size="13" font-weight="bold" fill="#ffffff" text-anchor="middle" direction="rtl">{xml_escape(stamp)}</text>
-  <text x="855" y="632" font-family="Courier New, Tahoma, sans-serif" font-size="12" font-weight="bold" fill="#374151" text-anchor="end">EGX-DISCLOSURE-ID: {xml_escape(str(item.get('id')))} • VERIFIED BY EGXBOTS.COM</text>
+  <text x="855" y="632" font-family="Courier New, Tahoma, sans-serif" font-size="12" font-weight="bold" fill="#374151" text-anchor="end">EGX-DISCLOSURE-ID: {xml_escape(str(item.get('id')))} • {footer_label}</text>
 </svg>"""
         _SVG_CACHE.set(item_id, svg, ttl=_RUN_TO_RUN_TTL)
     return Response(content=svg, media_type="image/svg+xml; charset=utf-8", headers={"Cache-Control": "public, s-maxage=86400, stale-while-revalidate=604800"})
@@ -3675,8 +3760,8 @@ def _load_disclosures_page_data() -> Dict[str, Any]:
         prices_res = f_prices.result()
         fund_res = f_fund.result()
 
-    all_disclosures = list(getattr(pool_res, "data", None) or [])
-    items = list(getattr(page_res, "data", None) or [])
+    all_disclosures = [_public_disclosure_row(row) for row in (getattr(pool_res, "data", None) or [])]
+    items = [_public_disclosure_row(row) for row in (getattr(page_res, "data", None) or [])]
 
     price_map: Dict[str, Dict[str, Any]] = {}
     for row in getattr(prices_res, "data", None) or []:
@@ -3693,6 +3778,8 @@ def _load_disclosures_page_data() -> Dict[str, Any]:
 
     def _attach_rc(rows_list: List[Dict[str, Any]]) -> None:
         for d in rows_list:
+            if has_grounded_disclosure(d):
+                continue
             sym_d = str(d.get("symbol") or "").strip().upper()
             pinfo = price_map.get(sym_d)
             if not pinfo:
@@ -3736,8 +3823,11 @@ def _load_disclosures_page_data() -> Dict[str, Any]:
     total = getattr(page_res, "count", None)
     if total is None:
         total = len(all_disclosures)
-    buys = sum(1 for d in all_disclosures if d.get("action_type") == "buy" or d.get("sentiment") == "bullish")
-    sells = sum(1 for d in all_disclosures if d.get("action_type") == "sell" or d.get("sentiment") == "bearish")
+    buys = sells = 0
+    for disclosure in all_disclosures:
+        buy, sell = _disclosure_buy_sell(disclosure)
+        buys += int(buy)
+        sells += int(sell)
     shareholding = sum(
         1
         for d in all_disclosures

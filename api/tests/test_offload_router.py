@@ -878,6 +878,50 @@ def test_disclosures_list_and_ssrf_safe_pdf_proxy():
                     "action_type": None,
                     "source_url": "https://static.mubasher.info/File.Mix_Announcement_File/sample.pdf",
                 },
+                {
+                    "id": "disc-3",
+                    "symbol": "ORAS",
+                    "company_name": "Orascom Construction PLC",
+                    "disclosure_type": "material_event",
+                    "disclosure_date": "2026-11-19",
+                    "title": "Grounded filing",
+                    "sentiment": "neutral",
+                    "action_type": "none",
+                    "source_url": "https://www.egx.com.eg/downloads/Bulletins/347693_1.pdf",
+                    "metadata": {"grounded_disclosure": {
+                        "status": "verified", "source_url": "https://www.egx.com.eg/downloads/Bulletins/347693_1.pdf",
+                    }},
+                },
+                {
+                    "id": "disc-4",
+                    "symbol": "TEST",
+                    "company_name": "Grounded bad source",
+                    "disclosure_type": "material_event",
+                    "disclosure_date": "2026-11-19",
+                    "title": "Grounded filing with unsafe source",
+                    "sentiment": "neutral",
+                    "action_type": "none",
+                    "source_url": "https://www.egx.com.eg/downloads/Bulletins/347693_1.pdf",
+                    "metadata": {"grounded_disclosure": {
+                        "status": "verified", "source_url": "https://example.com/unsafe.pdf",
+                    }},
+                },
+                {
+                    "id": "disc-5",
+                    "symbol": "PHGC",
+                    "company_name": "Premium Healthcare Group",
+                    "disclosure_type": "major_shareholders",
+                    "disclosure_date": "2026-12-13",
+                    "title": "Grounded filing with mirror fallback",
+                    "sentiment": "neutral",
+                    "action_type": "buy",
+                    "source_url": "https://www.egx.com.eg/downloads/Bulletins/348630_1.pdf",
+                    "metadata": {"grounded_disclosure": {
+                        "status": "verified",
+                        "source_url": "https://www.egx.com.eg/downloads/Bulletins/348630_1.pdf",
+                        "mirror_url": "https://foudalens.com/disclosures/PHGC.CA/other/2026-12-13_299366_1.pdf",
+                    }},
+                },
             ]
         }
     )
@@ -903,19 +947,40 @@ def test_disclosures_list_and_ssrf_safe_pdf_proxy():
 
         def _fake_open_safe_pdf(req, timeout=10.0):
             seen_urls.append(req.full_url)
+            if "348630_1.pdf" in req.full_url:
+                raise RuntimeError("official EGX endpoint unavailable")
             return _FakePdfResp()
 
         with mock.patch("api.routers.offload._open_safe_pdf", side_effect=_fake_open_safe_pdf):
-            # Private IP source_url must be rejected by SSRF guard and fall back to safe default!
-            pdf1 = client.get("/api/disclosures/pdf/disc-1")
-            # Second call hits _PDF_CACHE without re-fetching!
-            pdf2 = client.get("/api/disclosures/pdf/disc-1")
+            # Private-IP source_url has no stored PDF of its own: never substitute another bulletin.
+            assert client.get("/api/disclosures/pdf/disc-1").status_code == 404
+            assert seen_urls == []
+            # A record with its own stored PDF is proxied once and then served from cache.
+            pdf1 = client.get("/api/disclosures/pdf/disc-2")
+            pdf2 = client.get("/api/disclosures/pdf/disc-2")
+            # Grounded rows are proxied server-side from the official source (200 PDF, never a 302).
+            pdf3 = client.get("/api/disclosures/pdf/disc-3", follow_redirects=False)
+            # A grounded row with a non-official source is rejected.
+            pdf4 = client.get("/api/disclosures/pdf/disc-4", follow_redirects=False)
+            # When the official source fails, the approved FoudaLens mirror is fetched as fallback.
+            pdf5 = client.get("/api/disclosures/pdf/disc-5", follow_redirects=False)
 
         assert pdf1.status_code == 200 and pdf1.content == b"%PDF-1.4 fake"
         assert pdf1.headers.get("content-type") == "application/pdf"
         assert pdf2.content == b"%PDF-1.4 fake"
-        assert len(seen_urls) == 1
-        assert seen_urls[0].startswith("https://static.mubasher.info/")
+        assert pdf3.status_code == 200 and pdf3.content == b"%PDF-1.4 fake"
+        assert pdf4.status_code == 404
+        assert pdf5.status_code == 200 and pdf5.content == b"%PDF-1.4 fake"
+        assert seen_urls == [
+            "https://static.mubasher.info/File.Mix_Announcement_File/sample.pdf",
+            "https://www.egx.com.eg/downloads/Bulletins/347693_1.pdf",
+            "https://www.egx.com.eg/downloads/Bulletins/348630_1.pdf",
+            "https://foudalens.com/disclosures/PHGC.CA/other/2026-12-13_299366_1.pdf",
+        ]
+        assert offload._is_allowed_mirror_pdf_url("https://foudalens.com/disclosures/PHGC.CA/other/2026-12-13_299366_1.pdf")
+        assert not offload._is_allowed_mirror_pdf_url("https://foudalens.com.evil.example/disclosures/a.pdf")
+        assert not offload._is_allowed_mirror_pdf_url("https://foudalens.com/disclosures/a.pdf?x=1")
+        assert not offload._is_allowed_mirror_pdf_url("https://foudalens.com/other/a.pdf")
 
 
 def test_qa_hardening_redirect_ssrf_cache_poison_and_or_sanitization():

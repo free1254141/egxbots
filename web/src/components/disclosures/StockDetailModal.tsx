@@ -28,6 +28,9 @@ import {
   InsiderMetric,
   CompanyOwnershipStructure,
   getSymbolSector,
+  disclosureExecutionValue,
+  disclosureSourceUrl,
+  groundedDisclosureDisplay,
   DisclosureItem,
 } from "@/lib/disclosures-analytics";
 // DisclosureItem imported from disclosures-analytics
@@ -708,9 +711,10 @@ export default function StockDetailModal({
                     const isMajorShareholder =
                       item.disclosure_type === "major_shareholders" || item.stake_after != null;
                     const shares = Math.abs(item.shares_count || 0);
-                    const execPrice =
-                      item.metadata?.execution_price || currentPrice || 1.0;
-                    const val = shares * execPrice;
+                    const hasGrounding = Boolean(item.metadata?.grounded_disclosure);
+                    const grounded = groundedDisclosureDisplay(item, isAr);
+                    const sourceUrl = disclosureSourceUrl(item);
+                    const val = disclosureExecutionValue(item, currentPrice);
 
                     return (
                       <tr
@@ -719,9 +723,15 @@ export default function StockDetailModal({
                       >
                         <td className="p-2.5 text-zinc-600 dark:text-zinc-400 font-mono">
                           {item.disclosure_date}
+                          {grounded?.transactionDate && <div>{isAr ? "تاريخ العملية:" : "Transaction date:"} {grounded.transactionDate}</div>}
                         </td>
                         <td className="p-2.5 text-center">
-                          {isMajorShareholder ? (
+                          {hasGrounding ? (
+                            <span className="px-2 py-0.5 text-[10px] font-black border border-zinc-500">
+                              {grounded && item.action_type === "buy" ? (isAr ? "شراء: " : "Buy: ") : grounded && item.action_type === "sell" ? (isAr ? "بيع: " : "Sell: ") : null}
+                              {grounded?.statusLabel ?? (isAr ? "قيد المراجعة" : "Needs review")}
+                            </span>
+                          ) : isMajorShareholder ? (
                             <span className="px-2 py-0.5 text-[10px] font-black bg-purple-200 dark:bg-purple-900/60 text-purple-950 dark:text-purple-200 border border-purple-500">
                               {isAr ? "هيكل ملكية (مادة 30)" : "Ownership"}
                             </span>
@@ -751,7 +761,14 @@ export default function StockDetailModal({
                           )}
                         </td>
                         <td className="p-2.5 text-center font-mono font-black">
-                          {shares > 0 ? (
+                          {hasGrounding ? (
+                            <>
+                              <div>{grounded?.quantity || "—"}</div>
+                              {grounded?.quantityPage != null && (
+                                <div className="text-[10px] font-normal">{isAr ? "صفحة دليل الكمية:" : "Quantity evidence page:"} {grounded.quantityPage}</div>
+                              )}
+                            </>
+                          ) : shares > 0 ? (
                             <>
                               <div>{shares.toLocaleString()}</div>
                               {item.stake_after != null && (
@@ -765,10 +782,10 @@ export default function StockDetailModal({
                           )}
                         </td>
                         <td className="p-2.5 text-center font-mono">
-                          {val > 0 ? (
+                          {val != null ? (
                             <>
                               <div className="font-black">{formatEgp(val)}</div>
-                              {isMajorShareholder && (
+                              {!hasGrounding && isMajorShareholder && (
                                 <div className="text-[9px] text-purple-700 dark:text-purple-300 font-bold">
                                   {isAr ? "قيمة الحصة السوقية" : "Market Stake"}
                                 </div>
@@ -779,7 +796,7 @@ export default function StockDetailModal({
                           )}
                         </td>
                         <td className="p-2.5 text-center">
-                          {onOpenPdfModal ? (
+                          {onOpenPdfModal && (!hasGrounding || sourceUrl) ? (
                             <button
                               type="button"
                               onClick={() => onOpenPdfModal(item)}
@@ -787,9 +804,9 @@ export default function StockDetailModal({
                             >
                               {isAr ? "معاينة" : "View"}
                             </button>
-                          ) : item.source_url ? (
+                          ) : sourceUrl ? (
                             <a
-                              href={item.source_url}
+                              href={sourceUrl}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="px-2 py-1 text-[10px] font-black bg-[#FFE600] text-black border border-black"

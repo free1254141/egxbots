@@ -5,6 +5,7 @@ import { searchWeb } from "./web-search";
 import { isEgxSessionOpen, fetchLiveStockIndicators } from "./live-stock-updater";
 import { getCorporateActionsForSymbols, formatCorporateActionsSummary, CORPORATE_ACTIONS_QUERY_PATTERN } from "./corporate-actions";
 import { sanitizeNewsRows, summarizeNewsEvidence } from "./news-evidence";
+import { groundedDisclosureChatEnabled, projectVerifiedDisclosureForChat, VERIFIED_DISCLOSURE_CHAT_COLUMNS } from "./grounded-disclosure-chat";
 import {
     getPortfolioSnapshot, addPortfolioPosition, updatePortfolioPosition,
     removePortfolioPosition, sellPortfolioPosition, setPortfolioCash, addPortfolioCash,
@@ -2005,9 +2006,12 @@ export async function executeStructuredTools(
     // ===== EGX DISCLOSURES & INSIDER TRACKING =====
     if (plan.tools.includes("get_disclosures")) {
         try {
+            const groundedOnly = groundedDisclosureChatEnabled();
             let query = supabase.from("egx_disclosures")
-                .select("id, symbol, company_name, disclosure_type, disclosure_date, title, raw_content, ai_summary, sentiment, action_type, shares_count, party_name, party_role, source_url, metadata")
+                .select(groundedOnly ? VERIFIED_DISCLOSURE_CHAT_COLUMNS :
+                    "id, symbol, company_name, disclosure_type, disclosure_date, title, raw_content, ai_summary, sentiment, action_type, shares_count, party_name, party_role, source_url, metadata")
                 .order("disclosure_date", { ascending: false });
+            if (groundedOnly) query = query.eq("metadata->grounded_disclosure->>status", "verified");
 
             if (symbols.length > 0) {
                 query = query.in("symbol", symbols);
@@ -2018,7 +2022,27 @@ export async function executeStructuredTools(
             }
             query = query.limit(10);
             const { data: disclosures, error } = await query;
-            if (!error && disclosures && disclosures.length > 0) {
+            if (!error && groundedOnly) {
+                const filings = (disclosures || []).flatMap((row: unknown) => {
+                    const verified = projectVerifiedDisclosureForChat(row);
+                    return verified ? [verified] : [];
+                });
+                results.push({
+                    tool: "get_disclosures",
+                    source: "database",
+                    data_time: now,
+                    symbols,
+                    data_type: "cached",
+                    availability: filings.length ? "available" : "empty",
+                    data: filings,
+                });
+                textParts.push(
+                    "\n[Verified official filings; publication and transaction dates are separate. A plan/request is not an execution.]\n" +
+                    filings.map((d: ReturnType<typeof projectVerifiedDisclosureForChat>) => d &&
+                        `- ${d.date || ""} [${d.symbol || ""}]: ${d.title || ""} | ${d.source_url}`).join("\n") +
+                    "\n"
+                );
+            } else if (!error && disclosures && disclosures.length > 0) {
                 const enriched = disclosures.map((d: any) => ({
                     ...d,
                     image_url: `/api/disclosures/image/${d.id}`,

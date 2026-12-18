@@ -48,10 +48,14 @@ export async function GET(req: NextRequest) {
   }
 
   if (sentiment !== "all") {
-    if (sentiment === "bullish") {
-      query = query.or("sentiment.eq.bullish,action_type.eq.buy");
-    } else if (sentiment === "bearish") {
-      query = query.or("sentiment.eq.bearish,action_type.eq.sell");
+    const grounding = "metadata->grounded_disclosure";
+    const state = `${grounding}->>transaction_status`;
+    const verified = `${grounding}->>status`;
+    if (sentiment === "bullish" || sentiment === "bearish") {
+      const side = sentiment === "bullish" ? "buy" : "sell";
+      query = query.or(`and(${grounding}.is.null,or(sentiment.eq.${sentiment},action_type.eq.${side})),and(${verified}.eq.verified,${state}.eq.executed,action_type.eq.${side})`);
+    } else if (sentiment === "neutral") {
+      query = query.or(`and(${grounding}.is.null,sentiment.eq.neutral),and(${grounding}.not.is.null,or(${verified}.is.null,${verified}.neq.verified,${state}.is.null,${state}.neq.executed,action_type.is.null,action_type.not.in.(buy,sell)))`);
     } else {
       query = query.eq("sentiment", sentiment);
     }

@@ -6,6 +6,7 @@ import { PLANNED_READ_TOOL_NAMES, executePlannedReadTool } from "./planned-read-
 import { executionSupabase } from "./execution";
 import { executeChartStrategyTool, type ChartHistoryCache } from "./chart-strategy-tools";
 import { sanitizeNewsRows } from "./news-evidence";
+import { groundedDisclosureChatEnabled, projectVerifiedDisclosureForChat, VERIFIED_DISCLOSURE_CHAT_COLUMNS } from "./grounded-disclosure-chat";
 import { todayInCairo } from "./cairo-date";
 import { hasActiveProSubscription, planLimits } from "./plan-gate";
 import { isShariaCompliant, getShariaCompliantCount, SHARIA_COMPLIANT_EGX_SYMBOLS } from "@/lib/shariaStocks";
@@ -2041,6 +2042,38 @@ async function executeRawTool(
         if (toolName === "get_disclosures") {
             const discId = typeof args.disclosure_id === "string" ? args.disclosure_id.trim() : null;
             const searchQ = typeof args.query === "string" ? args.query.trim().replace(/[%_]/g, "") : null;
+
+            if (groundedDisclosureChatEnabled()) {
+                const sym = args.symbol ? normalizeSymbol(args.symbol) : null;
+                let verifiedQuery = supabase.from("egx_disclosures")
+                    .select(VERIFIED_DISCLOSURE_CHAT_COLUMNS)
+                    .eq("metadata->grounded_disclosure->>status", "verified");
+                if (discId) {
+                    verifiedQuery = verifiedQuery.eq("id", discId).limit(1);
+                } else {
+                    if (sym) verifiedQuery = verifiedQuery.eq("symbol", sym);
+                    if (args.disclosure_type && args.disclosure_type !== "all") {
+                        verifiedQuery = verifiedQuery.eq("disclosure_type", args.disclosure_type);
+                    }
+                    if (searchQ) verifiedQuery = verifiedQuery.or(`title.ilike.%${searchQ}%,company_name.ilike.%${searchQ}%`);
+                    const limit = Math.min(Math.max(Number(args.limit) || 10, 1), 30);
+                    verifiedQuery = verifiedQuery.order("disclosure_date", { ascending: false }).limit(limit);
+                }
+                const { data } = await verifiedQuery;
+                const filings = (Array.isArray(data) ? data : []).flatMap((row: unknown) => {
+                    const verified = projectVerifiedDisclosureForChat(row);
+                    return verified ? [verified] : [];
+                });
+                return {
+                    status: "success",
+                    availability: filings.length ? "available" : "missing",
+                    count: filings.length,
+                    symbol: sym || filings[0]?.symbol || "all",
+                    disclosures: filings,
+                    verified_only: true,
+                    note: "Only verified official filings are returned. Publication and transaction dates are separate; a request or plan is not an execution.",
+                };
+            }
             if (discId) {
                 const { data: singleData, error: singleErr } = await supabase
                     .from("egx_disclosures")

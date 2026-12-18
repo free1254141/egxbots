@@ -174,3 +174,89 @@ def test_default_cooldown_is_900_and_recommendation_reval_uses_cache_invalidatio
         ok = daily_bot_run._revalidate_recommendation_cache()
     assert ok is True
     inv.assert_called_once_with([ci.TAG_RECOMMENDATIONS], timeout=45.0)
+
+
+def _grounded_disclosure_fixture(state="requested", *, action="buy", source=None):
+    official = "https://apigateway.adx.ae/adx/cdn/1.0/content/download/6334704"
+    return {
+        "id": "grounded-swdy",
+        "symbol": "SWDY",
+        "title": "إفصاح السويدي إليكتريك",
+        "disclosure_date": "2026-12-16",
+        "disclosure_type": "insider_trading",
+        "action_type": action,
+        "sentiment": "bullish",
+        "shares_count": 53_483_893,
+        "source_url": "https://news.example/story",
+        "raw_content": "stale raw material",
+        "metadata": {
+            "key_takeaway": "stale legacy takeaway",
+            "execution_price": 107.71,
+            "grounded_disclosure": {
+                "status": "verified",
+                "transaction_status": state,
+                "source_url": source or official,
+                "unit": "shares",
+                "facts": {"quantity": {"page": 1, "quote": "53,483,893 shares"}},
+            },
+        },
+    }
+
+
+def test_public_disclosure_stats_count_only_executed_grounded_trades():
+    original = _grounded_disclosure_fixture()
+    sell = {**_grounded_disclosure_fixture("executed", action="sell"), "id": "sell"}
+    spoofed = {**_grounded_disclosure_fixture("executed", source="https://untrusted.example/filing.pdf"), "id": "spoofed"}
+    legacy = {"id": "legacy", "symbol": "COMI", "action_type": "buy", "metadata": {}}
+    fake = _FakeSupabase({"egx_disclosures": [original, sell, spoofed, legacy]})
+    offload_public._DISCLOSURES_PAGE_CACHE.clear()
+    try:
+        with mock.patch.object(offload_public, "get_primary_supabase", return_value=fake):
+            response = _make_client().get("/api/public/disclosures-page-data")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["stats"] == {"total": 4, "buys": 1, "sells": 1, "shareholding": 0}
+        rows = {row["id"]: row for row in payload["items"]}
+        assert rows["grounded-swdy"]["shares_count"] is None
+        assert rows["grounded-swdy"]["sentiment"] == "neutral"
+        assert rows["sell"]["shares_count"] == 53_483_893
+        assert "apigateway.adx.ae" in rows["sell"]["source_url"]
+        assert "key_takeaway" not in rows["sell"]["metadata"]
+        assert rows["spoofed"]["source_url"] is None
+        assert rows["spoofed"]["metadata"]["grounded_disclosure"]["status"] == "needs_review"
+        assert original["metadata"]["key_takeaway"] == "stale legacy takeaway"
+    finally:
+        offload_public._DISCLOSURES_PAGE_CACHE.clear()
+
+
+def test_disclosure_svg_does_not_present_a_pending_buy_as_executed_or_bullish():
+    pending = _grounded_disclosure_fixture()
+    offload_public._SVG_CACHE.clear()
+    try:
+        with mock.patch.object(offload_public, "get_primary_supabase", return_value=_FakeSupabase({"egx_disclosures": [pending]})):
+            response = _make_client().get("/api/disclosures/image/grounded-swdy")
+        assert response.status_code == 200
+        assert "شراء • طلب" in response.text
+        assert "لا توجد كمية منفّذة مؤكدة" in response.text
+        assert "إشارة إيجابية" not in response.text
+        assert "stale legacy takeaway" not in response.text and "stale raw material" not in response.text
+        assert 'href="https://apigateway.adx.ae/adx/cdn/1.0/content/download/6334704"' in response.text
+    finally:
+        offload_public._SVG_CACHE.clear()
+
+
+def test_disclosure_svg_shows_verified_executed_quantity_and_unit_without_buy_signal():
+    executed = _grounded_disclosure_fixture("executed", action="sell")
+    executed["shares_count"] = None
+    grounded = executed["metadata"]["grounded_disclosure"]
+    grounded.update(quantity=5_760_000_000, unit="egp")
+    offload_public._SVG_CACHE.clear()
+    try:
+        with mock.patch.object(offload_public, "get_primary_supabase", return_value=_FakeSupabase({"egx_disclosures": [executed]})):
+            response = _make_client().get("/api/disclosures/image/grounded-executed-swdy")
+        assert response.status_code == 200
+        assert "بيع منفّذ • للسياق" in response.text
+        assert "5,760,000,000 ج.م" in response.text
+        assert "إشارة إيجابية" not in response.text
+    finally:
+        offload_public._SVG_CACHE.clear()

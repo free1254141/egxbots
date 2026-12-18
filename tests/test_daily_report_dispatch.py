@@ -143,3 +143,130 @@ def test_run_daily_report_dispatch_reports_partial_failure():
     assert res["channels"]["vip_telegram"] == {"ok": False, "info": None}
     assert res["channels"]["free_telegram"] == {"ok": True, "info": 3639}
     mock_mark.assert_called_once_with(fake_client, "free_telegram", today, {"info": 3639})
+
+
+def _consensus_fixture(disclosure, *, corroborated=False):
+    from types import SimpleNamespace
+
+    from jobs import send_vip_telegram_daily_report as report
+
+    # Patch every DB table access; the formatter never sends a message.
+    db = MagicMock()
+    query = MagicMock()
+    for method in ("select", "eq", "order", "limit", "in_"):
+        getattr(query, method).return_value = query
+    query.execute.return_value = SimpleNamespace(data=[])
+    db.table.return_value = query
+    trap = {"symbol": "SWDY", "keyLevel": 107.0, "conviction": 88.0}
+    unusual = [{"symbol": "SWDY", "relativeVolume": 2.0, "intradayHighPct": 1.5}]
+    with patch.object(report, "supabase", db), patch.object(report.requests, "post") as send:
+        rows = disclosure if isinstance(disclosure, list) else [disclosure]
+        html = report.build_consensus_section("2026-12-16", [trap] if corroborated else [], unusual, rows)
+    send.assert_not_called()
+    return html
+
+
+def _grounded_swdy(*, action="sell", verified=True, transaction_status="executed", sentiment="bullish"):
+    return {
+        "symbol": "SWDY",
+        "title": "إفصاح السويدي إليكتريك",
+        "action_type": action,
+        "shares_count": 53_483_893,
+        "sentiment": sentiment,
+        "source_url": "https://apigateway.adx.ae/adx/cdn/1.0/content/download/6334704",
+        "metadata": {
+            "grounded_disclosure": {
+                "status": "verified" if verified else "needs_review",
+                "transaction_status": transaction_status,
+            }
+        },
+    }
+
+
+def test_swdy_verified_sell_does_not_promote_candidate_and_is_displayed_as_context():
+    sale = _grounded_swdy()
+    assert _consensus_fixture(sale) == ""
+    headlines = _grounded_swdy(action="buy", verified=False)
+    html = _consensus_fixture([headlines, sale], corroborated=True)
+    assert "توافق أدوات المنصة (2 أدوات)" in html
+    assert "⚠️ <b>سياق الإفصاحات:</b> بيع منفّذ (53,483,893 سهم)" in html
+    assert "✅ رادار الإفصاحات" not in html
+    daily = daily_report_dispatch._disclosures_lines({"disclosures": [sale]})
+    assert "بيع منفّذ (53,483,893 سهم)" in daily
+    assert 'href="https://apigateway.adx.ae/adx/cdn/1.0/content/download/6334704"' in daily
+
+
+def test_only_verified_non_neutral_executed_buy_adds_positive_disclosure_vote():
+    for disclosure in (
+        _grounded_swdy(action="buy", verified=False),
+        _grounded_swdy(action="buy", transaction_status="proposed"),
+        _grounded_swdy(action="buy", sentiment="neutral"),
+        _grounded_swdy(action="buy", sentiment=None),
+        _grounded_swdy(action="general"),
+    ):
+        assert _consensus_fixture(disclosure) == ""
+        assert "✅ رادار الإفصاحات" not in _consensus_fixture(disclosure, corroborated=True)
+
+    buy = _grounded_swdy(action="buy")
+    assert "✅ رادار الإفصاحات — شراء منفّذ" in _consensus_fixture(buy)
+
+
+def test_unverified_disclosure_does_not_render_legacy_amount_or_unsafe_link():
+    row = _grounded_swdy(verified=False)
+    row["source_url"] = 'javascript:alert("x")'
+    html = daily_report_dispatch._disclosures_lines({"disclosures": [row]})
+    assert "غير متحقق منه" in html
+    assert "53,483,893" not in html
+    assert "javascript:" not in html
+
+
+def test_grounded_report_gate_is_opt_in_for_legacy_rows(monkeypatch):
+    legacy = _grounded_swdy(sentiment="bearish")
+    legacy.pop("metadata")
+    monkeypatch.delenv("EGX_GROUNDED_DISCLOSURES_REPORT", raising=False)
+    assert "✅ رادار الإفصاحات — بيع داخلي (53,483,893 سهم)" in _consensus_fixture(legacy)
+    assert "🔴" in daily_report_dispatch.disclosure_report_lines([legacy])
+    assert "إفصاح غير متحقق" not in daily_report_dispatch.disclosure_report_lines([legacy])
+
+    monkeypatch.setenv("EGX_GROUNDED_DISCLOSURES_REPORT", "off")
+    assert "✅ رادار الإفصاحات — بيع داخلي" in _consensus_fixture(legacy)
+    monkeypatch.setenv("EGX_GROUNDED_DISCLOSURES_REPORT", "verified")
+    assert _consensus_fixture(legacy) == ""
+    assert "إفصاح غير متحقق" in daily_report_dispatch.disclosure_report_lines([legacy])
+
+
+def test_grounded_report_accepts_only_official_source_not_just_https():
+    item = _grounded_swdy(action="buy")
+    item["metadata"]["grounded_disclosure"]["source_url"] = "https://random.example/filing.pdf"
+    assert _consensus_fixture(item) == ""
+    assert "غير متحقق منه" in daily_report_dispatch.disclosure_report_lines([item])
+    assert "href=\"https://random.example/filing.pdf\"" not in daily_report_dispatch.disclosure_report_lines([item])
+
+    official = _grounded_swdy()["source_url"]
+    item["source_url"], item["metadata"]["grounded_disclosure"]["source_url"] = "https://news.example/story", official
+    report = daily_report_dispatch.disclosure_report_lines([item])
+    assert f'href="{official}"' in report
+    assert "news.example" not in report
+
+
+
+def test_standalone_disclosure_section_renders_all_rows_returned_by_loader(monkeypatch):
+    from types import SimpleNamespace
+
+    from jobs import send_vip_telegram_daily_report as standalone
+
+    class EmptyCache:
+        def __getattr__(self, _name):
+            return lambda *args, **kwargs: self
+
+        def execute(self):
+            return SimpleNamespace(data=[])
+
+    monkeypatch.delenv("EGX_GROUNDED_DISCLOSURES_REPORT", raising=False)
+    monkeypatch.setattr(standalone, "_init_supabase", lambda: None)
+    monkeypatch.setattr(standalone, "supabase", EmptyCache())
+    monkeypatch.setattr(standalone, "build_consensus_section", lambda *args: "")
+    rows = [dict(symbol=f"ROW_{i}", action_type="sell") for i in range(6)]
+    monkeypatch.setattr(standalone, "load_recent_disclosures", lambda **kwargs: rows)
+    report = standalone.build_vip_report_html()
+    assert all(f"<b>{row['symbol']}</b>" in report for row in rows)

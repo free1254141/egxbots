@@ -19,7 +19,7 @@ from urllib.parse import urljoin, urlparse
 import urllib.request
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from api.payment_common import is_payments_enabled
 from api.perf_utils import (
@@ -2457,13 +2457,7 @@ _EGX_DISCLOSURE_SECTORS: Dict[str, Tuple[str, ...]] = {
     "energy_utilities": ("TAQA", "EGAS", "EGTS", "CSAG", "ETRS", "ALCN", "KORA"),
 }
 
-_SESSION_PDF_MAP: Dict[str, str] = {
-    "2026-11-05": "https://static.mubasher.info/File.Mix_Announcement_File/3F6C910C-B6A9-4704-9908-C22F20EAD533.pdf",
-    "2026-11-04": "https://static.mubasher.info/File.Mix_Announcement_File/06152F35-6E05-4299-AD5C-C82D2A9F45D3.pdf",
-    "default_insider": "https://static.mubasher.info/File.Mix_Announcement_File/3F6C910C-B6A9-4704-9908-C22F20EAD533.pdf",
-}
-
-_ALLOWED_PDF_HOSTS = ("static.mubasher.info", "www.egx.com.eg", "egx.com.eg")
+_ALLOWED_PDF_HOSTS = ("static.mubasher.info", "www.egx.com.eg", "egx.com.eg", "beta.egx.com.eg", "foudalens.com")
 _ALLOWED_PDF_SUFFIXES = (".mubasher.info", ".supabase.co")
 
 
@@ -2476,6 +2470,38 @@ def _is_allowed_pdf_url(url: str) -> bool:
         return False
     host = parsed.hostname.lower()
     return host in _ALLOWED_PDF_HOSTS or any(host.endswith(sfx) for sfx in _ALLOWED_PDF_SUFFIXES)
+
+
+def _is_allowed_mirror_pdf_url(url: str) -> bool:
+    """Only the reviewed FoudaLens archive path for a grounded filing is allowed as fallback."""
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    if parsed.scheme != "https" or (parsed.hostname or "").lower() != "foudalens.com":
+        return False
+    if parsed.query or parsed.fragment or not parsed.path.startswith("/disclosures/"):
+        return False
+    return parsed.path.lower().endswith(".pdf")
+
+
+def _fetch_safe_pdf_bytes(url: str, timeout: float = 12.0) -> bytes:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+            "Accept": "application/pdf,*/*",
+        },
+    )
+    with _open_safe_pdf(req, timeout=timeout) as resp:
+        if resp.status >= 400:
+            raise RuntimeError(f"PDF status {resp.status}")
+        raw = resp.read(15 * 1024 * 1024 + 1)
+    if len(raw) > 15 * 1024 * 1024:
+        raise RuntimeError("PDF exceeds size cap")
+    if not raw.startswith(b"%PDF-"):
+        raise RuntimeError("Source did not return a PDF")
+    return raw
 
 
 class _SafePdfRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -2625,7 +2651,7 @@ async def api_disclosures_list(
 
 @router.get("/api/disclosures/pdf/{item_id}")
 async def api_disclosure_pdf(item_id: str):
-    """SSRF-guarded disclosure PDF proxy offloaded from Vercel Functions."""
+    """SSRF-guarded disclosure PDF proxy: official grounded source or stored PDF only."""
     if not _DISCLOSURE_ID_RE.match(item_id):
         return JSONResponse({"error": "Invalid disclosure ID"}, status_code=400)
 
@@ -2649,7 +2675,7 @@ async def api_disclosure_pdf(item_id: str):
         if sb is not None:
             res = _safe_exec(
                 lambda: sb.table("egx_disclosures")
-                .select("id,symbol,disclosure_date,disclosure_type,source_url")
+                .select("id,symbol,disclosure_date,disclosure_type,source_url,metadata")
                 .eq("id", item_id)
                 .limit(1)
                 .execute()
@@ -2658,29 +2684,34 @@ async def api_disclosure_pdf(item_id: str):
             if rows:
                 item = rows[0]
 
+        metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
         sym = re.sub(r"[^A-Z0-9_-]", "", str(item.get("symbol") or "official").upper()) or "official"
+        if isinstance(metadata.get("grounded_disclosure"), dict):
+            from api.daily_report_dispatch import verified_disclosure_metadata
+            from scripts.disclosures.grounded_sources import official_url
+            grounded = verified_disclosure_metadata(item)
+            if grounded is None:
+                raise LookupError("Verified official source unavailable")
+            official = str(grounded.get("source_url") or item.get("source_url") or "")
+            mirror = str(grounded.get("mirror_url") or "")
+            candidates: List[str] = []
+            if official_url(official):
+                candidates.append(official)
+            if mirror and _is_allowed_mirror_pdf_url(mirror) and mirror not in candidates:
+                candidates.append(mirror)
+            last_error: Optional[Exception] = None
+            for candidate in candidates:
+                try:
+                    return _fetch_safe_pdf_bytes(candidate, timeout=12.0), sym
+                except Exception as exc:  # noqa: BLE001 - try the reviewed mirror before failing
+                    last_error = exc
+            raise RuntimeError(f"Grounded PDF unavailable: {last_error}")
+
         target_url = str(item.get("source_url") or "")
-        if ".pdf" not in target_url.lower():
-            d_str = str(item.get("disclosure_date") or "")
-            target_url = _SESSION_PDF_MAP.get(d_str) or _SESSION_PDF_MAP["default_insider"]
-
-        if not _is_allowed_pdf_url(target_url):
-            target_url = _SESSION_PDF_MAP["default_insider"]
-
-        req = urllib.request.Request(
-            target_url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
-                "Accept": "application/pdf,*/*",
-            },
-        )
-        with _open_safe_pdf(req, timeout=12.0) as resp:
-            if resp.status >= 400:
-                raise RuntimeError(f"PDF status {resp.status}")
-            raw = resp.read(15 * 1024 * 1024 + 1)
-        if len(raw) > 15 * 1024 * 1024:
-            raise RuntimeError("PDF exceeds size cap")
-        return raw, sym
+        if ".pdf" not in target_url.lower() or not _is_allowed_pdf_url(target_url):
+            # Never substitute an unrelated session bulletin for a record without its own PDF.
+            raise LookupError("No stored PDF for this disclosure")
+        return _fetch_safe_pdf_bytes(target_url, timeout=12.0), sym
 
     try:
         pdf_bytes, sym = _PDF_SF.do(item_id, _load_pdf)

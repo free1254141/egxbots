@@ -1,0 +1,315 @@
+"""Public EGX filing discovery, with a local durable shadow queue. No production writes."""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
+import json
+from pathlib import Path
+import re
+import sqlite3
+from time import monotonic
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+import httpx
+
+# Public transport used by the Exchange's own News Center disclosure tab.
+EGX_NEWS_SEARCH = "https://beta.egx.com.eg/api/bff/egx/news-search"
+_DISCLOSURE_SECTIONS = (3, 4, 5, 6, 7, 8, 16)
+_PAGE_SIZE = 50
+_MAX_SEARCH_PAGES = 16
+_SEARCH_DEADLINE_SECONDS = 65
+CAIRO = ZoneInfo("Africa/Cairo")
+_MARKER = '"disclosureNews":'
+_MAX_PAGE_BYTES = 1_500_000
+_MAX_FILINGS = 35
+_FILE = re.compile(r"/downloads/Bulletins/(\d{1,12}_\d{1,4}\.pdf)", re.I)
+_ISIN = re.compile(r"EGS[A-Z0-9]{9}")
+_TICKER = re.compile(r"\b([A-Z][A-Z0-9]{1,9})\.CA\b")
+
+
+class PublicMarkup(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.in_script = False
+        self.scripts = []
+        self.parts = []
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            self.in_script = True
+            self.parts = []
+        if tag == "a":
+            self.links.extend(v for k, v in attrs if k == "href" and isinstance(v, str))
+
+    def handle_data(self, data):
+        if self.in_script:
+            self.parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "script" and self.in_script:
+            self.scripts.append("".join(self.parts))
+            self.in_script = False
+
+
+def _filing_rows(html):
+    page = PublicMarkup()
+    page.feed(html)
+    decoder = json.JSONDecoder()
+    prefix = "self.__next_f.push("
+    for script in page.scripts:
+        for raw_line in script.splitlines():
+            line = raw_line.strip().rstrip(";")
+            if not line.startswith(prefix) or not line.endswith(")"):
+                continue
+            try:
+                packet = json.loads(line[len(prefix):-1])
+                data = packet[1] if isinstance(packet, list) and len(packet) == 2 and packet[0] == 1 else ""
+                if not isinstance(data, str) or _MARKER not in data:
+                    continue
+                start = data.index(_MARKER) + len(_MARKER)
+                records, _ = decoder.raw_decode(data[start:].lstrip())
+                if isinstance(records, list):
+                    return records
+            except (ValueError, IndexError):
+                continue
+    raise ValueError("official_public_list_unavailable")
+
+
+def parse_public_disclosures(html, *, now=None, days=7):
+    # Legacy fixture parser. A home page snapshot is not a complete discovery feed.
+    return _parse_rows(_filing_rows(html), now=now, days=days)[:_MAX_FILINGS]
+
+
+def _parse_rows(rows, *, now=None, days=7):
+    today = ((now or datetime.now(timezone.utc)).astimezone(CAIRO)).date()
+    since = today - timedelta(days=min(14, max(1, days)))
+    output = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        identity = row.get("code")
+        isin = str(row.get("isin") or "").strip()
+        if type(identity) is not int or not 0 < identity < 10**10 or not _ISIN.fullmatch(isin):
+            continue
+        try:
+            stamp = datetime.fromisoformat(row.get("dateStamp") or "")
+            if stamp.tzinfo is None:
+                # EGX's Cairo-local publication clock: the official #299650
+                # page shows 4:52 PM for the raw stamp 2026-12-17T16:52:20.
+                stamp = stamp.replace(tzinfo=CAIRO)
+            published = stamp.astimezone(CAIRO).date()
+        except (TypeError, ValueError):
+            continue
+        if not since <= published <= today:
+            continue
+        title = row.get("headingArabic") or row.get("heading") or ""
+        if not isinstance(title, str) or not title.strip():
+            continue
+        title = title.strip()
+        parts = [row.get(name) for name in ("headingArabic", "heading", "contentArabic", "content")]
+        tickers = set(_TICKER.findall(" ".join(x for x in parts if isinstance(x, str))))
+        if len(tickers) != 1:
+            continue
+        body = PublicMarkup()
+        for name in ("contentArabic", "content"):
+            if isinstance(row.get(name), str):
+                body.feed(row[name])
+        urls = []
+        for href in body.links:
+            try:
+                split = urlsplit(href)
+            except ValueError:
+                continue
+            if (split.scheme or split.netloc) and (split.scheme != "https" or split.netloc.lower() not in {
+                "www.egx.com.eg", "egx.com.eg", "beta.egx.com.eg"
+            }):
+                continue
+            m = _FILE.fullmatch(split.path)
+            if m and not split.query and not split.fragment:
+                name = m.group(1)
+                candidate = "https://beta.egx.com.eg/api/news-attachments/" + name
+                if candidate not in urls:
+                    urls.append(candidate)
+        attachments = row.get("attachments")
+        for item in attachments if isinstance(attachments, list) else []:
+            if not isinstance(item, dict) or str(item.get("webFlag") or "").upper() != "Y":
+                continue
+            name = item.get("fileName")
+            if isinstance(name, str) and _FILE.fullmatch("/downloads/Bulletins/" + name):
+                url = "https://beta.egx.com.eg/api/news-attachments/" + name
+                if url not in urls:
+                    urls.append(url)
+        key = f"egx:{identity}"
+        output[key] = {
+            "announcement_id": key, "announcement_url": f"https://beta.egx.com.eg/ar/news/{identity}",
+            "source_url": urls[0] if urls else None, "attachments": urls[:8],
+            "source_mirrors": ["https://www.egx.com.eg/downloads/Bulletins/" + urls[0].rsplit("/", 1)[1]]
+            if urls else [],
+            "title": title[:400], "published_date": published.isoformat(),
+            "allowed_symbols": list(tickers), "isin": isin,
+        }
+    return sorted(output.values(), key=lambda r: (r["published_date"], int(r["announcement_id"].split(":")[1])), reverse=True)
+
+
+def _read_search_page(client, payload, *, deadline):
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise ValueError("official_search_deadline")
+    timeout = httpx.Timeout(min(9.0, remaining), connect=min(4.0, remaining))
+    with client.stream("POST", EGX_NEWS_SEARCH, json=payload,
+                       headers={"accept": "application/json", "x-egx-bff-request": "1"},
+                       timeout=timeout, follow_redirects=False) as response:
+        if response.status_code != 200 or "application/json" not in response.headers.get("content-type", ""):
+            raise ValueError("official_search_unavailable")
+        data = bytearray()
+        for chunk in response.iter_bytes():
+            if len(data) + len(chunk) > _MAX_PAGE_BYTES or monotonic() > deadline:
+                raise ValueError("official_search_page_exceeds_limit")
+            data.extend(chunk)
+    try:
+        return json.loads(data)
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError("official_search_invalid_json") from exc
+
+
+def _discover(client, *, now, days):
+    today = now.astimezone(CAIRO).date()
+    since = today - timedelta(days=days)
+    deadline = monotonic() + _SEARCH_DEADLINE_SECONDS
+    recorded_meta = None
+    all_rows = []
+    ids = set()
+    for number in range(1, _MAX_SEARCH_PAGES + 1):
+        page = _read_search_page(client, {
+            "marketSessionNews": False, "secIds": list(_DISCLOSURE_SECTIONS),
+            "interval": 50, "pageNumber": number, "pageSize": _PAGE_SIZE, "count": 50,
+            "dateFrom": since.isoformat(), "dateTo": today.isoformat(),
+        }, deadline=deadline)
+        if not isinstance(page, dict) or page.get("success") is not True:
+            raise ValueError("official_search_invalid_response")
+        total, pages, size = (page.get(k) for k in ("totalCount", "totalPages", "pageSize"))
+        actual = page.get("pageNumber")
+        rows = page.get("data")
+        if (type(actual) is not int or actual != number or type(total) is not int or total < 0
+                or type(size) is not int or size != _PAGE_SIZE or type(pages) is not int
+                or pages not in ({0, 1} if total == 0 else {(total + size - 1) // size})
+                or not isinstance(rows, list) or len(rows) != max(0, min(size, total - (number - 1) * size))):
+            raise ValueError("official_search_invalid_pagination")
+        if pages > _MAX_SEARCH_PAGES:
+            raise ValueError("official_search_window_exceeds_page_limit")
+        meta = (total, pages, size)
+        if recorded_meta is not None and meta != recorded_meta:
+            raise ValueError("official_search_changed_during_pagination")
+        recorded_meta = meta
+        for row in rows:
+            code = row.get("code") if isinstance(row, dict) else None
+            if type(code) is not int or not 0 < code < 10**10 or code in ids:
+                raise ValueError("official_search_invalid_or_overlapping_rows")
+            ids.add(code)
+            all_rows.append(row)
+        if number >= pages:
+            return _parse_rows(all_rows, now=now, days=days)
+    raise ValueError("official_search_window_exceeds_page_limit")
+
+
+def discover(*, now=None, days=7, client=None):
+    """Read every page in the bounded official News Center window, never a partial snapshot."""
+    if type(days) is not int or not 1 <= days <= 14:
+        raise ValueError("official_search_days_out_of_range")
+    now = now or datetime.now(timezone.utc)
+    if client is not None:
+        return _discover(client, now=now, days=days)
+    with httpx.Client() as client:
+        return _discover(client, now=now, days=days)
+
+
+def _open_ledger(path):
+    path = Path(path)
+    if not path.is_absolute() or not path.parent.is_dir():
+        raise ValueError("disclosure ledger requires an absolute path in an existing persistent directory")
+    db = sqlite3.connect(path, timeout=5)
+    db.executescript("""
+        create table if not exists disclosure_shadow_days (cairo_day text primary key);
+        create table if not exists disclosure_shadow_items (
+          announcement_id text primary key, payload text not null, state text not null,
+          attempt_day text, outcome text
+        );
+    """)
+    return db
+
+
+def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None):
+    """Claim one automated paid preview per Cairo day on a shared persistent path."""
+    from contextlib import closing
+    day = ((utc_now or datetime.now(timezone.utc)).astimezone(CAIRO)).date().isoformat()
+    try:
+        records = read_feed()
+    except (httpx.HTTPError, ValueError):
+        return {"status": "shadow_official_feed_unavailable", "added": 0}
+    with closing(_open_ledger(path)) as db:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            # Do not send one PDF as an interpretation of a notice with other distinct,
+            # potentially complementary documents. Same-file mirrors live separately.
+            db.executemany(
+                """
+                insert into disclosure_shadow_items values (?, ?, ?, null, null)
+                on conflict(announcement_id) do update set
+                    payload = excluded.payload,
+                    state = case when excluded.state = 'queued' and disclosure_shadow_items.state = 'source_unavailable'
+                                 then 'source_unavailable' else excluded.state end
+                where disclosure_shadow_items.state in ('queued','source_unavailable','no_attachment','multiple_attachments')
+                """,
+                [(x["announcement_id"], json.dumps(x, ensure_ascii=False),
+                  "no_attachment" if not x["source_url"] else
+                  "multiple_attachments" if len(x.get("attachments", [])) > 1 else "queued")
+                 for x in records],
+            )
+            candidates = db.execute("""
+                select announcement_id, payload from disclosure_shadow_items
+                where state = 'queued' or (state = 'source_unavailable' and attempt_day < ?)
+                order by coalesce(attempt_day, ''), json_extract(payload, '$.published_date') asc, announcement_id
+                limit 20
+            """, (day,)).fetchall()
+            if not candidates:
+                return {"status": "shadow_no_new_documents", "discovered": len(records), "added": 0}
+            claim = db.execute("insert or ignore into disclosure_shadow_days values (?)", (day,))
+            if not claim.rowcount:
+                return {"status": "shadow_daily_run_already_claimed", "discovered": len(records), "added": 0}
+            db.executemany("update disclosure_shadow_items set state='reserved', attempt_day=? where announcement_id=?",
+                           [(day, identity) for identity, _ in candidates])
+        entries = [json.loads(blob) for _, blob in candidates]
+        outcomes, usage = process(entries)
+        # A crashed/unknown request stays reserved and must not be blindly sent again.
+        with db:
+            for (identity, _), value in zip(candidates, outcomes):
+                state = value.get("_ledger_state") or (
+                    "verified" if value.get("status") == "verified" else "needs_review"
+                )
+                if value.get("reason") == "source_read_failed":
+                    state = "source_unavailable"  # No completion called; allow retry next day.
+                elif value.get("reason") == "budget_not_started":
+                    state = "queued"  # A later day can claim only known untouched work.
+                stored = {k: v for k, v in value.items() if k != "_ledger_state"}
+                db.execute("update disclosure_shadow_items set state=?,outcome=? where announcement_id=?",
+                           (state, json.dumps(stored, ensure_ascii=False), identity))
+        return {"status": "shadow", "added": 0, "discovered": len(records), "reviewed": len(outcomes),
+                "verified": sum(x.get("status") == "verified" for x in outcomes), "usage": usage,
+                "outcomes": outcomes}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Discover official EGX attachments without calling any model")
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--days", type=int, default=7, help="Lookback days, 1-14")
+    args = parser.parse_args()
+    rows = discover(days=args.days)
+    args.output.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"discovered": len(rows), "with_attachment": sum(bool(r["source_url"]) for r in rows)}))
+
+
+if __name__ == "__main__":
+    main()

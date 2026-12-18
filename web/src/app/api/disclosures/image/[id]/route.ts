@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { groundedDisclosureDisplay } from "@/lib/disclosures-analytics";
 import { createClient } from "@supabase/supabase-js";
 
 export const revalidate = 86400;
@@ -88,27 +89,29 @@ export async function GET(
   const typeLabel = escapeXml(getTypeAr(item.disclosure_type));
   const partyName = escapeXml(item.party_name || "إدارة الشركة / المساهمون");
   const partyRole = escapeXml(item.party_role || "مفصح رسمي");
-  const sharesStr = item.shares_count
+  const hasGrounding = Boolean(item.metadata?.grounded_disclosure);
+  const grounded = groundedDisclosureDisplay(item, true);
+  const sharesStr = hasGrounding ? (grounded?.quantity ?? "—") : item.shares_count
     ? `${Number(item.shares_count).toLocaleString("en-US")} سهم`
     : "غير محدد كمياً";
   const stakeStr =
-    item.stake_before != null || item.stake_after != null
+    (!hasGrounding || grounded) && (item.stake_before != null || item.stake_after != null)
       ? `${item.stake_before ?? "—"}% ← ${item.stake_after ?? "—"}%`
       : "وفق هيكل الملكية المودع";
 
-  const isBullish = item.sentiment === "bullish" || item.action_type === "buy";
-  const isBearish = item.sentiment === "bearish" || item.action_type === "sell";
+  const isBullish = !hasGrounding && (item.sentiment === "bullish" || item.action_type === "buy");
+  const isBearish = !hasGrounding && (item.sentiment === "bearish" || item.action_type === "sell");
   const accentColor = isBullish ? "#00C853" : isBearish ? "#FF1744" : "#D97706";
-  const stampText = isBullish
+  const stampText = hasGrounding ? (grounded?.statusLabel ?? "قيد المراجعة") : isBullish
     ? "إشارة إيجابية • تجميع / دعم"
     : isBearish
     ? "إشارة بيعية • تسييل / تخارج"
     : "إفصاح رسمي محايد • موثق";
 
   const titleLines = wrapText(item.title || "", 68, 3);
-  const rawLines = wrapText(item.raw_content || item.title || "", 74, 4);
-  const aiLines = wrapText(item.ai_summary || "", 72, 4);
-  const takeaway = escapeXml(item.metadata?.key_takeaway || "");
+  const rawLines = wrapText(!hasGrounding || grounded ? item.raw_content || item.title || "" : "", 74, 4);
+  const aiLines = wrapText(!hasGrounding || grounded ? item.ai_summary || "" : "", 72, 4);
+  const takeaway = hasGrounding ? "" : escapeXml(item.metadata?.key_takeaway || "");
 
   const svg = `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 680" width="900" height="680">
@@ -240,6 +243,7 @@ export async function GET(
       : ""
   }
 
+  ${grounded?.sourceUrl ? `<a href="${escapeXml(grounded.sourceUrl)}" target="_blank"><text x="840" y="591" font-family="Tahoma, Arial, sans-serif" font-size="12.5" fill="#374151" text-anchor="end" direction="rtl">المستند الرسمي${grounded.quantityPage ? ` | صفحة دليل الكمية: ${grounded.quantityPage}` : ""}${grounded.transactionDate ? ` | تاريخ العملية: ${escapeXml(grounded.transactionDate)}` : ""}</text></a>` : ""}
   <!-- Bottom Stamp & Verification Footer -->
   <rect x="42" y="610" width="260" height="34" fill="${accentColor}" stroke="#111827" stroke-width="2" />
   <text x="172" y="632" font-family="Tahoma, Arial, sans-serif" font-size="13" font-weight="bold" fill="#ffffff" text-anchor="middle" direction="rtl">
@@ -247,7 +251,7 @@ export async function GET(
   </text>
 
   <text x="855" y="632" font-family="Courier New, Tahoma, sans-serif" font-size="12" font-weight="bold" fill="#374151" text-anchor="end">
-    EGX-DISCLOSURE-ID: ${escapeXml(String(item.id))} • VERIFIED BY EGXBOTS.COM
+    EGX-DISCLOSURE-ID: ${escapeXml(String(item.id))}${hasGrounding ? "" : " • VERIFIED BY EGXBOTS.COM"}
   </text>
 </svg>`;
 

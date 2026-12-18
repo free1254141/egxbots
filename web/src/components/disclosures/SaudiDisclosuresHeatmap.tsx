@@ -54,9 +54,9 @@ export default function SaudiDisclosuresHeatmap({
       }
 
       entry.total += 1;
-      if (d.sentiment === "bullish" || d.action_type === "buy") {
+      if (!d.metadata?.grounded_disclosure && (d.sentiment === "bullish" || d.action_type === "buy")) {
         entry.bullish += 1;
-      } else if (d.sentiment === "bearish" || d.action_type === "sell") {
+      } else if (!d.metadata?.grounded_disclosure && (d.sentiment === "bearish" || d.action_type === "sell")) {
         entry.bearish += 1;
       } else {
         entry.neutral += 1;

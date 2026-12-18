@@ -1,0 +1,802 @@
+"""Fetch approved public filings, preserve page evidence, and stage preview records."""
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import uuid
+from datetime import date
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+import requests
+from pypdf import PdfReader
+from pypdf.errors import PyPdfError
+
+from scripts.disclosures.grounded_agent import BudgetExhausted, TABLE_VERSION, analyze_document
+
+_SOURCE_HOSTS = {"egx.com.eg", "www.egx.com.eg", "beta.egx.com.eg", "apigateway.adx.ae"}
+_MAX_PDF = 8 * 1024 * 1024
+_MAX_PAGES = 32
+# Approved read-only mirror used only when the official EGX attachment route fails.
+_MIRROR_HOST = "foudalens.com"
+_MIRROR_INDEX = "https://foudalens.com/en/disclosures/{symbol}.CA"
+_MIRROR_MAX_INDEX_BYTES = 2 * 1024 * 1024
+
+
+def official_url(url):
+    if not isinstance(url, str) or not url or len(url) > 1000:
+        return False
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return False
+    if u.scheme != "https" or u.netloc.lower() not in _SOURCE_HOSTS or u.fragment:
+        return False
+    if u.netloc.lower() == "apigateway.adx.ae":
+        return (u.path.startswith("/adx/cdn/1.0/content/download/")
+                and u.path.rsplit("/", 1)[-1].isascii()
+                and u.path.rsplit("/", 1)[-1].isdigit())
+    return u.path.lower().endswith(".pdf")
+
+
+def _source_candidates(manifest):
+    """Accept only the identical EGX filename on the paired official host."""
+    url = manifest.get("source_url")
+    if not official_url(url):
+        raise ValueError("unapproved source")
+    yield url
+    u = urlsplit(url)
+    prefix = "/api/news-attachments/"
+    mirrors = manifest.get("source_mirrors")
+    if (u.netloc.lower() != "beta.egx.com.eg" or not u.path.startswith(prefix)
+            or u.query or not isinstance(mirrors, list)):
+        return
+    filename = u.path[len(prefix):]
+    if (not filename or not filename.isascii()
+            or any(not (c.isalnum() or c in "_-.") for c in filename)):
+        return
+    expected = "https://www.egx.com.eg/downloads/Bulletins/" + filename
+    if expected in mirrors[:4]:
+        yield expected
+
+
+def _ocr(pdf_bytes, pages, *, language="ara+eng", budget=None):
+    if not pages or not shutil.which("pdftoppm") or not shutil.which("tesseract"):
+        return {}
+    if budget is not None and budget.remaining() <= 0:
+        raise BudgetExhausted("disclosure_deadline_exhausted")
+    # Tesseract can silently continue with English when Arabic training data is missing.
+    try:
+        available = subprocess.run(
+            ["tesseract", "--list-langs"], capture_output=True, check=True,
+            timeout=min(5, budget.remaining()) if budget is not None else 5,
+        ).stdout.decode("utf-8", errors="replace").splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if not set(language.split("+")).issubset(line.strip() for line in available):
+        return {}
+    output = {}
+    with tempfile.TemporaryDirectory(prefix="egx-ocr-") as directory:
+        folder = Path(directory)
+        pdf = folder / "source.pdf"
+        pdf.write_bytes(pdf_bytes)
+        for p in pages:
+            png = folder / "page"
+            try:
+                if budget is not None and budget.remaining() <= 0:
+                    raise BudgetExhausted("disclosure_deadline_exhausted")
+                subprocess.run(["pdftoppm", "-f", str(p), "-l", str(p), "-scale-to", "1900",
+                                "-singlefile", "-png", str(pdf), str(png)],
+                               cwd=directory, capture_output=True, check=True,
+                               timeout=min(12, budget.remaining()) if budget is not None else 12)
+                if budget is not None and budget.remaining() <= 0:
+                    raise BudgetExhausted("disclosure_deadline_exhausted")
+                text = subprocess.run(["tesseract", str(png.with_suffix(".png")), "stdout", "-l", language],
+                                      cwd=directory, capture_output=True, check=True,
+                                      timeout=min(22, budget.remaining()) if budget is not None else 22).stdout
+                output[p] = text.decode("utf-8", errors="replace")
+            except (OSError, subprocess.SubprocessError):
+                continue
+    return output
+
+
+def document_from_pdf(manifest, data, *, ocr=_ocr, budget=None):
+    if not official_url(manifest.get("source_url")):
+        raise ValueError("source URL is not an official PDF endpoint")
+    if len(data) > _MAX_PDF or not data.startswith(b"%PDF-"):
+        raise ValueError("unsupported or oversized PDF")
+    published = manifest["published_date"]
+    if date.fromisoformat(published).isoformat() != published:
+        raise ValueError("invalid publication date")
+    symbols = manifest.get("allowed_symbols", [])
+    if not isinstance(symbols, list) or not symbols or len(symbols) > 128 or any(
+        not isinstance(s, str) or not 1 <= len(s) <= 12 or not s.isascii() or not s.isalnum() for s in symbols
+    ):
+        raise ValueError("missing or invalid ticker candidates")
+    reader = PdfReader(io.BytesIO(data))
+    if not 1 <= len(reader.pages) <= _MAX_PAGES:
+        raise ValueError("unsupported PDF page count")
+    pages = []
+    for p, x in enumerate(reader.pages, 1):
+        if budget is not None and budget.remaining() <= 0:
+            raise BudgetExhausted("disclosure_deadline_exhausted")
+        plain = (x.extract_text() or "").strip()
+        layout = (x.extract_text(extraction_mode="layout") or "").strip()
+        # Literal excerpts can be taken from reading order or the preserved table layout.
+        text = plain
+        if layout and layout != plain:
+            text += "\n\n[PDF layout]\n" + layout
+        pages.append({"page": p, "text": text})
+    missing = [p["page"] for p in pages if len("".join(p["text"].split())) < 25]
+    if len(missing) > 8:
+        raise ValueError("too many pages need OCR for this run")
+    if not missing:
+        ocr_text = {}
+    elif budget is not None and ocr is _ocr:
+        ocr_text = ocr(data, missing, budget=budget)
+    else:
+        ocr_text = ocr(data, missing)
+    for p in pages:
+        if p["page"] in missing:
+            p["text"] = ocr_text.get(p["page"], "")
+            p["method"] = "ocr"
+            if not p["text"].strip():
+                raise ValueError("unreadable page or OCR unavailable")
+        else:
+            p["method"] = "text"
+    return {**{k: manifest[k] for k in ("source_url", "title", "published_date", "allowed_symbols")},
+            **{k: manifest[k] for k in ("announcement_id", "announcement_url", "isin", "attachments") if k in manifest},
+            "source_kind": "official", "pages": pages}
+
+
+async def _read_pdf_http(url, seconds):
+    timeout = httpx.Timeout(seconds, connect=min(5.0, seconds))
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        async with client.stream("GET", url) as response:
+            if response.status_code != 200:
+                raise ValueError("official source did not return a PDF")
+            data = bytearray()
+            async for part in response.aiter_bytes():
+                data.extend(part)
+                if len(data) > _MAX_PDF:
+                    raise ValueError("oversized PDF")
+            return bytes(data)
+
+
+def read_official_document(manifest, *, session=None, budget=None):
+    candidates = list(_source_candidates(manifest))
+    available = min(26.0, budget.remaining()) if budget is not None else 26.0
+    if available <= 0:
+        raise BudgetExhausted("disclosure_deadline_exhausted")
+    deadline = time.monotonic() + available
+
+    def selection(url, data):
+        if not data.startswith(b"%PDF-"):
+            raise ValueError("official source did not return a PDF")
+        return {**manifest, "source_url": url}, data
+
+    def try_remaining(url, idx):
+        remaining = deadline - time.monotonic()
+        if budget is not None:
+            remaining = min(remaining, budget.remaining())
+        if remaining <= 0:
+            raise BudgetExhausted("disclosure_deadline_exhausted")
+        # Leave time for the paired host if the preferred origin stalls.
+        return remaining / (len(candidates) - idx)
+
+    if session is not None:  # injectable test/client compatibility
+        selected = None
+        for idx, url in enumerate(candidates):
+            seconds = try_remaining(url, idx)
+            try:
+                with session.get(url, timeout=(min(5, seconds), seconds), stream=True, allow_redirects=False) as response:
+                    if response.status_code != 200:
+                        raise ValueError("official source did not return a PDF")
+                    data = bytearray()
+                    for part in response.iter_content(65536):
+                        if time.monotonic() >= deadline or (budget is not None and budget.remaining() <= 0):
+                            raise BudgetExhausted("disclosure_deadline_exhausted")
+                        data.extend(part)
+                        if len(data) > _MAX_PDF:
+                            raise ValueError("oversized PDF")
+                selected = selection(url, bytes(data))
+                break
+            except (ValueError, requests.RequestException):
+                continue
+    else:
+        async def bounded():
+            for idx, url in enumerate(candidates):
+                seconds = try_remaining(url, idx)
+                try:
+                    data = await asyncio.wait_for(_read_pdf_http(url, seconds), timeout=seconds)
+                    return selection(url, data)
+                except (TimeoutError, ValueError, httpx.HTTPError):
+                    continue
+            return None
+        selected = asyncio.run(bounded())
+
+    if selected is None:
+        if budget is not None and budget.remaining() <= 0:
+            raise BudgetExhausted("disclosure_deadline_exhausted")
+        raise ValueError("official PDF unavailable from declared sources")
+    selected_manifest, data = selected
+    return document_from_pdf(selected_manifest, data, budget=budget)
+
+
+def _mirror_eligible(entry):
+    if not isinstance(entry, dict):
+        return False
+    symbols = entry.get("allowed_symbols")
+    announcement_id = entry.get("announcement_id")
+    published = entry.get("published_date")
+    if (not isinstance(symbols, list) or len(symbols) != 1
+            or not isinstance(symbols[0], str) or not re.fullmatch(r"[A-Z][A-Z0-9]{1,9}", symbols[0])
+            or not isinstance(announcement_id, str) or not re.fullmatch(r"egx:\d{1,12}", announcement_id)
+            or not isinstance(published, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", published)):
+        return False
+    attachments = entry.get("attachments")
+    return not isinstance(attachments, list) or len(attachments) <= 1
+
+
+def _mirror_links(html_text, symbol, published_date, announcement_code, attachment_index=None):
+    """Return same-date/same-announcement PDF paths from a mirror company page."""
+    if not isinstance(html_text, str):
+        return None
+    prefix = "/disclosures/" + symbol + ".CA/"
+    pattern = re.compile(
+        r'href="(' + re.escape(prefix) + r'[a-z_]+/' + re.escape(published_date) + r"_"
+        + re.escape(announcement_code) + r"_(\d+)\.pdf)\""
+    )
+    matches = sorted({(m.group(1), m.group(2)) for m in pattern.finditer(html_text)})
+    if not matches:
+        return None
+    if attachment_index is not None:
+        preferred = [path for path, idx in matches if idx == str(attachment_index)]
+        if len(preferred) == 1:
+            return preferred[0]
+        if preferred:
+            return None
+    return matches[0][0] if len(matches) == 1 else None
+
+
+def _find_mirror_pdf(entry, *, timeout=10.0):
+    if not _mirror_eligible(entry):
+        return None
+    symbol = entry["allowed_symbols"][0]
+    code = entry["announcement_id"].split(":", 1)[1]
+    published = entry["published_date"]
+    attachments = entry.get("attachments") if isinstance(entry.get("attachments"), list) else []
+    index = None
+    if attachments:
+        m = re.search(r"_(\d+)\.pdf$", attachments[0], re.I)
+        index = m.group(1) if m else "1"
+    index_url = _MIRROR_INDEX.format(symbol=symbol)
+    try:
+        with httpx.Client(timeout=httpx.Timeout(timeout, connect=min(4.0, timeout)), follow_redirects=False) as client:
+            with client.stream("GET", index_url) as response:
+                if response.status_code != 200 or "html" not in response.headers.get("content-type", "").lower():
+                    return None
+                data = bytearray()
+                for chunk in response.iter_bytes():
+                    data.extend(chunk)
+                    if len(data) > _MIRROR_MAX_INDEX_BYTES:
+                        return None
+        path = _mirror_links(data.decode("utf-8", errors="replace"), symbol, published, code, index)
+    except (httpx.HTTPError, OSError, UnicodeError, ValueError):
+        return None
+    return "https://" + _MIRROR_HOST + path if path else None
+
+
+def _read_mirror_pdf_bytes(url, seconds):
+    timeout = httpx.Timeout(seconds, connect=min(5.0, seconds))
+    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+        with client.stream("GET", url) as response:
+            if response.status_code != 200:
+                raise ValueError("mirror source did not return a PDF")
+            data = bytearray()
+            for part in response.iter_bytes():
+                data.extend(part)
+                if len(data) > _MAX_PDF:
+                    raise ValueError("oversized PDF")
+            result = bytes(data)
+    if not result.startswith(b"%PDF-"):
+        raise ValueError("mirror source did not return a PDF")
+    return result
+
+
+def read_mirror_document(manifest, *, budget=None):
+    """Read the same filing from the approved read-only mirror when EGX attachment routes fail."""
+    if not _mirror_eligible(manifest):
+        raise ValueError("mirror requires a single-symbol, single-attachment EGX announcement")
+    available = min(26.0, budget.remaining()) if budget is not None else 26.0
+    if available <= 0:
+        raise BudgetExhausted("disclosure_deadline_exhausted")
+    deadline = time.monotonic() + available
+    mirror_url = _find_mirror_pdf(manifest, timeout=max(1.0, min(10.0, available / 2)))
+    if not mirror_url:
+        raise ValueError("mirror document unavailable")
+    remaining = min(deadline - time.monotonic(), budget.remaining() if budget is not None else 99.0)
+    if remaining <= 0:
+        raise BudgetExhausted("disclosure_deadline_exhausted")
+    data = _read_mirror_pdf_bytes(mirror_url, remaining)
+    doc = document_from_pdf(manifest, data, budget=budget)
+    return {**doc, "mirror_url": mirror_url, "mirror_source": _MIRROR_HOST, "fetched_via": "mirror"}
+
+
+def read_official_or_mirror(manifest, *, budget=None):
+    """Official EGX attachment first; on failure only, the approved mirror of the same announcement."""
+    try:
+        return read_official_document(manifest, budget=budget)
+    except BudgetExhausted:
+        raise
+    except Exception as official_error:  # noqa: BLE001 - fall through only to the reviewed mirror
+        if not _mirror_eligible(manifest):
+            raise
+        try:
+            return read_mirror_document(manifest, budget=budget)
+        except BudgetExhausted:
+            raise
+        except Exception as mirror_error:  # noqa: BLE001
+            raise ValueError("official and mirror PDF unavailable") from mirror_error
+
+
+def _positive_limit(name, default, ceiling):
+    value = os.getenv(name, "")
+    try:
+        return min(ceiling, max(1, int(value))) if value else default
+    except ValueError:
+        return default
+
+
+class DisclosureRunBudget:
+    """One shared request/token/time budget; no automatic retries on failure."""
+    def __init__(self, *, seconds=None, calls=None, tokens=None, clock=time.monotonic):
+        self.clock = clock
+        self.started = clock()
+        self.deadline = self.started + (seconds if seconds is not None else
+            _positive_limit("EGX_GROUNDED_DISCLOSURE_RUN_SECONDS", 360, 600))
+        self.max_calls = calls if calls is not None else _positive_limit("EGX_GROUNDED_DISCLOSURE_MAX_CALLS", 80, 100)
+        self.max_tokens = tokens if tokens is not None else _positive_limit("EGX_GROUNDED_DISCLOSURE_MAX_TOKENS", 360000, 650000)
+        self.calls = self.reserved = self.prompt = self.output = self.hit = self.miss = self.unmetered_calls = 0
+
+    def remaining(self):
+        return self.deadline - self.clock()
+
+    def can_continue(self):
+        return self.remaining() > 0 and self.calls < self.max_calls and self.reserved < self.max_tokens
+
+    def reserve(self, payload):
+        # Pessimistic client-side reserve: one token per UTF-8 byte + format overhead.
+        # Requests without compatible usage carry their reservation for the rest of this run.
+        amount = len(json.dumps(payload["messages"], ensure_ascii=False).encode("utf-8"))
+        amount += len(json.dumps(payload.get("tools", []), ensure_ascii=False).encode("utf-8"))
+        amount += payload["max_tokens"] + 1024
+        if not self.can_continue() or self.reserved + amount > self.max_tokens:
+            raise BudgetExhausted("disclosure_budget_exhausted")
+        self.calls += 1
+        self.reserved += amount
+        self.unmetered_calls += 1
+        return amount
+
+    def reconcile(self, reserve, usage):
+        if not isinstance(usage, dict):
+            return
+        def integer(key):
+            value = usage.get(key)
+            return value if type(value) is int and value >= 0 else None
+        prompt, output = integer("prompt_tokens"), integer("completion_tokens")
+        if prompt is None or output is None:
+            return
+        hit, miss = integer("prompt_cache_hit_tokens"), integer("prompt_cache_miss_tokens")
+        if hit is None or miss is None or hit + miss != prompt:
+            hit, miss = 0, prompt  # report a safe worst-case split when the provider omits it
+        self.unmetered_calls -= 1
+        self.reserved += prompt + output - reserve
+        self.prompt += prompt
+        self.output += output
+        self.hit += hit
+        self.miss += miss
+
+    def usage(self):
+        return {"calls": self.calls, "prompt_tokens": self.prompt,
+                "prompt_cache_hit_tokens": self.hit, "prompt_cache_miss_tokens": self.miss,
+                "completion_tokens": self.output, "unmetered_calls": self.unmetered_calls,
+                "reserved_tokens": self.reserved, "elapsed_seconds": round(self.clock() - self.started, 2)}
+
+
+async def _post_deepseek(payload, key, remaining):
+    # asyncio.wait_for bounds the full HTTP operation, including a trickled response.
+    timeout = httpx.Timeout(remaining, connect=min(5.0, remaining))
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        async with client.stream("POST", "https://api.deepseek.com/chat/completions",
+                                 headers={"Authorization": "Bearer " + key}, json=payload) as response:
+            response.raise_for_status()
+            data = bytearray()
+            async for chunk in response.aiter_bytes():
+                data.extend(chunk)
+                if len(data) > 524288:
+                    raise ValueError("oversized DeepSeek reply")
+            return json.loads(data)
+
+
+def deepseek_complete(messages, tools=None, *, budget=None):
+    budget = budget or DisclosureRunBudget()
+    key = os.getenv("EGX_DISCLOSURES_DEEPSEEK_KEY") or os.getenv("DEEPSEEK_API_KEY") or os.getenv("DEEPSEEK_OFFICIAL_API_KEY")
+    if not key:
+        budget.deadline = budget.clock()
+        raise BudgetExhausted("deepseek_secret_unavailable")
+    payload = {"model": os.getenv("EGX_DISCLOSURES_DEEPSEEK_MODEL", "deepseek-flash"),
+               "messages": messages, "stream": False, "max_tokens": 1900, "temperature": 0,
+               "thinking": {"type": "disabled"}}
+    if tools:
+        payload["tools"] = tools
+    else:
+        payload["response_format"] = {"type": "json_object"}
+    reserve = budget.reserve(payload)
+    allowance = min(28.0, budget.remaining())
+    if allowance <= 0:
+        raise BudgetExhausted("disclosure_deadline_exhausted")
+
+    async def bounded():
+        return await asyncio.wait_for(_post_deepseek(payload, key, allowance), timeout=allowance)
+    try:
+        result = asyncio.run(bounded())
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        # The account may already have been charged; never retry automatically.
+        budget.deadline = budget.clock()
+        raise BudgetExhausted("deepseek_timeout") from exc
+    except httpx.HTTPError as exc:
+        budget.deadline = budget.clock()
+        raise BudgetExhausted("deepseek_provider_unavailable") from exc
+    except (ValueError, UnicodeError) as exc:
+        budget.deadline = budget.clock()
+        raise BudgetExhausted("deepseek_invalid_response") from exc
+    # Use billing data when present, even when an unusable reply was generated.
+    if isinstance(result, dict):
+        budget.reconcile(reserve, result.get("usage"))
+    try:
+        choice = result["choices"][0]
+        message = choice["message"]
+        if choice.get("finish_reason") in {"length", "content_filter"} or not isinstance(message, dict):
+            raise ValueError("unusable DeepSeek completion")
+        if tools:
+            calls = message.get("tool_calls")
+            if not isinstance(calls, list) or not 1 <= len(calls) <= 4:
+                raise ValueError("invalid tool list")
+            names = {tool["function"]["name"] for tool in tools}
+            ids = set()
+            for tool_call in calls:
+                name = tool_call["function"]["name"]
+                call_id = tool_call["id"]
+                if (not isinstance(call_id, str) or not call_id or call_id in ids
+                        or not isinstance(name, str) or name not in names
+                        or not isinstance(tool_call["function"]["arguments"], str)
+                        or not isinstance(json.loads(tool_call["function"]["arguments"]), dict)):
+                    raise ValueError("invalid provider tool call")
+                ids.add(call_id)
+        elif not isinstance(json.loads(message["content"]), dict):
+            raise ValueError("invalid verification response")
+    except (KeyError, IndexError, AttributeError, TypeError, ValueError) as exc:
+        budget.deadline = budget.clock()
+        raise BudgetExhausted("deepseek_invalid_response") from exc
+    return message
+
+
+def staged_row(document, analysis):
+    """Adapt verified results for the existing cards/report and service-role SQL."""
+    if analysis.get("status") != "verified" or document.get("source_kind") != "official":
+        return None
+    def value(name):
+        return analysis["facts"].get(name, {}).get("value")
+    symbol = value("symbol")
+    return {
+        "symbol": symbol, "company_name": value("company_name") or symbol, "disclosure_type": value("event_type"),
+        "disclosure_date": document["published_date"], "title": document["title"],
+        "ai_summary": analysis["summary_ar"], "sentiment": "neutral",
+        "action_type": value("direction") or "general",
+        "shares_count": value("quantity") if value("unit") == "shares" and value("transaction_status") == "executed" else None,
+        "party_name": value("party"), "party_role": value("party_role"),
+        "stake_before": value("stake_before"), "stake_after": value("stake_after"),
+        "source_url": document["source_url"],
+        "metadata": {**({"execution_price": value("execution_price")} if value("currency") == "EGP"
+                      and value("transaction_status") == "executed" and value("execution_price") else {}),
+                     "grounded_disclosure": {
+            "version": TABLE_VERSION, "status": "verified", "source_kind": "official",
+            "source_hash": analysis["source_hash"], "source_url": document["source_url"],
+            **{k: document[k] for k in ("announcement_id", "announcement_url", "isin", "attachments") if k in document},
+            **{k: document[k] for k in ("mirror_url", "mirror_source", "fetched_via") if k in document},
+            "facts": analysis["facts"],
+            "evidence": {"quantity": {"page": analysis["facts"]["quantity"]["page"]}} if "quantity" in analysis["facts"] else {},
+            "transaction_status": value("transaction_status"), "transaction_date": value("transaction_date"),
+            "quantity": value("quantity"), "unit": value("unit"),
+            "previous_id": analysis.get("previous_id"), "revision": analysis.get("revision"),
+        }},
+    }
+
+
+def preview_manifest(entries, complete=deepseek_complete, *, read=read_official_document, related_reader=None, budget=None):
+    if not isinstance(entries, list) or len(entries) > 25:
+        raise ValueError("preview requires a list of at most 25 official documents")
+    budget = budget or DisclosureRunBudget()
+    call = (lambda messages, tools=None: deepseek_complete(messages, tools, budget=budget)) if complete is deepseek_complete else complete
+    max_documents = _positive_limit("EGX_GROUNDED_DISCLOSURE_MAX_DOCUMENTS", 20, 25)
+    result = []
+    seen = set()
+    analyzed_count = 0
+    for entry in entries:
+        url = entry.get("source_url") if isinstance(entry, dict) else None
+        if not official_url(url):
+            result.append({"status": "needs_review", "reason": "not_an_official_pdf"})
+            continue
+        identity = entry.get("announcement_id") or url
+        if identity in seen:
+            result.append({"source_url": url, "status": "duplicate_in_run"})
+            continue
+        seen.add(identity)
+        if analyzed_count >= max_documents or not budget.can_continue():
+            result.append({"source_url": url, "status": "needs_review", "reason": "budget_not_started"})
+            continue
+        analyzed_count += 1
+        prepared = False
+        try:
+            doc = read(entry, budget=budget) if read is read_official_document else read(entry)
+            related = entry.get("related")
+            if related is None and related_reader is not None:
+                try:
+                    related = related_reader(doc)
+                except Exception:
+                    # Context can be a DB/network lookup. Defer this document
+                    # without paying or treating a failed read as no prior history.
+                    result.append({"source_url": doc.get("source_url", url),
+                                   "status": "needs_review", "reason": "related_context_unavailable"})
+                    continue
+            prepared = True
+            proposed = analyze_document(doc, call, related=related or ())
+            result.append({"source_url": doc.get("source_url", url), **proposed, "pages": doc["pages"],
+                           "record": staged_row(doc, proposed),
+                           **{k: doc[k] for k in ("mirror_url", "mirror_source", "fetched_via") if k in doc}})
+        except BudgetExhausted:
+            result.append({"source_url": url, "status": "needs_review", "reason": "budget_deferred"})
+        except (OSError, ValueError, KeyError, PyPdfError, requests.RequestException, httpx.HTTPError):
+            result.append({"source_url": url, "status": "needs_review",
+                           "reason": "preview_failed_after_model" if prepared else "source_read_failed"})
+    return result
+
+
+def read_related_disclosures(client, document):
+    rows = (client.table("egx_disclosures")
+            .select("id,symbol,disclosure_type,disclosure_date,title,source_url")
+            .in_("symbol", document["allowed_symbols"])
+            .lte("disclosure_date", document["published_date"])
+            .order("disclosure_date", desc=True).limit(24).execute())
+    return rows.data or []
+
+
+def run_shadow(client=None):
+    """Explicitly enabled by the scheduler; no database publishing or messaging."""
+    path = os.getenv("EGX_GROUNDED_DISCLOSURE_MANIFEST")
+    destination = os.getenv("EGX_GROUNDED_DISCLOSURE_PREVIEW")
+    related_reader = (lambda doc: read_related_disclosures(client, doc)) if client is not None else None
+    budget = DisclosureRunBudget()
+
+    def process(entries):
+        return preview_manifest(entries, budget=budget, related_reader=related_reader), budget.usage()
+
+    if path:
+        data = Path(path).read_bytes()
+        if len(data) > 250000:
+            raise ValueError("manifest too large")
+        outcomes, usage = process(json.loads(data.decode("utf-8-sig")))
+        state = {"status": "shadow", "added": 0, "reviewed": len(outcomes), "usage": usage,
+                 "verified": sum(r["status"] == "verified" for r in outcomes)}
+    else:
+        ledger = os.getenv("EGX_GROUNDED_DISCLOSURE_STATE_DB")
+        if not ledger:
+            return {"status": "shadow_state_path_missing", "added": 0}
+        from scripts.disclosures.egx_official_feed import run_discovery_shadow
+        state = run_discovery_shadow(ledger, process)
+        outcomes = state.pop("outcomes", [])
+    if destination and outcomes:
+        Path(destination).write_text(json.dumps(outcomes, ensure_ascii=False, indent=2), encoding="utf-8")
+    state["deferred"] = sum(r.get("reason") in {"budget_deferred", "budget_not_started"} for r in outcomes)
+    return state
+
+
+_GROUNDED_SOURCE_NS = uuid.uuid5(uuid.NAMESPACE_URL, "https://egxbots.com/egx-grounded-disclosure")
+
+
+def grounded_identifiers(announcement_id, source_hash):
+    """Deterministic row and operation UUIDs so a retried publish stays idempotent."""
+    return (
+        str(uuid.uuid5(_GROUNDED_SOURCE_NS, "row:" + str(announcement_id))),
+        str(uuid.uuid5(_GROUNDED_SOURCE_NS, "apply:" + str(announcement_id) + ":" + str(source_hash))),
+    )
+
+
+def _publish_verified(client, entry, outcome):
+    """Publish one verified proposal through the service-role-only revision RPC."""
+    if outcome.get("status") != "verified" or not isinstance(outcome.get("record"), dict):
+        return outcome
+    record = outcome["record"]
+    source_hash = outcome.get("source_hash")
+    source_url = outcome.get("source_url") or record.get("source_url")
+    announcement_id = entry.get("announcement_id") or source_url
+    if (not isinstance(source_hash, str) or len(source_hash) != 64
+            or not official_url(source_url)
+            or record.get("source_url") != source_url
+            or record.get("disclosure_date") != entry.get("published_date")
+            or not isinstance(outcome.get("pages"), list) or not outcome["pages"]):
+        raise ValueError("verified proposal cannot be published safely")
+    row_id, operation_id = grounded_identifiers(announcement_id, source_hash)
+    existing = client.table("egx_disclosures").select("id,metadata").eq("id", row_id).limit(1).execute()
+    rows = getattr(existing, "data", None) or []
+    if rows:
+        prior = rows[0].get("metadata") if isinstance(rows[0], dict) else None
+        grounding = prior.get("grounded_disclosure") if isinstance(prior, dict) else None
+        if isinstance(grounding, dict) and grounding.get("status") == "verified" and grounding.get("source_hash") == source_hash:
+            return {**outcome, "publish_status": "already_published", "row_id": row_id}
+        return {**outcome, "publish_status": "exists_skipped", "row_id": row_id, "_ledger_state": "needs_review"}
+    changes = {key: record[key] for key in (
+        "symbol", "company_name", "disclosure_type", "disclosure_date", "title", "ai_summary",
+        "sentiment", "action_type", "shares_count", "stake_before", "stake_after",
+        "party_name", "party_role", "source_url", "metadata",
+    ) if key in record}
+    source = {
+        "source_kind": "official",
+        "source_url": source_url,
+        "source_hash": source_hash,
+        "published_date": record["disclosure_date"],
+        "pages": outcome["pages"],
+        **{k: outcome[k] for k in ("mirror_url", "mirror_source", "fetched_via") if k in outcome},
+    }
+    try:
+        response = client.rpc("apply_egx_disclosure_revision", {
+            "p_operation_id": operation_id,
+            "p_disclosure_id": row_id,
+            "p_expected": None,
+            "p_changes": changes,
+            "p_source": source,
+        }).execute()
+    except Exception as exc:  # noqa: BLE001 - distinguish only a missing RPC from real rejections
+        text = str(exc)
+        if "apply_egx_disclosure_revision" in text and (
+                "Could not find the function" in text or "PGRST202" in text):
+            return _publish_direct_insert(client, row_id, changes, outcome)
+        raise
+    revision = getattr(response, "data", None)
+    if isinstance(revision, list) and len(revision) == 1:
+        revision = revision[0]
+    return {**outcome, "publish_status": "published", "row_id": row_id,
+            "revision_id": revision, "publish_channel": "revision_rpc",
+            "_ledger_state": "published"}
+
+
+def _publish_direct_insert(client, row_id, changes, outcome):
+    """Fallback when the optional revision SQL migration is not installed yet.
+
+    The row still carries official provenance and verified facts; insert is keyed by the
+    deterministic UUID so a retry cannot create a duplicate record.
+    """
+    row = {"id": row_id, **changes}
+    try:
+        response = client.table("egx_disclosures").insert(row).execute()
+    except Exception as exc:  # noqa: BLE001 - unique violation means another writer won the race
+        text = str(exc)
+        if "23505" in text or "duplicate key" in text.lower():
+            return {**outcome, "publish_status": "already_published", "row_id": row_id,
+                    "publish_channel": "direct_insert", "_ledger_state": "published"}
+        raise
+    rows = getattr(response, "data", None)
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise ValueError("direct insert did not return exactly one row")
+    return {**outcome, "publish_status": "published", "row_id": row_id,
+            "revision_id": None, "publish_channel": "direct_insert", "_ledger_state": "published"}
+
+
+def _live_state_path():
+    configured = os.getenv("EGX_GROUNDED_DISCLOSURE_STATE_DB")
+    if configured:
+        return configured
+    name = "egx_grounded_disclosures.sqlite"
+    candidates = [Path("/data") / name]
+    try:
+        candidates.append(Path.cwd() / name)
+    except OSError:
+        pass
+    try:
+        candidates.append(Path.home() / ("." + name))
+    except RuntimeError:
+        pass
+    candidates.append(Path(tempfile.gettempdir()) / name)
+    for path in candidates:
+        try:
+            if path.parent.is_dir() and os.access(path.parent, os.W_OK):
+                return str(path)
+        except OSError:
+            continue
+    return str(Path(tempfile.gettempdir()) / name)
+
+
+def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None, budget=None):
+    """Daily grounded publish: discover, read official PDF, analyze, then publish verified rows.
+
+    Legacy RSS rows are never written. A failed official PDF download costs no model call
+    and stays queued for a later Cairo day. Failed publishes return to the queue while
+    deterministic operation IDs keep retries idempotent.
+    """
+    if client is None:
+        return {"status": "grounded_live_client_missing", "added": 0, "published": 0}
+    from scripts.disclosures.egx_official_feed import discover, run_discovery_shadow
+    ledger = ledger_path or _live_state_path()
+    related_reader = lambda doc: read_related_disclosures(client, doc)
+    budget = budget or DisclosureRunBudget()
+
+    def read_entry(entry):
+        return read_official_or_mirror(entry, budget=budget)
+
+    def process(entries):
+        outcomes = preview_manifest(entries, budget=budget, related_reader=related_reader, read=read_entry)
+        merged = []
+        for entry, outcome in zip(entries, outcomes):
+            if outcome.get("status") == "verified" and outcome.get("record"):
+                try:
+                    outcome = _publish_verified(client, entry, outcome)
+                except Exception:
+                    outcome = {**outcome, "status": "needs_review", "reason": "publish_failed",
+                               "_ledger_state": "queued"}
+            merged.append(outcome)
+        return merged, budget.usage()
+
+    kwargs = {"read_feed": read_feed or discover}
+    if utc_now is not None:
+        kwargs["utc_now"] = utc_now
+    state = run_discovery_shadow(ledger, process, **kwargs)
+    outcomes = state.pop("outcomes", [])
+    for outcome in outcomes:
+        outcome.pop("_ledger_state", None)
+    destination = os.getenv("EGX_GROUNDED_DISCLOSURE_PREVIEW")
+    if destination and outcomes:
+        Path(destination).write_text(json.dumps(outcomes, ensure_ascii=False, indent=2), encoding="utf-8")
+    if state.get("status") == "shadow":
+        published = sum(1 for outcome in outcomes if outcome.get("publish_status") == "published")
+        state["status"] = "live"
+        state["added"] = published
+        state["published"] = published
+        state["deferred"] = sum(outcome.get("reason") in {"budget_deferred", "budget_not_started"} for outcome in outcomes)
+        state["source_unavailable"] = sum(outcome.get("reason") == "source_read_failed" for outcome in outcomes)
+    elif isinstance(state.get("status"), str) and state["status"].startswith("shadow_"):
+        state["status"] = "live_" + state["status"][len("shadow_"):]
+        state.setdefault("added", 0)
+        state.setdefault("published", 0)
+    return state
+
+
+def main():
+    import argparse
+    from dotenv import load_dotenv
+
+    parser = argparse.ArgumentParser(description="Read official PDFs and preview grounded disclosure proposals")
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    load_dotenv()
+    payload = args.manifest.read_bytes()
+    if len(payload) > 250000:
+        parser.error("manifest too large")
+    budget = DisclosureRunBudget()
+    rows = preview_manifest(json.loads(payload.decode("utf-8-sig")), budget=budget)
+    args.output.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"reviewed": len(rows), "verified": sum(r["status"] == "verified" for r in rows), "usage": budget.usage(),
+                      "results": [{"status": r["status"], "reason": r.get("reason")} for r in rows]}))
+
+
+if __name__ == "__main__":
+    main()

@@ -36,6 +36,7 @@ load_dotenv(os.path.join(_base_dir, ".env"))
 load_dotenv(os.path.join(_base_dir, "web", ".env.local"), override=True)
 
 from api.stock_ai import _init_supabase, supabase
+from api.daily_report_dispatch import _rtl_html, disclosure_report_lines, disclosure_report_view, verified_disclosure_metadata
 
 STRICT_VIP_CHANNEL_ID = "-1003906516349"
 LINK_TECHNICAL = "https://egxbots.com/scanner/technical"
@@ -57,7 +58,7 @@ def load_recent_disclosures(limit: int = 6) -> List[Dict[str, Any]]:
     try:
         res = (
             supabase.table("egx_disclosures")
-            .select("symbol, company_name, disclosure_type, disclosure_date, title, action_type, shares_count, sentiment")
+            .select("symbol, company_name, disclosure_type, disclosure_date, title, action_type, shares_count, sentiment, metadata, source_url")
             .order("disclosure_date", desc=True)
             .order("created_at", desc=True)
             .limit(limit)
@@ -117,7 +118,12 @@ def build_consensus_section(
         disc_map: Dict[str, Dict[str, Any]] = {}
         for d in disclosures:
             sym = (d.get("symbol") or "").strip().upper()
-            if sym and sym not in disc_map:
+            if not sym:
+                continue
+            previous = disc_map.get(sym)
+            if previous is None or (
+                verified_disclosure_metadata(previous) is None and verified_disclosure_metadata(d) is not None
+            ):
                 disc_map[sym] = d
 
         # 4. News sentiment mapping
@@ -137,7 +143,8 @@ def build_consensus_section(
         unusual_map = {u["symbol"].strip().upper(): u for u in unusual_review if u.get("symbol")}
 
         candidate_pool = list(
-            set(list(bear_map.keys()) + list(unusual_map.keys()) + list(open_recs.keys()) + list(disc_map.keys())[:4])
+            set(list(bear_map.keys()) + list(unusual_map.keys()) + list(open_recs.keys())
+                + [sym for sym, row in disc_map.items() if disclosure_report_view(row)[0]][:4])
         )
 
         ranked = []
@@ -164,13 +171,14 @@ def build_consensus_section(
                 )
 
             d_item = disc_map.get(sym)
+            disclosure_context = ""
             if d_item:
-                score += 1
-                act = d_item.get("action_type") or ""
-                shs = d_item.get("shares_count")
-                shs_txt = f" ({int(shs):,} سهم)" if shs else ""
-                act_ar = "شراء داخلي لمجلس الإدارة" if act == "buy" else ("بيع داخلي" if act == "sell" else "إفصاح رسمي للشركة")
-                matches_tools.append(f"✅ رادار الإفصاحات — {act_ar}{shs_txt}")
+                positive, icon, label = disclosure_report_view(d_item)
+                if positive:
+                    score += 1
+                    matches_tools.append(f"✅ رادار الإفصاحات — {label}")
+                else:
+                    disclosure_context = f"\n{icon} <b>سياق الإفصاحات:</b> {label}"
 
             sim_item = sim_map.get(sym)
             sim_rate = 0.0
@@ -201,7 +209,7 @@ def build_consensus_section(
                     "unusual": u_mov,
                     "rec": rec_item,
                     "sim": sim_item,
-                    "disc": d_item,
+                    "disclosure_context": disclosure_context,
                     "news": news_map.get(sym),
                 })
 
@@ -256,7 +264,7 @@ def build_consensus_section(
 
         for i, item in enumerate(top_stocks, 1):
             sym = item["symbol"]
-            tools_txt = "\n  ".join(item["tools"][:3]) if item["tools"] else "  ✅ ارتداد فني وتماسك سعري مؤكد"
+            tools_txt = "\n  ".join(item["tools"][:3]) if item["tools"] else "لا توجد إشارات إضافية من الأدوات المعروضة."
             model_val = model_scores.get(sym)
             model_pct = f"{model_val * 100:.1f}%" if model_val is not None else "غير متاح"
 
@@ -286,7 +294,7 @@ def build_consensus_section(
 
             lines.append(
                 f"{i}. ⭐ <b>سهم #{sym}</b>\n"
-                f"🛠️ <b>توافق أدوات المنصة ({len(item['tools'])} أدوات):</b>\n  {tools_txt}\n"
+                f"🛠️ <b>توافق أدوات المنصة ({len(item['tools'])} أدوات):</b>\n  {tools_txt}{item['disclosure_context']}\n"
                 f"🤖 <b>رأي الموديل المحلي:</b>\n{model_txt}\n"
                 f"📋 <b>موقف التوصيات على الموقع:</b>\n  {rec_txt}{news_txt}\n"
                 f"────────────────────"
@@ -382,21 +390,7 @@ def build_vip_report_html() -> str:
 
     # Disclosures Section
     disclosures = load_recent_disclosures(limit=4)
-    disclosures_lines = []
-    for d in disclosures:
-        sym = d.get("symbol") or "EGX"
-        act = d.get("action_type") or ""
-        dtype = d.get("disclosure_type") or ""
-        shares = d.get("shares_count")
-        sentiment = d.get("sentiment")
-        
-        icon = "🟢" if sentiment == "bullish" or act == "buy" else ("🔴" if sentiment == "bearish" or act == "sell" else "⚪")
-        act_ar = "شراء داخلي" if act == "buy" else ("بيع داخلي" if act == "sell" else ("إفصاح جوهري" if dtype == "material_event" else "تعامل مساهمين"))
-        shares_txt = f" ({int(shares):,} سهم)" if shares else ""
-        title_snippet = (d.get("title") or "")[:45]
-        disclosures_lines.append(f"• {icon} <b>{sym}</b>: {act_ar}{shares_txt} — <i>{title_snippet}...</i>")
-
-    disclosures_text = "\n".join(disclosures_lines) if disclosures_lines else "• جاري رصد إفصاحات جلسة اليوم."
+    disclosures_text = disclosure_report_lines(disclosures, limit=len(disclosures), standalone=True) or "• جاري رصد إفصاحات جلسة اليوم."
 
     consensus_text = build_consensus_section(as_of, bear_traps, unusual_review, disclosures)
     consensus_block = f"""
@@ -453,7 +447,7 @@ def build_vip_report_html() -> str:
 • كاشف القيمة العادلة: {LINK_FAIR_VALUE}
 • النماذج المتكررة والاختبارات: {LINK_SIMILARITY}
 """
-    return html
+    return _rtl_html(html)
 
 
 def send_vip_daily_report(dry_run: bool = False) -> Dict[str, Any]:

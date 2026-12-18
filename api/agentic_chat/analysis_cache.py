@@ -520,6 +520,13 @@ def resolve_tool_call_to_cache_key(tool_name: str, args: Dict[str, Any]) -> Opti
     safe_args = args if isinstance(args, dict) else {}
     if safe_args.get("is_contextual_followup") is True:
         return None
+    if (
+        tool_name in ("get_news", "get_disclosures")
+        and os.getenv("EGX_GROUNDED_DISCLOSURES_CHAT", "off") == "verified"
+        and normalize_exchange_code(safe_args.get("market")) == "EGX"
+    ):
+        # These tools previously shared keys with legacy unverified data and compound replies.
+        return None
 
     # 1. Single Stock Analysis & Levels (reject multi-symbol batches)
     if tool_name in ("get_stock", "get_stock_levels"):
@@ -1468,6 +1475,10 @@ def resolve_scoped_cache_key(
     """
     exch = normalize_exchange_code(market)
     market_key = cache_key if exch == "EGX" else f"mkt_{exch}__{cache_key}"
+    if exch == "EGX" and os.getenv("EGX_GROUNDED_DISCLOSURES_CHAT", "off") == "verified":
+        # Legacy compound stock/market answers can also contain unverified
+        # disclosures, so segregate all EGX answer storage in the verified mode.
+        market_key = f"grounded_egx_v1__{market_key}"
     if not is_b2b and allow_recommendations:
         return market_key
     scope_prefix = f"{'b2b' if is_b2b else 'std'}_{'recs' if allow_recommendations else 'norecs'}"

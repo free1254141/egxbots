@@ -36,8 +36,8 @@ export default function SaudiDisclosuresCharts({
     >();
 
     for (const d of disclosures) {
-      const isBull = d.sentiment === "bullish" || d.action_type === "buy";
-      const isBear = d.sentiment === "bearish" || d.action_type === "sell";
+      const isBull = !d.metadata?.grounded_disclosure && (d.sentiment === "bullish" || d.action_type === "buy");
+      const isBear = !d.metadata?.grounded_disclosure && (d.sentiment === "bearish" || d.action_type === "sell");
       if (isBull) bullish += 1;
       else if (isBear) bearish += 1;
       else neutral += 1;

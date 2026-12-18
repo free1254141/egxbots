@@ -20,6 +20,20 @@ export interface EventRealityCheck {
   summary_en: string;
 }
 
+export interface GroundedDisclosure {
+  status: "verified" | "needs_review";
+  transaction_status?: "executed" | "planned" | "requested" | "cancelled" | "not_applicable" | null;
+  transaction_date?: string | null;
+  quantity?: number | null;
+  unit?: "shares" | "egp" | "percent" | null;
+  source_url?: string | null;
+  mirror_url?: string | null;
+  mirror_source?: string | null;
+  fetched_via?: string | null;
+  facts?: Record<string, unknown>;
+  evidence?: Record<string, { page: number; quote: string; value: unknown }>;
+}
+
 export interface DisclosureItem {
   id: string;
   symbol: string | null;
@@ -44,10 +58,104 @@ export interface DisclosureItem {
     free_float_after?: number;
     session?: string;
     execution_price?: number;
+    grounded_disclosure?: GroundedDisclosure;
   };
 }
 
 export type DisclosureRecord = DisclosureItem;
+
+function eligibleForExecutionTotals(item: Pick<DisclosureItem, "metadata" | "source_url">): boolean {
+  const grounding = item.metadata?.grounded_disclosure;
+  return !grounding || (grounding.status === "verified" && grounding.transaction_status === "executed" && disclosureSourceUrl(item) != null);
+}
+
+function executedShares(item: DisclosureItem): number {
+  if (!eligibleForExecutionTotals(item)) return 0;
+  const grounding = item.metadata?.grounded_disclosure;
+  if (!grounding) return Math.abs(item.shares_count || 0);
+  const quantity = grounding.quantity;
+  return grounding.unit === "shares" && typeof quantity === "number" && Number.isSafeInteger(quantity) && quantity > 0
+    ? quantity
+    : 0;
+}
+
+export function countedDisclosureSide(item: Pick<DisclosureItem, "metadata" | "action_type" | "sentiment" | "source_url">, side: "buy" | "sell"): boolean {
+  if (item.metadata?.grounded_disclosure) {
+    return eligibleForExecutionTotals(item) && item.action_type === side;
+  }
+  return item.action_type === side || item.sentiment === (side === "buy" ? "bullish" : "bearish");
+}
+
+export function disclosureExecutionValue(item: DisclosureItem, lastPrice: number): number | null {
+  const shares = executedShares(item);
+  const price = executionPrice(item, lastPrice);
+  return shares > 0 && price != null && price > 0 ? shares * price : null;
+}
+
+export function recordedExecutionPrice(item: Pick<DisclosureItem, "metadata" | "source_url">): number | null {
+  if (!eligibleForExecutionTotals(item)) return null;
+  const recorded = item.metadata?.execution_price;
+  return typeof recorded === "number" && Number.isFinite(recorded) && recorded > 0 ? recorded : null;
+}
+
+function roundCostPrice(value: number): number {
+  return value > 0 && value < 1 ? Number(value.toFixed(4)) : Number(value.toFixed(2));
+}
+
+export function executionPrice(item: DisclosureItem, lastPrice: number): number | null {
+  if (!eligibleForExecutionTotals(item)) return null;
+  const recorded = recordedExecutionPrice(item);
+  if (recorded != null) return recorded;
+  if (item.metadata?.grounded_disclosure) return null;
+  return lastPrice > 0 ? lastPrice : 1;
+}
+
+const OFFICIAL_DISCLOSURE_HOSTS = new Set(["egx.com.eg", "www.egx.com.eg", "beta.egx.com.eg", "apigateway.adx.ae"]);
+
+export function officialDisclosureSource(value: string | null | undefined): string | null {
+  if (!value || value.length > 1000 || value !== value.trim() || value.includes("#") || value.includes("\\")) return null;
+  try {
+    // Compare the raw authority as well: URL normalizes away the default port.
+    const authority = /^https:\/\/([^/?#]+)/i.exec(value)?.[1].toLowerCase();
+    const url = new URL(value);
+    if (url.protocol !== "https:" || !authority || !OFFICIAL_DISCLOSURE_HOSTS.has(authority) || url.host !== authority) return null;
+    const officialPath = authority === "apigateway.adx.ae"
+      ? /^\/adx\/cdn\/1\.0\/content\/download\/(?:[^/]+\/)*[0-9]+$/.test(url.pathname)
+      : url.pathname.toLowerCase().endsWith(".pdf");
+    return officialPath ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+export function disclosureSourceUrl(item: Pick<DisclosureItem, "metadata" | "source_url">): string | null {
+  const grounding = item.metadata?.grounded_disclosure;
+  if (!grounding) return item.source_url;
+  return officialDisclosureSource(grounding.source_url ?? item.source_url);
+}
+
+export function groundedDisclosureDisplay(item: DisclosureItem, isAr: boolean) {
+  const grounding = item.metadata?.grounded_disclosure;
+  const sourceUrl = disclosureSourceUrl(item);
+  if (grounding?.status !== "verified" || !sourceUrl) return null;
+  const units = isAr ? { shares: "سهم", egp: "جنيه مصري", percent: "%" } : { shares: "shares", egp: "EGP", percent: "%" };
+  const labels = isAr
+    ? { executed: "تم التنفيذ", planned: "مخطط", requested: "طلب", cancelled: "ملغى", not_applicable: "لا ينطبق" }
+    : { executed: "Executed", planned: "Planned", requested: "Requested", cancelled: "Cancelled", not_applicable: "Not applicable" };
+  const quantity = grounding.quantity;
+  const unit = grounding.unit;
+  const formatted = typeof quantity === "number" && Number.isFinite(quantity) && quantity >= 0 && unit && units[unit]
+    ? Number(quantity).toLocaleString(isAr ? "ar-EG" : "en-GB", { maximumFractionDigits: 8 }) + " " + units[unit]
+    : null;
+  return {
+    statusLabel: (grounding.transaction_status && labels[grounding.transaction_status]) || (isAr ? "حالة العملية غير محددة" : "Transaction status unspecified"),
+    transactionDate: grounding.transaction_date,
+    publicationDate: item.disclosure_date,
+    quantity: formatted,
+    sourceUrl,
+    quantityPage: Number.isSafeInteger(grounding.evidence?.quantity?.page) && (grounding.evidence?.quantity?.page ?? 0) > 0 ? grounding.evidence?.quantity?.page : null,
+  };
+}
 
 interface _UnusedDisclosureRecord {
   id: string;
@@ -372,8 +480,8 @@ export function analyzeDisclosures(
     string,
     {
       company_name: string;
-      buys: { shares: number; price: number; date: string }[];
-      sells: { shares: number; price: number; date: string }[];
+      buys: { shares: number; price: number | null; date: string; recorded_price: boolean }[];
+      sells: { shares: number; price: number | null; date: string; recorded_price: boolean }[];
       all_actions: { action: "buy" | "sell"; date: string }[];
     }
   > = {};
@@ -386,10 +494,12 @@ export function analyzeDisclosures(
     const sym = d.symbol ? d.symbol.toUpperCase() : null;
     const act = (d.action_type || "").toLowerCase();
     const dtype = (d.disclosure_type || "").toLowerCase();
-    const shares = Math.abs(d.shares_count || 0);
+    const shares = executedShares(d);
 
     // 1. Process Major Shareholders / Article 30 structures
-    if (sym && (dtype === "major_shareholders" || d.stake_after != null || d.stake_before != null)) {
+    if (sym && (dtype === "major_shareholders" || d.stake_after != null || d.stake_before != null) &&
+        (eligibleForExecutionTotals(d) || (d.metadata?.grounded_disclosure?.status === "verified" &&
+          d.metadata.grounded_disclosure.transaction_status === "not_applicable" && disclosureSourceUrl(d) != null))) {
       if (!majorShareholderMap[sym]) {
         majorShareholderMap[sym] = {
           symbol: sym,
@@ -398,7 +508,7 @@ export function analyzeDisclosures(
           shareholders: [],
           free_float_pct: d.metadata?.free_float_after,
           last_updated: d.disclosure_date || "",
-          source_url: d.source_url,
+          source_url: disclosureSourceUrl(d),
         };
       }
 
@@ -421,7 +531,7 @@ export function analyzeDisclosures(
         change_direction: changeDir,
         change_amount_pct: Math.abs(diff),
         disclosure_date: d.disclosure_date,
-        source_url: d.source_url,
+        source_url: disclosureSourceUrl(d),
         title: d.title || "",
       });
 
@@ -445,19 +555,17 @@ export function analyzeDisclosures(
     }
 
     const currentPriceInfo = priceMap[sym] || { close: 1.0, change_pct: 0 };
-    // Estimate execution price: metadata > current price fallback
-    const estimatedPrice = d.metadata?.execution_price && d.metadata.execution_price > 0
-      ? d.metadata.execution_price
-      : currentPriceInfo.close > 0
-      ? currentPriceInfo.close
-      : 1.0;
+    const recordedPrice = recordedExecutionPrice(d);
+    const estimatedPrice = executionPrice(d, currentPriceInfo.close);
+    const actionDate = d.metadata?.grounded_disclosure?.transaction_date || d.disclosure_date;
+    const recorded_price = recordedPrice != null;
 
     if (act === "buy") {
-      symbolMap[sym].buys.push({ shares, price: estimatedPrice, date: d.disclosure_date });
-      symbolMap[sym].all_actions.push({ action: "buy", date: d.disclosure_date });
+      symbolMap[sym].buys.push({ shares, price: estimatedPrice, date: actionDate, recorded_price });
+      symbolMap[sym].all_actions.push({ action: "buy", date: actionDate });
     } else if (act === "sell") {
-      symbolMap[sym].sells.push({ shares, price: estimatedPrice, date: d.disclosure_date });
-      symbolMap[sym].all_actions.push({ action: "sell", date: d.disclosure_date });
+      symbolMap[sym].sells.push({ shares, price: estimatedPrice, date: actionDate, recorded_price });
+      symbolMap[sym].all_actions.push({ action: "sell", date: actionDate });
     }
   }
 
@@ -468,6 +576,7 @@ export function analyzeDisclosures(
 
   let grandTotalBuyValue = 0;
   let grandTotalSellValue = 0;
+  let pricedSymbolsCount = 0;
   let symbolsBelowCostCount = 0;
   let totalAccumulatingSymbols = 0;
   let totalDistributingSymbols = 0;
@@ -479,25 +588,48 @@ export function analyzeDisclosures(
     const totalBuyShares = info.buys.reduce((sum, b) => sum + b.shares, 0);
     const totalSellShares = info.sells.reduce((sum, s) => sum + s.shares, 0);
 
-    const totalBuyValueEgp = info.buys.reduce((sum, b) => sum + b.shares * b.price, 0);
-    const totalSellValueEgp = info.sells.reduce((sum, s) => sum + s.shares * s.price, 0);
+    const totalBuyValueEgp = info.buys.reduce((sum, b) => sum + b.shares * (b.price ?? 0), 0);
+    const totalSellValueEgp = info.sells.reduce((sum, s) => sum + s.shares * (s.price ?? 0), 0);
 
-    grandTotalBuyValue += totalBuyValueEgp;
-    grandTotalSellValue += totalSellValueEgp;
+    // Only trades whose per-share execution price is recorded in the filing
+    // (metadata.execution_price) feed the market-wide flow totals and the
+    // confirmed insider-cost comparison. Legacy rows without a recorded price
+    // must never fall back to the live market price there.
+    const recordedBuyValueEgp = info.buys.reduce(
+      (sum, b) => sum + (b.recorded_price ? b.shares * (b.price ?? 0) : 0),
+      0
+    );
+    const recordedSellValueEgp = info.sells.reduce(
+      (sum, s) => sum + (s.recorded_price ? s.shares * (s.price ?? 0) : 0),
+      0
+    );
+    grandTotalBuyValue += recordedBuyValueEgp;
+    grandTotalSellValue += recordedSellValueEgp;
+    if (recordedBuyValueEgp + recordedSellValueEgp > 0) {
+      pricedSymbolsCount++;
+    }
 
     const netShares = totalBuyShares - totalSellShares;
     const netValueEgp = totalBuyValueEgp - totalSellValueEgp;
 
     // Insider VWAP (Weighted by buy volume)
     const insiderVWAP = totalBuyShares > 0
-      ? totalBuyValueEgp / totalBuyShares
-      : curPrice;
+      ? (info.buys.some((buy) => buy.price == null) ? 0 : totalBuyValueEgp / totalBuyShares)
+      : (info.sells.some((sell) => sell.price == null) ? 0 : curPrice);
 
     // Discount percentage = (Current Price - VWAP) / VWAP * 100
     // If curPrice is 1.80 and VWAP is 2.00 -> discount is -10.0% (Opportunity!)
     let discountPct = 0;
     if (insiderVWAP > 0 && curPrice > 0) {
       discountPct = Number((((curPrice - insiderVWAP) / insiderVWAP) * 100).toFixed(1));
+    }
+
+    const hasRecordedPricing =
+      info.buys.length > 0 && [...info.buys, ...info.sells].every((trade) => trade.recorded_price);
+    const verifiedInsiderVWAP = hasRecordedPricing && totalBuyShares > 0 ? recordedBuyValueEgp / totalBuyShares : 0;
+    let verifiedDiscountPct = 0;
+    if (verifiedInsiderVWAP > 0 && curPrice > 0) {
+      verifiedDiscountPct = Number((((curPrice - verifiedInsiderVWAP) / verifiedInsiderVWAP) * 100).toFixed(1));
     }
 
     const sec = getSymbolSector(sym);
@@ -528,10 +660,11 @@ export function analyzeDisclosures(
 
     const lastActionDate = sortedActions.length > 0 ? sortedActions[0].date : "";
 
-    // Retain ALL examined stocks where insiders have positive net accumulated shares (netShares > 0)
-    // and no subsequent sell disclosures cancelled out their accumulation.
-    if (netShares > 0 && insiderVWAP > 0) {
-      const isBelowCost = discountPct <= 0;
+    // Retain verified stocks where insiders have positive net accumulated shares,
+    // every trade has a recorded filing execution price, and no subsequent sell
+    // disclosures cancelled out their accumulation.
+    if (netShares > 0 && verifiedInsiderVWAP > 0) {
+      const isBelowCost = verifiedDiscountPct < 0;
       if (isBelowCost) {
         symbolsBelowCostCount++;
       }
@@ -539,13 +672,13 @@ export function analyzeDisclosures(
         symbol: sym,
         company_name: info.company_name,
         sector: sec,
-        insider_vwap: Number(insiderVWAP.toFixed(2)),
-        current_price: Number(curPrice.toFixed(2)),
-        discount_pct: Math.abs(discountPct),
-        price_diff_pct: discountPct,
+        insider_vwap: roundCostPrice(verifiedInsiderVWAP),
+        current_price: roundCostPrice(curPrice),
+        discount_pct: Math.abs(verifiedDiscountPct),
+        price_diff_pct: verifiedDiscountPct,
         is_below_cost: isBelowCost,
         shares_accumulated: netShares,
-        buy_value_egp: Math.round(totalBuyValueEgp - totalSellValueEgp),
+        buy_value_egp: Math.round(recordedBuyValueEgp - recordedSellValueEgp),
         buy_count: info.buys.length,
         sell_count: info.sells.length,
         last_action_date: lastActionDate,
@@ -556,12 +689,12 @@ export function analyzeDisclosures(
       symbol: sym,
       company_name: info.company_name,
       sector: sec,
-      current_price: curPrice,
+      current_price: roundCostPrice(curPrice),
       change_pct: priceInfo.change_pct || 0,
       market_cap: priceInfo.market_cap,
       total_shares: priceInfo.total_shares,
-      insider_vwap: Number(insiderVWAP.toFixed(2)),
-      discount_pct: discountPct,
+      insider_vwap: roundCostPrice(verifiedInsiderVWAP),
+      discount_pct: verifiedDiscountPct,
       total_buy_shares: totalBuyShares,
       total_sell_shares: totalSellShares,
       net_shares: netShares,
@@ -586,9 +719,9 @@ export function analyzeDisclosures(
       abs_value_egp: absVal,
       volume: totalBuyShares + totalSellShares,
       action_bias: actionBias,
-      insider_vwap: Number(insiderVWAP.toFixed(2)),
-      current_price: Number(curPrice.toFixed(2)),
-      discount_pct: discountPct,
+      insider_vwap: roundCostPrice(verifiedInsiderVWAP),
+      current_price: roundCostPrice(curPrice),
+      discount_pct: verifiedDiscountPct,
       buy_count: info.buys.length,
       sell_count: info.sells.length,
       weight: 1, // Will assign below based on rank
@@ -626,7 +759,7 @@ export function analyzeDisclosures(
     net_value_egp: grandTotalBuyValue - grandTotalSellValue,
     buy_ratio_pct: buyRatio,
     sell_ratio_pct: sellRatio,
-    total_companies_tracked: Object.keys(symbolMap).length,
+    total_companies_tracked: pricedSymbolsCount,
   };
 
   // Enrich majorShareholder structures with mathematical free float and shares count
@@ -752,22 +885,18 @@ export function groupDisclosuresByStock(
 
     // Accumulate trades if buy/sell
     const act = (item.action_type || "").toLowerCase();
-    const shares = Math.abs(item.shares_count || 0);
+    const shares = executedShares(item);
     const priceInfo = sym && priceMap[sym] ? priceMap[sym] : { close: 1.0 };
-    const execPrice = item.metadata?.execution_price && item.metadata.execution_price > 0
-      ? item.metadata.execution_price
-      : priceInfo.close > 0
-      ? priceInfo.close
-      : 1.0;
+    const execPrice = executionPrice(item, priceInfo.close);
 
     if (act === "buy" && shares > 0) {
       group.has_insider_trades = true;
       group.total_buy_shares += shares;
-      group.total_buy_value_egp += shares * execPrice;
+      group.total_buy_value_egp += shares * (execPrice ?? 0);
     } else if (act === "sell" && shares > 0) {
       group.has_insider_trades = true;
       group.total_sell_shares += shares;
-      group.total_sell_value_egp += shares * execPrice;
+      group.total_sell_value_egp += shares * (execPrice ?? 0);
     }
   }
 
@@ -806,9 +935,12 @@ export function groupDisclosuresByStock(
     }
 
     // Determine overall sentiment
-    const sentiments = group.items.map((it) => (it.sentiment || "neutral").toLowerCase());
-    const hasBullish = sentiments.includes("bullish") || group.net_shares > 0;
-    const hasBearish = sentiments.includes("bearish") || group.net_shares < 0;
+    const includesGrounded = group.items.some((it) => Boolean(it.metadata?.grounded_disclosure));
+    const sentiments = group.items
+      .filter((it) => !it.metadata?.grounded_disclosure)
+      .map((it) => (it.sentiment || "neutral").toLowerCase());
+    const hasBullish = sentiments.includes("bullish") || (!includesGrounded && group.net_shares > 0);
+    const hasBearish = sentiments.includes("bearish") || (!includesGrounded && group.net_shares < 0);
 
     if (hasBullish && hasBearish) {
       // Mixed: e.g. EGCH had 1 neutral/bullish operational event and 1 bearish lawsuit

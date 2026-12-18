@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase/route-data";
 import fs from "fs";
+import { disclosureSourceUrl } from "@/lib/disclosures-analytics";
 import path from "path";
 
 export const revalidate = 604800;
@@ -10,12 +11,40 @@ const PDF_CACHE_HEADERS = {
   "Vercel-CDN-Cache-Control": "public, s-maxage=2592000, stale-while-revalidate=2592000, immutable",
 };
 
-// Known static PDF mirrors for EGX sessions
-const SESSION_PDF_MAP: Record<string, string> = {
-  "2026-11-05": "https://static.mubasher.info/File.Mix_Announcement_File/3F6C910C-B6A9-4704-9908-C22F20EAD533.pdf",
-  "2026-11-04": "https://static.mubasher.info/File.Mix_Announcement_File/06152F35-6E05-4299-AD5C-C82D2A9F45D3.pdf",
-  "default_insider": "https://static.mubasher.info/File.Mix_Announcement_File/3F6C910C-B6A9-4704-9908-C22F20EAD533.pdf",
-};
+function isAllowedMirrorPdf(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === "https:" &&
+      parsed.hostname.toLowerCase() === "foudalens.com" &&
+      !parsed.search &&
+      !parsed.hash &&
+      parsed.pathname.startsWith("/disclosures/") &&
+      parsed.pathname.toLowerCase().endsWith(".pdf")
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function fetchPdfBytes(url: string): Promise<ArrayBuffer | null> {
+  try {
+    const resp = await fetch(url, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        Accept: "application/pdf,*/*",
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!resp.ok) return null;
+    const buffer = await resp.arrayBuffer();
+    const head = Buffer.from(buffer, 0, Math.min(5, buffer.byteLength)).toString("ascii");
+    return head === "%PDF-" ? buffer : null;
+  } catch {
+    return null;
+  }
+}
 
 export async function GET(
   _req: NextRequest,
@@ -29,7 +58,7 @@ export async function GET(
       const supabase = getSupabaseClient();
       const { data } = await supabase
         .from("egx_disclosures")
-        .select("id, symbol, disclosure_date, disclosure_type, source_url")
+        .select("id, symbol, disclosure_date, disclosure_type, source_url, metadata")
         .eq("id", id)
         .maybeSingle();
       item = data;
@@ -38,21 +67,51 @@ export async function GET(
     }
   }
 
-  // 1. Determine target PDF URL
-  let targetPdfUrl = item?.source_url;
-  const isPdf = typeof targetPdfUrl === "string" && targetPdfUrl.toLowerCase().includes(".pdf");
-
-  if (!isPdf) {
-    // If disclosure has no direct PDF link, check if it's an insider trading record with a session date
-    const dateStr = item?.disclosure_date || "";
-    if (SESSION_PDF_MAP[dateStr]) {
-      targetPdfUrl = SESSION_PDF_MAP[dateStr];
-    } else if (item?.disclosure_type === "insider_trading") {
-      targetPdfUrl = SESSION_PDF_MAP["default_insider"];
-    } else {
-      // Fallback to the latest official session PDF so users can always inspect the filing
-      targetPdfUrl = SESSION_PDF_MAP["default_insider"];
+  // A grounded filing must never fall through to another session's generic PDF.
+  // Proxy the official source first; if the exchange endpoint is unavailable, use only
+  // the approved FoudaLens mirror URL recorded in the verified grounding metadata.
+  if (item?.metadata?.grounded_disclosure) {
+    const officialSource = disclosureSourceUrl(item);
+    const mirrorUrl = item.metadata.grounded_disclosure?.mirror_url;
+    const candidates: string[] = [];
+    if (officialSource) candidates.push(officialSource);
+    if (typeof mirrorUrl === "string" && isAllowedMirrorPdf(mirrorUrl) && !candidates.includes(mirrorUrl)) {
+      candidates.push(mirrorUrl);
     }
+    for (const url of candidates) {
+      const pdfBytes = await fetchPdfBytes(url);
+      if (pdfBytes) {
+        return new NextResponse(pdfBytes, {
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": `inline; filename="egx_disclosure_${item?.symbol || 'official'}.pdf"`,
+            ...PDF_CACHE_HEADERS,
+          },
+        });
+      }
+    }
+    return NextResponse.json(
+      { error: "Official source unavailable" },
+      { status: 404, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  // 1. Determine target PDF URL — only the record's own stored PDF; never substitute
+  // an unrelated session bulletin when the record has no PDF of its own.
+  const targetPdfUrl = typeof item?.source_url === "string" ? item.source_url : "";
+  const isPdf = targetPdfUrl.toLowerCase().includes(".pdf");
+  if (!isPdf) {
+    return NextResponse.json({ error: "PDF document unavailable" }, { status: 404 });
+  }
+  const allowedPdfHosts = new Set(["static.mubasher.info", "www.egx.com.eg", "egx.com.eg", "beta.egx.com.eg"]);
+  let parsedPdf: URL;
+  try {
+    parsedPdf = new URL(targetPdfUrl);
+  } catch {
+    return NextResponse.json({ error: "PDF document unavailable" }, { status: 404 });
+  }
+  if (parsedPdf.protocol !== "https:" || !allowedPdfHosts.has(parsedPdf.hostname.toLowerCase())) {
+    return NextResponse.json({ error: "PDF document unavailable" }, { status: 404 });
   }
 
   // 2. Check local scratch cache first for fast response

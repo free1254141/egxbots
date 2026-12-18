@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 
 VIP_CHAT_ID = "-1003906516349"
+_RLM = "\u200f"  # Right-to-left mark for clean mixed Arabic/Latin/number rendering in Telegram.
 LINK_PRICING = "https://egxbots.com/pricing?plan=pro"
 LINK_TECHNICAL = "https://egxbots.com/scanner/technical"
 LINK_FAIR_VALUE = "https://egxbots.com/fair-value"
@@ -64,7 +65,7 @@ def _load_disclosures(client, limit: int = 5) -> List[Dict[str, Any]]:
     try:
         rows = (
             client.table("egx_disclosures")
-            .select("symbol, company_name, disclosure_type, disclosure_date, title, action_type, shares_count, sentiment")
+            .select("symbol, company_name, disclosure_type, disclosure_date, title, action_type, shares_count, sentiment, metadata, source_url")
             .order("disclosure_date", desc=True)
             .order("created_at", desc=True)
             .limit(limit)
@@ -83,6 +84,17 @@ def _f(v: Any, nd: int = 2) -> str:
         return f"{float(v):.{nd}f}"
     except (TypeError, ValueError):
         return "-"
+
+
+def _rtl_html(html: str) -> str:
+    """Prefix every non-empty line with RLM so mixed Arabic/Latin/number lines align RTL in Telegram."""
+    lines = []
+    for line in (html or "").split("\n"):
+        if line.strip() and not line.startswith(_RLM):
+            lines.append(_RLM + line)
+        else:
+            lines.append(line)
+    return "\n".join(lines)
 
 
 def _load_upcoming_dividends_with_financials(client, limit: int = 8) -> List[Dict[str, Any]]:
@@ -172,20 +184,23 @@ def _dividends_lines(s: Dict[str, Any], limit: int = 6, detailed: bool = True) -
         if detailed:
             metrics_parts: List[str] = []
             if d.get("pe_ratio") is not None:
-                metrics_parts.append(f"P/E: {float(d['pe_ratio']):.1f}x")
+                metrics_parts.append(f"مكرر الربحية: {float(d['pe_ratio']):.1f}x")
             if d.get("roe_pct") is not None:
-                metrics_parts.append(f"ROE: {float(d['roe_pct']):.1f}%")
+                metrics_parts.append(f"العائد على حقوق الملكية: {float(d['roe_pct']):.1f}%")
             if d.get("fund_score") is not None:
-                metrics_parts.append(f"تقييم مالي: {int(round(float(d['fund_score'])))}/100")
-            m_str = f" ({' | '.join(metrics_parts)})" if metrics_parts else ""
+                metrics_parts.append(f"التقييم المالي: {int(round(float(d['fund_score'])))}/100")
+            m_block = ("\n" + " | ".join(metrics_parts)) if metrics_parts else ""
             lines.append(
-                f"• <b>{sym}</b> ({name_ar}): كوبون <b>{amt_str} {curr}</b>{yld_txt}\n"
-                f"  📅 بدون كوبون: <code>{ex_dt}</code> | الصرف: <code>{pay_dt}</code>\n"
-                f"  💼 <i>{verdict}{m_str}</i>"
+                f"<blockquote>💵 <b>{sym} — {name_ar}</b>\n"
+                f"الكوبون: <b>{amt_str} {curr}</b>{yld_txt}\n"
+                f"بدون كوبون: <code>{ex_dt}</code> | الصرف: <code>{pay_dt}</code>\n"
+                f"<i>{verdict}</i>{m_block}</blockquote>"
             )
         else:
             lines.append(
-                f"• <b>{sym}</b> ({name_ar}): <b>{amt_str} {curr}</b>{yld_txt} | Ex: <code>{ex_dt}</code> — {short_verdict}"
+                f"<blockquote>💵 <b>{sym} — {name_ar}</b>\n"
+                f"<b>{amt_str} {curr}</b>{yld_txt} | بدون كوبون: <code>{ex_dt}</code>\n"
+                f"<i>{short_verdict}</i></blockquote>"
             )
     return "\n".join(lines)
 
@@ -267,23 +282,107 @@ def _bull_lines(s: Dict[str, Any], limit: int = 3) -> str:
     ) or "• لا توجد مصائد قمم نشطة اليوم."
 
 
+def has_grounded_disclosure(disclosure: Dict[str, Any]) -> bool:
+    metadata = disclosure.get("metadata")
+    return isinstance(metadata, dict) and "grounded_disclosure" in metadata
+
+
+def verified_disclosure_metadata(disclosure: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    metadata = disclosure.get("metadata")
+    grounded = metadata.get("grounded_disclosure") if isinstance(metadata, dict) else None
+    if not isinstance(grounded, dict) or grounded.get("status") != "verified":
+        return None
+    from scripts.disclosures.grounded_sources import official_url
+
+    source = grounded.get("source_url") or disclosure.get("source_url")
+    if not isinstance(source, str) or any(ch.isspace() or ord(ch) < 32 for ch in source):
+        return None
+    return grounded if official_url(source) else None
+
+
+def use_legacy_disclosure_report(disclosure: Dict[str, Any]) -> bool:
+    return (
+        os.getenv("EGX_GROUNDED_DISCLOSURES_REPORT", "").strip().lower() != "verified"
+        and not has_grounded_disclosure(disclosure)
+    )
+
+
+def legacy_disclosure_label(disclosure: Dict[str, Any], *, consensus: bool = False) -> str:
+    action = disclosure.get("action_type")
+    if action == "buy":
+        label = "شراء داخلي لمجلس الإدارة" if consensus else "شراء داخلي"
+    elif action == "sell":
+        label = "بيع داخلي"
+    elif consensus:
+        label = "إفصاح رسمي للشركة"
+    else:
+        label = "إفصاح جوهري" if disclosure.get("disclosure_type") == "material_event" else "تعامل مساهمين"
+    try:
+        quantity = int(disclosure.get("shares_count")) if disclosure.get("shares_count") else 0
+    except (TypeError, ValueError, OverflowError):
+        quantity = 0
+    return f"{label} ({quantity:,} سهم)" if quantity else label
+
+
+def disclosure_report_view(disclosure: Dict[str, Any]) -> Tuple[bool, str, str]:
+    """Return (positive vote, icon, fixed factual label) from the grounded record."""
+    if use_legacy_disclosure_report(disclosure):
+        action = disclosure.get("action_type")
+        sentiment = disclosure.get("sentiment")
+        icon = "🟢" if sentiment == "bullish" or action == "buy" else (
+            "🔴" if sentiment == "bearish" or action == "sell" else "⚪"
+        )
+        return True, icon, legacy_disclosure_label(disclosure, consensus=True)
+    grounded = verified_disclosure_metadata(disclosure)
+    if grounded is None:
+        return False, "⚪", "إفصاح غير متحقق منه — لا يُحتسب"
+
+    action = disclosure.get("action_type")
+    transaction_status = grounded.get("transaction_status")
+    if action not in ("buy", "sell"):
+        return False, "⚪", "إفصاح موثّق — للسياق فقط"
+    direction = "شراء" if action == "buy" else "بيع"
+    units = {"shares": "سهم", "egp": "ج.م", "percent": "%"}
+    quantity = grounded.get("quantity")
+    units_label = units.get(grounded.get("unit"))
+    if quantity is None or units_label is None:
+        quantity, units_label = disclosure.get("shares_count"), "سهم"
+    size = f" ({quantity:,} {units_label})" if type(quantity) in (int, float) and 0 < quantity < float("inf") else ""
+    if transaction_status != "executed":
+        labels = {"requested": "طلب", "planned": "مخطط له", "cancelled": "ملغى"}
+        state = labels.get(transaction_status, "التنفيذ غير مؤكد")
+        return False, "⚪", f"{direction}{size} — {state}، للسياق فقط"
+    label = f"{direction} منفّذ{size}"
+    if action == "sell":
+        return False, "⚠️", f"{label} — لا يُحتسب توافقًا إيجابيًا"
+    if disclosure.get("sentiment") != "bullish":
+        return False, "⚪", f"{label} — للسياق فقط"
+    return True, "🟢", label
+
+
+def disclosure_report_lines(
+    disclosures: List[Dict[str, Any]], limit: int = 4, *, standalone: bool = False
+) -> str:
+    blocks = []
+    for disclosure in disclosures[:limit]:
+        symbol = str(disclosure.get("symbol") or "EGX")
+        sym_html = f"<b>{_html.escape(symbol, quote=False)}</b>" if standalone else _stock_link_html(symbol)
+        _, icon, label = disclosure_report_view(disclosure)
+        if use_legacy_disclosure_report(disclosure):
+            title = _html.escape(str(disclosure.get("title") or "")[:45], quote=False)
+            label = legacy_disclosure_label(disclosure)
+            blocks.append(f"<blockquote>{icon} {sym_html} — {label}\n<i>{title}...</i></blockquote>")
+            continue
+        title = _html.escape(str(disclosure.get("title") or "")[:65], quote=False)
+        grounding = verified_disclosure_metadata(disclosure)
+        source = (grounding.get("source_url") or disclosure.get("source_url")) if grounding else None
+        source_html = f'\n<a href="{_html.escape(source, quote=True)}">المصدر الرسمي</a>' if source else ""
+        blocks.append(f"<blockquote>{icon} {sym_html} — {label}\n<i>{title}</i>{source_html}</blockquote>")
+    return "\n\n".join(blocks)
+
+
 def _disclosures_lines(s: Dict[str, Any], limit: int = 4) -> str:
-    disclosures = s.get("disclosures") or []
-    if not disclosures:
-        return "• لا توجد إفصاحات جديدة مسجلة في جلسة اليوم."
-    lines = []
-    for d in disclosures[:limit]:
-        sym_html = _stock_link_html(d.get("symbol") or "EGX")
-        act = d.get("action_type") or ""
-        dtype = d.get("disclosure_type") or ""
-        shares = d.get("shares_count")
-        sentiment = d.get("sentiment")
-        icon = "🟢" if sentiment == "bullish" or act == "buy" else ("🔴" if sentiment == "bearish" or act == "sell" else "⚪")
-        act_ar = "شراء داخلي" if act == "buy" else ("بيع داخلي" if act == "sell" else ("إفصاح جوهري" if dtype == "material_event" else "تعامل مساهمين"))
-        shares_txt = f" ({int(shares):,} سهم)" if shares else ""
-        title_snippet = _html.escape(str(d.get("title") or "")[:45], quote=False)
-        lines.append(f"• {icon} {sym_html}: {act_ar}{shares_txt} — <i>{title_snippet}...</i>")
-    return "\n".join(lines)
+    return disclosure_report_lines(s.get("disclosures") or [], limit) or "• لا توجد إفصاحات جديدة مسجلة في جلسة اليوم."
 
 
 def _record_line(s: Dict[str, Any]) -> str:
@@ -313,49 +412,59 @@ _OFFER_HTML = _offer_html()
 
 
 def _fair_value_lines(limit: int = 3) -> str:
-    """Build dynamic fair-value discount lines matching the live /fair-value platform data."""
+    """Build dynamic fair-value lines from the live /fair-value platform data."""
     try:
         from api.routers.offload_public import _get_fair_value
 
         payload = _get_fair_value("egx") or {}
         stocks = list(payload.get("stocks") or [])
-        undervalued = [
-            row
-            for row in stocks
-            if isinstance(row, dict)
-            and str(row.get("status") or "").lower() == "undervalued"
-            and float(row.get("discountPct") or 0) > 0
-        ]
-        # Prefer widely-followed liquid names first while keeping strict discount sorting
-        preferred = {"HRHO", "AUTO", "OCPH", "COMI", "SWDY", "TMGH", "ETEL", "EFID", "ORWE", "FWRY"}
-        undervalued.sort(
-            key=lambda r: (
-                1 if str(r.get("symbol") or "").upper() in preferred else 0,
-                float(r.get("discountPct") or 0),
+        candidates = []
+        for row in stocks:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("status") or "").lower() != "undervalued" or row.get("isLossMaking"):
+                continue
+            try:
+                upside = float(row.get("upsidePct") or 0)
+                mcap = float(row.get("marketCap") or 0)
+            except (TypeError, ValueError):
+                continue
+            if upside <= 0:
+                continue
+            if mcap and mcap < 3_000_000_000:
+                continue
+            candidates.append((row, upside))
+        # Prefer widely-followed names, then the largest upside.
+        preferred = {
+            "CIEB", "MFPC", "QNBE", "MASR", "CICH", "ORWE", "POUL", "FAIT",
+            "HRHO", "PHDC", "EMFD", "OCDI", "ORHD", "GBCO", "COMI", "TMGH",
+            "ETEL", "ABUK", "HELI", "UBEE", "SAUD", "SWDY",
+        }
+        candidates.sort(
+            key=lambda item: (
+                1 if str(item[0].get("symbol") or "").upper() in preferred else 0,
+                item[1],
             ),
             reverse=True,
         )
-        selected = undervalued[:limit]
+        selected = candidates[:limit]
         if selected:
             lines: List[str] = []
-            for row in selected:
-                sym = _esc(str(row.get("symbol") or "").upper())
-                name_ar = _esc(row.get("nameAr") or sym)
-                disc = round(float(row.get("discountPct") or 0))
-                upside = round(float(row.get("upsidePct") or 0))
-                close_px = _fmt_num(row.get("currentPrice"))
-                fv_px = _fmt_num(row.get("fairValue"))
+            for row, upside in selected:
+                sym = _html.escape(str(row.get("symbol") or "").upper(), quote=False)
+                name_ar = _html.escape(str(row.get("nameAr") or sym), quote=False)
+                close_px = _f(row.get("currentPrice"))
+                fv_px = _f(row.get("fairValue"))
                 lines.append(
-                    f"• <b>{sym} ({name_ar}):</b> خصم {disc}% (+{upside}% صعود متوقع | السعر {close_px} ← القيمة العادلة {fv_px} ج.م)."
+                    f"<blockquote>💎 <b>{sym} — {name_ar}</b>\n"
+                    f"السعر: {close_px} جنيه\n"
+                    f"القيمة العادلة: {fv_px} جنيه\n"
+                    f"الصعود المحتمل: <b>+{upside:.1f}%</b></blockquote>"
                 )
             return "\n".join(lines)
+        return "• لا توجد فرص تقييمية متاحة حالياً."
     except Exception:
-        pass
-    return (
-        "• <b>HRHO:</b> خصم 39% (+65% صعود متوقع).\n"
-        "• <b>AUTO:</b> خصم 38% ومضاعف ربحية منخفض.\n"
-        "• <b>OCPH:</b> خصم 28% مع تدفقات نقدية قوية."
-    )
+        return "• بيانات القيمة العادلة غير متاحة حالياً."
 
 
 def build_vip_html(s: Dict[str, Any]) -> str:
@@ -369,7 +478,7 @@ def build_vip_html(s: Dict[str, Any]) -> str:
     )
     consensus_block = f"\n━━━━━━━━━━━━━━━━━━━\n\n{consensus}\n" if consensus else ""
 
-    return (
+    return _rtl_html(
         f"👑 <b>تقرير VIP الحصري | حصيلة الإشارات ومصائد الجلسة القادمة</b> 🇪🇬\n"
         f"📅 <b>جلسة التداول:</b> {s['as_of']}\n━━━━━━━━━━━━━━━━━━━\n\n"
         f"{_record_line(s)}{_top_block(s)}\n"
@@ -397,7 +506,7 @@ def build_vip_html(s: Dict[str, Any]) -> str:
 
 
 def build_free_telegram_html(s: Dict[str, Any]) -> str:
-    return (
+    return _rtl_html(
         f"🔥 <b>تقرير اليوم | أرقام حقيقية من جلسة {s['as_of']}</b> 🇪🇬\n━━━━━━━━━━━━━━━━━━━\n\n"
         f"{_record_line(s)}{_top_block(s)}\n"
         f"📈 <b>نماذج أخرى صعدت من إشارات الرادار:</b>\n{_movers_lines(s, 5)}\n\n"

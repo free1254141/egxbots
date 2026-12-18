@@ -5656,6 +5656,33 @@ async def execute_get_accumulation_stocks(
 
 
 # ---------------------------------------------------------------------------
+def _grounded_disclosure_for_chat(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Expose only verified filing provenance, never the raw or historical URL/metadata."""
+    from scripts.disclosures.grounded_sources import official_url
+
+    metadata = row.get("metadata")
+    meta = metadata.get("grounded_disclosure") if isinstance(metadata, dict) else None
+    if not isinstance(meta, dict) or meta.get("status") != "verified":
+        return None
+    url = meta.get("source_url")
+    if not official_url(url):
+        return None
+    clean = {key: value for key, value in row.items() if key not in ("metadata", "raw_content")}
+    facts = meta.get("facts") or meta.get("evidence") or {}
+    clean.update(
+        source_url=url,
+        transaction_status=meta.get("transaction_status"),
+        transaction_date=meta.get("transaction_date"),
+        quantity=meta.get("quantity"),
+        unit=meta.get("unit"),
+        evidence={
+            key: {"page": rec.get("page"), "quote": str(rec.get("quote", ""))[:700]}
+            for key, rec in list(facts.items())[:16] if isinstance(rec, dict)
+        } if isinstance(facts, dict) else {},
+    )
+    return clean
+
+
 # Tool: get_news
 # ---------------------------------------------------------------------------
 def _sync_get_news(
@@ -5727,58 +5754,86 @@ def _sync_get_news(
     sb = _get_sb()
     news_items = []
     egx_syms, _ = _split_symbols_by_market(symbols)
+    grounded_only = os.getenv("EGX_GROUNDED_DISCLOSURES_CHAT", "off") == "verified"
+    projection = "symbol,company_name,disclosure_type,disclosure_date,title,ai_summary,sentiment,source_url"
+    if grounded_only:
+        projection += ",metadata"
     try:
         q_disc = (
             sb.from_("egx_disclosures")
-            .select("symbol,company_name,disclosure_type,disclosure_date,title,ai_summary,sentiment,source_url")
+            .select(projection)
             .order("disclosure_date", desc=True)
             .limit(8)
         )
         if egx_syms:
             q_disc = q_disc.in_("symbol", egx_syms[:10])
+        if grounded_only:
+            q_disc = q_disc.eq("metadata->grounded_disclosure->>status", "verified")
         res = q_disc.execute()
         disc_rows = res.data or []
-        disc_syms = list({str(r.get("symbol") or "").strip().upper() for r in disc_rows if r.get("symbol")})
-        tech_by_sym: Dict[str, Dict[str, Any]] = {}
-        if disc_syms:
-            try:
-                t_res = (
-                    sb.from_("stock_technical_indicators")
-                    .select("symbol,change_pct,r_vol")
-                    .in_("symbol", disc_syms[:12])
-                    .limit(12)
-                    .execute()
+        if grounded_only:
+            for row in disc_rows:
+                filing = _grounded_disclosure_for_chat(row)
+                if filing is None:
+                    continue
+                # Do not infer sentiment from the headline or price reaction for filings.
+                news_items.append({
+                    "symbol": filing.get("symbol"),
+                    "company_name": filing.get("company_name"),
+                    "title": filing.get("title"),
+                    "summary": filing.get("ai_summary"),
+                    "type": filing.get("disclosure_type"),
+                    "date": filing.get("disclosure_date"),
+                    "source_url": filing["source_url"],
+                    "source_kind": "verified_disclosure",
+                    "transaction_status": filing.get("transaction_status"),
+                    "transaction_date": filing.get("transaction_date"),
+                    "quantity": filing.get("quantity"),
+                    "unit": filing.get("unit"),
+                    "evidence": filing["evidence"],
+                })
+        else:
+            disc_syms = list({str(r.get("symbol") or "").strip().upper() for r in disc_rows if r.get("symbol")})
+            tech_by_sym: Dict[str, Dict[str, Any]] = {}
+            if disc_syms:
+                try:
+                    t_res = (
+                        sb.from_("stock_technical_indicators")
+                        .select("symbol,change_pct,r_vol")
+                        .in_("symbol", disc_syms[:12])
+                        .limit(12)
+                        .execute()
+                    )
+                    for tr in (t_res.data or []):
+                        ts = str(tr.get("symbol") or "").strip().upper()
+                        if ts:
+                            tech_by_sym[ts] = tr
+                except Exception:
+                    tech_by_sym = {}
+            from api.corporate_events_engine import classify_event_reality_check
+            for r in disc_rows:
+                sym_r = str(r.get("symbol") or "").strip().upper()
+                t_info = tech_by_sym.get(sym_r) or {}
+                rc = classify_event_reality_check(
+                    sentiment=r.get("sentiment"),
+                    action_type=r.get("action_type"),
+                    title=r.get("title"),
+                    change_pct=t_info.get("change_pct"),
+                    r_vol=t_info.get("r_vol"),
                 )
-                for tr in (t_res.data or []):
-                    ts = str(tr.get("symbol") or "").strip().upper()
-                    if ts:
-                        tech_by_sym[ts] = tr
-            except Exception:
-                tech_by_sym = {}
-        from api.corporate_events_engine import classify_event_reality_check
-        for r in disc_rows:
-            sym_r = str(r.get("symbol") or "").strip().upper()
-            t_info = tech_by_sym.get(sym_r) or {}
-            rc = classify_event_reality_check(
-                sentiment=r.get("sentiment"),
-                action_type=r.get("action_type"),
-                title=r.get("title"),
-                change_pct=t_info.get("change_pct"),
-                r_vol=t_info.get("r_vol"),
-            )
-            item_out: Dict[str, Any] = {
-                "symbol": r.get("symbol"),
-                "company_name": r.get("company_name"),
-                "title": r.get("title"),
-                "summary": r.get("ai_summary"),
-                "sentiment": r.get("sentiment"),
-                "type": r.get("disclosure_type"),
-                "date": r.get("disclosure_date"),
-                "source_url": r.get("source_url"),
-            }
-            if rc:
-                item_out["reality_check"] = rc
-            news_items.append(item_out)
+                item_out: Dict[str, Any] = {
+                    "symbol": r.get("symbol"),
+                    "company_name": r.get("company_name"),
+                    "title": r.get("title"),
+                    "summary": r.get("ai_summary"),
+                    "sentiment": r.get("sentiment"),
+                    "type": r.get("disclosure_type"),
+                    "date": r.get("disclosure_date"),
+                    "source_url": r.get("source_url"),
+                }
+                if rc:
+                    item_out["reality_check"] = rc
+                news_items.append(item_out)
     except Exception:
         pass
 
@@ -5804,6 +5859,7 @@ def _sync_get_news(
                     "sentiment_score": r.get("sentiment_score"),
                     "news_count": r.get("news_count"),
                     "date": r.get("date"),
+                    **({"source_kind": "press_news"} if grounded_only else {}),
                 })
         except Exception:
             pass
@@ -5815,6 +5871,10 @@ def _sync_get_news(
         "currency": currency,
         "count": len(news_items),
         "news": news_items,
+        **({
+            "verified_disclosures_only": True,
+            "note": "Press headlines are not evidence of an official disclosure or a completed transaction.",
+        } if grounded_only else {}),
     }
 
 
@@ -7160,18 +7220,24 @@ def _sync_get_disclosures(
         return out
 
     sb = _get_sb()
+    grounded_only = os.getenv("EGX_GROUNDED_DISCLOSURES_CHAT", "off") == "verified"
+    projection = (
+        "symbol,company_name,disclosure_type,disclosure_date,title,ai_summary,"
+        "sentiment,action_type,shares_count,stake_before,stake_after,party_name,source_url"
+    )
+    if grounded_only:
+        projection += ",party_role,metadata"
     try:
         q = (
             sb.from_("egx_disclosures")
-            .select(
-                "symbol,company_name,disclosure_type,disclosure_date,title,ai_summary,"
-                "sentiment,action_type,shares_count,stake_before,stake_after,party_name,source_url"
-            )
+            .select(projection)
             .order("disclosure_date", desc=True)
             .limit(min(limit or 10, 20))
         )
         if clean_sym:
             q = q.eq("symbol", clean_sym)
+        if grounded_only:
+            q = q.eq("metadata->grounded_disclosure->>status", "verified")
         norm_disc_type_egx = str(disclosure_type or "").strip().lower()
         if norm_disc_type_egx and norm_disc_type_egx != "all":
             q = q.eq("disclosure_type", norm_disc_type_egx)
@@ -7179,6 +7245,15 @@ def _sync_get_disclosures(
         rows = res.data or []
     except Exception as e:
         return {"status": "error", "message": f"تعذر جلب الإفصاحات: {str(e)}"}
+
+    if grounded_only:
+        verified = [filing for row in rows if (filing := _grounded_disclosure_for_chat(row)) is not None]
+        return {
+            "status": "success", "market": ui_mkt, "exchange": "EGX", "currency": currency,
+            "count": len(verified), "disclosures": verified, "verified_only": True,
+            "note": "Only verified filings are returned. Publication and transaction dates are separate; "
+                    "a requested or planned trade is not an execution, and a sale is not a bullish signal.",
+        }
 
     # Attach deterministic Event Reality-Check (price & r_vol reaction vs disclosure polarity)
     if rows:
