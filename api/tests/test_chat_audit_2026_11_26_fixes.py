@@ -182,12 +182,9 @@ def test_manage_portfolio_buy_sell_skip_followup_view_and_trade_summary() -> Non
             price=18.32,
             user_prompt="تم بيع 50 سهم PRCL بسعر 18.32",
         )
-    assert res_sell["status"] == "success"
-    assert res_sell["skip_followup_view"] is True
-    assert res_sell["trade_summary"]["remaining_quantity"] == pytest.approx(100.0)
-    assert res_sell["trade_summary"]["cash_before"] == pytest.approx(4038.63)
-    assert res_sell["trade_summary"]["cash_after"] == pytest.approx(4954.63)
-    assert res_sell["trade_summary"]["realized_pnl"] == pytest.approx(-210.0)
+    assert res_sell["status"] == "error"
+    assert state_sell["pos"]["quantity"] == 150.0
+    assert state_sell["cash"] == 4038.63
 
 
 def test_vip_cache_aliases_commodity_fast_track_and_ratio_anomaly() -> None:

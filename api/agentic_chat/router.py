@@ -36,6 +36,38 @@ logger = logging.getLogger("agentic_chat")
 router = APIRouter(prefix="", tags=["agentic_chat"])
 
 
+@router.get("/goals")
+async def list_user_goals(request: Request):
+    from api.agentic_chat.goals import manage_goal
+    from api.agentic_chat.tools_execution import _get_sb
+    account = get_authenticated_user(request)
+    if not account or not account.get("id"):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    result = await asyncio.to_thread(manage_goal, _get_sb(), account["id"], "list")
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/goals")
+async def update_user_goal(request: Request):
+    from api.agentic_chat.goals import manage_goal
+    from api.agentic_chat.tools_execution import _get_sb
+    account = get_authenticated_user(request)
+    if not account or not account.get("id"):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "Invalid request"}, status_code=400)
+    result = await asyncio.to_thread(
+        manage_goal, _get_sb(), account["id"], payload.get("operation", "list"),
+        goal_id=payload.get("goal_id"), kind=payload.get("kind"),
+        title=payload.get("title"), target=payload.get("target"),
+        deadline=payload.get("deadline"),
+        plan_summary=payload.get("plan_summary"), reason=payload.get("reason"),
+    )
+    return JSONResponse(result, status_code=200 if result.get("status") == "success" else 400,
+                        headers={"Cache-Control": "private, no-store"})
+
+
 class ChatMessage(BaseModel):
     role: str
     content: str

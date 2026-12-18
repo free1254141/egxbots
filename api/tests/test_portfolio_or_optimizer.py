@@ -361,6 +361,20 @@ def test_agentic_chat_optimize_portfolio_tool_and_sharia_filter():
     assert res_pf["optimization"]["hasExistingHoldings"] is True
 
 
+def test_rotation_rejects_scope_above_twenty_instead_of_silent_truncation():
+    from api.agentic_chat.tools_execution import dispatch_tool
+
+    with (
+        mock.patch("api.agentic_chat.tools_execution._get_sb", return_value=object()),
+        mock.patch("api.agentic_chat.tools_execution._resolve_symbol_and_market", side_effect=lambda s, **kwargs: (s, "EGX")),
+    ):
+        result = asyncio.run(dispatch_tool(
+            "optimize_portfolio", {"symbols": [f"SYM{i}" for i in range(21)], "capital": 100000}, user_id=None
+        ))
+    assert result["status"] == "error"
+    assert "20" in result["message"]
+
+
 def test_cash_reserve_absorption_and_no_buy_guards_on_real_portfolios():
     """
     Replay both real 2026-11-25 portfolios:
@@ -556,18 +570,29 @@ def test_tadawul_multimarket_routing_telegram_portfolio_capital_and_guards():
         assert res_sa["optimization"]["feeRatePct"] == pytest.approx(0.155, abs=1e-4)
         assert {a["symbol"] for a in res_sa["optimization"]["allocations"]} == {"2222", "1120"}
 
+        ambiguous = asyncio.run(dispatch_tool(
+            "optimize_portfolio", {"use_my_portfolio": True, "capital": 20000}, user_id="test-user"
+        ))
+        assert ambiguous["status"] == "error"
+        assert "إضافية" in ambiguous["message"]
+
         # 3. Unlinked Telegram private user + partial top-up capital (20k < 46k holdings) preserves existing cash (5k)
         tok = _TG_PORTFOLIO_CTX.set(999111222)
         try:
+            too_small = asyncio.run(dispatch_tool(
+                "optimize_portfolio", {"use_my_portfolio": True, "capital": 48000, "capital_mode": "total"}, user_id=None
+            ))
             res_tg = asyncio.run(
-                dispatch_tool("optimize_portfolio", {"use_my_portfolio": True, "capital": 20000, "max_weight_pct": 60}, user_id=None)
+                dispatch_tool("optimize_portfolio", {"use_my_portfolio": True, "capital": 20000, "capital_mode": "additional", "max_weight_pct": 60}, user_id=None)
             )
         finally:
             _TG_PORTFOLIO_CTX.reset(tok)
+        assert too_small["status"] == "error"
         assert res_tg["status"] == "success"
         assert res_tg["optimization"]["hasExistingHoldings"] is True
         # holdings = 1000*28 + 200*90 = 46,000 + existing_cash 5,000 + top-up 20,000 = 71,000
         assert res_tg["optimization"]["totalCapital"] == pytest.approx(71000.0, abs=1.0)
+        assert res_tg["capitalMode"] == "additional"
         assert sum(a["currentWeightPct"] for a in res_tg["optimization"]["allocations"]) <= 100.0
 
 

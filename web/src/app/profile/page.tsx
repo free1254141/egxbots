@@ -43,6 +43,7 @@ import { toast } from "sonner";
 import MyPortfolioSection from "./components/MyPortfolioSection";
 import PlanQuotaCard from "./components/PlanQuotaCard";
 import ScheduledAutomationsCard from "./components/ScheduledAutomationsCard";
+import PortfolioGoalsCard from "./components/PortfolioGoalsCard";
 import FoundingMemberBanner from "./components/FoundingMemberBanner";
 import PaymentWelcomeModal from "./components/PaymentWelcomeModal";
 
@@ -750,6 +751,7 @@ export default function ProfilePage() {
               hideCollapseToggle
               onPortfolioUpdated={() => setPortfolioVersion((v) => v + 1)}
             />
+            <PortfolioGoalsCard userId={userId} isAr={isAr} portfolioVersion={portfolioVersion} />
           </div>
         )}
 

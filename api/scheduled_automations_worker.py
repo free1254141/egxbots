@@ -2441,6 +2441,13 @@ def execute_single_automation(automation: Dict[str, Any], is_test: bool = False)
         cached=auto_cached,
         cache_key=auto_cache_key,
     )
+    if not is_test:
+        try:
+            from api.agentic_chat.goals import evaluate_user_goals
+            from api.agentic_chat.tools_execution import _get_sb
+            evaluate_user_goals(_get_sb(), user_id)
+        except Exception as exc:
+            logger.warning("Could not evaluate user goals after scheduled consultation: %s", exc)
 
     if native_device and automation_finished(user_id, f"automation:{auto_id}:{today_cairo}"):
         if not telegram_sent:

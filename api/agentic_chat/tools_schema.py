@@ -23,6 +23,19 @@ _FOLLOWUP_PARAM_SCHEMA: Dict[str, Any] = {
 }
 
 AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
+    {"type": "function", "function": {
+        "name": "manage_goal",
+        "description": "حفظ أو متابعة هدف مالي شخصي قابل للقياس. لا تنفذ هذه الأداة أي شراء أو بيع. إنشاء الهدف يتطلب هدفاً رقمياً وموعد انتهاء صريحين من المستخدم. الأنواع المتاحة تقليل عدد مراكز المحفظة أو رفع حد السيولة المسجلة.",
+        "parameters": {"type": "object", "properties": {
+            "operation": {"type": "string", "enum": ["list", "create", "evaluate", "history", "replan", "pause", "resume", "cancel"]},
+            "goal_id": {"type": "string", "description": "معرف الهدف المطلوب تقييمه أو إيقافه"},
+            "kind": {"type": "string", "enum": ["portfolio_position_count", "portfolio_cash_floor"]},
+            "title": {"type": "string"}, "target": {"type": "number"},
+            "deadline": {"type": "string", "description": "تاريخ انتهاء الهدف YYYY-MM-DD"},
+            "plan_summary": {"type": "string", "description": "خطوات متابعة قابلة للقياس دون تداول آلي"},
+            "reason": {"type": "string", "description": "سبب تغيير الخطة المرتبط بقياس التقدم"}
+        }, "required": ["operation"]}
+    }},
     {
         "type": "function",
         "function": {
@@ -492,7 +505,11 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                     },
                     "capital": {
                         "type": "number",
-                        "description": "إجمالي رأس المال المراد توزيعه بعملة السوق (مثلاً 100000 ج.م أو 50000 ر.س). اختياري عند استخدام use_my_portfolio=true (يُحسب تلقائياً من قيمة المحفظة + الكاش + أي سيولة إضافية).",
+                        "description": "المبلغ المراد توزيعه بعملة السوق. عند use_my_portfolio=true يجب تحديد capital_mode صراحة أو ترك capital فارغاً لحساب المحفظة والكاش المسجل.",
+                    },
+                    "capital_mode": {
+                        "type": "string", "enum": ["total", "additional"],
+                        "description": "مع use_my_portfolio=true وcapital: total يعني إجمالي رأس المال المستهدف، additional يعني إيداع سيولة جديدة فوق المراكز والكاش المسجل. لا تخمن المعنى من حجم الرقم؛ اسأل المستخدم عند الغموض.",
                     },
                     "use_my_portfolio": {
                         "type": "boolean",

@@ -1870,6 +1870,22 @@ async def _run_agentic_chat_stream_impl(
             logger.warning(f"[agentic_chat] Could not load custom_ai_rules: {e}")
 
     has_user_rules = bool(user_rules and str(user_rules).strip())
+    if user_id and not is_group_context and re.search(r"محفظ|هدف|خط[ةط]|portfolio|goal|plan", message, re.IGNORECASE):
+        try:
+            from api.agentic_chat.tools_execution import _get_sb
+            goal_rows = await asyncio.to_thread(
+                lambda: (_get_sb().from_("user_goals")
+                         .select("id,kind,title,target,deadline,status")
+                         .eq("user_id", user_id).eq("status", "active")
+                         .limit(5).execute()).data or []
+            )
+            if goal_rows:
+                formatted_messages.append({"role": "system", "content":
+                    "أهداف المستخدم المحفوظة: " + json.dumps(goal_rows, ensure_ascii=False, default=str)
+                    + "؛ اربط التحليل بالهدف عند صلته بالسؤال. هذه الأهداف لا تثبت تنفيذ أي صفقة. "
+                    "تحقق من المراكز الحالية بأداة المحفظة ولا تغيرها دون طلب صريح."})
+        except Exception as exc:
+            logger.warning("Could not load active user goals: %s", exc)
     if has_user_rules:
         from api.agentic_chat.user_preferences import build_user_rules_prompt
         user_rules_prompt = build_user_rules_prompt(user_rules)
@@ -2751,12 +2767,20 @@ async def _run_agentic_chat_stream_impl(
                             results_by_idx[idx] = {"status": "skipped", "reason": "Use current attachment only"}
                     active_prepared_calls = [c for c in active_prepared_calls if c[1] in allowed]
                 pf_calls = [c for c in active_prepared_calls if c[1] == "manage_portfolio"]
-                if len(pf_calls) > 1:
+                if pf_calls and any(str(c[2].get("operation") or "view").strip().lower() not in ("view", "get") for c in pf_calls):
                     # Run mutating manage_portfolio ops sequentially first, then read-only/view ops
                     pf_writes = [c for c in pf_calls if str(c[2].get("operation") or "view").strip().lower() not in ("view", "get")]
                     pf_reads = [c for c in pf_calls if str(c[2].get("operation") or "view").strip().lower() in ("view", "get")]
-                    other_calls = [c for c in active_prepared_calls if c[1] != "manage_portfolio"]
+                    goal_calls = [c for c in active_prepared_calls if c[1] == "manage_goal"]
+                    other_calls = [c for c in active_prepared_calls if c[1] not in ("manage_portfolio", "manage_goal")]
                     for idx, fn_name, fn_args in pf_writes:
+                        try:
+                            results_by_idx[idx] = await dispatch_tool(
+                                fn_name, fn_args, user_id=user_id, user_prompt=message, default_market=tool_default_mkt
+                            )
+                        except Exception as exc:
+                            results_by_idx[idx] = exc
+                    for idx, fn_name, fn_args in goal_calls:
                         try:
                             results_by_idx[idx] = await dispatch_tool(
                                 fn_name, fn_args, user_id=user_id, user_prompt=message, default_market=tool_default_mkt
@@ -2781,7 +2805,7 @@ async def _run_agentic_chat_stream_impl(
                     unique_calls: List[Tuple[int, str, Dict[str, Any]]] = []
                     dup_map: Dict[int, int] = {}
                     for idx, fn_name, fn_args in active_prepared_calls:
-                        is_mutating = fn_name in ("manage_portfolio", "manage_automations", "manage_user_preferences")
+                        is_mutating = fn_name in ("manage_portfolio", "manage_automations", "manage_user_preferences", "manage_goal")
                         sig = None if is_mutating else f"{fn_name}:{json.dumps(fn_args, sort_keys=True, ensure_ascii=False)}"
                         if sig and sig in sig_to_first_idx:
                             dup_map[idx] = sig_to_first_idx[sig]
@@ -2789,7 +2813,16 @@ async def _run_agentic_chat_stream_impl(
                             if sig:
                                 sig_to_first_idx[sig] = idx
                             unique_calls.append((idx, fn_name, fn_args))
-                    if unique_calls:
+                    goal_writes = [c for c in unique_calls if c[1] == "manage_goal" and str(c[2].get("operation") or "list").lower() not in ("list", "history", "evaluate")]
+                    remaining_calls = [c for c in unique_calls if c not in goal_writes]
+                    for idx, fn_name, fn_args in goal_writes:
+                        try:
+                            results_by_idx[idx] = await dispatch_tool(
+                                fn_name, fn_args, user_id=user_id, user_prompt=message, default_market=tool_default_mkt
+                            )
+                        except Exception as exc:
+                            results_by_idx[idx] = exc
+                    if remaining_calls:
                         unique_results = await asyncio.gather(
                             *[
                                 dispatch_tool(
@@ -2799,11 +2832,11 @@ async def _run_agentic_chat_stream_impl(
                                     user_prompt=message,
                                     default_market=tool_default_mkt,
                                 )
-                                for _, fn_name, fn_args in unique_calls
+                                for _, fn_name, fn_args in remaining_calls
                             ],
                             return_exceptions=True,
                         )
-                        for (idx, _, _), r in zip(unique_calls, unique_results):
+                        for (idx, _, _), r in zip(remaining_calls, unique_results):
                             results_by_idx[idx] = r
                     tool_results = [
                         {"status": "duplicate_omitted", "note": "Identical call already returned in this round."}
@@ -2822,10 +2855,32 @@ async def _run_agentic_chat_stream_impl(
                 # return an error to the user instead of proceeding to synthesis.
                 # ═══════════════════════════════════════════════════════════════
                 active_args_by_idx = {c_idx: c_args for c_idx, _, c_args in active_prepared_calls}
+                if user_id and any(
+                    name == "manage_portfolio" and args.get("operation") not in ("view", "get")
+                    and isinstance(result, dict) and result.get("status") == "success"
+                    for (_, name, args), result in zip(prepared_calls, tool_results)
+                ):
+                    try:
+                        from api.agentic_chat.goals import evaluate_user_goals
+                        from api.agentic_chat.tools_execution import _get_sb
+                        await asyncio.to_thread(evaluate_user_goals, _get_sb(), user_id)
+                    except Exception as exc:
+                        logger.warning("Could not evaluate goals after portfolio update: %s", exc)
                 _validation_error = _validate_tool_results_before_synthesis(
                     prepared_calls, tool_results, active_args_by_idx
                 )
                 if _validation_error:
+                    successful_writes = [
+                        f"{args.get('operation')} {args.get('symbol') or ''}".strip()
+                        for (_, name, args), result in zip(prepared_calls, tool_results)
+                        if name == "manage_portfolio" and args.get("operation") not in ("view", "get")
+                        and isinstance(result, dict) and result.get("status") == "success"
+                    ]
+                    if successful_writes:
+                        _validation_error = (
+                            "تم تسجيل بعض تعديلات المحفظة: " + ", ".join(successful_writes[:8])
+                            + ". فشل باقي الطلب؛ راجع المحفظة قبل إعادة إرساله. " + _validation_error
+                        )
                     yield f"data: {json.dumps({'type': 'error', 'detail': _validation_error}, ensure_ascii=False)}\n\n"
                     yield "data: [DONE]\n\n"
                     return
@@ -2837,7 +2892,7 @@ async def _run_agentic_chat_stream_impl(
                         portfolio_write_success = True
                     if (
                         user_id
-                        and fn_name in ("manage_portfolio", "manage_automations", "manage_user_preferences")
+                        and fn_name in ("manage_portfolio", "manage_automations", "manage_user_preferences", "manage_goal")
                         and isinstance(r, dict)
                         and r.get("status") != "error"
                     ):

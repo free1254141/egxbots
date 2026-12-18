@@ -8282,6 +8282,10 @@ def _manage_tg_json_portfolio(
             old_entry_u = _safe_float(existing.get("entry_price"), 4)
             new_qty_u = _safe_float(quantity, 4) if quantity is not None else old_qty_u
             new_entry_u = _safe_float(price, 4) if price is not None else old_entry_u
+            if quantity is not None and (new_qty_u is None or new_qty_u <= 0):
+                return {"status": "error", "message": "يجب أن تكون كمية الأسهم أكبر من الصفر."}
+            if price is not None and (new_entry_u is None or new_entry_u <= 0):
+                return {"status": "error", "message": "يجب أن يكون متوسط التكلفة أكبر من الصفر."}
             if quantity is not None:
                 positions[existing_idx]["quantity"] = new_qty_u
             if price is not None:
@@ -8330,6 +8334,8 @@ def _manage_tg_json_portfolio(
             sell_qty = _safe_float(quantity) if quantity is not None else held
             if sell_qty <= 0:
                 return {"status": "error", "message": "كمية البيع يجب أن تكون أكبر من الصفر."}
+            if sell_qty > held:
+                return {"status": "error", "message": "كمية البيع أكبر من المركز المفتوح؛ لم أسجل العملية."}
             if sell_qty >= held:
                 positions.pop(existing_idx)
                 msg = f"تم تسجيل بيع كامل رصيد سهم {clean_sym} ({held} سهم)."
@@ -8663,7 +8669,11 @@ def _sync_manage_portfolio(
             p_res = sb.from_("profiles").select("cash_balance").eq("id", user_id).limit(1).execute()
             current_cash = _safe_float(p_res.data[0].get("cash_balance")) or 0.0 if p_res.data else 0.0
             cash_before, new_cash, shortfall = _compute_cash_mutation(op, current_cash, amount)
-            sb.from_("profiles").update({"cash_balance": new_cash}).eq("id", user_id).execute()
+            cash_write = (sb.from_("profiles").update({"cash_balance": new_cash})
+                          .eq("id", user_id).eq("cash_balance", current_cash)
+                          .select("cash_balance").execute())
+            if not (cash_write.data or []):
+                return {"status": "error", "message": "تغير رصيد الكاش أثناء الطلب؛ لم أؤكد التعديل. راجع الرصيد وأعد المحاولة."}
             msg = f"تم بنجاح تحديث رصيد الكاش (السيولة المتاحة) في محفظتك إلى {new_cash:,.2f} ج.م."
             if op == "deduct_cash":
                 msg = f"تم خصم {amount:,.2f} ج.م من رصيد الكاش في محفظتك (الرصيد الآن {new_cash:,.2f} ج.م)."
@@ -8721,6 +8731,8 @@ def _sync_manage_portfolio(
                     return _atomic_egx_portfolio_trade(
                         sb, user_id, op, clean_sym, add_qty, new_entry, existing, transaction_ctx
                     )
+                return {"status": "error", "operation": op, "symbol": clean_sym,
+                        "message": "تعذر تأكيد هوية عملية الشراء من الكاش؛ لم أغير المحفظة أو الرصيد."}
                 trade_value_required = round(add_qty * new_entry, 2)
                 cash_row = (sb.from_("profiles").select("cash_balance")
                             .eq("id", user_id).limit(1).execute()).data or []
@@ -8841,13 +8853,20 @@ def _sync_manage_portfolio(
             updates = {}
             new_qty_u = _safe_float(quantity, 4) if quantity is not None else old_qty_u
             new_entry_u = _safe_float(price, 4) if price is not None else old_entry_u
+            if quantity is not None and (new_qty_u is None or new_qty_u <= 0):
+                return {"status": "error", "message": "يجب أن تكون كمية الأسهم أكبر من الصفر."}
+            if price is not None and (new_entry_u is None or new_entry_u <= 0):
+                return {"status": "error", "message": "يجب أن يكون متوسط التكلفة أكبر من الصفر."}
             if quantity is not None:
                 updates["quantity"] = new_qty_u
             if price is not None:
                 updates["entry_price"] = new_entry_u
             if not updates:
                 return {"status": "error", "message": "يلزم تحديد الكمية أو السعر لتعديل المركز."}
-            sb.from_("positions").update(updates).eq("id", existing["id"]).execute()
+            updated = (sb.from_("positions").update(updates).eq("id", existing["id"])
+                       .eq("user_id", user_id).select("id").execute())
+            if not (updated.data or []):
+                return {"status": "error", "message": "لم تؤكد قاعدة البيانات تعديل المركز؛ راجع محفظتك."}
             upd_res: Dict[str, Any] = {
                 "status": "success",
                 "operation": op,
@@ -8874,10 +8893,11 @@ def _sync_manage_portfolio(
         elif op in ("remove", "delete"):
             if not existing:
                 return {"status": "error", "message": f"سهم {clean_sym} غير موجود في محفظتك."}
-            try:
-                sb.from_("positions").update({"status": "removed"}).eq("id", existing["id"]).execute()
-            except Exception:
-                sb.from_("positions").delete().eq("id", existing["id"]).execute()
+            removed = (sb.from_("positions").update({"status": "removed"})
+                       .eq("id", existing["id"]).eq("user_id", user_id)
+                       .select("id").execute())
+            if not (removed.data or []):
+                return {"status": "error", "message": "لم تؤكد قاعدة البيانات إزالة المركز؛ راجع محفظتك."}
             return {
                 "status": "success",
                 "operation": op,
@@ -8895,14 +8915,17 @@ def _sync_manage_portfolio(
             sell_qty = _safe_float(quantity) if quantity is not None else held
             if sell_qty <= 0:
                 return {"status": "error", "message": "كمية البيع يجب أن تكون أكبر من الصفر."}
+            if sell_qty > held:
+                return {"status": "error", "message": "كمية البيع أكبر من المركز المفتوح؛ لم أسجل العملية."}
             transaction_ctx = _PORTFOLIO_TRANSACTION_CTX.get()
             execution_price = _safe_float(price, 4)
             if transaction_ctx is not None and curr_lbl == "ج.م" and sym_mkt == "EGX" and execution_price and execution_price > 0:
-                if sell_qty > held:
-                    return {"status": "error", "message": "كمية البيع أكبر من المركز المفتوح؛ لم أسجل العملية."}
                 return _atomic_egx_portfolio_trade(
                     sb, user_id, op, clean_sym, sell_qty, execution_price, existing, transaction_ctx
                 )
+            if curr_lbl == "ج.م" and execution_price and execution_price > 0:
+                return {"status": "error", "operation": op, "symbol": clean_sym,
+                        "message": "تعذر تأكيد هوية عملية البيع وإضافة عائدها للكاش؛ لم أغير المحفظة."}
             if sell_qty >= held:
                 remaining_qty = 0.0
                 update_data: Dict[str, Any] = {
@@ -9042,6 +9065,7 @@ def _sync_optimize_portfolio(
     sharia_only: bool = False,
     market: Optional[str] = None,
     telegram_user_id: Optional[int] = None,
+    capital_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run Operations Research portfolio optimization on user holdings and/or requested symbols."""
     import math as _math
@@ -9067,9 +9091,13 @@ def _sync_optimize_portfolio(
         parsed_capital = cap_val
 
     use_pf = bool(use_my_portfolio)
+    if capital_mode not in (None, "total", "additional"):
+        return {"status": "error", "message": "حدد معنى رأس المال: إجمالي المحفظة أو سيولة إضافية."}
     req_syms_raw = [str(s).strip() for s in (symbols or []) if str(s or "").strip()]
     if not req_syms_raw and not use_pf:
         use_pf = True
+    if use_pf and parsed_capital is not None and capital_mode is None:
+        return {"status": "error", "message": "هل المبلغ إجمالي رأس المال المستهدف أم سيولة إضافية فوق محفظتك؟ حدد ذلك قبل تدوير المحفظة."}
 
     effective_tg_id = telegram_user_id if telegram_user_id is not None else _TG_PORTFOLIO_CTX.get()
 
@@ -9133,9 +9161,14 @@ def _sync_optimize_portfolio(
                     .select("symbol, quantity, entry_price")
                     .eq("user_id", user_id)
                     .eq("status", "open")
-                    .limit(25)
+                    .limit(26)
                     .execute()
                 )
+                if len(pos_res.data or []) > 20:
+                    return {
+                        "status": "error",
+                        "message": "المحفظة تضم أكثر من 20 مركزاً مفتوحاً؛ لا يمكن إصدار خطة تدوير كاملة ضمن حد المحرك الحالي. اختر سوقاً أو قائمة مراكز محددة بعد مراجعة المحفظة، ولا تعتبر الخطة الجزئية خطة للمحفظة كلها.",
+                    }
                 for row in (pos_res.data or []):
                     qty = _safe_float(row.get("quantity")) or 0.0
                     raw_sym = str(row.get("symbol") or "").strip()
@@ -9152,7 +9185,11 @@ def _sync_optimize_portfolio(
     for raw_s in req_syms_raw:
         _add_resolved(raw_s, market)
 
-    resolved_pairs = resolved_pairs[:20]
+    if len(resolved_pairs) > 20:
+        return {
+            "status": "error",
+            "message": "عدد الأسهم المطلوب تدويرها يتجاوز حد 20 سهماً للمحرك. حدد قائمة أصغر صراحةً؛ لن نستبعد مراكز أو رموزاً بصمت.",
+        }
     resolved_syms = [s for s, _ in resolved_pairs]
     if not resolved_syms:
         return {
@@ -9174,6 +9211,9 @@ def _sync_optimize_portfolio(
         else:
             exch = active_ctx
     currency = currency_for_market(exch)
+    # The profile cash_balance is EGP only; never add it to Saudi/GCC holdings.
+    if use_pf and effective_tg_id is None and exch != "EGX":
+        existing_cash = 0.0
     sharia_mkt_arg = "tasi" if exch == "TADAWUL" else exch.lower()
 
     # Cross-market isolation: never mix tickers from different exchanges/currencies in one optimization run
@@ -9501,11 +9541,17 @@ def _sync_optimize_portfolio(
         })
 
     holdings_eq_pre = sum(it["existing_shares"] * it["price"] for it in candidate_items)
+    unpriced_holdings = [s for s in missing_syms if existing_shares_map.get(s, 0.0) > 0]
+    if use_pf and unpriced_holdings:
+        return {
+            "status": "error",
+            "missingSymbols": unpriced_holdings,
+            "message": "تعذر تسعير مراكز مملوكة: " + ", ".join(unpriced_holdings)
+                       + ". لا يمكن حساب إجمالي المحفظة أو تدويرها بدقة قبل توفير أسعار صالحة لها.",
+        }
     if parsed_capital is not None:
-        if use_pf and holdings_eq_pre > 0 and parsed_capital < holdings_eq_pre:
-            est_total_eq = holdings_eq_pre + existing_cash + parsed_capital
-        else:
-            est_total_eq = max(holdings_eq_pre, parsed_capital)
+        est_total_eq = (holdings_eq_pre + existing_cash + parsed_capital
+                        if use_pf and capital_mode == "additional" else parsed_capital)
     else:
         est_total_eq = holdings_eq_pre + existing_cash
 
@@ -9597,15 +9643,10 @@ def _sync_optimize_portfolio(
 
     holdings_equity = sum(a.current_shares * a.price for a in assets)
     if parsed_capital is not None:
-        if use_pf and holdings_equity > 0:
-            # If user supplies an amount smaller than current holdings, treat it as additional cash on top of holdings + existing cash;
-            # otherwise treat it as the total target equity (always >= holdings_equity so current weights never exceed 100%).
-            if parsed_capital < holdings_equity:
-                total_capital = holdings_equity + existing_cash + parsed_capital
-            else:
-                total_capital = parsed_capital
-        else:
-            total_capital = parsed_capital
+        total_capital = (holdings_equity + existing_cash + parsed_capital
+                         if use_pf and capital_mode == "additional" else parsed_capital)
+        if use_pf and capital_mode == "total" and total_capital + 0.01 < holdings_equity + existing_cash:
+            return {"status": "error", "message": "إجمالي رأس المال المحدد أقل من قيمة المراكز والسيولة المسجلة؛ حدد مبلغ السحب أو استخدم محفظة مستقلة قبل حساب التدوير."}
     elif holdings_equity + existing_cash > 0:
         total_capital = holdings_equity + existing_cash
     else:
@@ -9648,6 +9689,7 @@ def _sync_optimize_portfolio(
         "status": "success",
         "currency": currency,
         "exchange": exch,
+        "capitalMode": capital_mode if parsed_capital is not None and use_pf else ("independent" if parsed_capital is not None else "saved_portfolio"),
         "capitalAssumedDefault": bool(parsed_capital is None and (holdings_equity + existing_cash) <= 0),
         "excludedNonSharia": excluded_sharia,
         "missingSymbols": missing_syms,
@@ -9690,6 +9732,7 @@ async def execute_optimize_portfolio(
     sharia_only: bool = False,
     market: Optional[str] = None,
     telegram_user_id: Optional[int] = None,
+    capital_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     effective_tg_id = telegram_user_id if telegram_user_id is not None else _TG_PORTFOLIO_CTX.get()
     return await asyncio.to_thread(
@@ -9705,6 +9748,7 @@ async def execute_optimize_portfolio(
         sharia_only,
         market,
         effective_tg_id,
+        capital_mode,
     )
 
 
@@ -10744,6 +10788,7 @@ async def dispatch_tool(
                 min_cash_pct=arguments.get("min_cash_pct"),
                 sharia_only=bool(arguments.get("sharia_only", False)),
                 market=arguments.get("market"),
+                capital_mode=arguments.get("capital_mode"),
             )
 
         elif tool_name == "enable_autonomous_recommendations":
@@ -10766,6 +10811,16 @@ async def dispatch_tool(
                 operation=arguments.get("operation", "get"),
                 rule=arguments.get("rule"),
                 rules=arguments.get("rules"),
+            )
+
+        elif tool_name == "manage_goal":
+            from api.agentic_chat.goals import manage_goal
+            result = await asyncio.to_thread(
+                manage_goal, _get_sb(), user_id, arguments.get("operation", "list"),
+                goal_id=arguments.get("goal_id"), kind=arguments.get("kind"),
+                title=arguments.get("title"), target=arguments.get("target"),
+                deadline=arguments.get("deadline"),
+                plan_summary=arguments.get("plan_summary"), reason=arguments.get("reason"),
             )
 
         elif tool_name == "manage_automations":
