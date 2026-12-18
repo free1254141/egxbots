@@ -7514,6 +7514,41 @@ def _assess_stock_liquidity(
     }
 
 
+def _portfolio_quote(ind: Dict[str, Any], bars: List[Dict[str, Any]]) -> Tuple[Optional[float], Optional[float], Optional[str]]:
+    """Take price and daily change from one dated session; indicators are a fallback."""
+    def day(row: Dict[str, Any]) -> Optional[str]:
+        raw = str(row.get("date") or row.get("trading_date") or "")[:10]
+        try:
+            return datetime.strptime(raw, "%Y-%m-%d").date().isoformat()
+        except ValueError:
+            return None
+
+    by_day: Dict[str, float] = {}
+    for row in bars:
+        d, price = day(row), _safe_price(row.get("close"))
+        if d and price is not None and price > 0:
+            by_day.setdefault(d, price)
+    dates = sorted(by_day, reverse=True)
+    tech_date, tech_close = day(ind), _safe_price(ind.get("close"))
+    tech_close = tech_close if tech_close is not None and tech_close > 0 else None
+    tech_change = _safe_float(ind.get("change_pct"))
+    if dates and (tech_close is None or tech_date is None or dates[0] >= tech_date):
+        close = by_day[dates[0]]
+        change = ((close / by_day[dates[1]]) - 1) * 100 if len(dates) > 1 else None
+        if change is None and tech_date == dates[0] and tech_close == close:
+            change = tech_change
+        return close, round(change, 2) if change is not None else None, dates[0]
+    if tech_close is not None:
+        return tech_close, tech_change if tech_date else None, tech_date
+    return None, None, None
+
+
+def _portfolio_financial_flags(net_income: Optional[float], eps: Optional[float], book_value: Optional[float]) -> Tuple[bool, bool]:
+    # Negative ROE can come from negative equity even when earnings are positive.
+    earnings = net_income if net_income is not None else eps
+    return bool(earnings is not None and earnings < 0), bool(book_value is not None and book_value < 0)
+
+
 def _build_portfolio_view_payload(
     sb: Any,
     holdings: List[Dict[str, Any]],
@@ -7575,6 +7610,7 @@ def _build_portfolio_view_payload(
     # Key quote maps by (exchange, symbol) so overlapping tickers (e.g. EGX ADIB vs ADX ADIB.AD) never collide!
     price_map: Dict[Tuple[str, str], Optional[float]] = {}
     change_map: Dict[Tuple[str, str], Optional[float]] = {}
+    date_map: Dict[Tuple[str, str], Optional[str]] = {}
     tech_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
     wyckoff_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
@@ -7600,6 +7636,7 @@ def _build_portfolio_view_payload(
                 if s and k not in price_map:
                     price_map[k] = _safe_price(row.get("close"))
                     change_map[k] = _safe_float(row.get("change_pct"))
+                    date_map[k] = _portfolio_quote(row, [])[2]
                     tech_map[k] = row
         except Exception:
             pass
@@ -7656,7 +7693,7 @@ def _build_portfolio_view_payload(
         except Exception:
             pass
 
-        missing_egx = [s for s in egx_syms if ("EGX", s) not in price_map]
+        missing_egx = [s for s in egx_syms if not price_map.get(("EGX", s)) and not price_hist_by_sym.get(("EGX", s))]
         if missing_egx:
             try:
                 sp_res = (
@@ -7671,9 +7708,8 @@ def _build_portfolio_view_payload(
                 for row in sp_res.data or []:
                     s = str(row.get("symbol", "")).upper()
                     k = ("EGX", s)
-                    if s and k not in price_map:
-                        price_map[k] = _safe_price(row.get("close"))
-                        change_map[k] = _safe_float(row.get("change_pct"))
+                    if s and not price_map.get(k):
+                        price_map[k], change_map[k], date_map[k] = _portfolio_quote(row, [row])
             except Exception:
                 pass
 
@@ -7698,6 +7734,7 @@ def _build_portfolio_view_payload(
                 if s_norm and k not in price_map:
                     price_map[k] = _safe_price(row.get("close"))
                     change_map[k] = _safe_float(row.get("change_pct"))
+                    date_map[k] = _portfolio_quote(row, [])[2]
                     tech_map[k] = row
         except Exception:
             pass
@@ -7708,12 +7745,8 @@ def _build_portfolio_view_payload(
             for s_norm, bars in exch_ohlcv.items():
                 if bars:
                     k = (exch_code, s_norm)
-                    c0 = _safe_price(bars[0].get("close"))
-                    price_map[k] = c0
-                    if len(bars) >= 2:
-                        c1 = _safe_price(bars[1].get("close"))
-                        if c1 and c0:
-                            change_map[k] = _safe_float(((c0 - c1) / c1) * 100.0)
+                    fallback_row = bars[0] if bars else {}
+                    price_map[k], change_map[k], date_map[k] = _portfolio_quote(fallback_row, bars)
 
     enriched = []
     fcf_by_pos_key: Dict[str, Optional[float]] = {}
@@ -7725,6 +7758,14 @@ def _build_portfolio_view_payload(
         entry = _safe_price(p.get("entry_price"))
         last_price = price_map.get((mkt, s)) if (mkt, s) in price_map else price_map.get((mkt, norm_s))
         change_pct = change_map.get((mkt, s)) if (mkt, s) in change_map else change_map.get((mkt, norm_s))
+
+        quote_date = date_map.get((mkt, s)) or date_map.get((mkt, norm_s))
+        hist_rows = price_hist_by_sym.get((mkt, s)) or price_hist_by_sym.get((mkt, norm_s)) or []
+        if hist_rows:
+            indicator = tech_map.get((mkt, s)) or tech_map.get((mkt, norm_s)) or {}
+            resolved_price, resolved_change, resolved_date = _portfolio_quote(indicator, hist_rows)
+            if resolved_price is not None:
+                last_price, change_pct, quote_date = resolved_price, resolved_change, resolved_date
 
         valid_entry = entry is not None and entry > 0
         cost_basis = (qty * entry) if (qty is not None and valid_entry) else None
@@ -7757,12 +7798,7 @@ def _build_portfolio_view_payload(
         r_vol = liq_info["r_vol"]
         is_illiquid = liq_info["is_illiquid"]
         is_thin_liquidity = liq_info["is_thin_liquidity"]
-        is_loss_making = bool(
-            (f_eps is not None and f_eps < 0)
-            or (f_ni is not None and f_ni < 0)
-            or (f_roe is not None and f_roe < 0)
-        )
-        is_negative_equity = bool(f_bvps is not None and f_bvps <= 0)
+        is_loss_making, is_negative_equity = _portfolio_financial_flags(f_ni, f_eps, f_bvps)
         is_sharia = is_sharia_compliant(s, market=mkt) if mkt in ("EGX", "TADAWUL") else None
 
         sup_est, res_est, _, _ = _sanitize_support_resistance_levels(
@@ -7783,6 +7819,9 @@ def _build_portfolio_view_payload(
             "entry_price": entry,
             "last_price": last_price,
             "change_pct": change_pct,
+            "price_as_of": quote_date,
+            "net_income": f_ni,
+            "book_value_per_share": f_bvps,
             "market_value": round(market_value, 2) if market_value is not None else None,
             "cost_basis": round(cost_basis, 2) if cost_basis is not None else None,
             "profit_value": round(profit_value, 2) if profit_value is not None else None,
@@ -7829,8 +7868,14 @@ def _build_portfolio_view_payload(
     egp_positions = [p for p in enriched if (p.get("currency") or "ج.م") == "ج.م"]
     has_multi_currency = len(distinct_currs) > 1
     has_non_egp = any(c != "ج.م" for c in distinct_currs)
-    base_positions = egp_positions if (has_multi_currency and egp_positions) else enriched
-    eff_cash_for_totals = cash if (egp_positions or not has_non_egp) else 0.0
+    base_currency = "ج.م" if egp_positions else str(enriched[0].get("currency") or "ج.م")
+    base_positions = [p for p in enriched if (p.get("currency") or "ج.م") == base_currency]
+    eff_cash_for_totals = cash if base_currency == "ج.م" else 0.0
+    base_ids = {id(p) for p in base_positions}
+    quote_days = sorted({p["price_as_of"] for p in base_positions if p.get("price_as_of")})
+    price_snapshot_complete = len(quote_days) == 1 and all(
+        p.get("price_as_of") and p.get("market_value") is not None for p in base_positions
+    )
 
     has_unknown_cost = any(p["cost_basis"] is None for p in base_positions)
     total_cost = None if has_unknown_cost else sum(p["cost_basis"] or 0 for p in base_positions)
@@ -7840,7 +7885,7 @@ def _build_portfolio_view_payload(
     total_profit_pct = ((total_profit / total_cost) * 100) if (total_cost and total_cost > 0 and total_profit is not None) else None
     equity = (total_value + eff_cash_for_totals) if total_value is not None else eff_cash_for_totals
 
-    denom_w = equity if equity and equity > 0 else (total_cost if total_cost and total_cost > 0 else 0.0)
+    denom_w = equity if total_value is not None and equity > 0 else 0.0
     exit_priority_syms: List[str] = []
     trim_excess_syms: List[str] = []
     hold_core_syms: List[str] = []
@@ -7851,8 +7896,8 @@ def _build_portfolio_view_payload(
     trim_cash_freed = 0.0
 
     for item in enriched:
-        val_i = item.get("market_value") if item.get("market_value") is not None else (item.get("cost_basis") or 0.0)
-        same_totals_currency = (not (has_multi_currency and egp_positions)) or ((item.get("currency") or "ج.م") == "ج.م")
+        val_i = item.get("market_value")
+        same_totals_currency = id(item) in base_ids
         w_pct = round((float(val_i) / float(denom_w)) * 100.0, 1) if (same_totals_currency and denom_w > 0 and val_i is not None) else 0.0
         item["weight_pct"] = w_pct
         lp = _safe_price(item.get("last_price"))
@@ -7884,7 +7929,7 @@ def _build_portfolio_view_payload(
                 reasons.append("حقوق ملكية سالبة")
             if loss_mk:
                 reasons.append("شركة خاسرة وتقييم مالي ضعيف")
-            if same_totals_currency:
+            if same_totals_currency and not illq:
                 exit_cash_freed += float(val_i or 0.0)
             exit_priority_syms.append(sym_u)
         elif heavy_trim or over_and_weak:
@@ -7950,9 +7995,9 @@ def _build_portfolio_view_payload(
                     "profit_value": round(sub_pnl, 2) if sub_pnl is not None else None,
                 }
 
-    profitable_items = [p for p in enriched if p.get("profit_value") is not None and float(p["profit_value"]) > 0]
-    losing_items = [p for p in enriched if p.get("profit_value") is not None and float(p["profit_value"]) < 0]
-    breakeven_items = [p for p in enriched if p.get("profit_value") is not None and float(p["profit_value"]) == 0]
+    profitable_items = [p for p in base_positions if p.get("profit_value") is not None and float(p["profit_value"]) > 0]
+    losing_items = [p for p in base_positions if p.get("profit_value") is not None and float(p["profit_value"]) < 0]
+    breakeven_items = [p for p in base_positions if p.get("profit_value") is not None and float(p["profit_value"]) == 0]
     profitable_items_sorted = sorted(profitable_items, key=lambda x: float(x.get("profit_pct") or 0.0), reverse=True)
 
     res_payload: Dict[str, Any] = {
@@ -7969,11 +8014,17 @@ def _build_portfolio_view_payload(
         "cash_balance": round(cash, 2),
         "totals": {
             "positions_count": len(base_positions),
+            "currency": base_currency,
+            "price_as_of": quote_days[0] if price_snapshot_complete else None,
+            "price_dates": quote_days,
+            "price_snapshot_complete": price_snapshot_complete,
+            "cash": round(eff_cash_for_totals, 2),
+            "unpriced_positions_count": sum(p.get("market_value") is None for p in base_positions),
             "cost_basis": round(total_cost, 2) if total_cost is not None else None,
             "market_value": round(total_value, 2) if total_value is not None else None,
             "profit_value": round(total_profit, 2) if total_profit is not None else None,
             "profit_pct": round(total_profit_pct, 2) if total_profit_pct is not None else None,
-            "equity": round(equity, 2),
+            "equity": round(equity, 2) if total_value is not None else None,
             "profitable_positions_count": len(profitable_items),
             "profitable_symbols": [
                 f"{p['symbol']} ({float(p.get('profit_pct') or 0):+.2f}%)"
@@ -8030,8 +8081,12 @@ def _build_portfolio_view_payload(
                 "وإذا شغّلت محرك التحسين الرياضي optimize_portfolio وباع أسهم تخفيف التركّز بنسبة 100% أو نسبة مختلفة، "
                 "فاعتمد مجموع البيع الفعلي من tradeSummary في عنوان قسم تخفيف التركّز ليتطابق مع مجموع صفوف الجدول تماماً!)"
             ),
-            "current_cash_pct": round((cash / equity) * 100.0, 1) if equity and equity > 0 else 0.0,
+            "current_cash_pct": round((eff_cash_for_totals / equity) * 100.0, 1) if equity and equity > 0 else 0.0,
             "concentration_warnings": conc_warnings,
+            "indicative_only": True,
+            "unfunded_exit_symbols": [p["symbol"] for p in enriched
+                if p["rotation_action"] == "EXIT_PRIORITY"
+                and (p.get("is_illiquid") or p.get("market_value") is None)],
             "note_ar": (
                 "مصفوفة القرار الحتمية: يُمنع منعاً باتاً اقتراح شراء أو تعزيز أي سهم في do_not_buy_symbols أو exit_priority_symbols "
                 "(شركات خاسرة، حقوق ملكية سالبة، أو سيولة منعدمة). الأسهم في hold_core_symbols ذات أساسيات قوية."
@@ -9236,13 +9291,13 @@ def _sync_optimize_portfolio(
                     .select("symbol, quantity, entry_price")
                     .eq("user_id", user_id)
                     .eq("status", "open")
-                    .limit(26)
+                    .limit(101)
                     .execute()
                 )
-                if len(pos_res.data or []) > 20:
+                if len(pos_res.data or []) >= 101:
                     return {
-                        "status": "error",
-                        "message": "المحفظة تضم أكثر من 20 مركزاً مفتوحاً؛ لا يمكن إصدار خطة تدوير كاملة ضمن حد المحرك الحالي. اختر سوقاً أو قائمة مراكز محددة بعد مراجعة المحفظة، ولا تعتبر الخطة الجزئية خطة للمحفظة كلها.",
+                        "status": "error", "rotationBlocked": True,
+                        "message": "المحفظة تضم أكثر من 100 سجل مفتوح؛ لم نحسب خطة على جزء منها.",
                     }
                 for row in (pos_res.data or []):
                     qty = _safe_float(row.get("quantity")) or 0.0
@@ -9318,6 +9373,14 @@ def _sync_optimize_portfolio(
         elif usd_syms and egp_syms:
             resolved_syms = egp_syms
             excluded_diff_currency = usd_syms
+
+    fractional = [symbol for symbol in resolved_syms if abs(existing_shares_map.get(symbol, 0) - round(existing_shares_map.get(symbol, 0))) > 1e-6]
+    if use_pf and fractional:
+        return {
+            "status": "error", "rotationBlocked": True,
+            "fractionalHeldSymbols": sorted(fractional),
+            "message": "المحاكاة تتطلب وحدات أسهم صحيحة. لم نقرّب كمية مركز كسري أو نحتسب حصيلة بيعه.",
+        }
 
     # Optional Sharia filter (preserve held non-Sharia positions on portfolio rotation so wealth -> SELL, not vanished!)
     excluded_sharia: List[str] = []
@@ -9420,7 +9483,6 @@ def _sync_optimize_portfolio(
         price_rows = []
 
     returns_map = compute_returns_by_date(price_rows)
-    latest_close_map: Dict[str, float] = {}
     price_rows_by_sym: Dict[str, List[Dict[str, Any]]] = {}
     for row in price_rows:
         s_u = str(row.get("symbol") or "").strip().upper()
@@ -9428,9 +9490,6 @@ def _sync_optimize_portfolio(
             lst = price_rows_by_sym.setdefault(s_u, [])
             if len(lst) < 120:
                 lst.append(row)
-        c_val = _safe_price(row.get("close"))
-        if s_u and c_val and c_val > 0 and s_u not in latest_close_map:
-            latest_close_map[s_u] = c_val
 
     # Optional Fair Value upside map for ALL 4 markets (cached, zero extra DB queries on warm cache)
     fv_upside_map: Dict[str, float] = {}
@@ -9456,16 +9515,19 @@ def _sync_optimize_portfolio(
     # 3. Assemble AssetInput list (combining Fair Value + Fundamental Quality + Liquidity + Technical Health)
     candidate_items: List[Dict[str, Any]] = []
     missing_syms: List[str] = []
+    price_dates: Dict[str, Optional[str]] = {}
+    suspended_held: List[str] = []
     fund_summary_by_sym: Dict[str, Dict[str, Any]] = {}
     for sym in resolved_syms:
         ind = ind_map.get(sym) or {}
         meta = stock_meta.get(sym) or {}
         sf_row = fund_opt_map.get(sym) or {}
         raw_sf_data = sf_row.get("data") if isinstance(sf_row.get("data"), dict) else {}
-        price = _safe_price(ind.get("close")) or latest_close_map.get(sym)
+        price, _, price_date = _portfolio_quote(ind, price_rows_by_sym.get(sym) or [])
         if not price or not _math.isfinite(price) or price <= 0:
             missing_syms.append(sym)
             continue
+        price_dates[sym] = price_date
         atr = _safe_price(ind.get("atr_14"))
         fallback_vol = max(0.008, min(0.08, (atr / price) if (atr and price > 0) else 0.022))
 
@@ -9479,8 +9541,8 @@ def _sync_optimize_portfolio(
 
         f_score = _safe_float(sf_row.get("fund_score"))
         f_dy = _safe_float(sf_data.get("dividendYield") or sf_data.get("dividend_yield"))
-        f_eps = _safe_float(sf_data.get("eps") or sf_data.get("trailing_eps"), 4)
-        f_ni = _safe_float(sf_data.get("netIncome") or sf_data.get("net_income"), 2)
+        f_eps = _safe_float(sf_data.get("eps") if sf_data.get("eps") is not None else sf_data.get("trailing_eps"), 4)
+        f_ni = _safe_float(sf_data.get("netIncome") if sf_data.get("netIncome") is not None else sf_data.get("net_income"), 2)
         f_bvps = _safe_float(
             sf_data.get("bookValuePerShare")
             if sf_data.get("bookValuePerShare") is not None
@@ -9495,15 +9557,12 @@ def _sync_optimize_portfolio(
             else sf_data.get("free_cash_flow"),
             2,
         )
-        is_loss_making = bool(
-            (f_eps is not None and f_eps < 0)
-            or (f_ni is not None and f_ni < 0)
-            or (f_roe is not None and f_roe < 0)
-        )
-        is_negative_equity = bool(f_bvps is not None and f_bvps <= 0)
+        is_loss_making, is_negative_equity = _portfolio_financial_flags(f_ni, f_eps, f_bvps)
 
         liq_opt = _assess_stock_liquidity(price_rows_by_sym.get(sym) or [], ind, price, exch)
         zero_vol_days_10 = liq_opt["zero_vol_days_10"]
+        if use_pf and existing_shares_map.get(sym, 0) > 0 and zero_vol_days_10 >= 3 and liq_opt["avg_vol_10"] == 0:
+            suspended_held.append(sym)
         is_illiquid = liq_opt["is_illiquid"]
         r_vol = liq_opt["r_vol"]
         is_thin_liquidity = bool((not is_illiquid) and liq_opt["is_thin_liquidity"])
@@ -9621,6 +9680,8 @@ def _sync_optimize_portfolio(
         return {
             "status": "error",
             "missingSymbols": unpriced_holdings,
+            "missingHeldSymbols": unpriced_holdings,
+            "rotationBlocked": True,
             "message": "تعذر تسعير مراكز مملوكة: " + ", ".join(unpriced_holdings)
                        + ". لا يمكن حساب إجمالي المحفظة أو تدويرها بدقة قبل توفير أسعار صالحة لها.",
         }
@@ -9716,6 +9777,25 @@ def _sync_optimize_portfolio(
             "message": "لم يتم العثور على أسعار متاحة للرموز المطلوبة في قاعدة البيانات.",
         }
 
+
+    if use_pf and suspended_held:
+        return {
+            "status": "error",
+            "rotationBlocked": True,
+
+            "zeroLiquidityHeldSymbols": sorted(suspended_held),
+            "message": "لم تُحسب خطة تدوير كاملة: توجد مراكز بلا سعر موثوق أو بلا تداول كافٍ. لم تُحسب حصيلة بيع افتراضية لهذه المراكز.",
+        }
+    sessions = sorted({value for value in price_dates.values() if value})
+    quote_complete = len(sessions) == 1 and all(price_dates.get(a.symbol) for a in assets)
+    if use_pf and len(sessions) > 1:
+        return {
+            "status": "error",
+            "rotationBlocked": True,
+            "priceDates": sessions,
+            "message": "لم تُحسب خطة تدوير: أسعار المراكز من جلسات مختلفة، ولا يمكن مطابقة حصيلة البيع والشراء على لقطة واحدة.",
+        }
+
     holdings_equity = sum(a.current_shares * a.price for a in assets)
     if parsed_capital is not None:
         total_capital = (holdings_equity + existing_cash + parsed_capital
@@ -9791,6 +9871,11 @@ def _sync_optimize_portfolio(
             else {}
         ),
         "optimization": res,
+        "portfolioRotation": use_pf,
+        "priceAsOf": sessions[0] if quote_complete else None,
+        "priceSnapshotComplete": quote_complete,
+        "startingCash": round(total_capital - holdings_equity, 2),
+        "beforeHoldingsValue": round(holdings_equity, 2),
         "disclaimerAr": "نتائج المحاكاة الرياضية (بحوث العمليات) أداة تحليل كمي لإدارة المخاطر والتنويع لأغراض البحث والتعليم الشخصي فقط، وليست توصية استثمارية أو ضماناً للعائد.",
     }
 
@@ -9810,7 +9895,7 @@ async def execute_optimize_portfolio(
     capital_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     effective_tg_id = telegram_user_id if telegram_user_id is not None else _TG_PORTFOLIO_CTX.get()
-    return await asyncio.to_thread(
+    result = await asyncio.to_thread(
         _sync_optimize_portfolio,
         user_id,
         symbols,
@@ -9825,6 +9910,10 @@ async def execute_optimize_portfolio(
         effective_tg_id,
         capital_mode,
     )
+    if use_my_portfolio or not any(str(sym or "").strip() for sym in (symbols or [])):
+        return {**result, "portfolioRotation": True}
+    return result
+
 
 
 # ---------------------------------------------------------------------------

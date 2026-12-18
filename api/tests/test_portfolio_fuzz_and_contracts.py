@@ -223,11 +223,14 @@ def test_saved_portfolio_sharia_rotation_preserves_wealth_and_emits_sells() -> N
 
     assert res["status"] == "success"
     opt = res["optimization"]
-    # HDBK (52,000) + EFID (15,000) + TMGH (40,000) + cash (10,000) = 117,000 MUST NOT shrink by 52,000!
-    assert opt["totalCapital"] == pytest.approx(117000.0, abs=10.0)
+    # Latest dated closes include the held non-Sharia position until its simulated sale.
+    latest = {r["symbol"]: r["close"] for r in price_rows if r["date"] == dates[-1]}
+    expected = 10_000 + 1_000 * latest["HDBK"] + 500 * latest["EFID"] + 500 * latest["TMGH"]
+    assert opt["totalCapital"] == pytest.approx(expected, abs=0.01)
     by_sym = {r["symbol"]: r for r in opt["allocations"]}
     assert by_sym["HDBK"]["action"] == "SELL"
     assert by_sym["HDBK"]["targetShares"] == 0
+    assert by_sym["HDBK"]["tradeValue"] == pytest.approx(1_000 * latest["HDBK"], abs=0.01)
     assert "HDBK" in opt["tradeSummary"]["sellSymbols"]
 
 

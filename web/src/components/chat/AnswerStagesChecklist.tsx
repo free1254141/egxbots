@@ -38,7 +38,7 @@ export function AnswerStagesChecklist({
                         <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
                         <span>
                             {language === "ar"
-                                ? `اكتملت مراحل التحليل والتحقق (${stages.length}/${stages.length})`
+                                ? `اكتملت مراحل التحليل (${stages.length}/${stages.length})`
                                 : `Analysis stages completed (${stages.length}/${stages.length})`}
                         </span>
                     </span>

@@ -1040,23 +1040,29 @@ const DONUT_COLORS = ["#0ea5e9", "#10b981", "#f59e0b", "#a855f7", "#ec4899", "#0
  */
 export function PortfolioVisualCard({ portfolio }: { portfolio: PortfolioVisualInput }) {
     const positions = portfolio?.positions || [];
-    const markets = useMemo(() => {
-        const seen = new Set<string>();
+    const groups = useMemo(() => {
+        const grouped = new Map<string, { market: string; currency: string; rows: typeof positions }>();
         for (const p of positions) {
-            if (p.market) seen.add(p.market);
+            const market = p.market || "EGX";
+            const curr = p.currency || (market === "TASI" ? "ر.س" : "ج.م");
+            const key = market + "|" + curr;
+            if (!grouped.has(key)) grouped.set(key, { market, currency: curr, rows: [] });
+            grouped.get(key)!.rows.push(p);
         }
-        return seen.size > 0 ? Array.from(seen) : ["EGX"];
+        return Array.from(grouped, ([key, value]) => ({ key, ...value }));
     }, [positions]);
 
-    const [activeMarket, setActiveMarket] = useState<string>(markets[0] || "EGX");
-    if (positions.length === 0) return null;
+    const [activeMarket, setActiveMarket] = useState(groups[0]?.key || "EGX|ج.م");
+    const selected = groups.find((group) => group.key === activeMarket) ?? groups[0];
+    if (!selected) return null;
 
-    const currentMkt = markets.includes(activeMarket) ? activeMarket : markets[0];
-    const mktPositions = positions.filter((p) => (p.market || "EGX") === currentMkt);
-    const currency = mktPositions[0]?.currency || (currentMkt === "TASI" ? "ر.س" : "ج.م");
+    const { market: currentMkt, currency, rows: mktPositions } = selected;
+    const hasPriceDates = mktPositions.some((p) => p.price_as_of !== undefined);
+    const dates = new Set(mktPositions.map((p) => p.price_as_of).filter(Boolean));
+    const incomplete = mktPositions.some((p) => typeof p.market_value !== "number" || !Number.isFinite(p.market_value))
+        || (hasPriceDates && (dates.size !== 1 || mktPositions.some((p) => !p.price_as_of)));
 
-    // Cash balance belongs to EGP base cash when dual-market
-    const cashVal = currentMkt === "EGX" && typeof portfolio.cash_balance === "number" && portfolio.cash_balance > 0
+    const cashVal = currentMkt === "EGX" && currency === "ج.م" && typeof portfolio.cash_balance === "number" && portfolio.cash_balance > 0
         ? portfolio.cash_balance
         : 0;
 
@@ -1104,19 +1110,20 @@ export function PortfolioVisualCard({ portfolio }: { portfolio: PortfolioVisualI
                     <span>توزيع أوزان المحفظة والأرباح ({currentMkt})</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                    {markets.length > 1 &&
-                        markets.map((m) => (
+                    {groups.length > 1 &&
+                        groups.map((group) => (
                             <button
-                                key={m}
+                                key={group.key}
                                 type="button"
-                                onClick={() => setActiveMarket(m)}
+                                onClick={() => setActiveMarket(group.key)}
                                 className={`px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer ${
-                                    currentMkt === m
+                                    selected.key === group.key
                                         ? "bg-amber-500/20 border-amber-500/50 text-amber-800 dark:text-amber-300"
                                         : "border-zinc-300 dark:border-white/15 text-zinc-500"
                                 }`}
                             >
-                                {m}
+                                {groups.filter((other) => other.market === group.market).length > 1
+                                    ? group.market + " (" + group.currency + ")" : group.market}
                             </button>
                         ))}
                     {topWeightPct >= 40 && topPos && (
@@ -1126,6 +1133,10 @@ export function PortfolioVisualCard({ portfolio }: { portfolio: PortfolioVisualI
                     )}
                 </div>
             </div>
+            {!incomplete && dates.size === 1 && <div className="text-[10px] text-zinc-500">أسعار جلسة {Array.from(dates)[0]}</div>}
+            {incomplete && <div role="status" className="text-xs text-amber-700 dark:text-amber-300">الأوزان غير متاحة: بعض الأسعار ناقصة أو من جلسات مختلفة.</div>}
+            {!incomplete && <>
+
 
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
                 {totalCapital > 0 && (
@@ -1198,6 +1209,7 @@ export function PortfolioVisualCard({ portfolio }: { portfolio: PortfolioVisualI
                     )}
                 </div>
             </div>
+            </>}
         </div>
     );
 }

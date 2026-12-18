@@ -590,8 +590,10 @@ def test_tadawul_multimarket_routing_telegram_portfolio_capital_and_guards():
         assert too_small["status"] == "error"
         assert res_tg["status"] == "success"
         assert res_tg["optimization"]["hasExistingHoldings"] is True
-        # holdings = 1000*28 + 200*90 = 46,000 + existing_cash 5,000 + top-up 20,000 = 71,000
-        assert res_tg["optimization"]["totalCapital"] == pytest.approx(71000.0, abs=1.0)
+        # Dated prices outrank undated indicators: 1000 and 200 shares, 5k cash and 20k top-up.
+        positions_at_close = sum(qty * max((r for r in saudi_prices if r["symbol"] == symbol), key=lambda r: r["date"])["close"]
+                                 for symbol, qty in [("2222", 1000), ("1120", 200)])
+        assert res_tg["optimization"]["totalCapital"] == pytest.approx(positions_at_close + 25_000, abs=0.01)
         assert res_tg["capitalMode"] == "additional"
         assert sum(a["currentWeightPct"] for a in res_tg["optimization"]["allocations"]) <= 100.0
 

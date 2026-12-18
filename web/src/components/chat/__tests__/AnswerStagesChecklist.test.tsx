@@ -90,7 +90,7 @@ describe("AnswerStagesChecklist & Stage State Progression", () => {
 
         // Collapses to concise summary pill after streaming completes
         expect(screen.queryByTestId("answer-stages-checklist")).toBeNull();
-        const expandBtn = screen.getByText("اكتملت مراحل التحليل والتحقق (4/4)");
+        const expandBtn = screen.getByText("اكتملت مراحل التحليل (4/4)");
         fireEvent.click(expandBtn);
 
         expect(screen.getByTestId("answer-stages-checklist")).toBeTruthy();

@@ -529,3 +529,21 @@ describe("StockVisuals & Website Chat Visual Enrichment", () => {
         expect(screen.getByText(/146 سهم/)).toBeTruthy();
     });
 });
+
+test("portfolio chart separates EGP cash from USD and withholds incomplete weights", () => {
+    render(<PortfolioVisualCard portfolio={{
+        cash_balance: 5000,
+        positions: [
+            ...Array.from({ length: 60 }, (_, i) => ({ symbol: "FIX" + i, market: "EGX", currency: "ج.م", market_value: 1000, price_as_of: "2026-12-16" })),
+            { symbol: "USD1", market: "EGX", currency: "$", market_value: 200, price_as_of: "2026-12-16" },
+            { symbol: "TASI1", market: "TASI", currency: "ر.س", market_value: null, price_as_of: null },
+        ],
+    }} />);
+    expect(screen.getByText("65,000")).toBeTruthy();
+    expect(screen.getByText("أسعار جلسة 2026-12-16")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "EGX ($)" }));
+    expect(screen.getByText("200")).toBeTruthy();
+    expect(screen.queryByText("65,000")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "TASI" }));
+    expect(screen.getByRole("status").textContent).toMatch(/الأوزان غير متاحة/);
+});

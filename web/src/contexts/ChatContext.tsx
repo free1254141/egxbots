@@ -277,6 +277,7 @@ export type ChatTable = {
                 currency?: string;
                 quantity?: number | null;
                 market_value?: number | null;
+                price_as_of?: string | null;
                 cost_basis?: number | null;
                 profit_value?: number | null;
                 profit_pct?: number | null;

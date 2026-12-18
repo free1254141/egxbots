@@ -38,7 +38,7 @@ from api.agentic_chat.tools_execution import (
     set_portfolio_transaction_context,
 )
 from api.agentic_chat.auth_guard import filter_output, strip_dsml
-from api.agentic_chat.output_guard import verify_and_guard_reply
+from api.agentic_chat.output_guard import render_verified_portfolio_rotation, verify_and_guard_reply
 from api.agentic_chat.vision import (
     analyze_image,
     prepare_image_data_url,
@@ -332,11 +332,12 @@ def _collect_structured_outputs(
                     "currency": p.get("currency") or "ج.م",
                     "quantity": p.get("quantity"),
                     "market_value": p.get("market_value"),
+                    "price_as_of": p.get("price_as_of"),
                     "cost_basis": p.get("cost_basis"),
                     "profit_value": p.get("profit_value"),
                     "profit_pct": p.get("profit_pct"),
                 }
-                for p in result["positions"][:20]
+                for p in result["positions"]
                 if isinstance(p, dict) and p.get("symbol")
             ],
         }
@@ -1033,6 +1034,9 @@ def _graceful_fallback_reply(tool_payloads: List[Dict[str, Any]]) -> str:
     verified data (portfolio view / rotation), summarise it deterministically;
     otherwise return a short apology with clear next steps.
     """
+    rotation_reply = render_verified_portfolio_rotation(tool_payloads)
+    if rotation_reply is not None:
+        return rotation_reply
     for payload in reversed(tool_payloads or []):
         if not isinstance(payload, dict):
             continue

@@ -2056,12 +2056,119 @@ def _fix_fair_value_direction_inversion(
     return "\n".join(new_lines), list(dict.fromkeys(warnings_out))
 
 
+def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> Optional[str]:
+    """Saved-portfolio rotations render directly from reconciled tool data, not generated prose."""
+    import math
+
+    event = next((p for p in reversed(tool_payloads or []) if isinstance(p, dict) and p.get("portfolioRotation") is True), None)
+    if event is None:
+        # A bare portfolio lookup cannot establish an execution plan. Preserve unrelated multi-tool replies.
+        actual = [p for p in tool_payloads or [] if isinstance(p, dict)]
+        if len(actual) != 1 or actual[0].get("operation") != "view":
+            return None
+        totals = actual[0].get("totals") or {}
+        if "price_snapshot_complete" not in totals:
+            return None
+        if not totals.get("price_snapshot_complete"):
+            return "لقطة المحفظة غير مكتملة: بعض الأسعار ناقصة أو من جلسات مختلفة. لم تُحسب أوزان موثوقة أو خطة بيع وشراء."
+        currency = str(totals.get("currency") or "")
+        pnl = totals.get("profit_value")
+        pnl_line = f" وصافي الربح/الخسارة غير المحققة **{float(pnl):+,.2f} {currency}**." if pnl is not None else "."
+        return (
+            f"### لقطة المحفظة • أسعار جلسة {totals['price_as_of']}\n"
+            f"قيمة **{totals['positions_count']}** مراكز: **{totals['market_value']:,.2f}**، "
+            f"الكاش **{totals['cash']:,.2f}**، والإجمالي **{totals['equity']:,.2f} {currency}**{pnl_line}\n"
+            "دي لقطة تقييم، مش خطة تدوير. لم تُحسب أوامر بيع أو شراء."
+        )
+    if event.get("requires_private_chat"):
+        return "تدوير المحفظة متاح في المحادثة الخاصة حفاظًا على بياناتك. افتح [المحادثة الخاصة](https://t.me/egxbots_bot?start=b2b_portfolio)."
+    if event.get("requires_login"):
+        return "سجّل دخولك أولًا حتى أقدر أقرأ محفظتك وأحسب محاكاة التدوير."
+    if event.get("status") != "success":
+        missing = ", ".join(str(s) for s in (event.get("missingHeldSymbols") or []))
+        stalled = ", ".join(str(s) for s in (event.get("zeroLiquidityHeldSymbols") or []))
+        dates = event.get("priceDates") or []
+        fractional = event.get("fractionalHeldSymbols") or []
+        if fractional:
+            return "لم تُحسب خطة تدوير: توجد كميات غير صحيحة كوحدات كاملة في " + "، ".join(fractional) + ". لم نقرّبها."
+        if missing or stalled:
+            return ("لم تُحسب خطة تدوير كاملة؛ لم أعتبر المراكز الناقصة حصيلة بيع."
+                    + (f" بلا سعر: {missing}." if missing else "")
+                    + (f" بلا تداول كافٍ: {stalled}." if stalled else ""))
+        if len(dates) > 1:
+            return "لم تُحسب خطة تدوير؛ أسعار المراكز من جلسات مختلفة: " + "، ".join(dates) + "."
+        return "لم تُحسب خطة تدوير متحققة. راجع توافر أسعار المراكز وحدّ المحفظة (20 سهمًا مختلفًا)، وإذا حددت مبلغًا إضافيًا وضّح هل هو إيداع جديد أم إجمالي مستهدف."
+    opt = event.get("optimization") or {}
+    ts = opt.get("tradeSummary") or {}
+    rows = opt.get("allocations") or []
+    if not event.get("priceSnapshotComplete") or not event.get("priceAsOf"):
+        return "الأسعار لا تحتوي على تاريخ جلسة موحّد ومتحقق لكل المراكز، لذلك لن أعرض خطة بيع وشراء على إنها جاهزة للتنفيذ."
+    try:
+        funding = float(event["startingCash"])
+        proceeds, purchases = float(ts["totalSellValue"]), float(ts["totalBuyValue"])
+        net, fees = float(opt["cashAfterFees"]), float(opt["estimatedFees"])
+        before, after, gross_cash = float(event["beforeHoldingsValue"]), float(opt["investedAmount"]), float(opt["leftoverCash"])
+        if not rows or not all(math.isfinite(v) for v in (funding, proceeds, purchases, net, fees, before, after, gross_cash)):
+            raise ValueError("incomplete plan")
+        if any(v < 0 for v in (funding, proceeds, purchases, net, fees, before, after, gross_cash)):
+            raise ValueError("negative cash or fees")
+        if abs(funding + proceeds - purchases - gross_cash) > 0.1 or abs(gross_cash - fees - net) > 0.02:
+            raise ValueError("cash does not reconcile")
+        if abs(before + funding - after - gross_cash) > 0.1:
+            raise ValueError("equity does not reconcile")
+        if (abs(sum(float(r["tradeValue"]) for r in rows if r["action"] == "SELL") - proceeds) > 0.02
+                or abs(sum(float(r["tradeValue"]) for r in rows if r["action"] == "BUY") - purchases) > 0.02):
+            raise ValueError("trade totals do not reconcile")
+
+        names = {"BUY": "شراء", "SELL": "بيع", "HOLD": "احتفاظ", "SKIP": "بدون عملية"}
+        table = []
+        for r in rows:
+            symbol = str(r["symbol"])
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", symbol):
+                raise ValueError("invalid symbol")
+            old_shares, new_shares = int(r["currentShares"]), int(r["targetShares"])
+            delta = int(r["deltaShares"])
+            action = r["action"]
+            if (delta != new_shares - old_shares or min(old_shares, new_shares) < 0
+                    or (delta > 0 and action != "BUY") or (delta < 0 and action != "SELL")
+                    or (delta == 0 and action not in ("HOLD", "SKIP"))):
+                raise ValueError("invalid share counts")
+            old_w, new_w = float(r["currentWeightPct"]), float(r["actualWeightPct"])
+            if not all(math.isfinite(v) and 0 <= v <= 100.1 for v in (old_w, new_w)):
+                raise ValueError("invalid weights")
+            table.append(f"| {symbol} | {old_w:.1f}% | {new_w:.1f}% | {names[action]} | {abs(delta):,} | {float(r['tradeValue']):,.2f} |")
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return "خطة التدوير لم تجتز مطابقة الأسهم والقيمة والكاش بعد العمولة، لذلك لم أعرض أوامر بيع أو شراء غير متحققة."
+
+    excluded = [str(x["symbol"]) for x in event.get("excludedCrossMarket", []) if isinstance(x, dict) and x.get("symbol")]
+    excluded += [str(x) for x in event.get("excludedDifferentCurrency", [])]
+    excluded += [str(x) for x in event.get("missingSymbols", [])]
+    scope = ("\n- خارج هذه المحاكاة لاختلاف السوق أو العملة أو غياب السعر: " + "، ".join(excluded) + ".") if excluded else ""
+    currency = str(event.get("currency") or "")
+    return (
+        f"### محاكاة تدوير المحفظة • أسعار جلسة {event['priceAsOf']}\n"
+        f"- قيمة المراكز قبل التدوير: **{before:,.2f}**، والكاش المتاح للمحاكاة: **{funding:,.2f} {currency}**.\n"
+        f"- مبيعات **{proceeds:,.2f}**، مشتريات **{purchases:,.2f}**، عمولة تقديرية **{fees:,.2f}**، "
+        f"والكاش بعد العمولة **{net:,.2f} {currency}**."
+        f"{scope}\n\n"
+        f"| السهم | الوزن قبل | الوزن بعد | الإجراء | الكمية | القيمة ({currency}) |\n"
+        "|---|---:|---:|---|---:|---:|\n" + "\n".join(table)
+        + ("\n\n**تنبيهات السيولة:** " + "؛ ".join(str(r["executionPlan"]["noteAr"]) for r in rows
+           if isinstance(r.get("executionPlan"), dict) and r["executionPlan"].get("noteAr"))
+           if any(isinstance(r.get("executionPlan"), dict) and r["executionPlan"].get("noteAr") for r in rows) else "")
+        + "\n\nدي محاكاة على أسعار الجلسة المذكورة، مش أسعار تنفيذ مؤكدة. لم تُنفّذ أي عملية."
+    )
+
+
 def verify_and_guard_reply(
     reply: str,
     tool_payloads: List[Dict[str, Any]],
     market: str = "EGX",
 ) -> Dict[str, Any]:
     """Verify and enforce deterministic factual guardrails on the generated reply."""
+    rotation_reply = render_verified_portfolio_rotation(tool_payloads)
+    if rotation_reply is not None:
+        return {"reply": rotation_reply, "warnings": [], "block_cache": True, "prepended_warning": False}
     guarded = str(reply or "")
     warnings: List[str] = []
     block_cache = False

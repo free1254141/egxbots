@@ -1037,10 +1037,20 @@ def optimize_portfolio_or(
             row_dict["exclusionReason"] = a.exclusion_reason
         if action in ("BUY", "SELL") and abs(delta_sh) > 0 and a.avg_daily_volume and math.isfinite(float(a.avg_daily_volume)) and float(a.avg_daily_volume) > 0:
             adv = float(a.avg_daily_volume)
-            participation_cap = max(1, int(0.10 * adv))
+            participation_cap = int(0.10 * adv)
+            if participation_cap < 1:
+                row_dict["executionPlan"] = {
+                    "sessions": None,
+                    "sharesPerSession": None,
+                    "participationPct": None,
+                    "noteAr": "حجم التداول الحالي لا يسمح حتى بسهم واحد ضمن حد المشاركة 10%؛ راجع السيولة قبل التنفيذ.",
+                }
+                execution_notes.append(row_dict["executionPlan"]["noteAr"])
+                allocations.append(row_dict)
+                continue
             raw_sessions = max(1, int(math.ceil(abs(delta_sh) / participation_cap)))
             if raw_sessions > 1:
-                eff_sessions = min(raw_sessions, 15)
+                eff_sessions = raw_sessions
                 shares_per_session = int(math.ceil(abs(delta_sh) / eff_sessions))
                 daily_vol_frac = math.sqrt(max(float(cov[i, i]), 0.0) / 252.0)
                 q_over_adv = abs(delta_sh) / max(adv, 1.0)
@@ -1054,7 +1064,8 @@ def optimize_portfolio_or(
                     "sessions": eff_sessions,
                     "rawSessions": raw_sessions,
                     "sharesPerSession": shares_per_session,
-                    "participationPct": round(min(100.0, (abs(delta_sh) / adv) * 100.0), 1),
+                    "participationPct": round((shares_per_session / adv) * 100.0, 1),
+                    "orderVsDailyVolumePct": round((abs(delta_sh) / adv) * 100.0, 1),
                     "estImpactBps": est_impact_bps,
                     "noteAr": note_ar,
                 }
