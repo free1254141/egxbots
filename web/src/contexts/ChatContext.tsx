@@ -1,5 +1,8 @@
 "use client";
 
+import { hasVerifiedAnswerOutcome, type VerifiedWebReply } from "@/lib/trial-visible-reply";
+import type { StockQuoteEvidence } from "@/lib/ai/stock-quote-presentation";
+
 
 
 import { createContext, useContext, useState, ReactNode, useEffect, useCallback, useRef } from "react";
@@ -232,6 +235,10 @@ export type ChatTable = {
 
     data_time?: string;
 
+    stock_quote?: StockQuoteEvidence;
+
+    stock_quotes?: StockQuoteEvidence[];
+
     charts?: Record<string, {
         series: Array<{ d: string; c: number; v?: number | null }>;
         ema50?: number | null;
@@ -240,6 +247,7 @@ export type ChatTable = {
     }>;
 
     visuals?: {
+        stock_quote?: StockQuoteEvidence;
         comparison?: Array<{
             symbol: string;
             name_ar?: string;
@@ -308,8 +316,13 @@ export type ChatTable = {
         fair_value?: Array<{
             symbol: string;
             currency?: string;
-            current_price: number;
-            fair_value: number;
+            current_price: number | null;
+            fair_value: number | null;
+            technical_benchmark?: number | null;
+            valuation_quality?: "fundamental" | "technical_only" | "unavailable" | null;
+            price_session_date?: string | null;
+            fundamentals_updated_at?: string | null;
+            formula_substitution_ar?: string | null;
             upside_pct?: number | null;
             status?: string;
             model?: string;
@@ -525,6 +538,7 @@ export const EXPERIMENTAL_AI_MODELS = [
 
 
 interface ChatContextType {
+    verifiedWebReply: VerifiedWebReply | null;
 
     isOpen: boolean;
 
@@ -808,6 +822,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
 
     const [isOpen, setIsOpen] = useState(false);
+    const [verifiedWebReply, setVerifiedWebReply] = useState<VerifiedWebReply | null>(null);
 
     const [messages, setMessages] = useState<ChatMessage[]>([]);
 
@@ -2187,6 +2202,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
 
 
+        const markVerifiedWebReply = (verified: boolean) => {
+            if (!verified || !userId || accessOwnerRef.current !== userId || !currentSessionId ||
+                isVoice || isVoiceNote || isVoiceCall || !assistantMsg.content.trim()) return;
+            setVerifiedWebReply({
+                owner: userId, sessionId: currentSessionId, messageId: assistantMsgId, completedAt: Date.now(),
+            });
+        };
+
         const updateAssistantMsgInState = (updatedMsg: ChatMessage) => {
 
             setSessionMessages(currentSessionId!, prevMsgs => {
@@ -2491,6 +2514,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                 updateAssistantMsgInState(assistantMsg);
 
                 flushStoredMessages(currentSessionId);
+                markVerifiedWebReply(typeof data.reply === "string" && hasVerifiedAnswerOutcome(data));
 
                 return assistantMsg.content;
 
@@ -2511,6 +2535,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             let lastRenderTime = 0;
 
             let receivedDone = false;
+            let receivedVerifiedAnswer = false;
 
             let receivedError = false;
 
@@ -2671,6 +2696,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                             } else if (currentEventName === "done" || parsed.type === "done" || parsed.event === "done") {
 
                                 receivedDone = true;
+                                receivedVerifiedAnswer = hasVerifiedAnswerOutcome(parsed);
 
                                 publishChartActions(parsed.chart_actions, requestChartContext, requestChartOwner, requestChartGeneration);
 
@@ -2870,6 +2896,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             updateAssistantMsgInState(assistantMsg);
 
             flushStoredMessages(currentSessionId);
+            markVerifiedWebReply(receivedVerifiedAnswer && receivedDone && !receivedError);
 
             return assistantMsg.content;
 
@@ -2933,6 +2960,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     return (
 
         <ChatContext.Provider value={{
+
+            verifiedWebReply: verifiedWebReply?.owner === userId ? verifiedWebReply : null,
 
             isOpen,
 

@@ -79,7 +79,7 @@ class MemoryPortfolio:
 
 @pytest.fixture
 def run_tools():
-    def run(db):
+    def run(db, min_cash_pct=None):
         with (
             patch.object(te, "_get_sb", return_value=db),
             patch.object(te, "_get_sb_for_market", return_value=db),
@@ -88,7 +88,7 @@ def run_tools():
             patch("api.routers.offload_public._get_fair_value", return_value={}),
         ):
             saved = te._build_portfolio_view_payload(db, db.holdings, [], db.data["profiles"][0]["cash_balance"])
-            plan = asyncio.run(te.execute_optimize_portfolio("portfolio-test", use_my_portfolio=True, market="EGX"))
+            plan = asyncio.run(te.execute_optimize_portfolio("portfolio-test", use_my_portfolio=True, market="EGX", min_cash_pct=min_cash_pct))
         return saved, plan
     return run
 
@@ -208,3 +208,19 @@ def test_large_order_never_speeds_past_ten_percent_daily_volume():
     assert block["sharesPerSession"] <= 1_000
     assert block["participationPct"] <= 10
     assert rows["LOW"]["executionPlan"]["sessions"] is None
+
+@pytest.mark.parametrize("min_cash_pct", [10.0, 10.05, 43.0])
+def test_cash_floor_uses_actual_integer_orders_and_final_fees(run_tools, min_cash_pct):
+    _, plan = run_tools(MemoryPortfolio(12, 20), min_cash_pct)
+    assert plan["status"] == "success", plan
+    opt = plan["optimization"]
+    assert opt["cashAfterFees"] >= opt["postFeeEquity"] * min_cash_pct / 100
+    assert opt["cashAfterFees"] >= opt["requiredCashAfterFees"]
+    rendered = verify_and_guard_reply("generated", [plan])["reply"]
+    assert " | سعر السهم " in rendered
+    assert "لم تُنفّذ أي عملية" in rendered
+    # A reconciled but noncompliant plan must never publish its execution rows.
+    opt["constraints"]["minCashPct"] = min(80, opt["cashAfterFeesPct"] + 0.5)
+    rejected = verify_and_guard_reply("generated", [plan])["reply"]
+    assert "الحد الأدنى المطلوب للكاش" in rejected
+    assert "| السهم |" not in rejected

@@ -352,14 +352,25 @@ class TestPositionSizingDeterministic:
         assert r["remaining_cash"] == 8.22
         assert r["total_cost"] <= 1000.0
 
-    def test_size_with_symbol_uses_db_price(self):
-        from api.agentic_chat.tools_execution import _sync_calculate_position
+    def test_size_with_symbol_uses_db_price(self, monkeypatch):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
 
-        r = _sync_calculate_position("CRST", cash=1000)
+        from api.agentic_chat import tools_execution as te
+
+        sb = Mock()
+        table = sb.from_.return_value
+        query = table.select.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value
+        query.execute.return_value = SimpleNamespace(data=[{"close": 10.0}])
+        monkeypatch.setattr(te, "_get_sb", lambda: sb)
+
+        r = te._sync_calculate_position("CRST", cash=1000)
+        sb.from_.assert_called_once_with("stock_technical_indicators")
+        table.select.return_value.eq.return_value.eq.assert_called_once_with("symbol", "CRST")
         assert r["status"] == "success"
-        assert r["quantity"] > 0
-        assert r["price"] > 0
-        assert r["remaining_cash"] >= 0
+        assert r["quantity"] == 99
+        assert r["price"] == 10.0
+        assert r["remaining_cash"] == 8.22
 
     def test_missing_price_and_symbol_returns_clear_error(self):
         from api.agentic_chat.tools_execution import _sync_calculate_position
@@ -498,7 +509,7 @@ class TestChatArchiveVisibility:
     def _router_src(self) -> str:
         from pathlib import Path
 
-        return Path(r"E:\stokscan_AI\api\agentic_chat\router.py").read_text(encoding="utf-8")
+        return (Path(__file__).resolve().parents[2] / "api/agentic_chat/router.py").read_text(encoding="utf-8")
 
     def test_save_payload_revives_deleted_session(self):
         src = self._router_src()
@@ -511,9 +522,7 @@ class TestChatArchiveVisibility:
         assert "limit(20)" not in src
 
     def test_user_delete_is_soft_and_keeps_messages(self):
-        from pathlib import Path
-
-        src = Path(r"E:\stokscan_AI\api\agentic_chat\router.py").read_text(encoding="utf-8")
+        src = self._router_src()
         start = src.index("async def delete_session")
         fn = src[start:start + 3000]
         assert "retained_for_review" in fn
@@ -522,8 +531,7 @@ class TestChatArchiveVisibility:
     def test_admin_purge_is_the_only_hard_delete_and_requires_admin(self):
         from pathlib import Path
 
-        src = Path(
-            r"E:\stokscan_AI\web\src\app\api\admin\ai-chatbot\delete-user-chats\route.ts"
-        ).read_text(encoding="utf-8")
+        src = (Path(__file__).resolve().parents[2] /
+               "web/src/app/api/admin/ai-chatbot/delete-user-chats/route.ts").read_text(encoding="utf-8")
         assert "requireAdmin" in src
         assert 'from("ai_chat_messages").delete()' in src

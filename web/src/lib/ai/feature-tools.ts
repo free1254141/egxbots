@@ -89,15 +89,19 @@ export async function executeFairValueTool(args: any, db: any): Promise<any> {
           sector_ar: val.sectorAr,
           date: val.date,
           close: val.currentPrice,
-          fair_value: val.fairValue,
-          upside_pct: val.upsidePct,
+          fair_value: val.valuation_quality === "fundamental" ? val.fairValue : null,
+          upside_pct: val.valuation_quality === "fundamental" ? val.upsidePct : null,
+          valuation_quality: val.valuation_quality,
+          technical_benchmark: val.valuation_quality === "technical_only" ? val.fairValue : null,
+          fundamentals_updated_at: val.fundamentals_updated_at,
+          price_session_date: val.price_session_date,
           status: val.status,
           status_ar:
             val.status === "undervalued"
               ? "أقل من السعر العادل (رخيص) 🟢"
               : val.status === "overvalued"
               ? "أعلى من السعر العادل (متضخم) 🔴"
-              : "في النطاق العادل ⚖️",
+              : val.status === "fair" ? "في النطاق العادل ⚖️" : "لا يوجد تقييم أساسي مدعوم",
           model_type: val.modelType,
           model_label_ar: val.modelLabelAr,
           formula_ar: val.formulaSubstitutionAr,
@@ -141,7 +145,7 @@ export async function executeFairValueTool(args: any, db: any): Promise<any> {
       report = computeFairValueReport(fundRes.data || [], indRes.data || []);
     }
 
-    let candidates = report.stocks || [];
+    let candidates = (report.stocks || []).filter((s: any) => s.valuation_quality === "fundamental");
     if (shariaOnly) {
       candidates = candidates.filter((s: any) => s.isSharia);
     }
@@ -485,7 +489,8 @@ export async function executeRebalancePortfolioTool(
       distScore >= 60 || Number(wyckoff.consecutive_dist_days || 0) >= 3;
     const belowAverages =
       ind?.ema_50 && ind?.ema_200 && close < ind.ema_50 && close < ind.ema_200;
-    const isOvervalued = val.upsidePct < -15;
+    const hasValuation = val.valuation_quality === "fundamental";
+    const isOvervalued = hasValuation && val.upsidePct < -15;
 
     const isDeadCapital =
       isDistributing || (belowAverages && (plPct === null || plPct < -8)) || isOvervalued;
@@ -497,8 +502,8 @@ export async function executeRebalancePortfolioTool(
       entry_price: entry,
       current_price: close,
       profit_loss_pct: plPct,
-      fair_value: val.fairValue,
-      upside_pct: val.upsidePct,
+      fair_value: hasValuation ? val.fairValue : null,
+      upside_pct: hasValuation ? val.upsidePct : null,
       diagnosis: isDeadCapital
         ? "رأس مال ميت / ضغط بيعي وتصريف ⚠️"
         : "مركز سليم للمتابعة ✅",
@@ -542,6 +547,7 @@ export async function executeRebalancePortfolioTool(
     .filter(
       (s: any) =>
         !currentSyms.has(s.symbol) &&
+        s.valuation_quality === "fundamental" &&
         s.upsidePct >= 20 &&
         (!args.sharia_only || s.isSharia)
     )

@@ -190,3 +190,17 @@ def test_stock_answer_cache_is_bypassed_only_during_egx_session(monkeypatch):
     assert cache._bypass_stock_answer_cache("vip_compare_ABUK_FWRY", "EGX")
     assert not cache._bypass_stock_answer_cache("vip_stock_2222", "TADAWUL")
     assert not cache._bypass_stock_answer_cache("vip_market", "EGX")
+
+def test_stock_table_date_uses_session_or_explicit_unknown_not_answer_day():
+    from api.agentic_chat.pipeline import _stock_quote_display
+
+    base = {"symbol": "ABUK", "close": 68.90, "date": "2026-12-17", "quote_source": "supabase_saved"}
+    saved = _stock_quote_display(base)
+    assert saved["session_date"] == "2026-12-17" and saved["price_type"] == "saved_snapshot"
+    assert saved["close"] == 68.90
+    live = _stock_quote_display({**base, "quote_source": "tradingview", "price_type": "provider_snapshot",
+                                "live_quote_available": True, "quote_fetched_at": "2026-12-19T11:00:00+02:00"})
+    assert live["session_date"] is None and live["price_type"] == "provider_snapshot"
+    assert live["observed_at"] == "2026-12-19T11:00:00+02:00"
+    assert _stock_quote_display({**base, "date": "2026-02-30"})["session_date"] is None
+    assert _stock_quote_display({**base, "close": None})["price_type"] == "unknown"

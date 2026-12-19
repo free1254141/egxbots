@@ -248,8 +248,9 @@ export async function POST(req: NextRequest) {
       const rsi = h.ind?.rsi_14 != null ? Number(Number(h.ind.rsi_14).toFixed(1)) : null;
       const rVol = h.ind?.r_vol != null ? Number(Number(h.ind.r_vol).toFixed(2)) : null;
       const ema50 = Number(h.ind?.ema_50 || h.currentPrice);
-      const fairValue = h.fv?.fairValue ?? null;
-      const upsidePct = h.fv?.upsidePct ?? null;
+      const validValuation = h.fv?.valuation_quality === "fundamental";
+      const fairValue = validValuation ? h.fv?.fairValue ?? null : null;
+      const upsidePct = validValuation ? h.fv?.upsidePct ?? null : null;
       const nameAr = CANONICAL_STOCK_NAMES[h.sym]?.name_ar || h.fv?.nameAr || h.sym;
 
       let action: HoldingRebalanceDiagnosis["action"] = "HOLD_ACCUMULATE";
@@ -318,7 +319,7 @@ export async function POST(req: NextRequest) {
 
     // 4. Select Top 3 Replacement Candidates (Undervalued + Positive Technical Momentum)
     const candidatePool = fairValueReport.stocks.filter((st) => {
-      if (heldSymbols.has(st.symbol)) return false;
+      if (st.valuation_quality !== "fundamental" || heldSymbols.has(st.symbol)) return false;
       const ind = indMap.get(st.symbol);
       if (!ind || !st.currentPrice || st.currentPrice <= 0) return false;
       const ema50 = Number(ind.ema_50 || st.currentPrice);

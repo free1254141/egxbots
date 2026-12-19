@@ -9,7 +9,7 @@ export type FairValueModelType =
   | "pb_distressed"
   | "quant_vwap";
 
-export type FairValueStatus = "undervalued" | "fair" | "overvalued";
+export type FairValueStatus = "undervalued" | "fair" | "overvalued" | "unrated";
 
 export interface FairValueStockItem {
   symbol: string;
@@ -21,6 +21,9 @@ export interface FairValueStockItem {
   currentPrice: number;
   changePct: number | null;
   fairValue: number;
+  valuation_quality?: "fundamental" | "technical_only" | "unavailable";
+  fundamentals_updated_at?: string | null;
+  price_session_date?: string | null;
   grahamValue: number | null;
   classicGrahamValue?: number | null;
   isLossMaking?: boolean;
@@ -307,6 +310,7 @@ function normalizeFundamentalsForValuation(
       fxRate = 50.5;
     }
     if (fxRate !== null && fxRate >= 20) {
+      out.fx_adjusted_from_egp = fxRate;
       if (eps !== null) {
         eps = Number((eps / fxRate).toFixed(4));
         out.eps = eps;
@@ -338,6 +342,7 @@ function normalizeFundamentalsForValuation(
     adj = close / (eps! * pe!);
   }
   if (adj !== null && adj > 0.05 && adj < 0.55) {
+    out.fundamentals_split_adjusted = true;
     const epsAlreadyPost = epsRatio !== null && epsRatio >= 0.55 && epsRatio <= 1.85;
     const bvpsAlreadyPost = bvpsRatio !== null && bvpsRatio >= 0.55 && bvpsRatio <= 1.85;
     if (eps !== null && !epsAlreadyPost) {
@@ -432,28 +437,27 @@ export function computeSingleStockFairValue(params: {
   );
   const netInc = finiteNum(data.netIncome ?? data.net_income);
   const roeChk = finiteNum(data.roe);
-  const isLossMaking = Boolean(
-    (eps !== null && eps <= 0) ||
-      (netInc !== null && netInc < 0) ||
-      (roeChk !== null && roeChk < 0)
-  );
-
-  if (eps === null && !isLossMaking && rawPe && rawPe > 0 && close > 0) {
-    eps = Number((close / rawPe).toFixed(4));
+  const isLossMaking = Boolean((eps !== null && eps <= 0) || (netInc !== null && netInc < 0));
+  const basisAdjusted = Boolean(data.fx_adjusted_from_egp || data.fundamentals_split_adjusted);
+  const ref = basisAdjusted ? null : finiteNum(rawData.valuationReferencePrice ?? rawData.valuation_reference_price);
+  const referencePrice = ref !== null && ref > 0 ? ref : null;
+  if (eps === null && !isLossMaking && rawPe && rawPe > 0 && referencePrice) {
+    eps = Number((referencePrice / rawPe).toFixed(4));
   }
-  if (bvps === null && rawPb && rawPb > 0 && close > 0) {
-    bvps = Number((close / rawPb).toFixed(4));
+  if (bvps === null && rawPb && rawPb > 0 && referencePrice) {
+    bvps = Number((referencePrice / rawPb).toFixed(4));
   }
 
   let effEps = !isLossMaking && eps !== null && eps > 0 ? eps : null;
-  if (!isLossMaking && rawFwdPe !== null && rawFwdPe >= 2 && rawFwdPe <= 60 && close > 0) {
-    const fwdEps = close / rawFwdPe;
-    if (effEps !== null && effEps > 0) {
-      const fwdClamped = clamp(fwdEps, effEps * 0.4, effEps * 3.0);
-      effEps = Number((0.5 * effEps + 0.5 * fwdClamped).toFixed(4));
-    } else {
-      effEps = Number(fwdEps.toFixed(4));
-    }
+  const sourceEps = finiteNum(rawData.eps ?? rawData.trailing_eps);
+  const forwardReference = referencePrice || (!basisAdjusted && sourceEps && sourceEps > 0 && rawPe && rawPe > 0 ? sourceEps * rawPe : null);
+  let fwdEps = basisAdjusted ? null : finiteNum(rawData.forwardEps ?? rawData.forward_eps);
+  if (!fwdEps && forwardReference && rawFwdPe !== null && rawFwdPe >= 2 && rawFwdPe <= 60) {
+    fwdEps = forwardReference / rawFwdPe;
+  }
+  if (!isLossMaking && fwdEps !== null && fwdEps > 0) {
+    const fwdClamped = effEps && effEps > 0 ? clamp(fwdEps, effEps * 0.4, effEps * 3.0) : fwdEps;
+    effEps = Number((effEps && effEps > 0 ? 0.5 * effEps + 0.5 * fwdClamped : fwdClamped).toFixed(4));
   }
 
   const peRatio =
@@ -673,8 +677,12 @@ export function computeSingleStockFairValue(params: {
   const upsidePct =
     close > 0 ? Number((((fairValue - close) / close) * 100).toFixed(2)) : 0;
 
+  const valuationQuality = (effEps !== null && effEps > 0) || (bvps !== null && bvps > 0) ? "fundamental"
+    : [ema200Val, vwap20Val].some((value) => value !== null && value > 0) ? "technical_only" : "unavailable";
   let status: FairValueStatus = "fair";
-  if (isLossMaking) {
+  if (valuationQuality !== "fundamental") {
+    status = "unrated";
+  } else if (isLossMaking) {
     status = "overvalued";
   } else if (upsidePct >= 15) {
     status = "undervalued";
@@ -697,6 +705,9 @@ export function computeSingleStockFairValue(params: {
         ? Number(Number(ind.change_pct).toFixed(2))
         : null,
     fairValue,
+    valuation_quality: valuationQuality,
+    fundamentals_updated_at: fundRow?.updated_at ?? rawData.fundamentals_updated_at ?? null,
+    price_session_date: rowDate,
     grahamValue,
     classicGrahamValue,
     isLossMaking,
@@ -765,14 +776,9 @@ export function computeFairValueReport(
     const eps = finiteNum(data.eps);
     const bvps = finiteNum(data.bookValuePerShare);
     const netInc = finiteNum(data.netIncome);
-    const roe = finiteNum(data.roe);
-    const lossMk = Boolean(
-      (eps !== null && eps <= 0) ||
-        (netInc !== null && netInc < 0) ||
-        (roe !== null && roe < 0)
-    );
-    const pe = !lossMk && eps && eps > 0 ? close / eps : !lossMk ? finiteNum(data.peRatio) : null;
-    const pb = bvps && bvps > 0 ? close / bvps : finiteNum(data.pbRatio);
+    const lossMk = Boolean((eps !== null && eps <= 0) || (netInc !== null && netInc < 0));
+    const pe = !lossMk && eps && eps > 0 ? close / eps : null;
+    const pb = bvps && bvps > 0 ? close / bvps : null;
 
     if (pe !== null && pe > 2.0 && pe <= 35) {
       const list = sectorPes.get(sectorAr) || [];
@@ -835,6 +841,8 @@ export function computeFairValueReport(
   }
 
   items.sort((a, b) => {
+    const evidenceOrder = Number(b.valuation_quality === "fundamental") - Number(a.valuation_quality === "fundamental");
+    if (evidenceOrder) return evidenceOrder;
     if (b.upsidePct !== a.upsidePct) return b.upsidePct - a.upsidePct;
     return a.modelType === "graham_fundamental" ? -1 : 1;
   });
@@ -843,7 +851,7 @@ export function computeFairValueReport(
   const fairCount = items.filter((s) => s.status === "fair").length;
   const overvaluedCount = items.filter((s) => s.status === "overvalued").length;
   const fundamentalCoverageCount = items.filter(
-    (s) => s.modelType !== "quant_vwap"
+    (s) => s.valuation_quality === "fundamental"
   ).length;
   const sectors = Array.from(new Set(items.map((s) => s.sectorAr))).sort(
     (a, b) => a.localeCompare(b, "ar")

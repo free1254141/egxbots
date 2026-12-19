@@ -727,3 +727,30 @@ def test_net_cash_after_fees_is_reported_and_used_in_summary():
     assert "بعد العمولة" in trade["exactSummaryAr"]
 
 
+
+def test_live_rotation_repro_trims_buys_after_fees():
+    from api.portfolio_or_optimizer import _cash_floor_amount, _enforce_net_cash_floor
+
+    # Same budget and near-boundary turnover as the live QA example.
+    capital = 191_295.20
+    prices = [68.90, 13.60, 11.14, 39.60]
+    current = [1888, 14, 113, 1000]
+    target = [684, 4720, 5102, 101]
+    shares = list(target)
+    _enforce_net_cash_floor(shares, current, target, prices, [0.246, 0.335, 0.298, 0.02],
+                            capital, 0.0018, 0.10, capital * 0.0025, True)
+    assert shares[0] == target[0]
+    assert sum(shares) < sum(target)
+    fees = round(sum(abs(q - c) * px for q, c, px in zip(shares, current, prices)) * 0.0018, 2)
+    cash = round(round(capital - sum(q * px for q, px in zip(shares, prices)), 2) - fees, 2)
+    assert cash >= _cash_floor_amount(capital - fees, 0.10)
+
+
+def test_cash_floor_restores_small_targeted_sell_without_inventing_orders():
+    from api.portfolio_or_optimizer import CashFloorInfeasible, _enforce_net_cash_floor
+
+    shares = [91]
+    _enforce_net_cash_floor(shares, [91], [89], [1.0], [0.9], 100, 0.0018, 0.10, 5, True)
+    assert shares == [90]
+    with pytest.raises(CashFloorInfeasible):
+        _enforce_net_cash_floor([91], [91], [91], [1.0], [0.9], 100, 0.0018, 0.10, 5, True)

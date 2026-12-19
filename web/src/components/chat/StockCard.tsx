@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { getCanonicalStockName } from "@/lib/ai/stock-names";
+import { quoteEvidenceMatches, stockQuoteLabel, type StockQuoteEvidence } from "@/lib/ai/stock-quote-presentation";
 import { 
     TrendingUp, 
     TrendingDown, 
@@ -109,6 +110,7 @@ export interface StockData {
 
 export interface StockCardProps {
     stock?: StockData;
+    quoteEvidence?: StockQuoteEvidence;
     data?: StockData;
     className?: string;
     onSymbolClick?: (symbol: string) => void;
@@ -118,6 +120,7 @@ export interface StockCardProps {
 
 export function StockCard({ 
     stock, 
+    quoteEvidence,
     data, 
     className = "", 
     onSymbolClick,
@@ -158,6 +161,7 @@ export function StockCard({
     // Parse price - ALWAYS format with English numerals to prevent monospace font breakage and Arabic numeral comma distortion
     const rawPrice = typeof stockData.price === "number" ? stockData.price : parseFloat(String(stockData.price || "0"));
     const hasValidPrice = !isNaN(rawPrice) && rawPrice > 0;
+    const priceEvidence = quoteEvidence && quoteEvidenceMatches(quoteEvidence, symbol, rawPrice) ? quoteEvidence : undefined;
     const formattedPrice = hasValidPrice
         ? rawPrice.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
         : "—";
@@ -496,11 +500,7 @@ export function StockCard({
 
                     {hasValidPrice && (
                         <div className="flex items-center gap-1 text-[9px] sm:text-[10px] font-bold text-zinc-500 dark:text-zinc-400">
-                            <span className="relative flex h-2 w-2">
-                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                            </span>
-                            <span>لحظي</span>
+                            <span>{stockQuoteLabel(priceEvidence)}</span>
                         </div>
                     )}
                 </div>

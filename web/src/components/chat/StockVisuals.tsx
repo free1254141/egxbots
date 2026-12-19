@@ -1321,29 +1321,26 @@ export function MarketBreadthAccumulationCard({
 
 type FairValueItem = NonNullable<ChatVisualsPayload["fair_value"]>[number];
 
-/**
- * Linear SVG Fair Value Discount/Premium Gauge plotting current price vs estimated fair value.
- */
+function formatValuationDifference(reference: number, price: number) {
+    const percent = ((reference - price) / price) * 100;
+    return `${percent >= 0 ? "+" : ""}${percent.toFixed(1)}%`;
+}
+
 export function FairValueGaugeCard({ items }: { items: FairValueItem[] }) {
-    const valid = (items || []).filter((x) => x && x.symbol && x.current_price > 0 && x.fair_value > 0);
+    const valid = (items || []).filter((item) => item?.symbol);
     const [selectedIdx, setSelectedIdx] = useState(0);
-    if (valid.length === 0) return null;
+    const item = valid[Math.min(selectedIdx, valid.length - 1)];
+    if (!item) return null;
 
-    const item = valid[Math.min(selectedIdx, valid.length - 1)] || valid[0];
+    const technicalOnly = item.valuation_quality === "technical_only";
+    const fundamental = item.valuation_quality === "fundamental";
+    const referenceLabel = technicalOnly ? "مرجع فني" : fundamental ? "تقدير بالنموذج" : "تقدير غير موثّق المنهج";
     const cur = item.current_price;
-    const fv = item.fair_value;
+    const fv = technicalOnly ? item.technical_benchmark : item.fair_value;
     const curr = item.currency || "ج.م";
-    const diffPct = item.upside_pct !== null && item.upside_pct !== undefined
-        ? Number(item.upside_pct)
-        : ((fv - cur) / cur) * 100;
-
-    // Plot relative ratio cur / fv cleanly on [0.6 .. 1.4] -> [12% .. 88%]
-    const ratio = cur / fv;
-    const clampedRatio = Math.max(0.6, Math.min(1.4, ratio));
-    const curX = 75 + ((clampedRatio - 0.6) / 0.8) * 450;
-    const fvX = 300;
-    const isCheap = diffPct >= 5;
-    const isExpensive = diffPct <= -5;
+    const canCompare = item.valuation_quality !== "unavailable"
+        && typeof cur === "number" && Number.isFinite(cur) && cur > 0
+        && typeof fv === "number" && Number.isFinite(fv) && fv > 0;
 
     return (
         <div
@@ -1353,24 +1350,12 @@ export function FairValueGaugeCard({ items }: { items: FairValueItem[] }) {
         >
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="font-black flex items-center gap-1.5">
-                    <Scale className="w-4 h-4 text-emerald-500 shrink-0" />
-                    <span>مقياس القيمة العادلة: <span className="font-mono">{item.symbol}</span></span>
+                    <Scale className="w-4 h-4 text-zinc-500 shrink-0" />
+                    <span>{item.valuation_quality === "unavailable" ? "التقييم غير متاح" : referenceLabel}: <span className="font-mono">{item.symbol}</span></span>
                 </div>
-                <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                        isCheap
-                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
-                            : isExpensive
-                                ? "bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/30"
-                                : "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30"
-                    }`}
-                >
-                    {isCheap
-                        ? `فرصة رخص (صعود محتمل +${diffPct.toFixed(1)}%)`
-                        : isExpensive
-                            ? `متضخم (${diffPct.toFixed(1)}%)`
-                            : `قريب من القيمة العادلة (${diffPct >= 0 ? "+" : ""}${diffPct.toFixed(1)}%)`}
-                </span>
+                {canCompare && <span className="text-zinc-600 dark:text-zinc-300">
+                    الفرق عن السعر: <bdi>{formatValuationDifference(fv, cur)}</bdi>
+                </span>}
             </div>
 
             {valid.length > 1 && (
@@ -1379,50 +1364,50 @@ export function FairValueGaugeCard({ items }: { items: FairValueItem[] }) {
                         <button
                             key={v.symbol}
                             type="button"
+                            aria-pressed={v === item}
                             onClick={() => setSelectedIdx(idx)}
                             className={`px-2 py-0.5 rounded border font-mono cursor-pointer ${
-                                idx === selectedIdx
-                                    ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-800 dark:text-emerald-300"
+                                v === item
+                                    ? "bg-zinc-200 border-zinc-400 text-zinc-900 dark:bg-zinc-700 dark:text-zinc-100"
                                     : "border-zinc-300 dark:border-white/15 text-zinc-500"
                             }`}
                         >
-                            {v.symbol} ({v.upside_pct && v.upside_pct > 0 ? `+${Number(v.upside_pct).toFixed(0)}%` : `${Number(v.upside_pct ?? 0).toFixed(0)}%`})
+                            {v.symbol}
                         </button>
                     ))}
                 </div>
             )}
 
-            <svg viewBox="0 0 600 84" className="w-full h-20 select-none" aria-label={`مقياس القيمة العادلة ${item.symbol}`}>
-                <rect x="60" y="38" width="205" height="12" rx="4" fill="#10b981" fillOpacity="0.28" />
-                <rect x="265" y="38" width="70" height="12" fill="#f59e0b" fillOpacity="0.28" />
-                <rect x="335" y="38" width="205" height="12" rx="4" fill="#f43f5e" fillOpacity="0.28" />
+            {canCompare ? (
+                <>
+                    <svg viewBox="0 0 600 84" className="w-full h-20 select-none" role="img" aria-label={`${referenceLabel} مقارنة بسعر ${item.symbol}`}>
+                        <rect x="60" y="38" width="480" height="12" rx="4" fill="currentColor" fillOpacity="0.15" />
+                        <line x1="300" y1="24" x2="300" y2="60" stroke="currentColor" strokeWidth="2.5" />
+                        <text x="300" y="16" textAnchor="middle" fill="currentColor" fontSize="11" fontWeight="700">
+                            {referenceLabel}: {fmtCoord(fv)} {curr}
+                        </text>
+                        <circle cx={75 + ((Math.max(0.6, Math.min(1.4, cur / fv)) - 0.6) / 0.8) * 450} cy="44" r="6.5" fill="currentColor" />
+                        <text x="300" y="75" textAnchor="middle" fill="currentColor" fontSize="11" fontWeight="800">
+                            السعر المستخدم: {fmtCoord(cur)} {curr}
+                        </text>
+                    </svg>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                        {technicalOnly ? "مقارنة فنية فقط، ليست تقييمًا للشركة أو سعرًا مستهدفًا."
+                            : fundamental ? "تقدير يعتمد على افتراضات النموذج، وليس سعرًا مستهدفًا."
+                                : "المنهج غير موثّق في هذه النتيجة، والرقم ليس سعرًا مستهدفًا."}
+                    </p>
+                </>
+            ) : (
+                <p className="text-xs text-zinc-600 dark:text-zinc-300">لا تتوفر بيانات كافية لعرض مقارنة موثوقة.</p>
+            )}
 
-                {/* Fair Value Center Line */}
-                <line x1={fvX} y1="24" x2={fvX} y2="60" stroke="currentColor" strokeWidth="2.5" />
-                <text x={fvX} y="16" textAnchor="middle" fill="currentColor" fontSize="11" fontWeight="700">
-                    العادل: {fmtCoord(fv)} {curr}
-                </text>
-
-                {/* Current Price Marker */}
-                <circle
-                    cx={curX}
-                    cy="44"
-                    r="6.5"
-                    fill={isCheap ? "#10b981" : isExpensive ? "#f43f5e" : "#f59e0b"}
-                    stroke="#09090b"
-                    strokeWidth="1.5"
-                />
-                <text
-                    x={curX}
-                    y="72"
-                    textAnchor="middle"
-                    fill={isCheap ? "#10b981" : isExpensive ? "#f43f5e" : "#f59e0b"}
-                    fontSize="11"
-                    fontWeight="800"
-                >
-                    الحالي: {fmtCoord(cur)} {curr}
-                </text>
-            </svg>
+            <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-600 dark:text-zinc-300">
+                {item.price_session_date && <span>جلسة السعر: <bdi>{item.price_session_date}</bdi></span>}
+                {fundamental && item.fundamentals_updated_at && <span>آخر تحديث للبيانات المالية: <bdi>{item.fundamentals_updated_at}</bdi></span>}
+            </div>
+            {canCompare && item.formula_substitution_ar && (
+                <p className="text-xs text-zinc-600 dark:text-zinc-300">التعويض في المعادلة: {item.formula_substitution_ar}</p>
+            )}
         </div>
     );
 }

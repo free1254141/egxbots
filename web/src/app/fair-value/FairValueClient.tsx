@@ -33,6 +33,11 @@ import {
   type FairValueStatus,
 } from "@/lib/market/fair-value";
 
+function hasSupportedValuation(stock: FairValueStockItem) {
+  return stock.valuation_quality === "fundamental" && stock.status !== "unrated"
+    && Number.isFinite(stock.fairValue) && stock.fairValue > 0 && Number.isFinite(stock.upsidePct);
+}
+
 type QuickPreset =
   | "all"
   | "deep_discount"
@@ -76,8 +81,7 @@ export default function FairValueClient({
     "upside_desc" | "upside_asc" | "pe_asc" | "pb_asc" | "yield_desc"
   >("upside_desc");
   const [chartTab, setChartTab] = useState<"bars" | "zones">("bars");
-  const [selectedChartStock, setSelectedChartStock] =
-    useState<FairValueStockItem | null>(null);
+  const [selectedChartSymbol, setSelectedChartSymbol] = useState<string | null>(null);
   const [showAllRows, setShowAllRows] = useState(false);
 
   useEffect(() => {
@@ -89,7 +93,7 @@ export default function FairValueClient({
       setError(null);
       setLoading(false);
       setSectorFilter("all");
-      setSelectedChartStock(initialReport.stocks?.[0] ?? null);
+      setSelectedChartSymbol(null);
     } else {
       setSectorFilter("all");
     }
@@ -114,15 +118,11 @@ export default function FairValueClient({
             setSectorFilter((prev) =>
               prev !== "all" && !data.sectors?.includes(prev) ? "all" : prev
             );
-            setSelectedChartStock((prev) => {
-              if (!prev) return data.stocks?.[0] ?? null;
-              return data.stocks?.find((s) => s.symbol === prev.symbol) ?? data.stocks?.[0] ?? null;
-            });
           }
         } else {
           setReport(data);
           setSectorFilter("all");
-          setSelectedChartStock(data.stocks?.[0] ?? null);
+          setSelectedChartSymbol(null);
         }
       } catch (err: any) {
         if (controller.signal.aborted || err?.name === "AbortError") return;
@@ -140,8 +140,12 @@ export default function FairValueClient({
     };
   }, [initialReport, market, isAr]);
 
+  const ratedStocks = useMemo(() => (report?.stocks || []).filter(hasSupportedValuation), [report]);
+
+  const selectedChartStock = ratedStocks.find((stock) => stock.symbol === selectedChartSymbol) ?? ratedStocks[0];
+
   const valuationZones = useMemo(() => {
-    const stocks = report?.stocks || [];
+    const stocks = ratedStocks;
     const total = Math.max(1, stocks.length);
     const deepDiscount = stocks.filter((s) => s.upsidePct >= 30).length;
     const undervalued = stocks.filter(
@@ -227,21 +231,21 @@ export default function FairValueClient({
         },
       },
     ];
-  }, [report, isAr]);
+  }, [ratedStocks, isAr]);
 
   const topUndervaluedStocks = useMemo(() => {
-    return [...(report?.stocks || [])]
+    return ratedStocks
       .filter((s) => s.upsidePct > 5)
       .sort((a, b) => b.upsidePct - a.upsidePct)
       .slice(0, 8);
-  }, [report]);
+  }, [ratedStocks]);
 
   const topOvervaluedStocks = useMemo(() => {
-    return [...(report?.stocks || [])]
+    return ratedStocks
       .filter((s) => s.upsidePct < -10)
       .sort((a, b) => a.upsidePct - b.upsidePct)
       .slice(0, 8);
-  }, [report]);
+  }, [ratedStocks]);
 
   const sectors = useMemo(() => {
     const set = new Set<string>();
@@ -268,7 +272,7 @@ export default function FairValueClient({
 
     // Status filter
     if (statusFilter !== "all") {
-      list = list.filter((s) => s.status === statusFilter);
+      list = list.filter((s) => (hasSupportedValuation(s) ? s.status : "unrated") === statusFilter);
     }
 
     // Sector filter
@@ -283,17 +287,21 @@ export default function FairValueClient({
 
     // Quick presets
     if (quickPreset === "deep_discount") {
-      list = list.filter((s) => s.upsidePct >= 25);
+      list = list.filter((s) => hasSupportedValuation(s) && s.upsidePct >= 25);
     } else if (quickPreset === "graham_only") {
-      list = list.filter((s) => s.modelType === "graham_fundamental");
+      list = list.filter((s) => hasSupportedValuation(s) && s.modelType === "graham_fundamental");
     } else if (quickPreset === "low_rsi_undervalued") {
-      list = list.filter((s) => s.upsidePct >= 15 && s.rsi14 !== null && s.rsi14 < 45);
+      list = list.filter((s) => hasSupportedValuation(s) && s.upsidePct >= 15 && s.rsi14 !== null && s.rsi14 < 45);
     }
 
     // Sorting
     list = [...list].sort((a, b) => {
-      if (sortBy === "upside_desc") return b.upsidePct - a.upsidePct;
-      if (sortBy === "upside_asc") return a.upsidePct - b.upsidePct;
+      if (sortBy === "upside_desc" || sortBy === "upside_asc") {
+        const aRated = hasSupportedValuation(a);
+        const bRated = hasSupportedValuation(b);
+        if (!aRated || !bRated) return Number(bRated) - Number(aRated);
+        return sortBy === "upside_desc" ? b.upsidePct - a.upsidePct : a.upsidePct - b.upsidePct;
+      }
       if (sortBy === "pe_asc") {
         if (!a.peRatio) return 1;
         if (!b.peRatio) return -1;
@@ -531,7 +539,7 @@ export default function FairValueClient({
               <Layers className="w-4 h-4 text-zinc-400" />
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-zinc-900 dark:text-white">
-              {report?.summary?.totalEvaluated || 254}
+              {report?.stocks.length ?? 0}
             </div>
             <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-medium">
               {isAr ? "مكيشة يومياً بعد التشغيل الثاني" : "Cached daily after 2nd run"}
@@ -550,7 +558,7 @@ export default function FairValueClient({
               <TrendingUp className="w-4 h-4" />
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-              {report?.summary.undervaluedCount || 87}
+              {ratedStocks.filter((stock) => stock.status === "undervalued").length}
             </div>
             <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
               {isAr ? "تتداول بخصم +15% أو أكثر عن قيمتها" : "Trading at >15% discount to fair value"}
@@ -569,7 +577,7 @@ export default function FairValueClient({
               <CheckCircle2 className="w-4 h-4" />
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-amber-600 dark:text-amber-400">
-              {report?.summary.fairCount || 51}
+              {ratedStocks.filter((stock) => stock.status === "fair").length}
             </div>
             <div className="text-[11px] text-amber-700 dark:text-amber-400 font-medium">
               {isAr ? "قريبة من قيمتها العادلة (-12% إلى +15%)" : "Close to fair value (-12% to +15%)"}
@@ -588,7 +596,7 @@ export default function FairValueClient({
               <AlertTriangle className="w-4 h-4" />
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-rose-600 dark:text-rose-400">
-              {report?.summary.overvaluedCount || 116}
+              {ratedStocks.filter((stock) => stock.status === "overvalued").length}
             </div>
             <div className="text-[11px] text-rose-700 dark:text-rose-400 font-medium">
               {isAr ? "تتداول بعلاوة سعرية تتجاوز قيمتها العادلة" : "Trading at significant premium"}
@@ -738,7 +746,11 @@ export default function FairValueClient({
             </div>
           </div>
 
-          {chartTab === "bars" ? (
+          {ratedStocks.length === 0 ? (
+            <p role="status" className="text-sm text-zinc-600 dark:text-zinc-300">
+              {isAr ? "لا توجد تقديرات أساسية موثّقة للمقارنة." : "No supported fundamental estimates to compare."}
+            </p>
+          ) : chartTab === "bars" ? (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               {/* Selected Stock Live Inspector Box */}
               <div className="lg:col-span-5 bg-zinc-50 dark:bg-zinc-800/60 border-2 border-zinc-200 dark:border-zinc-700 rounded-2xl p-5 space-y-4">
@@ -798,7 +810,7 @@ export default function FairValueClient({
 
                   <div className="p-3 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700">
                     <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-medium">
-                      {isAr ? "السعر العادل المحسوب" : "Calculated Fair Value"}
+                      {isAr ? "تقدير النموذج (مش هدف سعري)" : "Model Estimate (Not a Price Target)"}
                     </div>
                     <div className="text-xl font-black font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
                       {selectedChartStock?.fairValue.toFixed(2)} {selectedChartStock?.currencySymbol || curr}
@@ -870,7 +882,7 @@ export default function FairValueClient({
                       return (
                         <div
                           key={s.symbol}
-                          onClick={() => setSelectedChartStock(s)}
+                          onClick={() => setSelectedChartSymbol(s.symbol)}
                           className={`p-2.5 rounded-xl border transition-all cursor-pointer ${
                             isSelected
                               ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 shadow-sm"
@@ -930,7 +942,7 @@ export default function FairValueClient({
                       return (
                         <div
                           key={s.symbol}
-                          onClick={() => setSelectedChartStock(s)}
+                          onClick={() => setSelectedChartSymbol(s.symbol)}
                           className={`p-2.5 rounded-xl border transition-all cursor-pointer ${
                             isSelected
                               ? "bg-rose-50 dark:bg-rose-950/40 border-rose-500 shadow-sm"
@@ -1346,6 +1358,8 @@ function StockValuationCard({
 }) {
   const [openFormula, setOpenFormula] = useState(false);
 
+  const rated = hasSupportedValuation(stock);
+  const technical = stock.valuation_quality === "technical_only";
   const isPositive = stock.upsidePct >= 0;
   const isDeep = stock.upsidePct >= 25;
   const isOver = stock.upsidePct <= -12;
@@ -1377,7 +1391,8 @@ function StockValuationCard({
         {/* Status Badge */}
         <div
           className={`px-2.5 py-1 rounded-xl text-xs font-black shrink-0 ${
-            isDeep
+            !rated ? "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+              : isDeep
               ? "bg-emerald-500 text-white"
               : isPositive
               ? "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800"
@@ -1386,7 +1401,7 @@ function StockValuationCard({
               : "bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800"
           }`}
         >
-          {isPositive ? `+${stock.upsidePct.toFixed(1)}%` : `${stock.upsidePct.toFixed(1)}%`}
+          {rated ? `${isPositive ? "+" : ""}${stock.upsidePct.toFixed(1)}%` : isAr ? "غير مقيّم" : "Unrated"}
         </div>
       </div>
 
@@ -1403,16 +1418,23 @@ function StockValuationCard({
 
         <div>
           <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-medium">
-            {isAr ? "السعر العادل" : "Fair Value Target"}
+            {rated ? (isAr ? "تقدير النموذج" : "Model Estimate") : technical ? (isAr ? "مرجع فني" : "Technical Benchmark") : (isAr ? "التقييم" : "Valuation")}
           </div>
           <div className="text-lg font-black font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
-            {stock.fairValue.toFixed(2)} {stock.currencySymbol || curr}
+            {(rated || (technical && Number.isFinite(stock.fairValue) && stock.fairValue > 0)) ? `${stock.fairValue.toFixed(2)} ${stock.currencySymbol || curr}` : "—"}
           </div>
         </div>
       </div>
 
+      <p className="text-[11px] text-zinc-600 dark:text-zinc-300">
+        {rated ? (isAr ? "تقدير بالنموذج، وليس سعرًا مستهدفًا." : "Model estimate, not a price target.")
+          : technical ? (isAr ? "مرجع فني فقط، وليس تقييمًا للشركة." : "Technical benchmark only, not a company valuation.")
+          : (isAr ? "البيانات لا تدعم تقديرًا أساسيًا موثّقًا." : "The data does not support a verified fundamental estimate.")}
+      </p>
+      {stock.price_session_date && <p className="text-[11px] text-zinc-500">{isAr ? "جلسة السعر: " : "Price session: "}<bdi>{stock.price_session_date}</bdi></p>}
+      {rated && stock.fundamentals_updated_at && <p className="text-[11px] text-zinc-500">{isAr ? "آخر تحديث للبيانات المالية: " : "Fundamentals last updated: "}<bdi>{stock.fundamentals_updated_at}</bdi></p>}
       {/* Visual Meter Bar */}
-      <div className="space-y-1">
+      {rated && <div className="space-y-1">
         <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400 font-mono">
           <span>{isAr ? "تقييم السعر:" : "Valuation Meter:"}</span>
           <span className="font-bold">
@@ -1433,10 +1455,10 @@ function StockValuationCard({
             style={{ width: `${Math.min(100, Math.max(10, Math.abs(stock.upsidePct)))}%` }}
           />
         </div>
-      </div>
+      </div>}
 
       {/* Collapsible Formula Calculation */}
-      <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800">
+      {(rated || technical) && <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800">
         <button
           type="button"
           onClick={() => setOpenFormula((prev) => !prev)}
@@ -1464,7 +1486,7 @@ function StockValuationCard({
             ))}
           </div>
         )}
-      </div>
+      </div>}
 
       {/* Action link */}
       <Link

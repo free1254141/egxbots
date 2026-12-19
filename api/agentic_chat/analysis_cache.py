@@ -1511,7 +1511,7 @@ def is_cached_reply_consistent_with_key(cache_key: str, reply: Optional[str]) ->
 def _versioned_analysis_storage_key(cache_key: str, **scope: Any) -> str:
     key = resolve_scoped_cache_key(cache_key, **scope)
     if cache_key.startswith(("vip_stock_", "vip_compare_", "vip_fair_value_")):
-        return f"session_quote_v2__{key}"
+        return f"session_quote_valuation_v4__{key}"
     return key
 
 
@@ -1565,6 +1565,7 @@ def get_vip_analysis_cache(
                         "reply": personalized,
                         "tables": mem.get("tables") or [],
                         "recommendations": mem.get("recommendations") or [],
+                        "answer_outcome_version": (mem.get("extra") or {}).get("answer_outcome_version"),
                         "origin": "memory",
                         "computed_at": computed_at,
                         "key": cache_key,
@@ -1603,7 +1604,9 @@ def get_vip_analysis_cache(
                     if reply and len(reply) >= min_length and is_cached_reply_consistent_with_key(cache_key, reply):
                         logger.info(f"[analysis_cache] Tier 2 Supabase Hit for key: {storage_key}")
                         # Populate Tier 1 Memory
+                        extra = payload.get("extra")
                         entry = {
+                            "extra": extra if isinstance(extra, dict) else {},
                             "reply": reply,
                             "tables": payload.get("tables") or [],
                             "recommendations": payload.get("recommendations") or [],
@@ -1620,6 +1623,7 @@ def get_vip_analysis_cache(
                             "reply": personalized,
                             "tables": entry["tables"],
                             "recommendations": entry["recommendations"],
+                            "answer_outcome_version": entry["extra"].get("answer_outcome_version"),
                             "origin": "supabase_market_cache",
                             "computed_at": computed_at_ts,
                             "key": cache_key,

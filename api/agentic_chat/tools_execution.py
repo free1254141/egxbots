@@ -2473,8 +2473,8 @@ def _resolve_cached_sector_multiples(symbol: str, market: str = "EGX") -> Tuple[
 
 def _compute_fundamental_fair_value(
     close: float,
-    vwap: float,
-    ema: float,
+    vwap: Optional[float],
+    ema: Optional[float],
     fd: Optional[Dict[str, Any]],
     market: str = "EGX",
     split_factor: Optional[float] = None,
@@ -2513,7 +2513,14 @@ def _compute_fundamental_fair_value(
         split_factor=split_factor,
     )
 
-    extra: Dict[str, Any] = {}
+    extra: Dict[str, Any] = {
+        "valuation_quality": res["valuation_quality"],
+        "fundamentals_updated_at": res.get("fundamentals_updated_at"),
+        "fundamentals_source": res.get("fundamentals_source"),
+        "sector_median_pe": res.get("sectorMedianPe"),
+        "sector_median_pb": res.get("sectorMedianPb"),
+        "valuation_eps": res.get("valuation_eps"),
+    }
     if res.get("isLossMaking"):
         extra["is_loss_making"] = True
     if res.get("lossMakingDiscountApplied"):
@@ -3358,18 +3365,16 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                     )
                     eps_val = _safe_float(fundamentals.get("eps"), 4)
                     ni_val = _safe_float(fundamentals.get("net_income"), 2)
-                    roe_val = _safe_float(fundamentals.get("roe_pct"))
                     loss_flag = bool(
                         (eps_val is not None and eps_val < 0)
                         or (ni_val is not None and ni_val < 0)
-                        or (roe_val is not None and roe_val < 0)
                         or fv_extra_est.get("is_loss_making")
                     )
                     fv_gap_egx = _build_fair_value_gap(close_price, fv_est, is_loss_making=loss_flag)
-                    egx_item["fair_value"] = fv_est
+                    egx_item["fair_value"] = fv_est if fv_extra_est["valuation_quality"] == "fundamental" else None
                     egx_item["fair_value_model"] = fv_model_est
-                    egx_item["valuation_upside_pct"] = fv_gap_egx["upside_pct"]
-                    egx_item["valuation_gap_ar"] = fv_gap_egx["valuation_gap_ar"]
+                    egx_item["valuation_upside_pct"] = fv_gap_egx["upside_pct"] if egx_item["fair_value"] is not None else None
+                    egx_item["valuation_gap_ar"] = fv_gap_egx["valuation_gap_ar"] if egx_item["fair_value"] is not None else None
                     if fv_extra_est.get("graham_value"):
                         egx_item["graham_value"] = fv_extra_est["graham_value"]
                         egx_item["graham_gap_ar"] = _build_graham_gap_ar(close_price, fv_extra_est.get("graham_value"))
@@ -3393,8 +3398,8 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                         acc_score=acc_score,
                         dist_score=dist_score,
                         king_ai_score=king_score,
-                        fair_value=fv_est,
-                        valuation_upside_pct=fv_gap_egx["upside_pct"],
+                        fair_value=egx_item["fair_value"],
+                        valuation_upside_pct=egx_item["valuation_upside_pct"],
                         fund_score=fundamentals.get("fund_score"),
                         roe=fundamentals.get("roe_pct"),
                         pe_ratio=fundamentals.get("pe_ratio"),
@@ -3869,18 +3874,16 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                                 )
                                 eps_sa = _safe_float(sa_item.get("eps"), 4)
                                 ni_sa = _safe_float(sa_item.get("net_income"), 2)
-                                roe_sa = _safe_float(sa_item.get("roe_pct"))
                                 loss_sa = bool(
                                     (eps_sa is not None and eps_sa < 0)
                                     or (ni_sa is not None and ni_sa < 0)
-                                    or (roe_sa is not None and roe_sa < 0)
                                     or fv_extra_sa.get("is_loss_making")
                                 )
                                 fv_gap_sa = _build_fair_value_gap(close_price, fv_sa, is_loss_making=loss_sa)
-                                sa_item["fair_value"] = fv_sa
+                                sa_item["fair_value"] = fv_sa if fv_extra_sa["valuation_quality"] == "fundamental" else None
                                 sa_item["fair_value_model"] = fv_model_sa
-                                sa_item["valuation_upside_pct"] = fv_gap_sa["upside_pct"]
-                                sa_item["valuation_gap_ar"] = fv_gap_sa["valuation_gap_ar"]
+                                sa_item["valuation_upside_pct"] = fv_gap_sa["upside_pct"] if sa_item["fair_value"] is not None else None
+                                sa_item["valuation_gap_ar"] = fv_gap_sa["valuation_gap_ar"] if sa_item["fair_value"] is not None else None
                                 if fv_extra_sa.get("graham_value"):
                                     sa_item["graham_value"] = fv_extra_sa["graham_value"]
                                     sa_item["graham_gap_ar"] = _build_graham_gap_ar(close_price, fv_extra_sa.get("graham_value"))
@@ -3902,8 +3905,8 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                                 tactical_stop_loss=ctx_metrics_sa.get("tactical_stop_loss"),
                                 support_1_is_distant=bool(ctx_metrics_sa.get("support_1_is_distant")),
                                 king_ai_score=king_score,
-                                fair_value=fv_sa,
-                                valuation_upside_pct=fv_gap_sa["upside_pct"],
+                                fair_value=sa_item.get("fair_value"),
+                                valuation_upside_pct=sa_item.get("valuation_upside_pct"),
                                 fund_score=sa_item.get("fund_score"),
                                 roe=sa_item.get("roe_pct"),
                                 pe_ratio=sa_item.get("pe_ratio"),
@@ -6133,6 +6136,16 @@ async def execute_get_comparison(symbols: List[str]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Tool: get_fair_value
 # ---------------------------------------------------------------------------
+def _publish_fair_value_fields(value: float, facts: Dict[str, Any], gap: Dict[str, Any]) -> Dict[str, Any]:
+    if facts["valuation_quality"] == "fundamental":
+        return {"fair_value": value, **gap}
+    return {
+        "fair_value": None,
+        "upside_pct": None,
+        "technical_benchmark": value if facts["valuation_quality"] == "technical_only" else None,
+    }
+
+
 def _sync_get_fair_value(
     symbols: Optional[List[str]] = None,
     mode: str = "screen_undervalued",
@@ -6205,7 +6218,7 @@ def _sync_get_fair_value(
             try:
                 f_res_sa = (
                     sb_sa.from_("stock_fundamentals")
-                    .select("symbol,data")
+                    .select("symbol,data,updated_at")
                     .eq("exchange", eff_mkt)
                     .in_("symbol", fv_syms_sa)
                     .limit(len(fv_syms_sa) + 5)
@@ -6213,7 +6226,7 @@ def _sync_get_fair_value(
                 )
                 for fr in (f_res_sa.data or []):
                     if isinstance(fr, dict) and fr.get("symbol") and isinstance(fr.get("data"), dict):
-                        fv_fund_sa[str(fr["symbol"]).upper()] = fr["data"]
+                        fv_fund_sa[str(fr["symbol"]).upper()] = {**fr["data"], "fundamentals_updated_at": fr.get("updated_at")}
             except Exception:
                 pass
         items = []
@@ -6228,8 +6241,8 @@ def _sync_get_fair_value(
             if not close or close <= 0:
                 continue
 
-            vwap = _safe_price(r.get("vwap_20")) or close
-            ema = _safe_price(r.get("ema_50")) or close
+            vwap = _safe_price(r.get("vwap_20"))
+            ema = _safe_price(r.get("ema_50"))
             ema200_sa = _safe_price(r.get("ema_200"))
             fair_value, fv_model, fv_extra = _compute_fundamental_fair_value(
                 close,
@@ -6259,19 +6272,21 @@ def _sync_get_fair_value(
                 "exchange": eff_mkt,
                 "currency": currency,
                 "current_price": close,
-                "fair_value": fair_value,
-                **gap_info,
-                "status": st_code,
-                "status_ar": st_ar,
+                "price_session_date": _session_day(r),
+                **_publish_fair_value_fields(fair_value, fv_extra, gap_info),
+                "status": st_code if fv_extra["valuation_quality"] == "fundamental" else "unrated",
+                "status_ar": st_ar if fv_extra["valuation_quality"] == "fundamental" else "لا يوجد تقييم أساسي مدعوم",
                 "model": fv_model,
                 "is_sharia_compliant": None,
                 **fv_extra,
                 "graham_gap_ar": _build_graham_gap_ar(close, fv_extra.get("graham_value")),
             })
 
-        if mode == "screen_undervalued":
+        if not symbols:
+            items = [item for item in items if item["valuation_quality"] == "fundamental"]
+        if mode == "screen_undervalued" and not symbols:
             items.sort(key=lambda x: x["upside_pct"], reverse=True)
-        elif mode == "screen_overvalued":
+        elif mode == "screen_overvalued" and not symbols:
             items.sort(key=lambda x: x["upside_pct"], reverse=False)
 
         out: Dict[str, Any] = {
@@ -6280,6 +6295,7 @@ def _sync_get_fair_value(
             "exchange": eff_mkt,
             "currency": currency,
             "fair_value_stocks": items[:eff_limit_other],
+            "valuation_mode": "specific_stocks" if symbols else mode,
         }
         if sharia_only:
             out["sharia_note"] = f"تصنيف الشريعة لأسهم {cfg.name_ar} قيد الإضافة؛ تم حساب السعر العادل لجميع الأسهم المتاحة."
@@ -6316,7 +6332,7 @@ def _sync_get_fair_value(
         try:
             f_res_egx = (
                 sb.from_("stock_fundamentals")
-                .select("symbol,data")
+                .select("symbol,data,updated_at")
                 .eq("exchange", "EGX")
                 .in_("symbol", fv_syms_egx)
                 .limit(len(fv_syms_egx) + 5)
@@ -6324,7 +6340,7 @@ def _sync_get_fair_value(
             )
             for fr in (f_res_egx.data or []):
                 if isinstance(fr, dict) and fr.get("symbol") and isinstance(fr.get("data"), dict):
-                    fv_fund_egx[str(fr["symbol"]).upper()] = fr["data"]
+                    fv_fund_egx[str(fr["symbol"]).upper()] = {**fr["data"], "fundamentals_updated_at": fr.get("updated_at")}
         except Exception:
             pass
 
@@ -6377,7 +6393,7 @@ def _sync_get_fair_value(
             continue
 
         tech = _indicators_at_quote(r, bars, quote_day)
-        vwap = _safe_price(tech.get("vwap_20")) or close
+        vwap = _safe_price(tech.get("vwap_20"))
         ema_raw = _safe_price(tech.get("ema_50"))
         ema200_raw = _safe_price(tech.get("ema_200"))
         ema_adj, ema200_adj, fv_split_factor, _ = _detect_and_adjust_price_split(
@@ -6386,7 +6402,7 @@ def _sync_get_fair_value(
             ema200_raw,
             close,
         )
-        ema = ema_adj or close
+        ema = ema_adj
         ema200_egx = ema200_adj
         fair_value, fv_model, fv_extra = _compute_fundamental_fair_value(
             close,
@@ -6420,19 +6436,21 @@ def _sync_get_fair_value(
             "date": None if live else quote_day,
             "technical_date": _session_day(tech),
             **(_egx_quote_metadata(live, fair_egx_session) if symbols else {}),
-            "fair_value": fair_value,
-            **gap_info,
-            "status": st_code_egx,
-            "status_ar": st_ar_egx,
+            "price_session_date": None if live else quote_day,
+            **_publish_fair_value_fields(fair_value, fv_extra, gap_info),
+            "status": st_code_egx if fv_extra["valuation_quality"] == "fundamental" else "unrated",
+            "status_ar": st_ar_egx if fv_extra["valuation_quality"] == "fundamental" else "لا يوجد تقييم أساسي مدعوم",
             "model": fv_model,
             "is_sharia_compliant": is_sharia_compliant(sym, market="EGX"),
             **fv_extra,
             "graham_gap_ar": _build_graham_gap_ar(close, fv_extra.get("graham_value")),
         })
 
-    if mode == "screen_undervalued":
+    if not symbols:
+        items = [item for item in items if item["valuation_quality"] == "fundamental"]
+    if mode == "screen_undervalued" and not symbols:
         items.sort(key=lambda x: x["upside_pct"], reverse=True)
-    elif mode == "screen_overvalued":
+    elif mode == "screen_overvalued" and not symbols:
         items.sort(key=lambda x: x["upside_pct"], reverse=False)
 
     return {
@@ -6441,6 +6459,7 @@ def _sync_get_fair_value(
         "exchange": "EGX",
         "currency": currency,
         "fair_value_stocks": items[:eff_limit_egx],
+        "valuation_mode": "specific_stocks" if symbols else mode,
     }
 
 
@@ -9409,6 +9428,7 @@ def _sync_optimize_portfolio(
     from datetime import datetime, timedelta, timezone
     from api.portfolio_or_optimizer import (
         AssetInput,
+        CashFloorInfeasible,
         compute_returns_by_date,
         normalize_objective,
         optimize_portfolio_or,
@@ -10014,16 +10034,22 @@ def _sync_optimize_portfolio(
     else:
         total_capital = 10000.0 if is_pure_usd_egx else (100000.0 if exch == "EGX" else 50000.0)
 
-    res = optimize_portfolio_or(
-        assets,
-        total_capital=total_capital,
-        objective=normalize_objective(objective),
-        max_weight_pct=eff_cap_pct,
-        max_sector_pct=float(max_sector_pct) if max_sector_pct is not None else 35.0,
-        min_cash_pct=float(min_cash_pct) if min_cash_pct is not None else 0.0,
-        exchange=exch,
-        turnover_penalty=0.015 if holdings_equity > 0 else 0.0,
-    )
+    try:
+        res = optimize_portfolio_or(
+            assets,
+            total_capital=total_capital,
+            objective=normalize_objective(objective),
+            max_weight_pct=eff_cap_pct,
+            max_sector_pct=float(max_sector_pct) if max_sector_pct is not None else 35.0,
+            min_cash_pct=float(min_cash_pct) if min_cash_pct is not None else 0.0,
+            exchange=exch,
+            turnover_penalty=0.015 if holdings_equity > 0 else 0.0,
+        )
+    except CashFloorInfeasible:
+        return {
+            "status": "error", "portfolioRotation": use_pf, "cashFloorInfeasible": True,
+            "message": "لم يمكن تحقيق الحد الأدنى للكاش بعد الرسوم ضمن قيود الخطة؛ لم تُحسب أوامر.",
+        }
 
     # Enrich OR allocations with fundamental metrics & portfolio-level weighted fund_score / dividend yield
     allocs = res.get("allocations") if isinstance(res, dict) else None

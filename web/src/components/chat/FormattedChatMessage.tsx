@@ -5,6 +5,7 @@ import { parseMarkdownTable, exportTableToExcel } from "@/lib/excelExport";
 import { FileSpreadsheet, Download, Check, Sparkles, Copy, Share2, Clock, Zap, Briefcase, Loader2, Crown, Lock, AlertCircle, Volume2, VolumeX, FileText, Star, Send } from "lucide-react";
 import { toast } from "sonner";
 import StockCard, { StockData } from "./StockCard";
+import { quoteForStock, quoteTableTitle } from "@/lib/ai/stock-quote-presentation";
 import StockLogo from "@/components/StockLogo";
 import { hfAuthFetch, resolveHfAssetUrl } from "@/lib/hf-browser-client";
 import {
@@ -1980,7 +1981,7 @@ function FormattedChatMessageInner({
                 .map((table) => (
                     <div key={`${table.id}-${table.data_time || ""}`} className="space-y-1">
                         <div className="text-xs font-bold text-zinc-700 dark:text-zinc-300">
-                            {table.title}{table.data_time ? ` (${String(table.data_time).slice(0, 10)})` : ""}
+                            {quoteTableTitle(table)}
                         </div>
                         <ExportableTable headers={table.headers} rows={table.rows} />
                     </div>
@@ -2091,6 +2092,7 @@ function FormattedChatMessageInner({
                                     <StockCard 
                                         key={sIdx} 
                                         stock={stock} 
+                                        quoteEvidence={quoteForStock(tables, stock.symbol, stock.price)}
                                         onSymbolClick={(symbol) => {
                                             if (onButtonClick) {
                                                 onButtonClick(`تحليل سهم ${symbol}`);
@@ -2126,6 +2128,7 @@ function FormattedChatMessageInner({
                         <div key={bIdx} className="my-4 w-full max-w-4xl lg:max-w-5xl xl:max-w-6xl mx-auto space-y-2">
                             <StockCard 
                                 stock={block.stock} 
+                                quoteEvidence={quoteForStock(tables, block.stock.symbol, block.stock.price)}
                                 onSymbolClick={(symbol) => {
                                     if (onButtonClick) {
                                         onButtonClick(`تحليل سهم ${symbol}`);
@@ -2186,7 +2189,7 @@ function FormattedChatMessageInner({
                         type="button"
                         onClick={() => {
                             const tableText = tables.map(table => [
-                                `${table.title}${table.data_time ? ` (${String(table.data_time).slice(0, 10)})` : ""}`,
+                                quoteTableTitle(table),
                                 table.headers.join("\t"),
                                 ...table.rows.map(row => row.join("\t"))
                             ].join("\n")).join("\n\n");

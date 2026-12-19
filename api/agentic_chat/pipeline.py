@@ -6,6 +6,7 @@ Core Agentic Chat Pipeline for DeepSeek V3 with Function Calling and SSE Streami
 
 import asyncio
 import json
+import math
 import logging
 import os
 import re
@@ -294,6 +295,28 @@ def _compact_history_content(
     return f"{text[:head_len].rstrip()}{sep}{text[-tail_len:].lstrip()}"
 
 
+def _stock_quote_display(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Report the pricing observation, not the day an answer was generated."""
+    close = row.get("close")
+    has_price = isinstance(close, (int, float)) and not isinstance(close, bool) and math.isfinite(close) and close > 0
+    provider = has_price and row.get("price_type") == "provider_snapshot" and row.get("live_quote_available") is True
+    session_date = None
+    raw = row.get("date")
+    if has_price and not provider and isinstance(raw, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
+        try:
+            session_date = datetime.fromisoformat(raw).date().isoformat()
+        except ValueError:
+            pass
+    return {
+        "symbol": str(row.get("symbol") or ""),
+        "close": close if has_price else None,
+        "session_date": session_date,
+        "source": row.get("quote_source"),
+        "price_type": "provider_snapshot" if provider else "saved_snapshot" if session_date else "unknown",
+        "observed_at": row.get("quote_fetched_at") if provider else None,
+    }
+
+
 def _collect_structured_outputs(
     result: Any,
     tables_data: List[Any],
@@ -398,9 +421,14 @@ def _collect_structured_outputs(
                 "model": item.get("model"),
                 "pe_ratio": item.get("pe_ratio"),
                 "sector": item.get("sector"),
+                "valuation_quality": item.get("valuation_quality"),
+                "price_session_date": item.get("price_session_date"),
+                "fundamentals_updated_at": item.get("fundamentals_updated_at"),
+                "formula_substitution_ar": item.get("formula_substitution_ar"),
+                "technical_benchmark": item.get("technical_benchmark"),
             }
             for item in fv_list[:6]
-            if isinstance(item, dict) and item.get("symbol") and item.get("current_price") and item.get("fair_value")
+            if isinstance(item, dict) and item.get("symbol") and item.get("current_price")
         ]
         if fv_clean:
             visuals_data["fair_value"] = fv_clean
@@ -1025,6 +1053,19 @@ def _validate_tool_results_before_synthesis(
                         return error_msg
 
     return None
+
+
+def _answer_outcome_fields(reply: str, *, verified: bool) -> Dict[str, Any]:
+    """Positive-only analytics contract, not a statement about answer quality or user visibility."""
+    if not verified or not reply.strip() or is_uncacheable_error_reply(reply):
+        return {}
+    return {"answer_outcome": "answer", "answer_outcome_version": 1}
+
+
+def _cached_answer_outcome_fields(cache_hit: Dict[str, Any]) -> Dict[str, Any]:
+    # Cache entries predating this contract are intentionally unclassified.
+    version = cache_hit.get("answer_outcome_version")
+    return _answer_outcome_fields(cache_hit["reply"], verified=type(version) is int and version == 1)
 
 
 def _graceful_fallback_reply(tool_payloads: List[Dict[str, Any]]) -> str:
@@ -2112,6 +2153,7 @@ async def _run_agentic_chat_stream_impl(
     }
 
     accumulated_reply = ""
+    answer_completed = False
     tables_data: List[Any] = []
     acc_fallback_rows: List[Any] = []
     recommendations_data: List[Any] = []
@@ -2166,6 +2208,7 @@ async def _run_agentic_chat_stream_impl(
                 done_ev = {
                     "type": "done",
                     "reply": cached_reply,
+                    **_cached_answer_outcome_fields(cached_hit),
                     "session_id": session_id,
                     "suggested_buttons": suggested_buttons,
                     "tables": cached_hit.get("tables") or [],
@@ -2520,6 +2563,7 @@ async def _run_agentic_chat_stream_impl(
                 # If DeepSeek has NO more tool calls to make:
                 if not tool_calls:
                     content = assistant_msg.get("content", "")
+                    answer_completed = bool(content) and choice.get("finish_reason") == "stop"
                     if not content and vision_data:
                         content = safe_image_evidence_reply(vision_data, message)
                     if tools_executed_count == 0 and not completion_retry_used and active_tools_schema:
@@ -2548,13 +2592,16 @@ async def _run_agentic_chat_stream_impl(
                             })
                             continue
                     if completion_retry_used and tools_executed_count == 0:
+                        answer_completed = False
                         content = "لم أتمكن من جلب البيانات المطلوبة أو تأكيد تنفيذ العملية الآن. لا توجد نتيجة موثقة أعرضها لهذا الطلب؛ حاول مرة أخرى بعد قليل."
                     if _claims_completed_portfolio_write(content) and not portfolio_write_success:
+                        answer_completed = False
                         content = "لم أتمكن من تأكيد حفظ العملية في المحفظة. راجع مراكزك في البروفايل، ثم أعد الطلب إذا لم تظهر العملية."
                     if content:
                         accumulated_reply = filter_output(content)
                     
                     if not accumulated_reply and content_raw and ("DSML" in content_raw or "dsml" in content_raw):
+                        answer_completed = False
                         accumulated_reply = "أهلاً بك! 👋 يرجى كتابة اسم أو كود السهم أو تحديد السؤال وسأقوم بجلبه وتحليله فوراً."
 
                     if accumulated_reply:
@@ -2698,6 +2745,7 @@ async def _run_agentic_chat_stream_impl(
                             done_ev = {
                                 "type": "done",
                                 "reply": cached_reply,
+                                **_cached_answer_outcome_fields(cached_hit),
                                 "session_id": session_id,
                                 "suggested_buttons": suggested_buttons,
                                 "tables": cached_hit.get("tables") or [],
@@ -3033,9 +3081,11 @@ async def _run_agentic_chat_stream_impl(
                         (time.time() - t_turn2_start) * 1000
                     )
                     _accumulate_deepseek_usage(usage_acc, synth_json.get("usage"))
-                    synth_content = synth_json.get("choices", [{}])[0].get("message", {}).get("content", "")
+                    synth_choice = synth_json.get("choices", [{}])[0]
+                    synth_content = synth_choice.get("message", {}).get("content", "")
                     if synth_content:
                         filtered_synth = filter_output(synth_content)
+                        answer_completed = bool(filtered_synth) and synth_choice.get("finish_reason") == "stop"
                         # DSML safety fallback: if synthesis emitted only DSML tool calls, execute them and synthesize once cleanly
                         if not filtered_synth and ("DSML" in synth_content or "dsml" in synth_content):
                             dsml_extra_calls = parse_dsml_tool_calls(synth_content)
@@ -3088,9 +3138,12 @@ async def _run_agentic_chat_stream_impl(
                                         retry_json.get("usage"),
                                         [tc.get("function", {}).get("name", "") for tc in dsml_extra_calls if isinstance(tc, dict)],
                                     )
-                                    retry_content = retry_json.get("choices", [{}])[0].get("message", {}).get("content", "")
+                                    retry_choice = retry_json.get("choices", [{}])[0]
+                                    retry_content = retry_choice.get("message", {}).get("content", "")
                                     filtered_synth = filter_output(retry_content)
+                                    answer_completed = bool(filtered_synth) and retry_choice.get("finish_reason") == "stop"
                         if _claims_completed_portfolio_write(filtered_synth) and not portfolio_write_success:
+                            answer_completed = False
                             filtered_synth = "لم أتمكن من تأكيد حفظ العملية في المحفظة. راجع مراكزك في البروفايل، ثم أعد الطلب إذا لم تظهر العملية."
                         guard_res = verify_and_guard_reply(filtered_synth, turn_tool_payloads, market=effective_market)
                         accumulated_reply = guard_res["reply"]
@@ -3259,6 +3312,10 @@ async def _run_agentic_chat_stream_impl(
             pct = num * 100.0 if 0.0 <= num <= 1.0 else num
             return f"{round(pct, 1)}%"
 
+        stock_quotes = [_stock_quote_display(stock) for stock in stocks_with_symbol]
+        quote_days = {quote["session_date"] for quote in stock_quotes}
+        common_quote_day = next(iter(quote_days)) if len(quote_days) == 1 else None
+
         if len(stocks_with_symbol) >= 2:
             visuals_data["comparison"] = [
                 {
@@ -3279,7 +3336,7 @@ async def _run_agentic_chat_stream_impl(
             ]
             headers = ["المعيار"] + [f"{(s.get('name_ar') or s.get('symbol')).split(',')[0].strip()} ({s.get('symbol')})" for s in stocks_with_symbol]
             rows_list = [
-                ["السعر الحالي"] + [f"{s.get('close', '—')} {_row_currency(s)}" if s.get('close') is not None else "—" for s in stocks_with_symbol],
+                ["السعر المتاح"] + [f"{s.get('close', '—')} {_row_currency(s)}" if s.get('close') is not None else "—" for s in stocks_with_symbol],
                 ["التغير اليومي"] + [f"{s.get('change_pct', '—')}%" if s.get('change_pct') is not None else "—" for s in stocks_with_symbol],
                 ["مؤشر RSI"] + [str(s.get('rsi_14', '—')) for s in stocks_with_symbol],
                 ["التقييم الفني"] + [str(s.get('verdict', '—')) for s in stocks_with_symbol],
@@ -3294,7 +3351,8 @@ async def _run_agentic_chat_stream_impl(
                 "headers": headers,
                 "rows": rows_list,
                 "source": "EGX BOTS",
-                "data_time": time.strftime("%Y-%m-%d"),
+                **({"data_time": common_quote_day} if common_quote_day else {}),
+                "stock_quotes": stock_quotes,
             }
             if charts_map:
                 comp_tbl["charts"] = charts_map
@@ -3318,7 +3376,8 @@ async def _run_agentic_chat_stream_impl(
                 "headers": ["الكود", "اسم الشركة", "السعر", "التغير %", "RSI", "الدعم الأول", "المقاومة الأولى", "مؤشر King AI", "التقييم الفني", "التوافق الشرعي"],
                 "rows": [[sym, name, close_str, chg_str, rsi_str, s1_str, r1_str, king_str, verdict_str, sharia_str]],
                 "source": "EGX BOTS",
-                "data_time": time.strftime("%Y-%m-%d"),
+                **({"data_time": common_quote_day} if common_quote_day else {}),
+                "stock_quote": stock_quotes[0],
             }
             if charts_map:
                 single_tbl["charts"] = charts_map
@@ -3342,6 +3401,17 @@ async def _run_agentic_chat_stream_impl(
 
     # Cache repeatable public analyses in Two-Tier Cache (Tier 1 RAM + Tier 2 Supabase market_cache)
     # Placed after excel_tables formatting so cached hits return structured ExcelTable objects ready for Web & Telegram.
+    answer_outcome = _answer_outcome_fields(
+        accumulated_reply,
+        verified=(
+            answer_completed and not vision_err and not guard_warnings and not guard_block_cache
+            and not used_benchmark_fixture and not has_missing_stock_data and not has_degraded_scan_data
+            and not any(
+                result.get("status") in ("error", "failed", "degraded") or bool(result.get("error"))
+                for result in turn_tool_payloads
+            )
+        ),
+    )
     saved_cache_key: Optional[str] = None
     can_save_for_history = (
         (not has_conversation_history and not has_followup_flag)
@@ -3383,6 +3453,7 @@ async def _run_agentic_chat_stream_impl(
                     reply=accumulated_reply,
                     tables=excel_tables if excel_tables else tables_data,
                     recommendations=recommendations_data,
+                    extra=answer_outcome,
                     is_b2b=is_b2b,
                     allow_recommendations=allow_recommendations,
                     market=effective_market,
@@ -3395,6 +3466,7 @@ async def _run_agentic_chat_stream_impl(
     done_event = {
         "type": "done",
         "reply": accumulated_reply,
+        **answer_outcome,
         "session_id": session_id,
         "suggested_buttons": suggested_buttons,
         "tables": excel_tables,

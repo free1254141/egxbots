@@ -100,7 +100,7 @@ describe("StockCard Component", () => {
         expect(mockPush).toHaveBeenCalledWith("/chart?symbol=TMGH");
     });
 
-    test("clicking add to portfolio triggers callback and updates button text", () => {
+    test("clicking add to portfolio sends the request without claiming it was saved", () => {
         const sampleStock = {
             symbol: "COMI",
             nameAr: "التجاري الدولي",
@@ -113,7 +113,7 @@ describe("StockCard Component", () => {
         fireEvent.click(addBtn);
 
         expect(mockAdd).toHaveBeenCalledWith("COMI");
-        expect(screen.getByText("تمت الإضافة للمحفظة ✅")).toBeTruthy();
+        expect(screen.getByText("أُرسل للمساعد ✅")).toBeTruthy();
     });
 
     test("clicking copy button copies formatted signal card text to clipboard", () => {

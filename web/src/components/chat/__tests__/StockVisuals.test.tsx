@@ -267,9 +267,35 @@ describe("StockVisuals & Website Chat Visual Enrichment", () => {
         expect(screen.getByText("91/100")).toBeTruthy();
 
         expect(screen.getByTestId("fair-value-gauge-card")).toBeTruthy();
-        expect(screen.getByText(/صعود محتمل \+36\.7%/)).toBeTruthy();
+        expect(screen.getByText("+36.7%")).toBeTruthy();
         fireEvent.click(screen.getByRole("button", { name: /ABUK/ }));
-        expect(screen.getByText(/متضخم \(-11\.3%\)/)).toBeTruthy();
+        expect(screen.getByText("-11.3%")).toBeTruthy();
+    });
+
+    test("Fair value visual separates sourced estimates, technical references, and missing valuations", () => {
+        render(<FairValueGaugeCard items={[
+            { symbol: "ABUK", current_price: 68, fair_value: 72, valuation_quality: "fundamental",
+                price_session_date: "2026-12-17", fundamentals_updated_at: "2026-12-15",
+                formula_substitution_ar: "6 × 12 = 72" },
+            { symbol: "FWRY", current_price: 20, fair_value: null, technical_benchmark: 25, valuation_quality: "technical_only" },
+            { symbol: "COMI", current_price: 50, fair_value: 500, valuation_quality: "unavailable" },
+        ]} />);
+
+        expect(screen.getByRole("img", { name: "تقدير بالنموذج مقارنة بسعر ABUK" })).toBeTruthy();
+        expect(screen.getByText(/جلسة السعر:/)).toBeTruthy();
+        expect(screen.getByText("2026-12-17")).toBeTruthy();
+        expect(screen.getByText(/آخر تحديث للبيانات المالية:/)).toBeTruthy();
+        expect(screen.getByText(/6 × 12 = 72/)).toBeTruthy();
+
+        fireEvent.click(screen.getByRole("button", { name: "FWRY" }));
+        expect(screen.getByText(/مقارنة فنية فقط، ليست تقييمًا للشركة/)).toBeTruthy();
+        expect(screen.queryByText(/آخر تحديث للبيانات المالية:/)).toBeNull();
+        expect(screen.queryByText(/صعود محتمل|فرصة رخص|متضخم/)).toBeNull();
+
+        fireEvent.click(screen.getByRole("button", { name: "COMI" }));
+        expect(screen.getByText(/التقييم غير متاح:/)).toBeTruthy();
+        expect(screen.queryByRole("img")).toBeNull();
+        expect(screen.queryByText(/الفرق عن السعر/)).toBeNull();
     });
 
     test("FormattedChatMessage skips empty ExportableTable when carrier table only has visuals payload", () => {
