@@ -14,6 +14,12 @@ from huggingface_hub import HfApi, CommitOperationAdd
 load_dotenv(".env")
 
 FILES_TO_SYNC = [
+    "api/_vendor/tradingview_screener/__init__.py",
+    "api/_vendor/tradingview_screener/_license.py",
+    "api/_vendor/tradingview_screener/column.py",
+    "api/_vendor/tradingview_screener/models.py",
+    "api/_vendor/tradingview_screener/query.py",
+    "api/_vendor/tradingview_screener/util.py",
     "api/agentic_chat/__init__.py",
     "api/agentic_chat/analysis_cache.py",
     "api/agentic_chat/auth_guard.py",

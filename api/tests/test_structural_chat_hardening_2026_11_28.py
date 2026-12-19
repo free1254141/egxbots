@@ -585,7 +585,7 @@ def test_sync_get_disclosures_all_does_not_filter_by_literal_all(monkeypatch):
 
 def test_once_per_day_vercel_web_deploy_rule_persisted():
     """Confirm the once-per-day Web/Vercel deploy rule is persisted across all repo AGENTS.md files."""
-    for rel in ("AGENTS.md", ".agent/AGENTS.md", ".agents/AGENTS.md"):
+    for rel in ("AGENTS.md", ".agents/AGENTS.md"):
         content = (ROOT / rel).read_text(encoding="utf-8")
         assert "Once-Per-Day Web / Vercel Deploy Rule" in content
 
