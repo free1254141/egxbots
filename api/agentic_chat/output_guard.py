@@ -2085,6 +2085,8 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
     if event.get("requires_login"):
         return "سجّل دخولك أولًا حتى أقدر أقرأ محفظتك وأحسب محاكاة التدوير."
     if event.get("status") != "success":
+        if event.get("cashFloorInfeasible"):
+            return "لم تُعرض خطة تدوير: الحد الأدنى المطلوب للكاش بعد الرسوم لم يتحقق ضمن قيود الخطة."
         missing = ", ".join(str(s) for s in (event.get("missingHeldSymbols") or []))
         stalled = ", ".join(str(s) for s in (event.get("zeroLiquidityHeldSymbols") or []))
         dates = event.get("priceDates") or []
@@ -2116,6 +2118,13 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
             raise ValueError("cash does not reconcile")
         if abs(before + funding - after - gross_cash) > 0.1:
             raise ValueError("equity does not reconcile")
+        post_fee_equity = round(before + funding - fees, 2)
+        floor_pct = float((opt.get("constraints") or {}).get("minCashPct") or 0.0)
+        if not math.isfinite(floor_pct) or not 0.0 <= floor_pct <= 80.0 or post_fee_equity <= 0:
+            raise ValueError("invalid cash floor")
+        if net < math.ceil(round(post_fee_equity * floor_pct, 8)) / 100:
+            return "لم تُعرض خطة تدوير: الحد الأدنى المطلوب للكاش بعد الرسوم لم يتحقق ضمن قيود الخطة."
+        net_pct = net / post_fee_equity * 100
         if (abs(sum(float(r["tradeValue"]) for r in rows if r["action"] == "SELL") - proceeds) > 0.02
                 or abs(sum(float(r["tradeValue"]) for r in rows if r["action"] == "BUY") - purchases) > 0.02):
             raise ValueError("trade totals do not reconcile")
@@ -2136,7 +2145,12 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
             old_w, new_w = float(r["currentWeightPct"]), float(r["actualWeightPct"])
             if not all(math.isfinite(v) and 0 <= v <= 100.1 for v in (old_w, new_w)):
                 raise ValueError("invalid weights")
-            table.append(f"| {symbol} | {old_w:.1f}% | {new_w:.1f}% | {names[action]} | {abs(delta):,} | {float(r['tradeValue']):,.2f} |")
+            price = float(r["price"])
+            value = float(r["tradeValue"])
+            if not math.isfinite(price) or not math.isfinite(value) or price <= 0 or abs(round(abs(delta) * price, 2) - value) > 0.01:
+                raise ValueError("unit price and trade value do not reconcile")
+            unit = f"{price:,.8f}".rstrip("0").rstrip(".")
+            table.append(f"| {symbol} | {old_w:.1f}% | {new_w:.1f}% | {names[action]} | {abs(delta):,} | {unit} | {value:,.2f} |")
     except (KeyError, TypeError, ValueError, OverflowError):
         return "خطة التدوير لم تجتز مطابقة الأسهم والقيمة والكاش بعد العمولة، لذلك لم أعرض أوامر بيع أو شراء غير متحققة."
 
@@ -2149,15 +2163,54 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
         f"### محاكاة تدوير المحفظة • أسعار جلسة {event['priceAsOf']}\n"
         f"- قيمة المراكز قبل التدوير: **{before:,.2f}**، والكاش المتاح للمحاكاة: **{funding:,.2f} {currency}**.\n"
         f"- مبيعات **{proceeds:,.2f}**، مشتريات **{purchases:,.2f}**، عمولة تقديرية **{fees:,.2f}**، "
-        f"والكاش بعد العمولة **{net:,.2f} {currency}**."
+        f"والكاش بعد العمولة **{net:,.2f} {currency} ({net_pct:.2f}%)**."
         f"{scope}\n\n"
-        f"| السهم | الوزن قبل | الوزن بعد | الإجراء | الكمية | القيمة ({currency}) |\n"
-        "|---|---:|---:|---|---:|---:|\n" + "\n".join(table)
+        f"| السهم | الوزن قبل | الوزن بعد | الإجراء | الكمية | سعر السهم ({currency}) | القيمة ({currency}) |\n"
+        "|---|---:|---:|---|---:|---:|---:|\n" + "\n".join(table)
         + ("\n\n**تنبيهات السيولة:** " + "؛ ".join(str(r["executionPlan"]["noteAr"]) for r in rows
            if isinstance(r.get("executionPlan"), dict) and r["executionPlan"].get("noteAr"))
            if any(isinstance(r.get("executionPlan"), dict) and r["executionPlan"].get("noteAr") for r in rows) else "")
         + "\n\nدي محاكاة على أسعار الجلسة المذكورة، مش أسعار تنفيذ مؤكدة. لم تُنفّذ أي عملية."
     )
+
+
+def _render_verified_fair_value(payloads: List[Dict[str, Any]]) -> Optional[str]:
+    """Single-symbol valuation reply uses published tool evidence, not model prose."""
+    if len(payloads) != 1 or not isinstance(payloads[0], dict):
+        return None
+    event = payloads[0]
+    rows = event.get("fair_value_stocks")
+    if event.get("valuation_mode") != "specific_stocks" or not isinstance(rows, list) or len(rows) != 1:
+        return None
+    row = rows[0]
+    if not isinstance(row, dict) or row.get("valuation_quality") not in ("fundamental", "technical_only", "unavailable"):
+        return None
+    symbol = str(row.get("symbol") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,24}", symbol):
+        return None
+    currency = row.get("currency") or "ج.م"
+    price = _to_pos_float_guard(row.get("current_price"))
+    day = str(row.get("price_session_date") or "")[:10]
+    date_is_known = bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day))
+    lines = [f"### تقييم {symbol}"]
+    if price is not None:
+        basis = (f"إغلاق جلسة {day}" if date_is_known else
+                 "سعر مزوّد قد يتأخر، وليس إغلاقًا نهائيًا" if row.get("live_quote_available") is True else "تاريخ السعر غير موثّق")
+        lines.append(f"- سعر السوق المرجعي: **{price:,.4f} {currency}** ({basis}).")
+    fair = _to_pos_float_guard(row.get("fair_value"))
+    if row["valuation_quality"] == "fundamental" and fair is not None:
+        lines.append(f"- تقدير القيمة العادلة: **{fair:,.2f} {currency}**. تقدير بالنموذج، مش سعر تنفيذ أو هدف تداول.")
+        updated = str(row.get("fundamentals_updated_at") or "")[:10]
+        lines.append("- تحديث سجل البيانات المالية: " + (updated if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", updated) else "غير موثّق") + " (ليس تاريخ انتهاء القوائم المالية).")
+        formula = row.get("formula_substitution_ar")
+        if isinstance(formula, str) and formula.strip():
+            lines.append(f"- طريقة الحساب: {formula.strip()}")
+    else:
+        lines.append("- لا توجد بيانات مالية كافية لحساب قيمة عادلة موثوقة؛ لم يُصنّف السهم رخيصًا أو غاليًا.")
+        benchmark = _to_pos_float_guard(row.get("technical_benchmark"))
+        if benchmark is not None:
+            lines.append(f"- مرجع فني فقط: **{benchmark:,.2f} {currency}**، وليس تقييمًا ماليًا للشركة.")
+    return "\n".join(lines)
 
 
 def verify_and_guard_reply(
@@ -2169,6 +2222,9 @@ def verify_and_guard_reply(
     rotation_reply = render_verified_portfolio_rotation(tool_payloads)
     if rotation_reply is not None:
         return {"reply": rotation_reply, "warnings": [], "block_cache": True, "prepended_warning": False}
+    valuation_reply = _render_verified_fair_value(tool_payloads)
+    if valuation_reply is not None:
+        return {"reply": valuation_reply, "warnings": [], "block_cache": True, "prepended_warning": False}
     unavailable = next(
         (payload for payload in tool_payloads if isinstance(payload, dict) and payload.get("comparison_ready") is False),
         None,

@@ -40,6 +40,8 @@ ENV OMP_NUM_THREADS=1 \
     LOKY_MAX_CPU_COUNT=2
 
 # Hugging Face Spaces expects the app to listen on port 7860 by default.
+# Use pinned, vendored TradingView Screener 3.0.0 (MIT); upstream package was delisted.
+ENV PYTHONPATH=/app/api/_vendor
 ENV PORT=7860
 EXPOSE 10000
 

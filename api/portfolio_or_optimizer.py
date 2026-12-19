@@ -804,6 +804,41 @@ def _finite_or(value: Any, default: float) -> float:
         return default
 
 
+class CashFloorInfeasible(ValueError):
+    """The rounded orders cannot fund the requested cash reserve."""
+
+
+def _cash_floor_amount(equity_after_fees: float, fraction: float) -> float:
+    """Minimum currency amount rounded up, never down, to a cent."""
+    return math.ceil(round(max(0.0, equity_after_fees) * fraction * 100, 8)) / 100
+
+
+def _enforce_net_cash_floor(
+    shares, current, intended_shares, prices, target_weights,
+    capital, fee_rate, min_cash, dust_threshold, has_existing,
+):
+    """Trim buys first; allow only already-targeted sales to remedy dust holds."""
+    while True:
+        held = sum(q * px for q, px in zip(shares, prices))
+        fees = round(sum(abs(q - c) * px for q, c, px in zip(shares, current, prices)) * fee_rate, 2)
+        net_cash = round(round(capital - held, 2) - fees, 2)
+        floor = _cash_floor_amount(round(capital, 2) - fees, min_cash)
+        if net_cash >= floor:
+            return
+        buyers = [i for i, q in enumerate(shares) if q > current[i]]
+        sellers = [i for i, q in enumerate(shares) if q <= current[i] and q > intended_shares[i]]
+        choices = buyers or sellers
+        if not choices:
+            raise CashFloorInfeasible("لا يمكن تحقيق الحد الأدنى للكاش بعد الرسوم دون تغيير قيود الخطة.")
+        pick = max(choices, key=lambda i: (shares[i] * prices[i] / capital - target_weights[i], prices[i], -i))
+        lower = current[pick] if buyers else intended_shares[pick]
+        improvement = prices[pick] * (1 + (1 - min_cash) * fee_rate * (1 if buyers else -1))
+        quantity = min(shares[pick] - lower, max(1, math.floor((floor - net_cash) / improvement)))
+        shares[pick] -= quantity
+        if buyers and has_existing and (shares[pick] - lower) * prices[pick] < dust_threshold:
+            shares[pick] = lower
+
+
 def optimize_portfolio_or(
     assets: Sequence[AssetInput],
     total_capital: float,
@@ -918,75 +953,15 @@ def optimize_portfolio_or(
             act = "BUY" if (tgt_sh > 0 and not is_excluded) else "SKIP"
         final_actions.append(act)
 
-    # Enforce strict budget ceiling after HOLD snapping: if absorbing sub-dust SELLs into HOLD pushed
-    # total invested value above available capital, deterministically trim BUY rows down until
-    # sum(final_shares * price) <= capital + 1e-6 (converting any BUY falling below dust_threshold to HOLD).
-    if has_existing:
-        total_inv = sum(final_shares[i] * float(valid_assets[i].price) for i in range(len(valid_assets)))
-        if total_inv > capital + 1e-6:
-            for _ in range(10000):
-                if total_inv <= capital + 1e-6:
-                    break
-                buy_candidates = [
-                    i
-                    for i in range(len(valid_assets))
-                    if final_actions[i] == "BUY"
-                    and final_shares[i] > int(round(max(0.0, float(valid_assets[i].current_shares))))
-                ]
-                if not buy_candidates:
-                    break
-                pick_i = max(
-                    buy_candidates,
-                    key=lambda idx: (
-                        (final_shares[idx] * float(valid_assets[idx].price) / capital) - float(target_w[idx]),
-                        float(valid_assets[idx].price),
-                    ),
-                )
-                px_pick = float(valid_assets[pick_i].price)
-                cur_pick = int(round(max(0.0, float(valid_assets[pick_i].current_shares))))
-                final_shares[pick_i] -= 1
-                total_inv -= px_pick
-                rem_buy_val = (final_shares[pick_i] - cur_pick) * px_pick
-                if final_shares[pick_i] <= cur_pick or rem_buy_val < dust_threshold:
-                    total_inv -= max(0, final_shares[pick_i] - cur_pick) * px_pick
-                    final_shares[pick_i] = cur_pick
-                    final_actions[pick_i] = "HOLD"
-
-        # Ensure the plan can pay its own commission: cash left after buys must cover
-        # fees on total turnover (sells + buys). Without this, sell-and-rebuy rotations
-        # can end with a negative net cash after fees (observed -26.60 EGP).
-        _fee_rate = market_fee_rate(exchange)
-        for _ in range(20000):
-            sell_val = 0.0
-            buy_val = 0.0
-            for _i in range(len(valid_assets)):
-                _cur = int(round(max(0.0, float(valid_assets[_i].current_shares))))
-                _delta = final_shares[_i] - _cur
-                if _delta < 0:
-                    sell_val += (-_delta) * float(valid_assets[_i].price)
-                elif _delta > 0:
-                    buy_val += _delta * float(valid_assets[_i].price)
-            _total_inv = sum(final_shares[_i] * float(valid_assets[_i].price) for _i in range(len(valid_assets)))
-            _cash_headroom = float(capital) - _total_inv
-            _fees_est = (sell_val + buy_val) * _fee_rate
-            if _cash_headroom >= _fees_est - 1e-6:
-                break
-            _buy_candidates = [
-                _i
-                for _i in range(len(valid_assets))
-                if final_actions[_i] == "BUY"
-                and final_shares[_i] > int(round(max(0.0, float(valid_assets[_i].current_shares))))
-            ]
-            if not _buy_candidates:
-                break
-            _pick = max(_buy_candidates, key=lambda _idx: final_shares[_idx] * float(valid_assets[_idx].price))
-            _px = float(valid_assets[_pick].price)
-            _cur_pick = int(round(max(0.0, float(valid_assets[_pick].current_shares))))
-            final_shares[_pick] -= 1
-            _rem = (final_shares[_pick] - _cur_pick) * _px
-            if final_shares[_pick] <= _cur_pick or _rem < dust_threshold:
-                final_shares[_pick] = _cur_pick
-                final_actions[_pick] = "HOLD"
+    current_shares = [int(round(max(0.0, float(a.current_shares)))) for a in valid_assets]
+    _enforce_net_cash_floor(
+        final_shares, current_shares, target_shares, [float(a.price) for a in valid_assets], target_w,
+        capital, fee_rate, min_cash, dust_threshold, has_existing,
+    )
+    final_actions = [
+        "BUY" if q > c else "SELL" if q < c else "HOLD" if has_existing else "SKIP"
+        for q, c in zip(final_shares, current_shares)
+    ]
 
     actual_vals = np.array([final_shares[i] * float(valid_assets[i].price) for i in range(len(valid_assets))], dtype=float)
     actual_weights = actual_vals / capital
@@ -1015,12 +990,11 @@ def optimize_portfolio_or(
         action = final_actions[i]
 
         px_f = float(a.price)
-        px_dec = 4 if abs(px_f) < 2.0 else (3 if abs(px_f) < 10.0 else 2)
         row_dict: Dict[str, Any] = {
             "symbol": a.symbol,
             "nameAr": a.name_ar or a.symbol,
             "sector": sec_key,
-            "price": round(px_f, px_dec),
+            "price": px_f,
             "currentShares": cur_sh,
             "currentWeightPct": cur_w_pct,
             "targetWeightPct": tgt_w_pct,
@@ -1109,7 +1083,11 @@ def optimize_portfolio_or(
     avg_sell_price = round(total_sell_val / sell_shares_total, 4) if sell_shares_total > 0 else None
     net_cash_delta = round(total_sell_val - total_buy_val, 2)
     leftover_r = round(leftover_cash, 2)
-    net_cash_after_fees = round(leftover_cash - est_fees, 2)
+    net_cash_after_fees = round(leftover_r - est_fees, 2)
+    post_fee_equity = round(round(capital, 2) - est_fees, 2)
+    required_cash = _cash_floor_amount(post_fee_equity, min_cash)
+    if net_cash_after_fees < required_cash:
+        raise CashFloorInfeasible("لا يمكن تحقيق الحد الأدنى للكاش بعد الرسوم دون تغيير قيود الخطة.")
     # For an existing portfolio the identity is:
     #   capital = retained_holdings + buys + leftover_cash
     # where retained_holdings are the positions kept (not sold). Include it so the
@@ -1175,6 +1153,9 @@ def optimize_portfolio_or(
         "leftoverCash": leftover_r,
         "leftoverCashPct": round((leftover_cash / capital) * 100.0, 1),
         "cashAfterFees": net_cash_after_fees,
+        "postFeeEquity": post_fee_equity,
+        "requiredCashAfterFees": required_cash,
+        "cashAfterFeesPct": round(net_cash_after_fees / post_fee_equity * 100, 4) if post_fee_equity > 0 else None,
         "budgetReconciliationAr": budget_reconcile_ar,
         "estimatedFees": est_fees,
         "feeRatePct": round(fee_rate * 100.0, 3),
@@ -1212,7 +1193,7 @@ def optimize_portfolio_or(
         "constraints": {
             "maxStockWeightPct": round(eff_max_w * 100.0, 1),
             "maxSectorWeightPct": round(eff_max_sec * 100.0, 1),
-            "minCashPct": round(min_cash * 100.0, 1),
+            "minCashPct": min_cash * 100.0,
             "relaxationNotes": relaxation_notes,
         },
         "metricsBefore": before_metrics,

@@ -10,8 +10,7 @@ pydantic==2.10.4
 yfinance==0.2.36
 requests==2.32.3
 beautifulsoup4==4.12.3
-tradingview-screener==3.0.0
-tvdatafeed @ git+https://github.com/rongardF/tvdatafeed.git
+tvdatafeed @ https://codeload.github.com/sumit9926/tvdatafeed/zip/e6f6aaa7de439ac6e454d9b26d2760ded8dc4923#sha256=29ca37d7dd39b3f75eba516ef7174e434407717ebf2c35ce0d0278aca8b20bb5
 lightgbm==4.3.0
 supabase==2.5.3
 ta

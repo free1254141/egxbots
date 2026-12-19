@@ -1074,10 +1074,9 @@ def _build_fair_value_report(market: str) -> Dict[str, Any]:
         eps = _finite(norm_data.get("eps"))
         bvps = _finite(norm_data.get("bookValuePerShare"))
         net_inc = _finite(norm_data.get("netIncome"))
-        roe_v = _finite(norm_data.get("roe"))
-        loss_mk = bool((eps is not None and eps <= 0) or (net_inc is not None and net_inc < 0) or (roe_v is not None and roe_v < 0))
-        pe = (close / eps) if (not loss_mk and eps and eps > 0) else (_finite(norm_data.get("peRatio")) if not loss_mk else None)
-        pb = (close / bvps) if (bvps and bvps > 0) else _finite(norm_data.get("pbRatio"))
+        loss_mk = bool((eps is not None and eps <= 0) or (net_inc is not None and net_inc < 0))
+        pe = (close / eps) if (not loss_mk and eps and eps > 0) else None
+        pb = (close / bvps) if (bvps and bvps > 0) else None
         if pe is not None and 2.0 < pe <= 35.0:
             sector_pes.setdefault(sec_ar, []).append(pe)
             all_pes.append(pe)
@@ -1125,7 +1124,8 @@ def _build_fair_value_report(market: str) -> Dict[str, Any]:
             )
         )
 
-    items.sort(key=lambda x: (-x["upsidePct"], 0 if x["modelType"] == "graham_fundamental" else 1))
+    items.sort(key=lambda x: (x["valuation_quality"] != "fundamental", -x["upsidePct"],
+                              0 if x["modelType"] == "graham_fundamental" else 1))
     return {
         "market": norm_market,
         "currencyCode": currency_code,
@@ -1136,7 +1136,7 @@ def _build_fair_value_report(market: str) -> Dict[str, Any]:
             "undervaluedCount": sum(1 for x in items if x["status"] == "undervalued"),
             "fairCount": sum(1 for x in items if x["status"] == "fair"),
             "overvaluedCount": sum(1 for x in items if x["status"] == "overvalued"),
-            "fundamentalCoverageCount": sum(1 for x in items if x["modelType"] != "quant_vwap"),
+            "fundamentalCoverageCount": sum(1 for x in items if x["valuation_quality"] == "fundamental"),
         },
         "sectors": sorted({x["sectorAr"] for x in items}),
         "stocks": items,

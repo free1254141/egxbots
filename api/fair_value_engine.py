@@ -398,7 +398,7 @@ def compute_unified_fair_value(
         if isinstance(fund_data, dict)
         else (row.get("data") if isinstance(row.get("data"), dict) else {})
     )
-    data, _ = normalize_fundamentals_for_valuation(
+    data, basis_adjusted = normalize_fundamentals_for_valuation(
         raw_data,
         close,
         symbol=sym,
@@ -436,18 +436,29 @@ def compute_unified_fair_value(
     is_loss_making = bool(
         (eps is not None and eps <= 0)
         or (net_inc is not None and net_inc < 0)
-        or (roe_chk is not None and roe_chk < 0)
     )
 
-    if eps is None and not is_loss_making and raw_pe and raw_pe > 0 and close > 0:
-        eps = round(close / raw_pe, 4)
-    if bvps is None and raw_pb and raw_pb > 0 and close > 0:
-        bvps = round(close / raw_pb, 4)
+    # Never reverse-engineer earnings or equity from today's close and a stale
+    # vendor ratio. A matching source price is optional but must be explicit.
+    reference_price = _finite(raw_data.get("valuationReferencePrice") or raw_data.get("valuation_reference_price"))
+    if basis_adjusted or not reference_price or reference_price <= 0:
+        reference_price = None
+    if eps is None and not is_loss_making and raw_pe and raw_pe > 0 and reference_price:
+        eps = round(reference_price / raw_pe, 4)
+    if bvps is None and raw_pb and raw_pb > 0 and reference_price:
+        bvps = round(reference_price / raw_pb, 4)
 
     eff_eps = eps if (not is_loss_making and eps is not None and eps > 0) else None
-    if not is_loss_making and raw_fwd_pe is not None and 2.0 <= raw_fwd_pe <= 60.0 and close > 0:
-        fwd_eps = close / raw_fwd_pe
-        if eff_eps is not None and eff_eps > 0:
+    fwd_eps = _finite(raw_data.get("forwardEps") or raw_data.get("forward_eps")) if not basis_adjusted else None
+    forward_reference = reference_price
+    if not forward_reference and not basis_adjusted:
+        reported_eps = _finite(raw_data.get("eps") or raw_data.get("trailing_eps"))
+        if reported_eps and reported_eps > 0 and raw_pe and raw_pe > 0:
+            forward_reference = reported_eps * raw_pe
+    if not fwd_eps and forward_reference and raw_fwd_pe is not None and 2.0 <= raw_fwd_pe <= 60.0:
+        fwd_eps = forward_reference / raw_fwd_pe
+    if not is_loss_making and fwd_eps is not None and fwd_eps > 0:
+        if eff_eps and eff_eps > 0:
             fwd_eps_clamped = _clamp(fwd_eps, eff_eps * 0.4, eff_eps * 3.0)
             eff_eps = round(0.50 * eff_eps + 0.50 * fwd_eps_clamped, 4)
         else:
@@ -644,8 +655,13 @@ def compute_unified_fair_value(
                 f"✅ السعر العادل التوازني المعتمد = {fair_value} {currency_ar}.",
             ]
 
+    quality = ("fundamental" if ((eff_eps is not None and eff_eps > 0) or (bvps is not None and bvps > 0))
+               else "technical_only" if any(v is not None and v > 0 for v in (ema200_val, vwap20_val))
+               else "unavailable")
     upside = round(((fair_value - close) / close) * 100.0, 2) if close > 0 else 0.0
-    if is_loss_making:
+    if quality != "fundamental":
+        status = "unrated"
+    elif is_loss_making:
         status = "overvalued"
     else:
         status = "undervalued" if upside >= 15 else ("overvalued" if upside <= -12 else "fair")
@@ -665,6 +681,11 @@ def compute_unified_fair_value(
         "currentPrice": round(close, 2),
         "changePct": round(chg, 2) if chg is not None else None,
         "fairValue": fair_value,
+        "valuation_quality": quality,
+        "fundamentals_updated_at": row.get("updated_at") or raw_data.get("fundamentals_updated_at"),
+        "fundamentals_source": raw_data.get("source"),
+        "price_session_date": str(tech.get("date"))[:10] if tech.get("date") else None,
+        "valuation_eps": eff_eps,
         "grahamValue": graham_value,
         "classicGrahamValue": classic_graham_value,
         "peFairValue": pe_fair_out,
