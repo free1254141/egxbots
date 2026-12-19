@@ -865,6 +865,8 @@ async def chat_stream_endpoint(
     else:
         # Non-streaming JSON fallback
         full_reply = ""
+        answer_outcome = {}
+        received_error = False
         tables = []
         latency_ms = 0
         was_cached = False
@@ -896,10 +898,18 @@ async def chat_stream_endpoint(
                         event = json.loads(data_part)
                         if event.get("type") == "status":
                             status_events.append(event)
+                        elif event.get("type") == "error":
+                            received_error = True
                         elif event.get("type") == "token":
                             full_reply += event.get("token", "")
                         elif event.get("type") == "done":
                             full_reply = event.get("reply", full_reply)
+                            version = event.get("answer_outcome_version")
+                            answer_outcome = (
+                                {"answer_outcome": "answer", "answer_outcome_version": 1}
+                                if event.get("answer_outcome") == "answer" and type(version) is int and version == 1
+                                else {}
+                            )
                             tables = event.get("tables", [])
                             latency_ms = event.get("latency_ms") or int((time.time() - t_req_start) * 1000)
                             was_cached = bool(event.get("cached", False))
@@ -948,6 +958,7 @@ async def chat_stream_endpoint(
 
         return JSONResponse({
             "reply": full_reply,
+            **(answer_outcome if not received_error else {}),
             "session_id": session_id,
             "market": active_market,
             "tables": tables,

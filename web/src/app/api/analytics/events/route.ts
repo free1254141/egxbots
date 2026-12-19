@@ -30,14 +30,27 @@ export async function POST(request: NextRequest) {
     if (!ALLOWED_EVENTS.has(eventName)) return NextResponse.json({ ok: false }, { status: 400 });
     const path = String(body?.path || "").slice(0, 180);
     if (!path.startsWith("/")) return NextResponse.json({ ok: false }, { status: 400 });
+    const rawMetadata = body?.metadata;
+    let sessionId = String(body?.session_id || "").slice(0, 100) || null;
+    let metadata = cleanMetadata(rawMetadata);
+    if (rawMetadata?.action === "first_reply_visible") {
+      if (process.env.TRIAL_VISIBLE_REPLY_TELEMETRY_ENABLED !== "1") {
+        return NextResponse.json({ ok: false, disabled: true }, { status: 202 });
+      }
+      if (eventName !== "feature_use" || path !== "/chat" || rawMetadata.feature !== "trial_journey" || rawMetadata.version !== 1) {
+        return NextResponse.json({ ok: false }, { status: 400 });
+      }
+      sessionId = null;
+      metadata = { feature: "trial_journey", action: "first_reply_visible", version: 1 };
+    }
     const service = getSupabaseServiceClient();
     // Confirm the write; an untracked task may stop after the response.
     const { error } = await service.from("user_activity_events").insert({
       user_id: user.id,
-      session_id: String(body?.session_id || "").slice(0, 100) || null,
+      session_id: sessionId,
       event_name: eventName,
       path,
-      metadata: cleanMetadata(body?.metadata),
+      metadata,
     });
     if (error) {
       console.warn("[activity] event insert skipped:", error.code || error.message);

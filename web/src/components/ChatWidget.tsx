@@ -27,6 +27,8 @@ import { consumeTrialAutostart, prepareTrialAutostart, clearTrialAutostart, TRIA
 import { fetchUserQuotaCached, invalidateUserQuotaCache } from "@/lib/user-quota-client";
 import { getTrialDeviceFingerprint, notifyTrialActivationError } from "@/lib/device-fingerprint";
 import { hfPublicFetch } from "@/lib/hf-browser-client";
+import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
+import { activeTrialExpiry, canObserveVerifiedReply, observeReplyInViewport, TRIAL_VISIBLE_REPLY_EVENT } from "@/lib/trial-visible-reply";
 import { compressAndResizeImage } from "@/lib/ai/image-utils";
 
 function ArtoroBrandMark({ size = "header" }: { size?: "header" | "launcher" | "hero" }) {
@@ -78,6 +80,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
 
     return (
         <div
+            data-artoro-message-id={msg.id}
             className={`flex gap-1.5 sm:gap-4 w-full mx-auto min-w-0 transition-all duration-300 ${isWideView ? "max-w-[96%] lg:max-w-[94%] xl:max-w-[1560px] 2xl:max-w-[1720px]" : "max-w-3xl lg:max-w-4xl"}`}
         >
             <div className={`
@@ -186,6 +189,7 @@ export default function ChatWidget() {
         messages, 
         sendMessage, 
         stopResponding,
+        verifiedWebReply,
         isLoading, 
         remainingQuota,
         quotaLimit = 5,
@@ -450,6 +454,10 @@ export default function ChatWidget() {
         pathname = "";
     }
     const isChatRoute = pathname === "/chat" || pathname.startsWith("/chat");
+    const replyMeasurementOwnerRef = useRef(user?.id);
+    replyMeasurementOwnerRef.current = user?.id;
+    const replyMeasurementKeyRef = useRef("");
+
     const isChartRoute = pathname === "/chart" || pathname.startsWith("/chart");
     const [input, setInput] = useState("");
     const draftApplied = useRef<string | null>(null);
@@ -762,6 +770,45 @@ export default function ChatWidget() {
             }
         }
     }, [hasMoreOlder, busyLoadingOlder, hiddenLocalCount, messages.length, hasMoreHistory, loadOlderMessages]);
+
+    useEffect(() => {
+        if (process.env.NEXT_PUBLIC_TRIAL_VISIBLE_REPLY_TELEMETRY !== "1" ||
+            (!isOpen && !isChatRoute) || typeof IntersectionObserver === "undefined") return;
+        const owner = user?.id;
+        const reply = verifiedWebReply;
+        if (!owner || !canObserveVerifiedReply(reply, owner, activeSessionId, Date.now())) return;
+        const root = scrollContainerRef.current;
+        const bubble = root && Array.from(root.querySelectorAll<HTMLElement>("[data-artoro-message-id]"))
+            .find(node => node.dataset.artoroMessageId === reply.messageId);
+        if (!root || !bubble) return;
+        let checking = false;
+        return observeReplyInViewport(bubble, root, stillVisible => {
+            if (checking) return;
+            checking = true;
+            void fetchUserQuotaCached(owner).then(async result => {
+                if (!stillVisible() || replyMeasurementOwnerRef.current !== owner) return;
+                const end = result?.ok ? activeTrialExpiry(result.plan, Date.now()) : null;
+                if (!end || !canObserveVerifiedReply(reply, owner, activeSessionId, Date.now())) return;
+                const session = (await createSupabaseBrowserClient().auth.getSession()).data.session;
+                if (!stillVisible() || replyMeasurementOwnerRef.current !== owner ||
+                    session?.user.id !== owner || !session.access_token || end <= Date.now()) return;
+                const key = `egx_trial_first_reply_visible:${owner}:${end}`;
+                if (replyMeasurementKeyRef.current === key) return;
+                try {
+                    if (localStorage.getItem(key) === "1") return;
+                    localStorage.setItem(key, "1");
+                } catch { /* bounded by the in-memory key when storage is disabled */ }
+                replyMeasurementKeyRef.current = key;
+                void fetch("/api/analytics/events", {
+                    method: "POST",
+                    headers: { "content-type": "application/json", Authorization: "Bearer " + session.access_token },
+                    body: JSON.stringify(TRIAL_VISIBLE_REPLY_EVENT),
+                    credentials: "omit",
+                    keepalive: true,
+                }).catch(() => {});
+            }).catch(() => {}).finally(() => { checking = false; });
+        });
+    }, [verifiedWebReply, user?.id, activeSessionId, isOpen, isChatRoute, visibleCount]);
 
     const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
         const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;

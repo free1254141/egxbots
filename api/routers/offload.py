@@ -1749,6 +1749,20 @@ async def api_analytics_events(request: Request):
     if not path.startswith("/"):
         return JSONResponse({"ok": False}, status_code=400)
 
+    raw_metadata = body.get("metadata")
+    session_id = (str(body.get("session_id") or "")[:100]) or None
+    metadata = _clean_metadata(raw_metadata)
+    if isinstance(raw_metadata, dict) and raw_metadata.get("action") == "first_reply_visible":
+        # This new client-reported metric stays off unless explicitly enabled on the server, too.
+        if os.getenv("TRIAL_VISIBLE_REPLY_TELEMETRY_ENABLED") != "1":
+            return JSONResponse({"ok": False, "disabled": True}, status_code=202)
+        version = raw_metadata.get("version")
+        if (event_name != "feature_use" or path != "/chat" or raw_metadata.get("feature") != "trial_journey"
+                or type(version) is not int or version != 1):
+            return JSONResponse({"ok": False}, status_code=400)
+        session_id = None
+        metadata = {"feature": "trial_journey", "action": "first_reply_visible", "version": 1}
+
     sb = get_primary_supabase()
     if sb is None:
         return JSONResponse({"ok": False, "unavailable": True}, status_code=202)
@@ -1756,10 +1770,10 @@ async def api_analytics_events(request: Request):
     try:
         sb.table("user_activity_events").insert({
             "user_id": viewer["user_id"],
-            "session_id": (str(body.get("session_id") or "")[:100]) or None,
+            "session_id": session_id,
             "event_name": event_name,
             "path": path,
-            "metadata": _clean_metadata(body.get("metadata")),
+            "metadata": metadata,
         }).execute()
         return {"ok": True}
     except Exception as exc:
