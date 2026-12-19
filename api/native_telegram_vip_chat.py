@@ -49,6 +49,24 @@ _GREETING_TOKENS = frozenset({
 })
 
 
+_ROTATION_DATA_BLOCK = (
+    "فشل تنفيذ أداة optimize_portfolio: لم تُحسب خطة تدوير كاملة: "
+    "توجد مراكز بلا سعر موثوق أو بلا تداول كافٍ."
+)
+
+
+def _rotation_data_block_reply(error: Optional[str]) -> Optional[str]:
+    if not error or not error.startswith(_ROTATION_DATA_BLOCK):
+        return None
+    return (
+        "🔄 **خطة تدوير المحفظة تحتاج بيانات تنفيذ أحدث**\n\n"
+        "فيه مراكز سعرها غير موثوق أو تداولها غير كافٍ لحساب بيع قابل للتنفيذ. "
+        "عشان كده ما حسبتش حصيلة بيع للمراكز دي، ولا مشتريات تعتمد عليها.\n\n"
+        "بعد تحديث أسعار وسيولة المراكز، نقدر نعيد حساب الخطة. "
+        "ولو تحب تراجع المراكز وأوزانها دلوقتي، اطلب «فحص محفظتي»."
+    )
+
+
 def _is_greeting_or_start_query(query: str) -> bool:
     """Return True only for empty, /start, or pure short greetings; real stock questions must not show welcome fallback."""
     clean = re.sub(r"[\s!؟?,،.\u064B-\u065F]+", " ", str(query or "").strip().lower()).strip()
@@ -863,7 +881,9 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not reply_text:
         was_cached = False
         used_cache_key = None
-        symbol = _extract_stock_symbol(query)
+        reply_text = _rotation_data_block_reply(stream_error)
+        is_fallback_error = bool(reply_text)
+        symbol = _extract_stock_symbol(query) if not reply_text else None
         if symbol:
             ind_rows = _supabase_request(f"stock_technical_indicators?exchange=eq.EGX&symbol=eq.{symbol}&select=symbol,date,close,change_pct,volume,vol_sma20,r_vol,rsi_14,macd,bb_upper,bb_lower,ema_20,ema_50&order=date.desc&limit=5") or []
             if ind_rows:
