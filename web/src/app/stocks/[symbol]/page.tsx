@@ -1,5 +1,5 @@
 import { getPublicStockSnapshot, getPublicStockPageBundle } from "@/lib/seo/stock-snapshot";
-import { notFound, redirect } from "next/navigation";
+import { notFound, permanentRedirect } from "next/navigation";
 import StockDetailClient from "./StockDetailClient";
 import { Metadata } from "next";
 import {
@@ -8,7 +8,7 @@ import {
   getPublicTasiStockDirectoryWeekly,
   getPublicGccMetalsDirectoryWeekly,
 } from "@/lib/seo/stock-directory";
-import { selectStockLinks } from "@/lib/seo/sitemap-entries";
+import { resolvePublicStockSlugs, seoStockCurrency, selectStockLinks } from "@/lib/seo/sitemap-entries";
 import { getCanonicalStockName } from "@/lib/ai/stock-names";
 import { SAUDI_STOCK_NAMES_AR, isSaudiSymbol } from "@/lib/saudi-stocks";
 import type { MarketMode } from "@/lib/supabase/route-data";
@@ -25,68 +25,32 @@ export const preferredRegion = "fra1";
 export const revalidate = 604800;
 
 // Complete Egyptian stock exchange symbol directory for 100% pre-rendering at build time.
-// Pre-rendering both lowercase and uppercase eliminates dynamic Lambda executions when crawlers request either format.
+// Pre-render canonical slugs only; legacy casing and Saudi suffixes redirect.
 const ALL_FALLBACK_EGX_SYMBOLS = [
   "aalr","abuk","acamd","acap","acgc","acro","actf","adci","adib","adpc","adri","afdi","afmc","agig","aidc","aih","aind","aivcb","ajwa","alcn","alex","alra","alum","amer","ames","amia","amii","amoc","ampi","anfi","appc","apsw","arab","arcc","areh","areha","arva","ascm","aspi","atlc","atqa","auto","axph","bcap","bidi","bigp","binv","bioc","bony","btfh","caed","cana","ccap","ccrs","cefm","cera","cfgh","cich","cieb","cilb","cira","cirf","clho","cnfn","comi","copr","cosg","cpci","cpme","crst","csag","daph","dcrc","dein","dgtz","domt","dscw","dtpp","ealr","easb","east","ebsc","ecap","edbm","edfm","eeii","efic","efid","efih","egal","egas","egbe","egch","egref","egsa","egts","ehdr","eitp","ekhoa","elec","elka","elna","elsh","elwa","emfd","engc","eosb","epco","eppk","esrs","etel","etrs","expa","fait","faita","fcmd","ferc","fire","fnar","ftns","fwry","gbco","gdwa","ggcc","ggrn","gihd","gmci","gour","gpim","gppl","grca","gssc","gtex","gthe","gtwl","hbco","hdbk","heli","hrho","ibct","icfc","icid","icle","idre","ieec","ifap","ineg","infi","irax","iron","isma","ismq","isph","jufo","kabo","kasabf","kora","krdi","kwin","kzpc","lcsw","luts","maal","masr","matd","mbeg","mbsc","mcqe","mcro","medp","megm","mena","mepa","mfpc","mfsc","mhot","mich","mils","miph","mkit","moed","moil","moin","mosc","mpci","mpco","mprc","mtie","naho","napr","nare","nbke","nccw","ncgc","ndrl","neda","nhps","ninh","niph","obri","ocdi","ocph","odin","ofh","oih","olfi","oras","orhd","ormt","orwe","pach","phar","phdc","phgc","phtv","pioh","poul","prcl","prdc","prmh","qnba","qnbe","racc","rakt","raya","rkaz","rmda","roto","rrei","rtvc","rubx","saib","saud","scem","scfm","scts","sdti","seig","seiga","simo","sipc","skpc","smfr","smpp","snfc","spht","spin","spmd","srwa","sugr","svce","swdy","talm","tanm","taqa","tmgh","tora","trto","twsa","tycn","uasg","ubee","uefm","uegc","unip","unit","upms","utop","valu","vert","vlmr","vlmra","wcdf","wkol","zeot","zmid"
 ];
 
 export async function generateStaticParams() {
-  const symbolSet = new Set<string>();
   const [egxResult, tasiResult, gccResult] = await Promise.allSettled([
     getPublicStockDirectoryWeekly(),
     getPublicTasiStockDirectoryWeekly(),
     getPublicGccMetalsDirectoryWeekly(),
   ]);
+  const egx = egxResult.status === "fulfilled" && Array.isArray(egxResult.value) ? egxResult.value : [];
+  const tasi = tasiResult.status === "fulfilled" && Array.isArray(tasiResult.value) ? tasiResult.value : [];
+  const gcc = gccResult.status === "fulfilled" && Array.isArray(gccResult.value) ? gccResult.value : [];
+  if (egxResult.status === "rejected") console.warn("[stocks] Failed to load EGX directory for static params:", egxResult.reason);
+  if (tasiResult.status === "rejected") console.warn("[stocks] Failed to load TASI directory for static params:", tasiResult.reason);
 
-  if (egxResult.status === "fulfilled" && Array.isArray(egxResult.value)) {
-    for (const stock of egxResult.value) {
-      if (stock.symbol) {
-        symbolSet.add(stock.symbol.toLowerCase());
-      }
-    }
-  } else if (egxResult.status === "rejected") {
-    console.warn("[stocks] Failed to load EGX directory for static params:", egxResult.reason);
-  }
-
-  if (tasiResult.status === "fulfilled" && Array.isArray(tasiResult.value)) {
-    for (const stock of tasiResult.value) {
-      if (stock.symbol) {
-        symbolSet.add(stock.symbol.toLowerCase().replace(/\.(sr|sa|tadawul)$/i, ""));
-      }
-    }
-  } else if (tasiResult.status === "rejected") {
-    console.warn("[stocks] Failed to load TASI directory for static params:", tasiResult.reason);
-  }
-
-  if (gccResult.status === "fulfilled" && Array.isArray(gccResult.value)) {
-    for (const stock of gccResult.value) {
-      if (stock.symbol) {
-        const lowerSym = stock.symbol.toLowerCase();
-        const ex = String((stock as { exchange?: string }).exchange || "").toLowerCase();
-        if (ex && symbolSet.has(lowerSym)) {
-          symbolSet.add(`${lowerSym}.${ex}`);
-        } else {
-          symbolSet.add(lowerSym);
-        }
-      }
-    }
-  }
-  symbolSet.add("adib.adx");
-  symbolSet.add("taqa.adx");
-
-  // Ensure 100% catalog coverage even if live directory query failed or was incomplete
-  for (const s of ALL_FALLBACK_EGX_SYMBOLS) {
-    symbolSet.add(s.toLowerCase());
-  }
-  for (const s of Object.keys(SAUDI_STOCK_NAMES_AR)) {
-    symbolSet.add(s.toLowerCase());
-  }
-
-  const params: Array<{ symbol: string }> = [];
-  for (const sym of symbolSet) {
-    params.push({ symbol: sym.toLowerCase() });
-  }
-  return params;
+  const entries = resolvePublicStockSlugs(
+    [...egx, ...ALL_FALLBACK_EGX_SYMBOLS.map(symbol => ({ symbol }))],
+    [...tasi, ...Object.keys(SAUDI_STOCK_NAMES_AR).map(symbol => ({ symbol }))],
+    gcc,
+  );
+  const slugs = new Set(entries.map(entry => entry.slug));
+  slugs.add("adib.adx");
+  slugs.add("taqa.adx");
+  return [...slugs].map(symbol => ({ symbol }));
 }
 
 interface PageProps {
@@ -122,17 +86,14 @@ function resolveSymbolAndMarket(rawSymbol: string): {
 // Generate dynamic metadata for SEO search indexers
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const raw = (await params).symbol;
-  if (raw !== raw.toLowerCase()) {
-    return {
-      alternates: {
-        canonical: `https://egxbots.com/stocks/${raw.toLowerCase().replace(/\.(sr|sa|tadawul)$/i, "")}`,
-      },
-    };
-  }
   const { cleanSymbol: symbol, marketMode, explicitExchange } = resolveSymbolAndMarket(raw);
   const canonicalSlug = explicitExchange
     ? `${symbol.toLowerCase()}.${explicitExchange.toLowerCase()}`
     : symbol.toLowerCase();
+  // Aliases resolve to the same URL before doing any stock-data fetch.
+  if (raw !== canonicalSlug) {
+    return { alternates: { canonical: `https://egxbots.com/stocks/${canonicalSlug}` } };
+  }
   const isSaudi = marketMode === "tasi";
   const { snapshot } = typeof getPublicStockPageBundle === "function"
     ? await getPublicStockPageBundle(symbol, marketMode, explicitExchange)
@@ -184,15 +145,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const latest = (snapshot.latestPrice || null) as { close?: number | string; date?: string } | null;
   const lastClose = Number(latest?.close ?? 0);
   const lastDate = String(latest?.date ?? "").slice(0, 10);
-  const currencyAr = isCommodities
-    ? "دولار"
-    : isUae
-      ? "د.إ"
-      : isQatar
-        ? "ر.ق"
-        : isSaudi
-          ? "ر.س"
-          : "ج.م";
+  const defaultCurrency = isCommodities ? "USD" : isUae ? "AED" : isQatar ? "QAR" : isSaudi ? "SAR" : "EGP";
+  const currencyAr = seoStockCurrency((latest as any)?.currency ?? fund.currency ?? fund.CurrencyCode, defaultCurrency);
   const marketAr = isCommodities
     ? "الأسواق العالمية (الذهب والفضة)"
     : actualExchange === "DFM"
@@ -209,8 +163,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       ? `آخر سعر إغلاق ${lastClose.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${currencyAr}${lastDate ? ` (${lastDate})` : ""}. `
       : "";
   const description = isCommodities
-    ? `${pricePart}تابع سعر ${nameAr} (${symbol}) اليوم: التحليل الفني اللحظي، مؤشر القوة النسبية RSI، ومستويات الدعم والمقاومة بالذكاء الاصطناعي.`
-    : `${pricePart}تعرف على سعر سهم ${nameAr} (${symbol}${nameEn !== symbol ? ` - ${nameEn}` : ""}) اليوم في ${marketAr}: مستويات الدعم والمقاومة، السعر العادل، ومؤشر الذكاء الاصطناعي AI Score.`;
+    ? `${pricePart}سعر إغلاق ${nameAr} (${symbol}) والتحليل الفني ومستويات الدعم والمقاومة بحسب آخر بيانات متاحة.`
+    : `${pricePart}تعرف على سعر سهم ${nameAr} (${symbol}${nameEn !== symbol ? ` - ${nameEn}` : ""}) في ${marketAr}: بيانات الإغلاق ومستويات الدعم والمقاومة بحسب آخر بيانات متاحة.`;
 
   return {
     title: useAbsoluteTitle ? { absolute: title } : title,
@@ -265,8 +219,8 @@ export default async function StockDetailPage({ params }: PageProps) {
   const isSaudi = marketMode === "tasi";
 
   // Enforce lowercase canonical URL: redirect uppercase or suffixed visits
-  if (rawSymbol !== rawSymbol.toLowerCase() || (isSaudi && rawSymbol.toLowerCase() !== symbol.toLowerCase())) {
-    redirect(`/stocks/${canonicalSlug}`);
+  if (rawSymbol !== canonicalSlug) {
+    permanentRedirect(`/stocks/${canonicalSlug}`);
   }
 
   const bundle = typeof getPublicStockPageBundle === "function"
@@ -294,9 +248,6 @@ export default async function StockDetailPage({ params }: PageProps) {
   const gccDirectoryNameAr =
     snapshotExchange === "QSE" ? "دليل أسهم بورصة قطر" : snapshotExchange === "COMMODITIES" ? "الذهب والفضة" : "دليل أسهم الإمارات";
   const exchange = isGccPage ? snapshotExchange : isSaudi ? "TADAWUL" : "EGX";
-  const currencyCode = isGccPage
-    ? String((fundRow as any)?.data?.currency || (snapshotExchange === "QSE" ? "QAR" : snapshotExchange === "COMMODITIES" ? "USD" : "AED"))
-    : isSaudi ? "SAR" : "EGP";
   const currencyNameAr = isGccPage ? gccCurrencyNameAr : isSaudi ? "ريال سعودي" : "جنيه مصري";
   const marketLabelAr = isGccPage ? gccMarketLabelAr : isSaudi ? "السوق السعودي (تاسي)" : "البورصة المصرية";
 
@@ -400,7 +351,7 @@ export default async function StockDetailPage({ params }: PageProps) {
   const rsiText = Number.isFinite(rsiVal) && rsiVal > 0 ? `، RSI(14): ${rsiVal.toFixed(1)}` : "";
   const latestDisc = compactDisclosures[0];
 
-  // Compact Schema.org Breadcrumbs + WebPage + FinancialProduct + FAQPage for Google & GEO
+  // Compact Schema.org Breadcrumbs + WebPage + FAQPage for Google & GEO
   const structuredDataGraph = {
     "@context": "https://schema.org",
     "@graph": [
@@ -412,7 +363,7 @@ export default async function StockDetailPage({ params }: PageProps) {
             "@type": "ListItem",
             "position": 2,
             "name": isGccPage ? gccDirectoryNameAr : isSaudi ? "دليل الأسهم السعودية" : "دليل الأسهم المصرية",
-            "item": isGccPage ? `https://egxbots.com${gccDirectoryHref}` : isSaudi ? "https://egxbots.com/stocks?market=tasi" : "https://egxbots.com/stocks"
+            "item": isGccPage ? `https://egxbots.com${gccDirectoryHref}` : "https://egxbots.com/stocks"
           },
           { "@type": "ListItem", "position": 3, "name": `سهم ${nameAr} (${symbol})`, "item": `https://egxbots.com/stocks/${canonicalSlug}` }
         ]
@@ -425,19 +376,6 @@ export default async function StockDetailPage({ params }: PageProps) {
         "description": `سعر إغلاق ومستويات الدعم والمقاومة والتحليل الفني لسهم ${nameAr} (${symbol}) في ${marketLabelAr}.`,
         "publisher": { "@type": "Organization", "name": "EGX BOTS", "url": "https://egxbots.com" }
       },
-      ...(Number.isFinite(lastPriceVal) && lastPriceVal > 0 ? [{
-        "@type": "FinancialProduct",
-        "name": `سهم ${nameAr} (${symbol})`,
-        "tickerSymbol": symbol,
-        "exchange": exchange,
-        "currency": currencyCode,
-        "offers": {
-          "@type": "Offer",
-          "price": lastPriceVal,
-          "priceCurrency": currencyCode,
-          ...(priceDate ? { "priceValidUntil": priceDate } : {})
-        }
-      }] : []),
       {
         "@type": "FAQPage",
         "mainEntity": [

@@ -1,3 +1,5 @@
+import { PILLAR_ARTICLE_DATES } from "./pillar-index";
+
 export interface PillarArticle {
   slug: string;
   market?: "egx" | "tasi" | "both";
@@ -7,6 +9,7 @@ export interface PillarArticle {
   keywords: string[];
   readingTime: { ar: string; en: string };
   publishedAt: string;
+  updatedAt?: string;
   author: { ar: string; en: string };
   faqs: Array<{
     question: { ar: string; en: string };
@@ -46,7 +49,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       ar: "6 دقائق",
       en: "6 min read"
     },
-    publishedAt: "2026-11-01",
+    ...PILLAR_ARTICLE_DATES["best-egx-stock-analysis-software"],
     author: {
       ar: "فريق أبحاث EGX BOTS",
       en: "EGX BOTS Research Team"
@@ -211,7 +214,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       ar: "5 دقائق",
       en: "5 min read"
     },
-    publishedAt: "2026-11-02",
+    ...PILLAR_ARTICLE_DATES["ai-egyptian-stock-market-analysis"],
     author: {
       ar: "مهندسو الذكاء الاصطناعي - EGX BOTS",
       en: "EGX BOTS Machine Learning Team"
@@ -315,7 +318,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       ar: "5 دقائق",
       en: "5 min read"
     },
-    publishedAt: "2026-11-03",
+    ...PILLAR_ARTICLE_DATES["egx-telegram-stock-recommendations"],
     author: {
       ar: "إدارة المخاطر - EGX BOTS",
       en: "EGX BOTS Risk Department"
@@ -420,7 +423,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       ar: "7 دقائق",
       en: "7 min read"
     },
-    publishedAt: "2026-11-04",
+    ...PILLAR_ARTICLE_DATES["how-to-invest-in-egyptian-stock-market-beginners"],
     author: {
       ar: "فريق الأبحاث التعليمية - EGX BOTS",
       en: "EGX BOTS Education Team"
@@ -498,79 +501,79 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
   },
   "egx33-sharia-compliant-stocks-egypt-guide": {
     slug: "egx33-sharia-compliant-stocks-egypt-guide",
+    market: "egx",
     title: {
-      ar: "دليل الأسهم المتوافقة مع الشريعة في البورصة المصرية (مؤشر EGX33) وتطهير الكوبونات",
-      en: "EGX33 Sharia-Compliant Stocks in Egypt: Complete Guide & Dividend Purification"
+      ar: "دليل مؤشر EGX33: قائمة الأسهم المتوافقة مع الشريعة",
+      en: "EGX33 Shariah Index: Constituents and Screening Guide"
     },
     subtitle: {
-      ar: "معايير مؤشر الشريعة EGX33، قائمة الشركات المتوافقة، وكيفية حساب نسبة تطهير الأرباح وزكاة الأسهم",
-      en: "Understanding EGX33 Shariah index criteria, compliant companies, and how to calculate dividend purification and stock Zakat."
+      ar: "أين تجد المكونات الرسمية الحالية، وما الفرق بين عضوية المؤشر ونتيجة الفحص وتقدير التطهير؟",
+      en: "Find the current official constituents and distinguish index membership, screening and dividend purification."
     },
     description: {
-      ar: "تعرف على قائمة الأسهم المتوافقة مع الشريعة الإسلامية في البورصة المصرية (مؤشر EGX33)، الضوابط الشرعية لفلترة الشركات، وحاسبة تطهير الكوبونات وزكاة الأسهم.",
-      en: "Explore Sharia-compliant stocks on the Egyptian Exchange (EGX33 Shariah Index), screening rules, and automated dividend purification & Zakat calculators."
+      ar: "راجع المكونات الرسمية لمؤشر EGX33 في البورصة المصرية، وافهم الفرق بين عضوية المؤشر وفحص السهم، وكيف تتحقق من بيانات تطهير التوزيعات.",
+      en: "Find the official EGX33 Shariah Index constituents, learn how membership differs from screening, and check dividend purification inputs."
     },
-    keywords: [
-      "الأسهم المتوافقة مع الشريعة في البورصة المصرية",
-      "الأسهم الحلال في البورصة المصرية",
-      "مؤشر الشريعة EGX33",
-      "تطهير الأسهم المصرية",
-      "حاسبة تطهير الكوبونات",
-      "زكاة الأسهم المصرية"
-    ],
-    readingTime: {
-      ar: "6 دقائق",
-      en: "6 min read"
-    },
-    publishedAt: "2026-11-05",
-    author: {
-      ar: "فريق الأبحاث الكمية - EGX BOTS",
-      en: "EGX BOTS Quantitative Research"
-    },
+    keywords: ["مكونات مؤشر EGX33", "الأسهم المتوافقة مع الشريعة في البورصة المصرية", "تطهير توزيعات الأسهم"],
+    readingTime: { ar: "4 دقائق", en: "4 min read" },
+    ...PILLAR_ARTICLE_DATES["egx33-sharia-compliant-stocks-egypt-guide"],
+    author: { ar: "فريق الأبحاث الكمية - EGX BOTS", en: "EGX BOTS Quantitative Research" },
     faqs: [
       {
         question: {
-          ar: "ما هو مؤشر الشريعة EGX33 في البورصة المصرية؟",
-          en: "What is the EGX33 Shariah Index on the Egyptian Exchange?"
+          ar: "أين أجد قائمة أسهم مؤشر EGX33 الحالية؟",
+          en: "Where can I find the current EGX33 constituents?"
         },
         answer: {
-          ar: "هو المؤشر الرسمي الذي أطلقته البورصة المصرية ويضم 33 شركة تتوافق أنشطتها وضوابطها المالية مع معايير لجنة الرقابة الشرعية من حيث طبيعة النشاط ونسب الديون والودائع الربوية.",
-          en: "EGX33 is the official Shariah index of the Egyptian Exchange, comprising 33 listed companies whose business activities and financial ratios meet Shariah Supervisory Board standards."
+          ar: "من صفحة «مكونات المؤشر الحالية» على موقع البورصة المصرية. راجع القائمة الرسمية بعد كل مراجعة للمؤشر بدل الاعتماد على أسماء محفوظة في مقال.",
+          en: "Use the Egyptian Exchange's current constituents page. Check the official list after each review rather than relying on a list copied into an article."
         }
       },
       {
         question: {
-          ar: "كيف أحسب تطهير الكوبونات والأرباح للأسهم المصرية؟",
-          en: "How do I calculate dividend purification for Egyptian stocks?"
+          ar: "هل غياب السهم عن مؤشر EGX33 يعني أنه غير متوافق؟",
+          en: "Does absence from EGX33 mean a stock is non-compliant?"
         },
         answer: {
-          ar: "يتم حساب مبلغ التطهير بمعرفة نسبة الإيرادات غير المتوافقة (مثل فوائد الودائع البنكية) إلى إجمالي إيرادات الشركة، ويمكنك حسابها آلياً عبر أداة التوافق الشرعي على منصة EGX BOTS.",
-          en: "Purification is calculated by multiplying your dividends by the ratio of non-compliant interest income to total company revenue, available directly in our Sharia Calculator at /sharia."
+          ar: "لا. العضوية تعكس اختيار المؤشر وفق منهجيته، بما فيها شروط الأهلية والسيولة. نتيجة الفحص تخص معايير وبيانات الحساب المستخدمة، ولا تثبت وحدها العضوية الرسمية.",
+          en: "No. Membership reflects the index's selection methodology, including eligibility and liquidity. A screening result reflects its own criteria and data, and does not establish official membership."
+        }
+      },
+      {
+        question: {
+          ar: "هل يكفي رمز السهم لحساب مبلغ تطهير التوزيعات؟",
+          en: "Is a ticker enough to calculate dividend purification?"
+        },
+        answer: {
+          ar: "لا. تحقّق من التوزيع الذي استلمته ومن نسبة التطهير المرجعية وتاريخها ومنهج احتسابها. إذا كانت البيانات غير متاحة، لا تتعامل مع غيابها على أنه نسبة صفر.",
+          en: "No. Verify the dividend received, the reference purification ratio, its date and methodology. Missing data does not mean a zero ratio."
         }
       }
     ],
     content: {
       ar: `
-        <h3>أهمية الاستثمار المتوافق مع الشريعة الإسلامية في مصر</h3>
-        <p>يبحث قطاع كبير من المستثمرين في مصر والعالم العربي عن الأسهم النقية والمتوافقة مع أحكام الشريعة الإسلامية. ومع إطلاق البورصة المصرية لمؤشر <strong>EGX33 Shariah</strong>، أصبحت معايير الفرز المالي والشرعي أكثر وضوحاً وشفافية.</p>
-
-        <h3>الضوابط الأساسية لتوافق السهم مع الشريعة:</h3>
-        <ul class="space-y-3 list-disc pr-6 my-4">
-          <li><strong>مشروعية النشاط الأساسي للشركة:</strong> أن يكون نشاط الشركة في قطاعات مباحة (مثل الصناعة، العقارات، الأدوية، التكنولوجيا، الأغذية، الأسمدة، والبنوك الإسلامية مثل مصرف أبوظبي الإسلامي ADIB وبنك فيصل FAIT وبنك البركة SAUD).</li>
-          <li><strong>الضوابط المالية النسبية:</strong> ألا تتجاوز نسبة القروض الربوية أو النقدية والودائع ذات الفائدة الحدود المعيارية المعتمدة من الهيئات الشرعية، وألا تتجاوز الإيرادات العارضة غير المتوافقة نسبة 5% من إجمالي الإيرادات.</li>
-          <li><strong>تطهير الكوبونات والتوزيعات:</strong> إخراج النسبة الضئيلة الناتجة عن الفوائد البنكية العارضة في أوجه الخير، ويمكنك استخدام <a href="/sharia" class="text-emerald-600 dark:text-emerald-400 underline font-black">حاسبة التوافق الشرعي وتطهير الكوبونات وحاسبة الزكاة</a> المجانية على المنصة.</li>
-        </ul>
+        <h2>قائمة مكونات EGX33 الحالية</h2>
+        <p>تجد الأسماء في <a href="https://beta.egx.com.eg/ar/market/indices/constituents?index=EGX_SHARIAH" class="underline font-bold">القائمة الرسمية لمكونات مؤشر EGX33 لدى البورصة المصرية</a>. ارجع إلى المصدر مباشرةً لأن مكونات المؤشر قد تتغير مع المراجعات.</p>
+        <h2>كيف تختار البورصة الأسهم للمؤشر؟</h2>
+        <p>أطلقت البورصة المصرية المؤشر في 12 يونيو 2024. يضم 33 شركة تُختار وفق المنهجية الرسمية ومعايير الأهلية والسيولة. تفاصيل الفرز والمراجعة في <a href="https://beta.egx.com.eg/ar/market/indices/methodology?index=EGX_SHARIAH" class="underline font-bold">قواعد ومنهجية EGX33 المنشورة من البورصة</a>.</p>
+        <h2>الفرق بين قائمة المؤشر وفحص سهم وتطهير التوزيعات</h2>
+        <ol class="list-decimal pr-6 space-y-3 my-4">
+          <li><strong>للتحقق من العضوية:</strong> ابحث عن اسم الشركة أو رمز التداول في المكونات الرسمية، وراجع تاريخ سريان القائمة.</li>
+          <li><strong>لقراءة بيانات سهم:</strong> افتح <a href="/stocks" class="underline font-bold">دليل أسهم البورصة المصرية</a> وابحث بالرمز. اقرأ تاريخ آخر إغلاق منفصلاً عن تاريخ القوائم أو الفحص.</li>
+          <li><strong>لفهم نتيجة الفحص أو التطهير:</strong> استخدم <a href="/sharia" class="underline font-bold">أداة فحص الأسهم وتطهير التوزيعات</a>، وراجع مصدر البيانات والفترة. النتيجة ليست قائمة عضوية رسمية، ولا تعوّض نقص البيانات.</li>
+        </ol>
       `,
       en: `
-        <h3>Sharia-Compliant Investing on the Egyptian Exchange (EGX33)</h3>
-        <p>With the launch of the official <strong>EGX33 Shariah Index</strong>, investors can systematically screen Egyptian equities according to qualitative business activity rules and quantitative financial ratios.</p>
-
-        <h3>Core Shariah Screening Criteria:</h3>
-        <ul class="space-y-3 list-disc pl-6 my-4">
-          <li><strong>Permissible Core Business:</strong> The company must operate in halal sectors (manufacturing, real estate, healthcare, fertilizers, telecom, fintech, or Islamic banks such as ADIB, FAIT, and SAUD).</li>
-          <li><strong>Financial Ratio Thresholds:</strong> Interest-bearing debt, interest-bearing deposits, and non-compliant incidental income (capped at 5%) must remain within Shariah board thresholds.</li>
-          <li><strong>Dividend Purification & Zakat:</strong> Use our interactive <a href="/sharia" class="text-emerald-600 dark:text-emerald-400 underline font-black">EGX Sharia Screener & Dividend Purification Calculator</a> to compute exact purification ratios and annual stock Zakat.</li>
-        </ul>
+        <h2>Current EGX33 constituents</h2>
+        <p>Use the <a href="https://beta.egx.com.eg/en/market/indices/constituents?index=EGX_SHARIAH" class="underline font-bold">Egyptian Exchange's official list of current EGX33 constituents</a>. Check the source directly because members can change after an index review.</p>
+        <h2>How the index selects constituents</h2>
+        <p>The Egyptian Exchange launched the index on 12 June 2024. It selects 33 companies under its published methodology, including eligibility and liquidity requirements. See the <a href="https://beta.egx.com.eg/en/market/indices/methodology?index=EGX_SHARIAH" class="underline font-bold">official EGX33 rules and methodology</a>.</p>
+        <h2>Membership, stock screening and dividend purification are different</h2>
+        <ol class="list-decimal pl-6 space-y-3 my-4">
+          <li><strong>Check membership:</strong> look up the security in the official constituents list and check its effective date.</li>
+          <li><strong>Read an individual stock:</strong> use the <a href="/stocks" class="underline font-bold">EGX stock directory</a>. Compare the date of the latest close with the period covered by the underlying accounts or screening.</li>
+          <li><strong>Review screening or purification inputs:</strong> use the <a href="/sharia" class="underline font-bold">Sharia screening and dividend purification tools</a>, checking source and period. Screening neither proves index membership nor fills gaps in the underlying data.</li>
+        </ol>
       `
     }
   },
@@ -600,7 +603,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       ar: "6 دقائق",
       en: "6 min read"
     },
-    publishedAt: "2026-11-06",
+    ...PILLAR_ARTICLE_DATES["undervalued-egx-stocks-fair-value-calculation"],
     author: {
       ar: "قسم التحليل المالي الكمي - EGX BOTS",
       en: "EGX BOTS Quantitative Valuation Team"
@@ -695,7 +698,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       ar: "7 دقائق",
       en: "7 min read"
     },
-    publishedAt: "2026-11-08",
+    ...PILLAR_ARTICLE_DATES["real-estate-vs-stocks-egypt-ewanbot-guide"],
     author: {
       ar: "فريق أبحاث EGX BOTS وإيوان بوت",
       en: "EGX BOTS and Ewan Bot Research Team"
@@ -930,7 +933,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       "رصد السيولة تاسي"
     ],
     readingTime: { ar: "7 دقائق قراءة", en: "7 min read" },
-    publishedAt: "2026-11-15",
+    ...PILLAR_ARTICLE_DATES["best-tasi-ai-stock-analysis-software"],
     author: { ar: "فريق الأبحاث الكمية — TASI BOTS", en: "Quantitative Research Desk — TASI BOTS" },
     faqs: [
       {
@@ -1031,7 +1034,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       "سيولة تاسي بالذكاء الاصطناعي"
     ],
     readingTime: { ar: "8 دقائق قراءة", en: "8 min read" },
-    publishedAt: "2026-11-15",
+    ...PILLAR_ARTICLE_DATES["aramco-2222-rajhi-1120-ai-stock-analysis-guide"],
     author: { ar: "قسم التحليل المؤسسي — TASI BOTS", en: "Institutional Analytics — TASI BOTS" },
     faqs: [
       {
@@ -1126,7 +1129,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       "زكاة الأسهم السعودية"
     ],
     readingTime: { ar: "6 دقائق قراءة", en: "6 min read" },
-    publishedAt: "2026-11-15",
+    ...PILLAR_ARTICLE_DATES["saudi-tasi-sharia-compliant-stocks-purification-guide"],
     author: { ar: "وحدة الفلترة الشرعية — TASI BOTS", en: "Shariah Research Unit — TASI BOTS" },
     faqs: [
       {
@@ -1217,7 +1220,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       "EGX BOTS"
     ],
     readingTime: { ar: "5 دقائق قراءة", en: "5 min read" },
-    publishedAt: "2026-11-22",
+    ...PILLAR_ARTICLE_DATES["gold-silver-xauusd-ai-technical-analysis-guide"],
     author: { ar: "وحدة أبحاث المعادن والسلع — EGX BOTS", en: "Commodities Research Unit — EGX BOTS" },
     faqs: [
       {
@@ -1290,7 +1293,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       "أفضل قناة أسهم سعودية"
     ],
     readingTime: { ar: "5 دقائق قراءة", en: "5 min read" },
-    publishedAt: "2026-11-22",
+    ...PILLAR_ARTICLE_DATES["saudi-tasi-telegram-stock-alerts-ai-guide"],
     author: { ar: "فريق أبحاث تاسي — TASI BOTS", en: "TASI Research Team — TASI BOTS" },
     faqs: [
       {
@@ -1363,7 +1366,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       "حاسبة السعر العادل تداول"
     ],
     readingTime: { ar: "6 دقائق قراءة", en: "6 min read" },
-    publishedAt: "2026-11-22",
+    ...PILLAR_ARTICLE_DATES["undervalued-saudi-tasi-stocks-fair-value-guide"],
     author: { ar: "وحدة التحليل المالي — TASI BOTS", en: "Fundamental Analytics — TASI BOTS" },
     faqs: [
       {
@@ -1418,7 +1421,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       "الأسهم الخليجية بالذكاء الاصطناعي"
     ],
     readingTime: { ar: "5 دقائق قراءة", en: "5 min read" },
-    publishedAt: "2026-11-22",
+    ...PILLAR_ARTICLE_DATES["uae-dfm-adx-qatar-qse-ai-sharia-stocks-guide"],
     author: { ar: "وحدة أبحاث الخليج — EGX BOTS", en: "GCC Research Unit — EGX BOTS" },
     faqs: [
       {
@@ -1476,7 +1479,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       "Best AI chatbot for Egyptian and Gulf stock markets"
     ],
     readingTime: { ar: "6 دقائق قراءة", en: "6 min read" },
-    publishedAt: "2026-11-25",
+    ...PILLAR_ARTICLE_DATES["best-ai-chatbot-egyptian-saudi-gulf-stock-market"],
     author: { ar: "وحدة أبحاث الذكاء الاصطناعي — EGX BOTS", en: "AI Quantitative Research — EGX BOTS" },
     faqs: [
       {
@@ -1586,4 +1589,4 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
     }
   }
 
-};
+} satisfies Record<keyof typeof PILLAR_ARTICLE_DATES, PillarArticle>;

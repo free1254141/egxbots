@@ -25,7 +25,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const description = article.description.ar;
 
   return {
-    title,
+    title: { absolute: title },
     description,
     keywords: article.keywords,
     alternates: {
@@ -37,6 +37,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       url,
       type: "article",
       publishedTime: article.publishedAt,
+      ...(article.updatedAt ? { modifiedTime: article.updatedAt } : {}),
       authors: [article.author.ar],
       images: [
         {
@@ -80,7 +81,7 @@ export default async function PillarArticlePage({ params }: PageProps) {
         "headline": article.title.ar,
         "description": article.description.ar,
         "datePublished": article.publishedAt,
-        "dateModified": article.publishedAt,
+        "dateModified": article.updatedAt ?? article.publishedAt,
         "author": {
           "@type": "Organization",
           "name": article.author.ar,

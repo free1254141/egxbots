@@ -1,8 +1,9 @@
 import { MetadataRoute } from 'next'
 import { getPublicMarketClient } from '@/lib/supabase/route-data'
 import { getPublicStockDirectory, getPublicTasiStockDirectory, getPublicGccMetalsDirectory } from '@/lib/seo/stock-directory'
-import { canonicalSitemap, publishedBlogEntries, validLastModified } from '@/lib/seo/sitemap-entries'
+import { canonicalSitemap, publicStockEntries, publishedBlogEntries, validLastModified } from '@/lib/seo/sitemap-entries'
 import { getPublicReports, reportUrl } from '@/lib/social/public-reports'
+import { PILLAR_ARTICLE_DATES } from '@/lib/seo/pillar-index'
 import { fetchHfPublicJson } from '@/lib/hf-public-read'
 
 export const revalidate = 604800;
@@ -67,81 +68,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       priority: 0.85,
     },
     {
-      url: `${baseUrl}/blogs/best-egx-stock-analysis-software`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/ai-egyptian-stock-market-analysis`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/egx-telegram-stock-recommendations`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/how-to-invest-in-egyptian-stock-market-beginners`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/egx33-sharia-compliant-stocks-egypt-guide`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/undervalued-egx-stocks-fair-value-calculation`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/real-estate-vs-stocks-egypt-ewanbot-guide`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/best-tasi-ai-stock-analysis-software`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/aramco-2222-rajhi-1120-ai-stock-analysis-guide`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/saudi-tasi-sharia-compliant-stocks-purification-guide`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/gold-silver-xauusd-ai-technical-analysis-guide`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/saudi-tasi-telegram-stock-alerts-ai-guide`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/undervalued-saudi-tasi-stocks-fair-value-guide`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/uae-dfm-adx-qatar-qse-ai-sharia-stocks-guide`,
-      changeFrequency: 'weekly',
-      priority: 0.90,
-    },
-    {
-      url: `${baseUrl}/blogs/best-ai-chatbot-egyptian-saudi-gulf-stock-market`,
-      changeFrequency: 'weekly',
-      priority: 0.95,
-    },
-    {
       url: `${baseUrl}/news`,
       changeFrequency: 'hourly',
       priority: 0.8,
@@ -178,6 +104,13 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     },
   ]
 
+  const pillarPages: MetadataRoute.Sitemap = Object.entries(PILLAR_ARTICLE_DATES).map(([slug, dates]) => ({
+    url: `${baseUrl}/blogs/${slug}`,
+    lastModified: validLastModified('updatedAt' in dates ? dates.updatedAt : dates.publishedAt),
+    changeFrequency: 'weekly',
+    priority: .9,
+  }));
+
   const reportPages: MetadataRoute.Sitemap = (await getPublicReports()).map(r => ({
     url: baseUrl + reportUrl(r), lastModified: validLastModified(r.updated_at), changeFrequency: 'never', priority: 0.8
   }));
@@ -185,11 +118,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   const saudiLandingPages: MetadataRoute.Sitemap = [
     { url: `${baseUrl}/markets`, changeFrequency: 'daily', priority: 0.90 },
-    { url: `${baseUrl}/stocks?market=tasi`, changeFrequency: 'daily', priority: 0.90 },
-    { url: `${baseUrl}/scanner/ai?market=tasi`, changeFrequency: 'daily', priority: 0.90 },
-    { url: `${baseUrl}/scanner/technical?market=tasi`, changeFrequency: 'daily', priority: 0.85 },
-    { url: `${baseUrl}/scanner/market?market=tasi`, changeFrequency: 'daily', priority: 0.85 },
-    { url: `${baseUrl}/scanner/backtests?market=tasi`, changeFrequency: 'daily', priority: 0.85 },
     { url: `${baseUrl}/markets/uae`, changeFrequency: 'daily', priority: 0.90 },
     { url: `${baseUrl}/markets/qatar`, changeFrequency: 'daily', priority: 0.90 },
     { url: `${baseUrl}/markets/gold-silver`, changeFrequency: 'daily', priority: 0.90 },
@@ -206,12 +134,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       ? getPublicGccMetalsDirectory().catch(() => [])
       : Promise.resolve([]),
   ]);
-  const stockPages: MetadataRoute.Sitemap = [...stocks, ...tasiStocks, ...gccMetals].map(stock => ({
-    url: `${baseUrl}/stocks/${stock.symbol.toLowerCase()}`,
-    // This is the persisted fundamentals update, not fetch time or a claim
-    // about today's close. Do not manufacture timestamps for unknown updates.
-    lastModified: validLastModified('updatedAt' in stock ? stock.updatedAt : undefined), changeFrequency: 'daily', priority: .7,
-  }));
+  const stockPages = publicStockEntries(stocks, tasiStocks, gccMetals, baseUrl);
   const hfPosts = await fetchHfPublicJson<{ posts?: any[] }>(
     '/api/public/sitemap-posts',
     604800,
@@ -227,5 +150,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       throw new Error('Unable to load complete published blog sitemap');
     posts = data;
   }
-  return canonicalSitemap([...staticPages, ...saudiLandingPages, ...stockPages, ...publishedBlogEntries(posts, baseUrl), ...reportPages]);
+  const canonicalPages = canonicalSitemap([
+    ...staticPages, ...saudiLandingPages, ...pillarPages, ...stockPages,
+    ...publishedBlogEntries(posts, baseUrl), ...reportPages,
+  ]);
+  // Google ignores priority and changefreq. Keep canonical locations and accurate
+  // lastmod, without repeating ignored hints across hundreds of entries.
+  return canonicalPages.map(({ url, lastModified }) => ({ url, ...(lastModified ? { lastModified } : {}) }));
 }

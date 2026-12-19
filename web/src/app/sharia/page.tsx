@@ -123,6 +123,7 @@ export default async function ShariaPage() {
           <Link href="/fair-value" className="underline text-emerald-700 dark:text-emerald-400" prefetch={false}>محدد السعر العادل ومؤشر الرخص</Link>
           <Link href="/disclosures" className="underline text-amber-700 dark:text-amber-400" prefetch={false}>رادار إفصاحات البورصة وتعاملات الداخليين</Link>
           <Link href="/scanner/technical" className="underline text-indigo-700 dark:text-indigo-400" prefetch={false}>الماسح الفني للأسهم</Link>
+          <Link href="/blogs/egx33-sharia-compliant-stocks-egypt-guide" className="underline text-emerald-700 dark:text-emerald-400" prefetch={false}>دليل مؤشر EGX33 ومصدر المكونات الرسمية</Link>
           <Link href="/stocks" className="underline text-zinc-700 dark:text-zinc-300" prefetch={false}>دليل الأسهم المصرية والسعودية</Link>
         </nav>
       </section>

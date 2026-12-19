@@ -147,3 +147,51 @@ test.each([ ["signup","Get started with EGX BOTS","Create account with email"], 
   expect(screen.getByRole("heading", {name:title})).toBeTruthy();
   expect(screen.getByRole("button", {name:action})).toBeTruthy();
 });
+
+test("Arabic signup explains the optional trial and validates fields without an auth request", async () => {
+  render(<AuthScreen mode="signup" />);
+  expect(screen.getByText(/التجربة المجانية اختيارية ومش محتاجة بطاقة/)).toBeTruthy();
+  const email = screen.getByLabelText("البريد الإلكتروني");
+  const password = screen.getByLabelText("كلمة المرور", { exact: true });
+  const submit = screen.getByRole("button", { name: "إنشاء حساب بالبريد" });
+  fireEvent.click(submit);
+  expect(screen.getByText("اكتب بريدك الإلكتروني.").id).toBe("auth-email-error");
+  expect(screen.getByText("اكتب كلمة المرور.").id).toBe("auth-password-error");
+  expect(email.getAttribute("aria-describedby")).toBe("auth-email-error");
+  expect(email.getAttribute("aria-invalid")).toBe("true");
+  expect(document.activeElement).toBe(email);
+
+  fireEvent.change(email, { target: { value: "bad-email" } });
+  fireEvent.change(password, { target: { value: "1234567" } });
+  fireEvent.click(submit);
+  expect(screen.getByText(/اكتب بريد إلكتروني صحيح/)).toBeTruthy();
+  expect(screen.getByText(/8 أحرف على الأقل/)).toBeTruthy();
+  expect(password.getAttribute("aria-describedby")).toBe("auth-password-error password-hint");
+  expect(mockSignUp).not.toHaveBeenCalled();
+
+  mockSignUp.mockResolvedValue({ user: { id: "u1" }, hasSession: false, error: null });
+  emailAndPassword();
+  expect(email.getAttribute("aria-invalid")).toBe("false");
+  fireEvent.click(submit);
+  await waitFor(() => expect(mockSignUp).toHaveBeenCalledWith("test@example.com", "test-password", "/scanner/technical"));
+});
+
+test("short Arabic sign-in input keeps the existing six-character minimum", () => {
+  render(<AuthScreen mode="login" />);
+  emailAndPassword();
+  const password = screen.getByLabelText("كلمة المرور", { exact: true });
+  fireEvent.change(password, { target: { value: "12345" } });
+  fireEvent.click(screen.getByRole("button", { name: "تسجيل الدخول" }));
+  expect(screen.getByText(/6 أحرف على الأقل/)).toBeTruthy();
+  expect(document.activeElement).toBe(password);
+  expect(mockSignIn).not.toHaveBeenCalled();
+});
+
+test("English recovery errors are localized and never call auth for bad email", () => {
+  mockLanguage = "en";
+  render(<AuthScreen mode="forgot" />);
+  fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "bad-email" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send recovery link" }));
+  expect(screen.getByRole("alert").textContent).toMatch(/Enter a valid email address/);
+  expect(mockReset).not.toHaveBeenCalled();
+});

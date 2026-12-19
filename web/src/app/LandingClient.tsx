@@ -9,6 +9,7 @@ import { useLanguage } from "@/contexts/LanguageContext";
 import { useMarket } from "@/contexts/MarketContext";
 import { useChat } from "@/contexts/ChatContext";
 import { hfPublicFetch } from "@/lib/hf-browser-client";
+import { landingScannerCopy } from "@/lib/landing-scanner-copy";
 import {
     Brain,
     Zap,
@@ -65,11 +66,6 @@ const BARS_ALPHA = [
     { label: "AI 10", val: 21.05, color: "bg-emerald-600", isPos: true, heightPct: 60 },
 ];
 
-// Fallback data only used when API is unreachable
-const FALLBACK_SIMILARITY_STOCKS = [
-    { symbol: "TMGH", name: "Talaat Moustafa Group", similarity: 79.4, winRate: 0.78, avgReturn: 0.142, totalMatches: 18, wins: 14, losses: 4, profitFactor: 2.41, expectedValue: 0.089 },
-];
-
 export default function LandingClient() {
     const { user, signInWithGoogle } = useAuth();
     const { language } = useLanguage();
@@ -83,9 +79,10 @@ export default function LandingClient() {
         ]
         : STATS;
 
-    const [similarityScans, setSimilarityScans] = useState<any[]>(FALLBACK_SIMILARITY_STOCKS);
+    const [similarityScans, setSimilarityScans] = useState<any[]>([]);
+    const [similarityLoading, setSimilarityLoading] = useState(true);
     const [similarityUpdatedAt, setSimilarityUpdatedAt] = useState<string | null>(null);
-    const [selectedSimStock, setSelectedSimStock] = useState<any>(FALLBACK_SIMILARITY_STOCKS[0]);
+    const [selectedSimStock, setSelectedSimStock] = useState<any>(null);
     const [simChartData, setSimChartData] = useState<any[]>([]);
     const [recentNews, setRecentNews] = useState<any[]>([]);
     const [newsLoading, setNewsLoading] = useState(true);
@@ -100,6 +97,7 @@ export default function LandingClient() {
     const [googleLoading, setGoogleLoading] = useState(false);
     const [googleError, setGoogleError] = useState<string | null>(null);
     const [planConfig, setPlanConfig] = useState<any>(null);
+    const scannerCopy = landingScannerCopy(isAr, planConfig?.limits?.free?.signal_delay_days);
 
     const handleGoogleSignup = async () => {
         if (googleLoading) return;
@@ -160,10 +158,20 @@ export default function LandingClient() {
 
     useEffect(() => {
         if (isSaudi) return;
+        let cancelled = false;
+        setSimilarityLoading(true);
+        setSimilarityScans([]);
+        setSelectedSimStock(null);
+        setSimChartData([]);
+        setSimilarityUpdatedAt(null);
         fetchLandingCachedJson("similarity_6", "/api/scan/similarity/published?limit=6")
             .then(data => {
-                if (data?.scans && data.scans.length > 0) {
-                    const mapped = data.scans.map((s: any) => ({
+                if (cancelled || !Array.isArray(data?.scans)) return;
+                const published = data.scans.filter((scan: any) =>
+                    typeof scan?.symbol === "string" && scan.symbol.trim() && scan.stats,
+                );
+                if (published.length > 0) {
+                    const mapped = published.map((s: any) => ({
                         symbol: s.symbol,
                         name: s.symbol,
                         similarity: s.stats?.win_rate ? Math.round(s.stats.win_rate * 100) : 0,
@@ -185,7 +193,9 @@ export default function LandingClient() {
                     }
                 }
             })
-            .catch(() => {});
+            .catch(() => {})
+            .finally(() => { if (!cancelled) setSimilarityLoading(false); });
+        return () => { cancelled = true; };
     }, [isSaudi]);
 
     const getMarketStats = (points: any[]) => {
@@ -563,12 +573,16 @@ export default function LandingClient() {
                         <Link
                             href="/scanner/backtests"
                             onClick={() => trackEvent("hero_cta_click", { variant: "secondary" })}
+                            aria-describedby="landing-scanner-access-note"
                             className="h-16 px-6 border-4 border-black dark:border-white bg-white dark:bg-zinc-900 text-black dark:text-white font-black uppercase tracking-wider text-sm shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] hover:translate-x-[-2px] hover:translate-y-[-2px] transition-all duration-100 flex items-center justify-center gap-2"
                             prefetch={false}
                         >
-                            {isAr ? "شوف توصيات النهاردة" : "See Today's Picks"}
+                            {scannerCopy.label}
                         </Link>
                     </div>
+                    <p id="landing-scanner-access-note" className="mb-6 px-4 text-sm font-bold text-zinc-800 dark:text-zinc-200">
+                        {scannerCopy.accessNote}
+                    </p>
 
                     {googleError && (
                         <p className="mb-4 text-xs sm:text-sm font-black text-rose-600 dark:text-rose-400">{googleError}</p>
@@ -792,7 +806,12 @@ export default function LandingClient() {
                         </p>
                     </div>
 
-                    {/* Main Grid: Setups Panel + Stats+Chart */}
+                    {/* Never show sample numbers as published results. */}
+                    {similarityLoading || !selectedSimStock ? (
+                        <p role="status" className="border-2 border-zinc-300 dark:border-zinc-700 p-5 text-center text-sm font-bold text-zinc-700 dark:text-zinc-300">
+                            {similarityLoading ? scannerCopy.similarityLoading : scannerCopy.similarityUnavailable}
+                        </p>
+                    ) : (
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
 
                         {/* LEFT — Published Setups Panel */}
@@ -965,13 +984,14 @@ export default function LandingClient() {
                                     className="inline-flex items-center gap-2 px-6 py-3 border-4 border-black dark:border-white bg-amber-300 dark:bg-amber-400 text-black font-black text-sm uppercase shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_rgba(0,0,0,1)] dark:hover:shadow-[6px_6px_0px_rgba(255,255,255,1)] active:translate-x-[4px] active:translate-y-[4px] active:shadow-none transition-all duration-100 cursor-pointer"
                                     prefetch={false}
                                 >
-                                    {isAr ? "عرض الإشارات الحية" : "Open Live Signals"}
+                                    {isAr ? "عرض التشابه التاريخي" : "Explore historical similarity"}
                                     <ArrowRight className={`w-4 h-4 ${isAr ? "rotate-180" : ""}`} />
                                 </Link>
                             </div>
 
                         </div>
                     </div>
+                    )}
 
                     <p className="font-mono text-[9px] uppercase tracking-widest text-center mt-8 text-zinc-400 dark:text-zinc-500">
                         // {isAr ? "النتائج مبنية على اختبارات تاريخية. الأداء السابق لا يضمن النتائج المستقبلية." : "Results based on historical backtests. Past performance does not guarantee future results."}
@@ -1046,7 +1066,7 @@ export default function LandingClient() {
                                 className="text-sm font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1.5 mt-4"
                                 prefetch={false}
                             >
-                                {isAr ? "شاهد أفضل الأسهم اليوم" : "See Today's Top Stocks"}
+                                {scannerCopy.label}
                                 <ArrowRight className={`w-4 h-4 ${isAr ? 'rotate-180' : ''}`} />
                             </Link>
                         </div>
@@ -1114,7 +1134,7 @@ export default function LandingClient() {
                                 className="text-sm font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1.5 mt-4"
                                 prefetch={false}
                             >
-                                {isAr ? "شاهد أفضل الأسهم اليوم" : "See Today's Top Stocks"}
+                                {scannerCopy.label}
                                 <ArrowRight className={`w-4 h-4 ${isAr ? 'rotate-180' : ''}`} />
                             </Link>
                         </div>

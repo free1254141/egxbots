@@ -20,6 +20,8 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { trackEvent } from "@/lib/gtm";
 
 type Mode = "login" | "signup" | "forgot" | "reset";
+type Field = "email" | "password" | "confirm";
+type FieldIssue = "required" | "format" | "length" | "mismatch";
 
 export default function AuthScreen({ mode }: { mode: Mode }) {
   const { user, loading, signIn, signUp, signInWithGoogle } = useAuth();
@@ -36,6 +38,7 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState<"email" | "google" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<Field, FieldIssue>>>({});
   const [sent, setSent] = useState(false);
   const isSignup = mode === "signup";
   const isRecovery = mode === "forgot" || mode === "reset";
@@ -49,6 +52,52 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
         : mode === "forgot"
           ? text("نسيت كلمة المرور؟", "Forgot your password?")
           : text("اختار كلمة مرور جديدة", "Choose a new password");
+  const passwordLength = mode === "login" ? 6 : 8;
+
+  function clearFieldError(field: Field) {
+    setFieldErrors((previous) => ({
+      ...previous,
+      [field]: undefined,
+      ...(field === "password" && previous.confirm === "mismatch"
+        ? { confirm: undefined }
+        : {}),
+    }));
+  }
+
+  function fieldMessage(field: Field) {
+    switch (fieldErrors[field]) {
+      case "required":
+        return field === "email"
+          ? text("اكتب بريدك الإلكتروني.", "Enter your email address.")
+          : field === "confirm"
+            ? text("أكّد كلمة المرور.", "Confirm your password.")
+            : text("اكتب كلمة المرور.", "Enter your password.");
+      case "format":
+        return text(
+          "اكتب بريد إلكتروني صحيح، زي name@example.com.",
+          "Enter a valid email address, like name@example.com.",
+        );
+      case "length":
+        return text(
+          `كلمة المرور لازم تكون ${passwordLength} أحرف على الأقل.`,
+          `Use at least ${passwordLength} characters for your password.`,
+        );
+      case "mismatch":
+        return text("كلمتا المرور مش متطابقتين.", "Passwords don't match.");
+      default:
+        return null;
+    }
+  }
+
+  function inlineError(field: Field) {
+    const message = fieldMessage(field);
+    return message && (
+      <p id={`auth-${field}-error`} role="alert" className="text-sm text-red-700 dark:text-red-300">
+        {message}
+      </p>
+    );
+  }
+
   const authLink = (path: string) =>
     `${path}?redirect=${encodeURIComponent(destination)}`;
 
@@ -63,12 +112,30 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
     if (isSignup) trackEvent("signup_start", { method: "email_or_google" });
   }, [isSignup]);
 
-  async function submit(event: FormEvent) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
     setError(null);
-    if (mode === "reset" && password !== confirm) {
-      setError(text("كلمتا المرور مش متطابقتين.", "Passwords don't match."));
+    const form = event.currentTarget;
+    const emailInput = form.elements.namedItem("email") as HTMLInputElement | null;
+    const nextErrors: Partial<Record<Field, FieldIssue>> = {};
+    if (mode !== "reset") {
+      if (!email.trim()) nextErrors.email = "required";
+      else if (emailInput?.validity.typeMismatch) nextErrors.email = "format";
+    }
+    if (mode !== "forgot") {
+      if (!password) nextErrors.password = "required";
+      else if (password.length < passwordLength) nextErrors.password = "length";
+    }
+    if (mode === "reset") {
+      if (!confirm) nextErrors.confirm = "required";
+      else if (password !== confirm) nextErrors.confirm = "mismatch";
+    }
+    setFieldErrors(nextErrors);
+    const firstError = (["email", "password", "confirm"] as const)
+      .find((field) => nextErrors[field]);
+    if (firstError) {
+      (form.elements.namedItem(firstError) as HTMLInputElement | null)?.focus();
       return;
     }
     setBusy("email");
@@ -196,6 +263,15 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
                   )}
           </p>
         </div>
+        {isSignup && !sent && (
+          <p className="onboarding-example mb-5 flex items-start gap-2 p-3 text-sm font-bold leading-6">
+            <ShieldCheck aria-hidden="true" className="mt-1 h-4 w-4 shrink-0" />
+            {text(
+              "إنشاء الحساب من غير بطاقة. التجربة المجانية اختيارية ومش محتاجة بطاقة.",
+              "No card needed to sign up. The free trial is optional and doesn't require a card.",
+            )}
+          </p>
+        )}
         {sent ? (
           <div role="status" className="space-y-4">
             <CheckCircle2 className="h-10 w-10 text-black dark:text-yellow-300" />
@@ -259,7 +335,7 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
                 </div>
               </>
             )}
-            <form onSubmit={submit} className="space-y-4">
+            <form noValidate onSubmit={submit} className="space-y-4">
               {mode !== "reset" && (
                 <div className="space-y-2">
                   <label htmlFor="auth-email" className="text-sm font-bold">
@@ -276,11 +352,17 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
                     spellCheck={false}
                     required
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      clearFieldError("email");
+                    }}
+                    aria-invalid={Boolean(fieldErrors.email)}
+                    aria-describedby={fieldErrors.email ? "auth-email-error" : undefined}
                     placeholder="you@example.com"
                     disabled={Boolean(busy)}
                     className={inputClass}
                   />
+                  {inlineError("email")}
                 </div>
               )}
               {mode !== "forgot" && (
@@ -311,14 +393,21 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
                       autoComplete={
                         mode === "login" ? "current-password" : "new-password"
                       }
-                      minLength={mode === "login" ? 6 : 8}
+                      minLength={passwordLength}
                       required
                       value={password}
-                      onChange={(e) => setPassword(e.target.value)}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        clearFieldError("password");
+                      }}
+                      aria-invalid={Boolean(fieldErrors.password)}
                       disabled={Boolean(busy)}
                       className={`${inputClass} pr-12`}
                       aria-describedby={
-                        mode !== "login" ? "password-hint" : undefined
+                        [
+                          fieldErrors.password && "auth-password-error",
+                          mode !== "login" && "password-hint",
+                        ].filter(Boolean).join(" ") || undefined
                       }
                     />
                     <button
@@ -338,6 +427,7 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
                       )}
                     </button>
                   </div>
+                  {inlineError("password")}
                   {mode !== "login" && (
                     <p id="password-hint" className="text-xs text-zinc-500">
                       {text("8 حروف على الأقل", "At least 8 characters")}
@@ -352,16 +442,23 @@ export default function AuthScreen({ mode }: { mode: Mode }) {
                   </label>
                   <input
                     id="auth-confirm"
+                    name="confirm"
                     type={showPassword ? "text" : "password"}
                     dir="ltr"
                     autoComplete="new-password"
                     required
                     minLength={8}
                     value={confirm}
-                    onChange={(e) => setConfirm(e.target.value)}
+                    onChange={(e) => {
+                      setConfirm(e.target.value);
+                      clearFieldError("confirm");
+                    }}
+                    aria-invalid={Boolean(fieldErrors.confirm)}
+                    aria-describedby={fieldErrors.confirm ? "auth-confirm-error" : undefined}
                     className={inputClass}
                     disabled={Boolean(busy)}
                   />
+                  {inlineError("confirm")}
                 </div>
               )}
               {(error || params.get("error")) && (

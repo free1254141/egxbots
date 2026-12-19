@@ -17,3 +17,11 @@ it('dismisses for this account and stage',async()=>{render(<TrialJourneyCard/>);
 it('hides on auth screens without fetching',()=>{mockPath='/login';render(<TrialJourneyCard/>);expect(mockQuota).not.toHaveBeenCalled();});
 it('refreshes immediately on payment event',async()=>{render(<TrialJourneyCard/>);await screen.findByText('Your trial is ending soon');mockQuota.mockResolvedValue({ok:true,plan:{has_paid_subscription:true,trial_expires_at:new Date().toISOString()}});fireEvent(window,new Event('egx:entitlements-updated'));await waitFor(()=>expect(screen.queryByRole('complementary')).not.toBeInTheDocument());expect(mockInvalidate).toHaveBeenCalledWith('one');});
 it('supports Arabic and isolates account changes',async()=>{mockLanguage='ar';const {rerender}=render(<TrialJourneyCard/>);await screen.findByText('تجربتك قربت تخلص');mockOwner='paid';mockQuota.mockResolvedValue({ok:true,plan:{has_paid_before:true,trial_expires_at:new Date().toISOString()}});rerender(<TrialJourneyCard/>);expect(screen.queryByRole('complementary')).not.toBeInTheDocument();await waitFor(()=>expect(mockQuota).toHaveBeenCalledWith('paid'));});
+
+it('shows an example during active trial without submitting or tracking it', async () => {
+  mockQuota.mockResolvedValue({ok:true,plan:{is_trial:true,trial_expires_at:new Date(Date.now()+2*86400000).toISOString()}});
+  render(<TrialJourneyCard />);
+  expect(await screen.findByText(/Example: Explain support and resistance/)).toBeVisible();
+  expect(screen.getByRole('link',{name:'Open ARTORO'})).toHaveAttribute('href','/chat');
+  expect(mockTrack).not.toHaveBeenCalled();
+});

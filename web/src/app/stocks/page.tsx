@@ -1,4 +1,5 @@
 import { Metadata } from "next";
+import Link from "next/link";
 import { getPublicStockDirectory, getPublicTasiStockDirectory } from "@/lib/seo/stock-directory";
 import StocksClient from "./StocksClient";
 
@@ -122,6 +123,14 @@ export default async function StocksPage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData).replace(/</g, "\\u003c") }}
       />
+      <nav className="mb-4 flex flex-wrap gap-3 text-sm" aria-label="مراجع دليل الأسهم">
+        <Link href="/blogs/egx33-sharia-compliant-stocks-egypt-guide" className="underline" prefetch={false}>
+          دليل مؤشر EGX33 ومكونات المؤشر الرسمية
+        </Link>
+        <Link href="/disclosures" className="underline" prefetch={false}>
+          إفصاحات الشركات المقيدة
+        </Link>
+      </nav>
       <StocksClient initialStocks={compactStocks} initialTasiStocks={[]} />
     </div>
   );

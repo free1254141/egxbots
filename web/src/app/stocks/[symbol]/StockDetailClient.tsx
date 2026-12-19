@@ -269,6 +269,8 @@ export default function StockDetailClient({
 
   const fundamentals = livePageData?.fundamentals ?? initialFundamentals;
   const latestPrice = livePageData?.latestPrice ?? initialLatestPrice;
+  const verifiedClose = Number(latestPrice?.close);
+  const hasVerifiedClose = Number.isFinite(verifiedClose) && verifiedClose > 0;
   const latestTech = livePageData?.latestTech ?? initialLatestTech;
   const historicalPrices = livePageData?.historicalPrices ?? initialHistoricalPrices;
   const latestScan = livePageData?.latestScan ?? initialLatestScan;
@@ -657,14 +659,14 @@ export default function StockDetailClient({
             </span>
             <div className="flex items-baseline gap-2">
               <span className="text-4xl sm:text-5xl font-black font-mono tracking-tight text-[var(--app-text)]">
-                {Number(latestPrice?.close ?? latestTech?.close ?? 0).toFixed(2)}
+                {hasVerifiedClose ? verifiedClose.toFixed(2) : t.notAvailable}
               </span>
               <span className="text-lg sm:text-xl font-bold font-mono text-[var(--app-text-muted)]">
-                {currency}
+                {hasVerifiedClose ? currency : null}
               </span>
             </div>
 
-            <div
+            {hasVerifiedClose && Number.isFinite(priceChangePct) && <div
               className={`inline-flex items-center gap-1 mt-2 px-3 py-1 font-bold text-xs font-mono neobrutal-btn rounded-none ${
                 isPriceUp ? "neobrutal-bg-green text-black" : "neobrutal-bg-orange text-black"
               }`}
@@ -674,7 +676,7 @@ export default function StockDetailClient({
                 {isPriceUp ? "+" : ""}
                 {priceChangePct.toFixed(2)}%
               </span>
-            </div>
+            </div>}
           </div>
         </div>
 
@@ -1438,9 +1440,13 @@ export default function StockDetailClient({
                 : `What is the latest closing price of ${nameEn} (${symbol}) on ${isGccStock ? gccMarketNameEn : isSaudiStock ? "TASI (Tadawul)" : "EGX"}?`}
             </h3>
             <p className="mt-2 text-xs sm:text-sm font-medium text-zinc-700 dark:text-zinc-300 leading-relaxed">
-              {language === "ar"
-                ? `بلغ آخر سعر إغلاق مسجل لسهم ${nameAr} (${symbol} - ${nameEn}) في ${isGccStock ? gccMarketNameAr : isSaudiStock ? "السوق السعودي (تاسي)" : "البورصة المصرية"} نحو ${Number(latestPrice?.close ?? latestTech?.close ?? 0).toFixed(2)} ${currencyLabel}${latestPrice?.date ? ` بتاريخ ${String(latestPrice.date).slice(0, 10)}` : ""}. يتم تحديث بيانات الإغلاق والمؤشرات الفنية يومياً بعد انتهاء جلسة التداول.`
-                : `The latest recorded closing price for ${nameEn} (${symbol} - ${nameAr}) on the ${isGccStock ? gccMarketNameEn : isSaudiStock ? "Saudi Exchange (Tadawul / TASI)" : "Egyptian Exchange (EGX)"} is ${Number(latestPrice?.close ?? latestTech?.close ?? 0).toFixed(2)} ${currency}${latestPrice?.date ? ` as of ${String(latestPrice.date).slice(0, 10)}` : ""}. Closing data and technical indicators are updated daily after the trading session.`}
+              {hasVerifiedClose
+                ? language === "ar"
+                  ? `آخر سعر إغلاق مسجّل لسهم ${nameAr} (${symbol}): ${verifiedClose.toFixed(2)} ${currencyLabel}${latestPrice?.date ? ` بتاريخ ${String(latestPrice.date).slice(0, 10)}` : ""}.`
+                  : `Latest recorded close for ${nameEn} (${symbol}): ${verifiedClose.toFixed(2)} ${currency}${latestPrice?.date ? ` as of ${String(latestPrice.date).slice(0, 10)}` : ""}.`
+                : language === "ar"
+                  ? "لا يتوفر سعر إغلاق موثق لهذا السهم في البيانات المعروضة."
+                  : "A verified closing price is not available in the data shown."}
             </p>
           </div>
 
@@ -1482,6 +1488,9 @@ export default function StockDetailClient({
               )}
               {!isSaudiStock && !isGccStock && (
                 <>
+                  <Link href="/blogs/egx33-sharia-compliant-stocks-egypt-guide" className="px-3 py-1.5 border-2 border-black dark:border-white bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white hover:underline" prefetch={false}>
+                    {language === "ar" ? "دليل مؤشر EGX33 ومكوناته الرسمية" : "EGX33 Guide and Official Constituents"}
+                  </Link>
                   <Link href="/sharia" className="px-3 py-1.5 border-2 border-black dark:border-white bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white hover:underline" prefetch={false}>
                     {language === "ar" ? "فحص التوافق الشرعي EGX33" : "EGX33 Sharia Compliance"}
                   </Link>

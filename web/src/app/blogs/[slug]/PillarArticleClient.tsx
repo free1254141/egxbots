@@ -68,7 +68,10 @@ export default function PillarArticleClient({ article }: PillarArticleClientProp
             </span>
             <span className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-400">
               <Calendar className="w-4 h-4" />
-              {article.publishedAt}
+              <time dateTime={article.publishedAt}>{article.publishedAt}</time>
+              {article.updatedAt && (
+                <span> · {isAr ? "آخر مراجعة:" : "Last reviewed:"} <time dateTime={article.updatedAt}>{article.updatedAt}</time></span>
+              )}
             </span>
             <span className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-400">
               <Clock className="w-4 h-4" />

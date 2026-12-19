@@ -2161,6 +2161,46 @@ export default function PricingClient() {
           </p>
         </div>
 
+        {pricingCategory === "retail" && !isGulfPricing && (
+          <section aria-labelledby="pricing-quick-compare-title" className="space-y-2.5 rounded-xl border-2 border-zinc-300 bg-white px-3 py-3 text-zinc-950 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white sm:px-5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 id="pricing-quick-compare-title" className="text-sm font-black">
+                {isAr ? "مقارنة الباقات بسرعة" : "Compare plans at a glance"}
+              </h2>
+              <a href="#pricing-duration-navbar" className="min-h-8 pt-1 text-xs font-bold underline underline-offset-4">
+                {isAr ? "غيّر المدة وشوف التفاصيل" : "Change duration and see details"}
+              </a>
+            </div>
+            <p className="text-xs text-zinc-700 dark:text-zinc-200">
+              {isAr ? "الإجمالي للمدة المحددة: " : "Total for selected duration: "}{formatDurationLabel(selectedMonths, isAr)}
+            </p>
+            <ul className="grid gap-1.5 sm:grid-cols-3">
+              {[
+                { id: "chat_only", name: "ARTORO Chat", note: isAr ? "الشات والتحليل" : "Chat and analysis", total: chatDurationPricing.totalEgp },
+                { id: "vip_only", name: "VIP Telegram", note: isAr ? "التنبيهات والإشارات الفورية" : "Instant signals and alerts", total: vipDurationPricing.totalEgp },
+                { id: "pro", name: isAr ? "Pro الشاملة" : "Pro Bundle", note: isAr ? "الشات وVIP مع بعض" : "Chat and VIP together", total: proDurationPricing.totalEgp },
+              ].map(({ id, name, note, total }) => {
+                const configured = Array.isArray(localConfig.plans) && localConfig.plans.some(
+                  (plan: { id: string; amount_egp?: number }) =>
+                    plan.id === id && Number.isFinite(Number(plan.amount_egp)) && Number(plan.amount_egp) > 0,
+                );
+                const totalLabel = configured
+                  ? `${computeCheckoutPricing(total, appliedPromo?.discount_percent || 0, market).finalDisplay.toLocaleString()} ${currencyLabel}`
+                  : (isAr ? "شوف تفاصيل السعر" : "See pricing details");
+                return (
+                  <li key={id} className="flex items-center justify-between gap-2 rounded-lg bg-zinc-100 px-2.5 py-2 text-xs dark:bg-zinc-800">
+                    <div className="min-w-0">
+                      <div className="font-black">{name}</div>
+                      <div className="text-zinc-700 dark:text-zinc-200">{note}</div>
+                    </div>
+                    <span className="shrink-0 font-bold">{totalLabel}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+
         {isPro && (
           <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-5 py-3.5 text-center text-sm font-bold text-emerald-800 dark:text-emerald-200 shadow-sm" role="status">
             {isAr ? "اشتراك Pro نشط على حسابك الآن" : "Your Pro subscription is active"}
@@ -2331,7 +2371,7 @@ export default function PricingClient() {
               </div>
             )}
 
-        <div id="pricing-duration-navbar" className="sticky top-[var(--header-h,72px)] z-30 py-3.5 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md transition-all space-y-2.5 -mx-4 px-4 sm:-mx-6 sm:px-6 border-y border-zinc-200/80 dark:border-zinc-800/80 shadow-sm">
+        <div id="pricing-duration-navbar" className="scroll-mt-[var(--header-h,72px)] xl:sticky xl:top-[var(--header-h,72px)] xl:z-30 py-3.5 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md transition-all space-y-2.5 -mx-4 px-4 sm:-mx-6 sm:px-6 border-y border-zinc-200/80 dark:border-zinc-800/80 shadow-sm">
           <div className="max-w-3xl mx-auto space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 flex-wrap">
