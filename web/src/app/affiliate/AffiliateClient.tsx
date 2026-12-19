@@ -24,6 +24,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
+import { trackPartnerStep } from "@/lib/partner-funnel";
 
 function normalizeAffiliatePhone(raw: string): string {
   let clean = raw.trim().replace(/[\s\-()]/g, "");
@@ -130,8 +131,15 @@ export default function AffiliateClient() {
     ? `https://egxbots.com/pricing?ref=${encodeURIComponent(affiliate.code)}${marketQuerySuffix}`
     : `https://egxbots.com/pricing${market !== "egx" ? `?market=${encodeURIComponent(market)}` : ""}`;
 
-  const handleCopyLink = () => {
-    navigator.clipboard.writeText(referralUrl);
+  const handleCopyLink = async () => {
+    if (!affiliate) return;
+    try {
+      await navigator.clipboard.writeText(referralUrl);
+    } catch {
+      toast.error(isAr ? "تعذر النسخ. حدّد الرابط وانسخه يدويًا." : "Copy failed. Select the link and copy it manually.");
+      return;
+    }
+    trackPartnerStep("affiliate_link_copied");
     setCopiedLink(true);
     toast.success(isAr ? "تم نسخ رابط الإحالة الخاص بك بنجاح! 🔗" : "Referral link copied!");
     setTimeout(() => setCopiedLink(false), 2000);
@@ -150,6 +158,7 @@ export default function AffiliateClient() {
     const text = isAr
       ? `استخدم منصة ${brandName} لتحليل أسهم ${marketAr} بالذكاء الاصطناعي ورادار السيولة اللحظي 🚀\nاشترك الآن من الرابط واحصل على خصم ${affiliate.discount_percent}% بكود (${affiliate.code}):\n${referralUrl}`
       : `Join ${brandName} AI stock scanner for the ${marketEn} and get ${affiliate.discount_percent}% OFF with code (${affiliate.code}):\n${referralUrl}`;
+    trackPartnerStep("affiliate_share_opened", { channel: "whatsapp" });
     window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
   };
 
@@ -158,6 +167,7 @@ export default function AffiliateClient() {
     const text = isAr
       ? `منصة ${brandName} لتحليل أسهم ${marketAr} بالذكاء الاصطناعي 🚀 خصم ${affiliate.discount_percent}% بكود (${affiliate.code})`
       : `${brandName} AI Stock Analysis (${marketEn}) — ${affiliate.discount_percent}% OFF with code (${affiliate.code})`;
+    trackPartnerStep("affiliate_share_opened", { channel: "telegram" });
     window.open(
       `https://t.me/share/url?url=${encodeURIComponent(referralUrl)}&text=${encodeURIComponent(text)}`,
       "_blank",

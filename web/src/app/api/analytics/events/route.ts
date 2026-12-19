@@ -2,11 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getSupabaseServiceClient } from "@/lib/supabase/route-data";
 
+import { PARTNER_FUNNEL_EVENTS } from "@/lib/partner-funnel";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const preferredRegion = "fra1"; // Prevent multi-region cold starts
 
-const ALLOWED_EVENTS = new Set(["page_view", "feature_use"]);
+const ALLOWED_EVENTS = new Set(["page_view", "feature_use", ...PARTNER_FUNNEL_EVENTS]);
 
 function cleanMetadata(value: unknown): Record<string, string | number | boolean> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};

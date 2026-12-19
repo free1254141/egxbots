@@ -1,5 +1,7 @@
 "use client";
 
+import { trackPartnerStep } from "@/lib/partner-funnel";
+
 import { useEffect, useState, useMemo } from "react";
 import Link from "next/link";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -105,6 +107,7 @@ export default function B2BDashboardClient() {
   const handleStartTrialFromDashboard = async () => {
     try {
       setStartingTrial(true);
+      trackPartnerStep("b2b_trial_requested", { tier: "b2b_pro" });
       const res = await fetch("/api/b2b/trial", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -112,9 +115,11 @@ export default function B2BDashboardClient() {
       });
       const data = await res.json();
       if (res.ok && data.ok) {
-        toast.success(isAr ? "🎉 تم إنشاء رخصتك التجريبية (3 أيام) بنجاح!" : "🎉 3-day trial activated!");
+        trackPartnerStep("b2b_trial_issued", { tier: "b2b_pro" });
+        toast.success(isAr ? "الرخصة جاهزة. اربط مجموعتك لبدء التجربة." : "License ready. Link your group to start the trial.");
         fetchLicense();
       } else {
+        trackPartnerStep("b2b_trial_failed", { tier: "b2b_pro", status: res.status });
         toast.error(data.message || data.error || (isAr ? "تعذر تفعيل التجربة" : "Could not start trial"));
       }
     } catch (err: any) {
@@ -171,6 +176,8 @@ export default function B2BDashboardClient() {
     ? Math.max(0, Math.ceil((new Date(license.expires_at).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
     : 0;
 
+  const awaitingGroup = Boolean(license && !license.telegram_chat_id);
+  const awaitingTrialStart = awaitingGroup && Boolean(license?.order_id?.startsWith("B2B-TRIAL-"));
   const isExpired = license ? new Date(license.expires_at) <= new Date() : false;
 
   const handleSaveSignature = async () => {
@@ -542,13 +549,15 @@ export default function B2BDashboardClient() {
                     </span>
                     <span
                       className={`text-xs font-black flex items-center gap-1 justify-center ${
-                        license.status === "active" && !isExpired
+                        !awaitingGroup && license.status === "active" && !isExpired
                           ? "text-emerald-600 dark:text-emerald-400"
                           : "text-amber-600 dark:text-amber-400"
                       }`}
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      {license.status === "active" && !isExpired
+                      {awaitingGroup && (!isExpired || awaitingTrialStart) && license.status === "active"
+                        ? (isAr ? "بانتظار ربط الجروب" : "Awaiting group link")
+                        : license.status === "active" && !isExpired
                         ? isAr
                           ? "نشط ومفعل"
                           : "Active & Ready"
@@ -562,7 +571,7 @@ export default function B2BDashboardClient() {
                       {isAr ? "الأيام المتبقية" : "Days Remaining"}
                     </span>
                     <span className="text-xs font-black text-zinc-900 dark:text-white font-mono">
-                      {remainingDays} {isAr ? "يوماً" : "days"}
+                      {awaitingTrialStart ? (isAr ? "تبدأ بعد الربط" : "Starts after linking") : `${remainingDays} ${isAr ? "يوماً" : "days"}`}
                     </span>
                   </div>
                 </div>
@@ -737,6 +746,7 @@ export default function B2BDashboardClient() {
                         <div className="p-3 border-2 border-emerald-600 bg-emerald-100 dark:bg-emerald-950/60 space-y-2">
                           <a
                             href={`https://t.me/egxbots_bot?startgroup=activate_${license.id.slice(0, 8)}&admin=delete_messages+pin_messages`}
+                            onClick={() => trackPartnerStep("b2b_telegram_opened", { tier: license.tier })}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="w-full flex items-center justify-center gap-2 border-3 border-black bg-emerald-500 hover:bg-emerald-400 text-black py-3 px-4 text-xs font-black uppercase shadow-[3px_3px_0px_#000] hover:-translate-y-0.5 active:translate-y-0 transition-transform text-center"
@@ -750,9 +760,16 @@ export default function B2BDashboardClient() {
                           </a>
                           <p className="text-[10px] text-zinc-600 dark:text-zinc-300 font-bold text-center">
                             {isAr
-                              ? "اضغط الزر أعلاه لاختيار مجموعتك وسيقوم تليجرام بإرسال كود التفعيل والربط آلياً دون أي كتابة منك!"
-                              : "Click above to pick your group; Telegram will auto-activate and link without typing!"}
+                              ? "اختار جروب أنت مشرف فيه. لو التفعيل ما تمش تلقائيًا، ابعت أمر التفعيل الموضّح تحت داخل الجروب."
+                              : "Choose a group you administer. If automatic linking does not complete, send the activation command below in the group."}
                           </p>
+                          <button
+                            type="button"
+                            onClick={() => fetchLicense(license.id)}
+                            className="w-full border-2 border-black dark:border-white px-3 py-2 text-xs font-bold"
+                          >
+                            {isAr ? "تحقق من حالة الربط" : "Check connection status"}
+                          </button>
                         </div>
                       )}
 

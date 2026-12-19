@@ -46,6 +46,7 @@ import {
 import { toast } from "sonner";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { trackEvent } from "@/lib/gtm";
+import { trackPartnerStep } from "@/lib/partner-funnel";
 
 import { broadcastEntitlements } from "@/lib/entitlements";
 import { fetchUserQuotaCached, invalidateUserQuotaCache } from "@/lib/user-quota-client";
@@ -113,12 +114,13 @@ export default function PricingClient() {
   const handleStartB2BTrial = async (tier: string = "b2b_pro") => {
     if (!user) {
       toast.error(isAr ? "يرجى تسجيل الدخول أولاً لبدء التجربة المجانية لجروبك" : "Please sign in to start your 3-day free trial");
-      router.push("/login?redirect=/pricing?mode=b2b");
+      router.push(`/login?redirect=${encodeURIComponent(`/b2b?start_trial=1&tier=${tier}`)}`);
       return;
     }
 
     try {
       setStartingB2BTrial(tier);
+      trackPartnerStep("b2b_trial_requested", { tier });
       const res = await fetch("/api/b2b/trial", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -126,7 +128,8 @@ export default function PricingClient() {
       });
       const data = await res.json();
       if (res.ok && data.ok && data.license) {
-        toast.success(isAr ? "🎉 تم تفعيل رخصتك التجريبية (3 أيام) بنجاح!" : "🎉 3-day trial activated successfully!");
+        trackPartnerStep("b2b_trial_issued", { tier });
+        toast.success(isAr ? "الرخصة جاهزة. اربط مجموعتك لبدء التجربة." : "License ready. Link your group to start the trial.");
         setB2bTrialModal({
           open: true,
           license: data.license,
@@ -135,9 +138,10 @@ export default function PricingClient() {
           tier,
         });
       } else {
+        trackPartnerStep("b2b_trial_failed", { tier, status: res.status });
         toast.error(data.message || data.error || (isAr ? "فشل إنشاء التجربة" : "Failed to start trial"));
         if (data.error === "trial_already_claimed") {
-          openPaymentStep(tier);
+          router.push("/b2b/dashboard");
         }
       }
     } catch (err: any) {
@@ -160,6 +164,8 @@ export default function PricingClient() {
   const [promoInput, setPromoInput] = useState("");
   const [appliedPromo, setAppliedPromo] = useState<{ code: string; name: string; discount_percent: number } | null>(null);
   const [promoChecking, setPromoChecking] = useState(false);
+  const seenPromoStages = useRef(new Set<string>());
+  const latestPromoRequest = useRef(0);
 
   const [trialEligible, setTrialEligible] = useState(false);
   const [trialLoading, setTrialLoading] = useState(false);
@@ -635,6 +641,7 @@ export default function PricingClient() {
   const applyPromoCode = async (rawCode: string, trackClick = false, silent = false) => {
     const clean = (rawCode || "").trim().toUpperCase();
     if (!clean) return;
+    const requestId = ++latestPromoRequest.current;
     setPromoChecking(true);
     try {
       let shouldTrack = trackClick;
@@ -650,6 +657,7 @@ export default function PricingClient() {
         { cache: "no-store" }
       );
       const data = await res.json().catch(() => ({}));
+      if (requestId !== latestPromoRequest.current) return;
       if (res.ok && data?.valid) {
         if (shouldTrack) {
           try {
@@ -662,6 +670,14 @@ export default function PricingClient() {
           discount_percent: Number(data.discount_percent || 0),
         });
         setPromoInput(data.code);
+        const stageKey = `${user?.id || "guest"}:${data.code}`;
+        if (!seenPromoStages.current.has(stageKey)) {
+          seenPromoStages.current.add(stageKey);
+          trackPartnerStep("affiliate_discount_applied", {
+            signed_in: Boolean(user),
+            market,
+          }, Boolean(user));
+        }
         try {
           localStorage.setItem("egx_affiliate_ref", data.code);
         } catch {}
@@ -689,11 +705,13 @@ export default function PricingClient() {
         toast.error(isAr ? "تعذر التحقق من الكود حالياً" : "Could not verify promo code");
       }
     } finally {
-      setPromoChecking(false);
+      if (requestId === latestPromoRequest.current) setPromoChecking(false);
     }
   };
 
   const removePromoCode = () => {
+    latestPromoRequest.current += 1;
+    setPromoChecking(false);
     setAppliedPromo(null);
     setPromoInput("");
     try {
@@ -704,9 +722,13 @@ export default function PricingClient() {
   const startEasyKashPayment = async (planId = selectedPlan) => {
     if (!user) {
       trackEvent("checkout_login_required", { plan: planId });
-      router.push(`/login?redirect=${encodeURIComponent("/pricing")}`);
+      const params = new URLSearchParams({ plan: planId, months: String(selectedMonths), market });
+      const referral = appliedPromo?.code;
+      if (referral && /^[a-z0-9_-]{3,32}$/i.test(referral)) params.set("ref", referral);
+      router.push(`/login?redirect=${encodeURIComponent(`/pricing?${params}`)}`);
       return;
     }
+    if (promoChecking) return;
     if (!isMobileValid) {
       toast.error(
         isAr
@@ -718,6 +740,7 @@ export default function PricingClient() {
     setBusy(true);
     const resolvedPlanId =
       planId === "pro_6m" || planId === "pro_1y" ? "pro" : planId;
+    if (appliedPromo) trackPartnerStep("affiliate_checkout_started", { plan: resolvedPlanId, market });
     const includeSliderDuration = DURATION_SLIDER_PLANS.has(resolvedPlanId);
     const resolvedMonths =
       planId === "pro_6m" ? 6 : planId === "pro_1y" ? 12 : selectedMonths;
@@ -1795,7 +1818,7 @@ export default function PricingClient() {
                 <button
                   type="button"
                   onClick={() => startEasyKashPayment()}
-                  disabled={busy || (!!user && !isMobileValid) || (selectedPlan === "lifetime" && !lifetimeIsOpen)}
+                  disabled={busy || promoChecking || (!!user && !isMobileValid) || (selectedPlan === "lifetime" && !lifetimeIsOpen)}
                   className="w-full flex items-center justify-center gap-3 border-4 border-black dark:border-white bg-emerald-500 hover:bg-emerald-600 text-zinc-950 dark:text-black font-black text-base py-4 px-6 uppercase tracking-wider shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_#ffffff] hover:-translate-y-0.5 active:translate-y-0 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {busy ? (
@@ -3540,12 +3563,12 @@ export default function PricingClient() {
                 <Bot className="w-8 h-8" />
               </div>
               <h3 className="text-2xl font-black text-zinc-900 dark:text-white">
-                {isAr ? "🎉 مبروك! تم تفعيل رخصتك التجريبية (3 أيام)" : "🎉 Congrats! 3-Day Trial Activated"}
+                {isAr ? "الرخصة جاهزة. اربط مجموعتك" : "License ready. Link your group"}
               </h3>
               <p className="text-xs sm:text-sm font-bold text-zinc-600 dark:text-zinc-400">
                 {isAr
-                  ? "الآن اربط البوت بمجموعتك أو قناتك على تليجرام بضغطة زر واحدة وسيتم التفعيل آلياً بدون أي خطوات إضافية:"
-                  : "Now connect the bot to your Telegram group with 1 click. Linking is 100% automated!"}
+                  ? "اختار جروب أنت مشرف فيه وأضف البوت كمشرف. الـ٣ أيام تبدأ بعد نجاح الربط. لو الربط ما تمش، استخدم أمر التفعيل اللي تحت."
+                  : "Choose a Telegram group you administer. The three days start after linking. If linking does not complete, use the activation command below."}
               </p>
             </div>
 
@@ -3555,6 +3578,7 @@ export default function PricingClient() {
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => {
+                  trackPartnerStep("b2b_telegram_opened", { tier: b2bTrialModal.tier });
                   toast.success(isAr ? "جاري فتح تليجرام لاختيار المجموعة..." : "Opening Telegram...");
                 }}
                 className="w-full flex items-center justify-center gap-3 border-4 border-black bg-emerald-500 hover:bg-emerald-400 text-black py-4 px-4 text-sm font-black uppercase tracking-wider shadow-[4px_4px_0px_#000] hover:-translate-y-0.5 active:translate-y-0 transition-transform text-center"

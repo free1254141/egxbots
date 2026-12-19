@@ -7,6 +7,7 @@ import { useLanguage } from "@/contexts/LanguageContext";
 import { useMarket } from "@/contexts/MarketContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
+import { trackPartnerStep } from "@/lib/partner-funnel";
 import { B2B_CONTACT, B2B_TIERS, B2BTierId, toB2BDisplayAmount } from "@/lib/b2b-plans";
 import {
   ArrowRight,
@@ -110,6 +111,7 @@ export default function B2BLandingClient() {
 
     try {
       setStartingTier(tier);
+      trackPartnerStep("b2b_trial_requested", { tier });
       const res = await fetch("/api/b2b/trial", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -117,10 +119,11 @@ export default function B2BLandingClient() {
       });
       const data = await res.json();
       if (res.ok && data.ok) {
+        trackPartnerStep("b2b_trial_issued", { tier });
         toast.success(
           isAr
-            ? "🎉 تم تفعيل رخصتك التجريبية لمدة 3 أيام بنجاح!"
-            : "🎉 Your 3-day B2B free trial is active!"
+            ? "رخصتك جاهزة. اربط مجموعتك على تليجرام لبدء التجربة."
+            : "Your license is ready. Link a Telegram group to start the trial."
         );
         setTrialModal({
           open: true,
@@ -139,12 +142,15 @@ export default function B2BLandingClient() {
           });
         }
       } else if (data.error === "trial_already_claimed") {
+        trackPartnerStep("b2b_trial_failed", { tier, reason: "already_claimed" });
         toast.info(data.message || (isAr ? "تم استخدام التجربة سابقاً" : "Trial already claimed"));
         router.push("/b2b/dashboard");
       } else {
+        trackPartnerStep("b2b_trial_failed", { tier, status: res.status });
         toast.error(data.message || data.error || (isAr ? "تعذر تفعيل التجربة" : "Could not start trial"));
       }
     } catch (err: any) {
+      trackPartnerStep("b2b_trial_failed", { tier, reason: "network_or_response" });
       toast.error(err?.message || (isAr ? "خطأ في الاتصال بالخادم" : "Network error"));
     } finally {
       setStartingTier(null);
@@ -825,17 +831,18 @@ export default function B2BLandingClient() {
                 <Bot className="w-8 h-8" />
               </div>
               <h3 className="text-xl sm:text-2xl font-black text-zinc-900 dark:text-white">
-                {isAr ? "🎉 تم تفعيل رخصة الـ 3 أيام بنجاح!" : "🎉 3-Day B2B Trial Activated!"}
+                {isAr ? "الرخصة جاهزة. اربط مجموعتك" : "License ready. Link your group"}
               </h3>
               <p className="text-xs font-bold text-zinc-600 dark:text-zinc-400">
                 {isAr
-                  ? "اضغط الزر بالأسفل لاختيار مجموعتك على تليجرام وسيتم ربط الرخصة تلقائياً فور إضافة البوت كمشرف:"
-                  : "Click below to pick your Telegram group and auto-activate the bot:"}
+                  ? "اختار جروب أنت مشرف فيه وأضف البوت كمشرف. الـ٣ أيام تبدأ لما الربط ينجح. لو الجروب ما ظهرش مربوط، ابعت أمر التفعيل اللي تحت داخله."
+                  : "Choose a Telegram group you administer and add the bot as an admin. Your 3 days start when linking succeeds. If the group stays unlinked, send the activation command below in the group."}
               </p>
             </div>
 
             <a
               href={trialModal.connectUrl}
+              onClick={() => trackPartnerStep("b2b_telegram_opened", { tier: trialModal.tier })}
               target="_blank"
               rel="noopener noreferrer"
               className="w-full flex items-center justify-center gap-2 border-4 border-black bg-emerald-500 hover:bg-emerald-400 text-black py-4 px-4 text-xs sm:text-sm font-black uppercase shadow-[4px_4px_0px_#000]"
