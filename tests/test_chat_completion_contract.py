@@ -75,8 +75,8 @@ def test_price_history_returns_peak_date_for_requested_range(monkeypatch):
         def order(self, *_ , **__): return self
         def limit(self, *_): return self
         def execute(self): return SimpleNamespace(data=[
-            {"symbol": "HDBK", "date": "2026-12-01", "high": 90, "low": 86},
-            {"symbol": "HDBK", "date": "2026-12-09", "high": 98, "low": 91},
+            {"symbol": "HDBK", "date": "2026-12-01", "high": 90, "low": 86, "close": 88},
+            {"symbol": "HDBK", "date": "2026-12-09", "high": 98, "low": 91, "close": 97},
         ])
     class DB:
         def from_(self, table):
@@ -87,7 +87,9 @@ def test_price_history_returns_peak_date_for_requested_range(monkeypatch):
         "symbols": ["HDBK"], "start_date": "2026-12-01", "end_date": "2026-12-15"})
     assert result["history"][0]["highest_price"] == 98
     assert result["history"][0]["highest_date"] == "2026-12-09"
-    assert result["history"][0]["range_drop_from_peak_pct"] == 12.24
+    assert result["history"][0]["high_low_range_pct"] == 12.24
+    assert result["history"][0]["max_close_drawdown_pct"] == 0
+    assert "range_drop_from_peak_pct" not in result["history"][0]
     assert result["history"][0]["lowest_date"] == "2026-12-01"
 
 

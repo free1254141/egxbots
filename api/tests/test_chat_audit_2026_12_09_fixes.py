@@ -154,10 +154,12 @@ class _FilteringSB:
 
 
 def _ohlcv_rows(symbol: str, close: float, low: float, high: float, n: int = 25):
+    from datetime import date, timedelta
+
     return [
         {
             "symbol": symbol,
-            "date": f"2026-12-{max(1, 28 - i):02d}",
+            "date": (date(2026, 12, 8) - timedelta(days=i)).isoformat(),
             "high": high,
             "low": low,
             "close": close,

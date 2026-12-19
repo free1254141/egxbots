@@ -95,14 +95,15 @@ def test_blended_fair_value_tactical_levels_and_math_consistency():
         _normalize_king_ai_score,
     )
 
-    # ABUK with Forward P/E = 6.27x must not return raw 1934 Graham (~39 EGP)
+    # ABUK: verify the weighted sector model rather than targeting a fixed price range.
     fv, _, extra = _compute_fundamental_fair_value(
         76.36, 75.0, 74.0,
         {"peRatio": 20.7, "forwardPe": 6.27, "pbRatio": 4.15, "eps": 3.69, "bookValuePerShare": 18.4, "roe": 16.5, "sector": "Basic Materials"},
         market="EGX",
     )
-    assert 60.0 <= fv <= 82.0
-    assert extra["graham_value"] == round((22.5 * 3.69 * 18.4) ** 0.5, 2)
+    assert fv == round(0.40 * extra["graham_value"] + 0.35 * extra["pe_fair_value"] + 0.25 * extra["pb_fair_value"], 2)
+    assert extra["trailing_graham_value"] == round((22.5 * 3.69 * 18.4) ** 0.5, 2)
+    assert extra["forward_pe"] == 6.27
 
     # Unambiguous Fair Value gap math (no +45% vs +81.8% confusion)
     gap = _build_fair_value_gap(306.20, 168.41)

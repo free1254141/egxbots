@@ -2169,6 +2169,26 @@ def verify_and_guard_reply(
     rotation_reply = render_verified_portfolio_rotation(tool_payloads)
     if rotation_reply is not None:
         return {"reply": rotation_reply, "warnings": [], "block_cache": True, "prepended_warning": False}
+    unavailable = next(
+        (payload for payload in tool_payloads if isinstance(payload, dict) and payload.get("comparison_ready") is False),
+        None,
+    )
+    if unavailable is not None:
+        details = "؛ ".join(unavailable.get("comparison_limitations") or [])
+        lines = []
+        for row in unavailable.get("stocks") or []:
+            price = _to_pos_float_guard(row.get("close"))
+            if price is not None:
+                day = ("وقت جلب المزود " + str(row.get("quote_fetched_at") or "غير متاح"))
+                if not row.get("live_quote_available"):
+                    day = str(row.get("date") or "")[:10] or "تاريخ غير متاح"
+                lines.append(f"- {row.get('symbol')}: {price:g} {row.get('currency') or ''} ({day})")
+        return {
+            "reply": "المقارنة المباشرة غير مكتملة: " + details + "." + ("\n\nآخر الأسعار المسجلة:\n" + "\n".join(lines) if lines else ""),
+            "warnings": ["comparison_data_incomplete"],
+            "block_cache": True,
+            "prepended_warning": False,
+        }
     guarded = str(reply or "")
     warnings: List[str] = []
     block_cache = False

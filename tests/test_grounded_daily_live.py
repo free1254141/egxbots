@@ -171,7 +171,9 @@ def test_publish_verified_detects_existing_rows_and_rejects_unsafe_sources():
 
 def test_live_daily_publishes_once_and_keeps_daily_claim(tmp_path, monkeypatch):
     client = FakeClient()
-    monkeypatch.setattr(sources, "preview_manifest", lambda entries, **kw: [verified_outcome() for _ in entries])
+    monkeypatch.setattr(sources, "preview_manifest", lambda entries, **kw: [
+        kw["publish_verified"](entry, verified_outcome()) for entry in entries
+    ])
     ledger = tmp_path / "state.sqlite"
     first = run_grounded_live(client, ledger_path=str(ledger), read_feed=feed_records, utc_now=NOW)
     assert first["status"] == "live"
@@ -187,7 +189,9 @@ def test_live_daily_publishes_once_and_keeps_daily_claim(tmp_path, monkeypatch):
 
 
 def test_live_publish_failure_requeues_for_next_day(tmp_path, monkeypatch):
-    monkeypatch.setattr(sources, "preview_manifest", lambda entries, **kw: [verified_outcome() for _ in entries])
+    monkeypatch.setattr(sources, "preview_manifest", lambda entries, **kw: [
+        kw["publish_verified"](entry, verified_outcome()) for entry in entries
+    ])
     failing = FakeClient(fail_rpc=True)
     ledger = tmp_path / "state.sqlite"
     first = run_grounded_live(failing, ledger_path=str(ledger), read_feed=feed_records, utc_now=NOW)

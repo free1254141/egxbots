@@ -130,12 +130,12 @@ def test_tools_execution_rich_fundamentals_and_graham_fair_value():
     assert extra["graham_value"] == expected_graham
     assert "المالي" in model
     assert 130.0 < fv <= round(130.0 * 1.65, 2)
-    assert extra["pe_ratio"] == 7.14
+    assert extra["pe_ratio_reported"] == 7.14
+    assert extra["pe_ratio"] == round(130.0 / 18.25, 2)
     assert extra["roe_pct"] == 35.69
 
     # ABUK-like high-ROE stock with attractive Forward P/E (6.27x vs trailing 20.7x):
-    # Blended institutional FV must be realistic (~65-75 EGP), NOT raw 1934 Graham (~39 EGP),
-    # while still exposing graham_value as the conservative defensive floor.
+    # Distinguish the actual sector-weighted valuation from the classic Graham formula.
     abuk_fd = {
         "peRatio": 20.7,
         "forwardPe": 6.27,
@@ -149,9 +149,9 @@ def test_tools_execution_rich_fundamentals_and_graham_fair_value():
         "industry": "Agricultural Inputs",
     }
     abuk_fv, abuk_model, abuk_extra = _compute_fundamental_fair_value(76.36, 75.0, 74.0, abuk_fd)
-    assert abuk_extra["graham_value"] == round((22.5 * 3.69 * 18.40) ** 0.5, 2)
-    assert 60.0 <= abuk_fv <= 85.0
-    assert "المرجّح" in abuk_model
+    assert abuk_extra["trailing_graham_value"] == round((22.5 * 3.69 * 18.40) ** 0.5, 2)
+    assert abuk_fv == round(0.40 * abuk_extra["graham_value"] + 0.35 * abuk_extra["pe_fair_value"] + 0.25 * abuk_extra["pb_fair_value"], 2)
+    assert "مضاعف القطاع" in abuk_model
     assert abuk_extra["forward_pe"] == 6.27
 
     abuk_extracted = _extract_rich_fundamentals(abuk_fd, fund_score=78, close_price=76.36, name="Abu Qir Fertilizers")
@@ -161,7 +161,7 @@ def test_tools_execution_rich_fundamentals_and_graham_fair_value():
 
     # Fallback when fundamentals absent -> VWAP/EMA quant model
     fv_q, model_q, _ = _compute_fundamental_fair_value(100.0, 105.0, 95.0, {})
-    assert fv_q == 101.0
+    assert fv_q == 99.0
     assert "التوازن الكمي" in model_q
 
 

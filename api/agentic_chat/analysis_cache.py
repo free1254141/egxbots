@@ -1508,6 +1508,21 @@ def is_cached_reply_consistent_with_key(cache_key: str, reply: Optional[str]) ->
     return True
 
 
+def _versioned_analysis_storage_key(cache_key: str, **scope: Any) -> str:
+    key = resolve_scoped_cache_key(cache_key, **scope)
+    if cache_key.startswith(("vip_stock_", "vip_compare_", "vip_fair_value_")):
+        return f"session_quote_v2__{key}"
+    return key
+
+
+def _bypass_stock_answer_cache(cache_key: str, market: str) -> bool:
+    return (
+        normalize_exchange_code(market) == "EGX"
+        and cache_key.startswith(("vip_stock_", "vip_compare_", "vip_fair_value_"))
+        and is_egx_live_session()
+    )
+
+
 def get_vip_analysis_cache(
     cache_key: str,
     user_id: Optional[str] = None,
@@ -1523,7 +1538,7 @@ def get_vip_analysis_cache(
     2. Tier 2: Supabase `market_cache` table.
     If hit, dynamically personalizes portfolio line for requesting user.
     """
-    if not cache_key:
+    if not cache_key or _bypass_stock_answer_cache(cache_key, market):
         return None
     if not allow_recommendations and is_recommendation_cache_key(cache_key):
         return None
@@ -1531,7 +1546,7 @@ def get_vip_analysis_cache(
     now_ts = time.time()
     exch = normalize_exchange_code(market)
     min_length = get_minimum_required_length(cache_key)
-    storage_key = resolve_scoped_cache_key(
+    storage_key = _versioned_analysis_storage_key(
         cache_key, is_b2b=is_b2b, allow_recommendations=allow_recommendations, market=exch
     )
 
@@ -1633,7 +1648,8 @@ def set_vip_analysis_cache(
     1. Tier 1: In-Memory RAM.
     2. Tier 2: Supabase `market_cache` table (persists permanently across restarts).
     """
-    if not cache_key or not reply or not is_cached_reply_consistent_with_key(cache_key, reply):
+    if (not cache_key or not reply or _bypass_stock_answer_cache(cache_key, market)
+            or not is_cached_reply_consistent_with_key(cache_key, reply)):
         return
     if not allow_recommendations and is_recommendation_cache_key(cache_key):
         return
@@ -1648,7 +1664,7 @@ def set_vip_analysis_cache(
         return
 
     exch = normalize_exchange_code(market)
-    storage_key = resolve_scoped_cache_key(
+    storage_key = _versioned_analysis_storage_key(
         cache_key, is_b2b=is_b2b, allow_recommendations=allow_recommendations, market=exch
     )
     now_ts = time.time()

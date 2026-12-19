@@ -769,7 +769,7 @@ def _safe_float(val: Any, decimals: int = 2) -> Optional[float]:
         if val is None or val == "":
             return None
         f = float(val)
-        if f != f:  # NaN check
+        if not math.isfinite(f):
             return None
         return round(f, decimals)
     except Exception:
@@ -2520,6 +2520,10 @@ def _compute_fundamental_fair_value(
         extra["loss_making_discount_applied"] = True
     if res.get("peRatio") is not None:
         extra["pe_ratio"] = res["peRatio"]
+    if isinstance(fd, dict):
+        vendor_pe = _safe_float(fd.get("peRatio", fd.get("pe_ratio")))
+        if vendor_pe is not None:
+            extra["pe_ratio_reported"] = vendor_pe
     if res.get("forwardPe") is not None:
         extra["forward_pe"] = res["forwardPe"]
     if res.get("pbRatio") is not None:
@@ -2542,6 +2546,12 @@ def _compute_fundamental_fair_value(
         extra["graham_value"] = res["grahamValue"]
     elif res.get("classicGrahamValue") is not None:
         extra["graham_value"] = res["classicGrahamValue"]
+    if res.get("classicGrahamValue") is not None:
+        extra["classic_graham_value"] = res["classicGrahamValue"]
+    trailing_eps = _safe_float(fd.get("eps", fd.get("trailing_eps")), 6) if isinstance(fd, dict) else None
+    trailing_bvps = _safe_float(res.get("bvps"), 6)
+    if trailing_eps and trailing_eps > 0 and trailing_bvps and trailing_bvps > 0 and not split_factor:
+        extra["trailing_graham_value"] = round(math.sqrt(22.5 * trailing_eps * trailing_bvps), 2)
     if res.get("formulaSubstitutionAr"):
         extra["formula_substitution_ar"] = res["formulaSubstitutionAr"]
     return float(res["fairValue"]), str(res["modelLabelAr"]), extra
@@ -2825,6 +2835,115 @@ async def execute_search_stocks(queries: List[str], market: Optional[str] = None
     return await asyncio.to_thread(_sync_search_stocks, queries, market)
 
 
+def _session_day(row: Dict[str, Any]) -> Optional[str]:
+    raw = str(row.get("date") or row.get("trading_date") or "")[:10]
+    try:
+        return datetime.strptime(raw, "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        return None
+
+
+def _stock_session_quote(
+    indicators: Dict[str, Any], bars: List[Dict[str, Any]],
+) -> Tuple[Optional[float], Optional[float], Optional[str]]:
+    """The latest priced bar is authoritative; fall back to a dated indicator snapshot."""
+    by_day: Dict[str, float] = {}
+    for bar in bars:
+        day, close = _session_day(bar), _safe_price(bar.get("close"))
+        if day and close is not None and close > 0:
+            by_day.setdefault(day, close)
+    ti_day, ti_close = _session_day(indicators), _safe_price(indicators.get("close"))
+    if by_day:
+        dates = sorted(by_day, reverse=True)
+        day, close = dates[0], by_day[dates[0]]
+        change = _safe_float(indicators.get("change_pct")) if (ti_day, ti_close) == (day, close) else None
+        if change is None and len(dates) > 1:
+            ratio = close / by_day[dates[1]]
+            # Missing verified change across a suspected split: don't present a trading return.
+            if 0.45 <= ratio <= 2.25:
+                change = round((ratio - 1) * 100, 2)
+        return close, change, day
+    if ti_close is not None and ti_close > 0:
+        return ti_close, _safe_float(indicators.get("change_pct")) if ti_day else None, ti_day
+    return None, None, None
+
+
+def _indicators_at_quote(
+    row: Dict[str, Any], bars: List[Dict[str, Any]], quote_day: Optional[str],
+) -> Dict[str, Any]:
+    if not quote_day or quote_day == _session_day(row):
+        return row
+    return _compute_indicators_from_price_rows([bar for bar in bars if (d := _session_day(bar)) and d <= quote_day])
+
+
+_EGX_QUOTE_LOCK = threading.Lock()
+_EGX_QUOTE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+
+def _fetch_egx_provider_quotes(symbols: List[str]) -> Dict[str, Dict[str, Any]]:
+    from tradingview_screener import Column, Query
+
+    query = Query().set_markets("egypt").select("name", "close", "change").where(
+        Column("name").isin(symbols)
+    ).limit(len(symbols))
+    raw = query.get_scanner_data_raw(timeout=(2, 3))
+    fetched = datetime.now(CAIRO_TZ).isoformat()
+    output = {}
+    for row in raw.get("data", []):
+        ticker, values = str(row.get("s") or ""), row.get("d") or []
+        if len(values) != 3 or not ticker.upper().startswith("EGX:"):
+            continue
+        symbol, close = str(values[0]).upper(), _safe_price(values[1])
+        if symbol in symbols and ticker.split(":", 1)[1].upper() == symbol and close and close > 0:
+            output[symbol] = {"close": close, "change_pct": _safe_float(values[2]), "quote_fetched_at": fetched}
+    return output
+
+
+def _egx_session_quotes(symbols: List[str]) -> Dict[str, Dict[str, Any]]:
+    """One bounded provider fetch per missing batch, shared across tools; no polling."""
+    if not symbols or not get_exchange_session_state("EGX")["is_live_session"]:
+        return {}
+    symbols = list(dict.fromkeys(symbols))[:25]
+    with _EGX_QUOTE_LOCK:
+        now = time.monotonic()
+        for sym, (expires, _) in tuple(_EGX_QUOTE_CACHE.items()):
+            if expires <= now:
+                _EGX_QUOTE_CACHE.pop(sym)
+        missing = [sym for sym in symbols if sym not in _EGX_QUOTE_CACHE]
+        if missing:
+            try:
+                fetched = _fetch_egx_provider_quotes(missing)
+            except Exception:
+                logger.warning("[get_stock] EGX quote provider unavailable", exc_info=False)
+                fetched = {}
+            now = time.monotonic()
+            for sym in missing:
+                quote = fetched.get(sym, {})
+                _EGX_QUOTE_CACHE[sym] = (now + (30 if quote else 12), quote)
+        return {sym: _EGX_QUOTE_CACHE[sym][1] for sym in symbols if _EGX_QUOTE_CACHE[sym][1]}
+
+
+def _egx_quote_metadata(quote: Optional[Dict[str, Any]], session: Dict[str, Any]) -> Dict[str, Any]:
+    if quote:
+        return {
+            "quote_source": "tradingview",
+            "price_type": "provider_snapshot",
+            "live_quote_available": True,
+            "quote_fetched_at": quote.get("quote_fetched_at"),
+            "quote_observed_session": session["today_str"],
+            "quote_time": None,
+            "final_close_confirmed": False,
+            "price_note_ar": "أحدث سعر متاح من TradingView؛ وقت الجلب ليس وقت الصفقة، وقد تكون البيانات متأخرة وليست إغلاقاً نهائياً.",
+        }
+    return {
+        "quote_source": "supabase_saved",
+        "price_type": "saved_snapshot",
+        "live_quote_available": False,
+        **({"price_note_ar": "تعذر جلب سعر من المزود أثناء الجلسة؛ المعروض آخر سعر مخزن بالتاريخ، وليس سعراً لحظياً."}
+           if session["is_live_session"] else {}),
+    }
+
+
 def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[str, Any]:
     grouped_syms = _group_symbols_by_exchange(symbols, market=market)
     if not grouped_syms:
@@ -2838,7 +2957,9 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
     for exch_k in sorted(grouped_syms.keys()):
         cache_parts.extend(f"{exch_k}:{s}" for s in sorted(grouped_syms[exch_k]))
     cache_key = f"get_stock:{','.join(cache_parts)}:rec={1 if allow_recs else 0}"
-    cached = _get_tool_cached(cache_key)
+    egx_session = get_exchange_session_state("EGX")
+    egx_open = bool(egx_syms and egx_session["is_live_session"])
+    cached = None if egx_open else _get_tool_cached(cache_key)
     if cached is not None:
         return cached
 
@@ -2849,6 +2970,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
     # ── 1. EGX symbols (Primary Supabase) ────────────────────────────────────
     if egx_syms:
         sb = _get_sb()
+        live_quotes = _egx_session_quotes(egx_syms) if egx_open else {}
 
         by_sym: Dict[str, List[Dict[str, Any]]] = {}
         try:
@@ -2979,10 +3101,17 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
             if stock_name_ar:
                 stock_name_ar = stock_name_ar.split(",")[0].strip()
 
-            latest_tech = tech_map.get(sym, {})
+            price_rows = by_sym.get(sym) or []
+            tech_row = tech_map.get(sym, {})
+            close_price, change_pct, quote_day = _stock_session_quote(tech_row, price_rows)
+            latest_tech = _indicators_at_quote(tech_row, price_rows, quote_day)
+            live = live_quotes.get(sym)
+            if live:
+                close_price, change_pct = live["close"], live.get("change_pct")
             wyckoff_info = wyckoff_map.get(sym, {})
-
-            close_price = _safe_price(latest_tech.get("close"))
+            scan_day = _session_day({"date": wyckoff_info.get("scan_date")})
+            if scan_day and quote_day and scan_day != quote_day:
+                wyckoff_info = {}
             bb_low = _safe_price(latest_tech.get("bb_lower"))
             bb_up = _safe_price(latest_tech.get("bb_upper"))
             ema_50, ema_200, split_factor, split_adjusted_ema = _detect_and_adjust_price_split(
@@ -3006,7 +3135,6 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                     split_factor=split_factor,
                 )
 
-            change_pct = _safe_float(latest_tech.get("change_pct"))
             is_unlisted_egx = bool(not meta_row and close_price is None and not fundamentals and not canon_row)
             sharia = None if is_unlisted_egx else is_sharia_compliant(sym, market="EGX")
 
@@ -3021,7 +3149,8 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
             # Single shared level computation (same helper/inputs as get_stock_levels)
             # so both tools always report identical S1/R1/S2/R2/stop for the same snapshot.
             lvl = _compute_clean_ohlcv_levels(
-                by_sym.get(sym) or [],
+                price_rows,
+                close_hint=close_price,
                 bb_low=bb_low,
                 bb_up=bb_up,
                 atr=_safe_price(latest_tech.get("atr_14")),
@@ -3102,7 +3231,9 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 "name": stock_name_en,
                 "is_sharia_compliant": sharia,
                 "sharia_index": "EGX33" if sharia else None,
-                "date": latest_tech.get("date"),
+                "date": None if live else quote_day,
+                "technical_date": _session_day(latest_tech),
+                **_egx_quote_metadata(live, egx_session),
                 "close": close_price,
                 "change_pct": change_pct,
                 "rsi_14": rsi,
@@ -3189,7 +3320,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                     "⚠️ تنبيه مزامنة ما بعد الإغلاق (14:30–17:15 القاهرة): قد يكون السعر المعروض آخر قراءة "
                     "قبل اكتمال مزامنة الإغلاق الرسمي الساعة 17:15؛ قد تعرض شاشة التداول قراءة أحدث أثناء المزامنة."
                 )
-            _raw_dt = str(latest_tech.get("date") or "")[:10]
+            _raw_dt = (egx_session["today_str"] if live else quote_day) or ""
             if len(_raw_dt) == 10:
                 try:
                     _age_days = (_now_cairo.date() - datetime.strptime(_raw_dt, "%Y-%m-%d").date()).days
@@ -3506,14 +3637,11 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                         or sym
                     )
 
-                    db_ti = sa_ti_map.get(sym, {})
-                    calc_ti = _compute_indicators_from_price_rows(sa_ohlcv_map.get(sym, []))
-
-                    # Prefer DB indicator value if present, seamlessly backfill from computed OHLCV
-                    close_price = _safe_price(db_ti.get("close")) or calc_ti.get("close")
-                    change_pct = _safe_float(db_ti.get("change_pct"))
-                    if change_pct is None:
-                        change_pct = calc_ti.get("change_pct")
+                    ti_snapshot = sa_ti_map.get(sym, {})
+                    price_rows = sa_ohlcv_map.get(sym, [])
+                    close_price, change_pct, ti_date = _stock_session_quote(ti_snapshot, price_rows)
+                    calc_ti = _compute_indicators_from_price_rows(price_rows)
+                    db_ti = ti_snapshot if _session_day(ti_snapshot) == ti_date else {}
 
                     vol_val = db_ti.get("volume") if db_ti.get("volume") is not None else calc_ti.get("volume")
                     vol_sma = db_ti.get("vol_sma20") or db_ti.get("volume_sma_20") or calc_ti.get("vol_sma20")
@@ -3584,9 +3712,6 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                     if king_score is None:
                         king_score = _normalize_king_ai_score(calc_ti.get("king_ai_score"))
 
-                    ti_date = db_ti.get("date") or calc_ti.get("date") or (
-                        str(db_ti.get("updated_at"))[:10] if db_ti.get("updated_at") else None
-                    )
                     rv_info_sa = resolve_intraday_r_vol(
                         r_vol,
                         ti_date,
@@ -3812,7 +3937,8 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
         res["warnings"] = errors
     if suggested_map:
         res["suggested_matches"] = suggested_map
-    _set_tool_cached(cache_key, res)
+    if not egx_open:
+        _set_tool_cached(cache_key, res)
     return res
 
 
@@ -3862,9 +3988,9 @@ def _sync_get_stock_levels_for_market(
     if syms:
         try:
             ti_cols = (
-                "symbol,ema_50,ema_200,vwap_20,rsi_14,r_vol,bb_upper,bb_lower,atr_14,king_ai_score"
+                "symbol,date,close,change_pct,ema_50,ema_200,vwap_20,rsi_14,r_vol,bb_upper,bb_lower,atr_14,king_ai_score"
                 if exchange_code == "EGX"
-                else "symbol,ema_50,ema_200,vwap_20,rsi_14,r_vol"
+                else "symbol,date,close,change_pct,ema_50,ema_200,vwap_20,rsi_14,r_vol"
             )
             res_ti = (
                 sb.from_("stock_technical_indicators")
@@ -3920,10 +4046,13 @@ def _sync_get_stock_levels_for_market(
         except Exception:
             pass
 
+    egx_session = get_exchange_session_state("EGX")
+    egx_quotes = _egx_session_quotes(syms) if exchange_code == "EGX" and egx_session["is_live_session"] else {}
     for sym in syms:
         rows = rows_by_sym.get(sym, [])
+        live = egx_quotes.get(sym)
 
-        if not rows:
+        if not rows and not live:
             levels.append({
                 "symbol": sym,
                 "market": ui_mkt,
@@ -3934,13 +4063,14 @@ def _sync_get_stock_levels_for_market(
             })
             continue
 
-        close = _safe_price(rows[0].get("close"))
-        date = rows[0].get("date")
-        last_high = _safe_price(rows[0].get("high"))
-        last_low = _safe_price(rows[0].get("low"))
+        daily_close, _, date = _stock_session_quote(ti_by_sym.get(sym) or {}, rows)
+        close = live["close"] if live else daily_close
+        bar = next((row for row in rows if date and _session_day(row) == date and _safe_price(row.get("close")) == daily_close), {})
+        last_high = _safe_price(bar.get("high"))
+        last_low = _safe_price(bar.get("low"))
         pivot_point = (
-            _safe_price((last_high + last_low + close) / 3.0)
-            if (close and last_high and last_low and last_high >= last_low)
+            _safe_price((last_high + last_low + daily_close) / 3.0)
+            if (daily_close and last_high and last_low and last_high >= last_low)
             else None
         )
         above_pivot: Optional[bool] = None
@@ -3955,7 +4085,7 @@ def _sync_get_stock_levels_for_market(
                 pivot_position_ar = f"أعلى من نقطة الارتكاز ({pivot_point}) بـ +{abs(pivot_diff_pct):.2f}%"
             else:
                 pivot_position_ar = f"تحت نقطة الارتكاز ({pivot_point}) بـ -{abs(pivot_diff_pct):.2f}%"
-        ti_row = ti_by_sym.get(sym) or {}
+        ti_row = _indicators_at_quote(ti_by_sym.get(sym) or {}, rows, date)
         vwap_20 = _safe_price(ti_row.get("vwap_20"))
         ema_50, ema_200, split_factor, split_adjusted_ema = _detect_and_adjust_price_split(
             rows,
@@ -4038,7 +4168,10 @@ def _sync_get_stock_levels_for_market(
                 if pivot_position_ar is not None
                 else {}
             ),
-            "date": date,
+            "date": None if live else date,
+            "levels_date": date,
+            "technical_date": _session_day(ti_row),
+            **(_egx_quote_metadata(live, egx_session) if exchange_code == "EGX" else {}),
             "ema_50": ema_50,
             "ema_200": ema_200,
             "vwap_20": vwap_20,
@@ -4091,7 +4224,8 @@ def _sync_get_stock_levels(
     for exch_k in sorted(grouped_syms.keys()):
         cache_parts.extend(f"{exch_k}:{s}" for s in sorted(grouped_syms[exch_k]))
     cache_key = f"get_stock_levels:{','.join(cache_parts)}:rec={1 if eff_allow_recs else 0}"
-    cached = _get_tool_cached(cache_key)
+    egx_open = bool(grouped_syms.get("EGX") and get_exchange_session_state("EGX")["is_live_session"])
+    cached = None if egx_open else _get_tool_cached(cache_key)
     if cached is not None:
         return cached
 
@@ -4121,7 +4255,8 @@ def _sync_get_stock_levels(
             )
 
     res = {"status": "success", "levels": levels}
-    _set_tool_cached(cache_key, res)
+    if not egx_open:
+        _set_tool_cached(cache_key, res)
     return res
 
 
@@ -5680,6 +5815,16 @@ def _grounded_disclosure_for_chat(row: Dict[str, Any]) -> Optional[Dict[str, Any
             for key, rec in list(facts.items())[:16] if isinstance(rec, dict)
         } if isinstance(facts, dict) else {},
     )
+    link = meta.get("event_link")
+    if (isinstance(link, dict) and link.get("kind") == "transition"
+            and isinstance(link.get("previous_id"), str) and link["previous_id"]
+            and link.get("previous_status") in ("requested", "planned")
+            and link.get("status") in ("executed", "cancelled")
+            and link.get("status") == meta.get("transaction_status")
+            and link.get("previous_source_url") != url and official_url(link.get("previous_source_url"))):
+        clean["event_link"] = {key: link.get(key) for key in (
+            "kind", "previous_id", "previous_status", "status", "previous_source_url", "previous_disclosure_date",
+        )}
     return clean
 
 
@@ -5893,11 +6038,54 @@ def _sync_get_comparison(symbols: List[str]) -> Dict[str, Any]:
     if not grouped:
         return {"status": "error", "message": "لم يتم تحديد رموز أسهم صالحة للمقارنة"}
 
+    if sum(map(len, grouped.values())) < 2:
+        return {"status": "error", "message": "المقارنة تحتاج سهمين مختلفين على الأقل."}
     stock_res = _sync_get_stock(symbols)
-    stocks = stock_res.get("stocks", [])
+    stocks = [dict(row) for row in stock_res.get("stocks", []) if isinstance(row, dict)]
+    expected = {(exch, sym) for exch, syms in grouped.items() for sym in syms}
+    priced = {
+        (_normalize_market_code(row.get("exchange") or row.get("market")), str(row.get("symbol") or "").upper()):
+            (row.get("quote_observed_session") if row.get("live_quote_available") else _session_day(row))
+        for row in stocks if (_safe_price(row.get("close")) or 0) > 0
+    }
+    missing = sorted(f"{exch}:{sym}" for exch, sym in expected - priced.keys())
+    undated = sorted(f"{exch}:{sym}" for (exch, sym), day in priced.items() if not day)
+    dates = sorted({day for day in priced.values() if day})
+    stale = sorted(str(row["symbol"]) for row in stocks if row.get("symbol") and row.get("data_is_stale"))
+    warnings = list(stock_res.get("warnings") or [])
+    limitations = []
+    if missing:
+        limitations.append("سعر غير متاح: " + "، ".join(missing))
+    if undated:
+        limitations.append("تاريخ الجلسة غير متاح: " + "، ".join(undated))
+    if len(dates) > 1:
+        limitations.append("الأسعار من جلسات مختلفة: " + "، ".join(dates))
+    if stale:
+        limitations.append("أسعار قديمة: " + "، ".join(stale))
+    if not priced:
+        limitations.append("لا توجد أسعار صالحة للمقارنة")
+    if grouped.get("EGX") and get_exchange_session_state("EGX")["is_live_session"]:
+        unavailable_live = sorted(row["symbol"] for row in stocks if row.get("symbol") and
+                                  _normalize_market_code(row.get("exchange") or row.get("market")) == "EGX"
+                                  and not row.get("live_quote_available"))
+        if unavailable_live:
+            limitations.append("لا تتوفر أسعار من المزود أثناء الجلسة لكل الأسهم: " + "، ".join(unavailable_live))
+    quote_types = {row.get("price_type") or "saved_snapshot" for row in stocks if row.get("close")}
+    if "provider_snapshot" in quote_types and len(quote_types) > 1:
+        limitations.append("لا تخلط أسعار المزود أثناء التداول مع أسعار الجلسات المخزنة")
+    currencies = sorted({str(row["currency"]) for row in stocks if row.get("currency")})
+    if len(currencies) > 1:
+        warnings.append("الأسعار بعملات مختلفة؛ لا تقارن مبالغها مباشرة.")
     try:
         fv_map: Dict[Tuple[str, Any], Dict[str, Any]] = {}
-        for exch_code, mkt_syms in grouped.items():
+        for exch_code, mkt_syms in (grouped.items() if not limitations else ()):
+            mkt_syms = [
+                sym for sym in mkt_syms if any(
+                    row.get("symbol") == sym
+                    and _normalize_market_code(row.get("exchange") or row.get("market")) == exch_code
+                    and row.get("fair_value") is None for row in stocks
+                )
+            ]
             if not mkt_syms:
                 continue
             ui_code = _ui_market_label(exch_code)
@@ -5911,29 +6099,31 @@ def _sync_get_comparison(symbols: List[str]) -> Dict[str, Any]:
                 if isinstance(it, dict) and it.get("symbol"):
                     fv_map[(str(it["symbol"]).upper(), it.get("market") or ui_code)] = it
 
-        for s in stocks:
-            fv_it = fv_map.get((str(s.get("symbol") or "").upper(), s.get("market")))
-            if fv_it:
-                if fv_it.get("fair_value") is not None:
-                    s["fair_value"] = fv_it.get("fair_value")
-                if fv_it.get("upside_pct") is not None:
-                    s["upside_pct"] = fv_it.get("upside_pct")
-                val_status = fv_it.get("status_ar") or fv_it.get("status")
-                if val_status:
-                    s["valuation_status"] = val_status
+        for row in stocks:
+            fv_item = fv_map.get((str(row.get("symbol") or "").upper(), row.get("market")))
+            if row.get("fair_value") is not None:
+                row["upside_pct"] = row.get("valuation_upside_pct")
+            elif fv_item:
+                fv_price = _safe_price(fv_item.get("current_price"))
+                if fv_price == _safe_price(row.get("close")) and _session_day(fv_item) == _session_day(row):
+                    row["fair_value"] = fv_item.get("fair_value")
+                    row["upside_pct"] = fv_item.get("upside_pct")
+                    row["valuation_status"] = fv_item.get("status_ar") or fv_item.get("status")
     except Exception:
         pass
 
     mkts_present = sorted(list({s.get("market") for s in stocks if s.get("market")}))
-    res: Dict[str, Any] = {
-        "status": "success",
+    return {
+        "status": "success" if not limitations else ("partial" if priced else "no_data"),
         "markets": mkts_present,
         "cross_market": len(mkts_present) > 1,
+        "currencies": currencies,
         "stocks": stocks,
+        "comparison_ready": not limitations,
+        "price_as_of": dates[0] if not limitations and len(dates) == 1 else None,
+        "comparison_limitations": limitations,
+        "warnings": warnings + limitations,
     }
-    if stock_res.get("warnings"):
-        res["warnings"] = stock_res["warnings"]
-    return res
 
 
 async def execute_get_comparison(symbols: List[str]) -> Dict[str, Any]:
@@ -6118,7 +6308,9 @@ def _sync_get_fair_value(
     except Exception as e:
         return {"status": "error", "message": f"تعذر حساب السعر العادل: {str(e)}"}
 
-    fv_syms_egx = list(dict.fromkeys(str(r.get("symbol")).upper() for r in rows[:320] if r.get("symbol")))
+    fv_syms_egx = list(dict.fromkeys(clean_syms)) if symbols else list(dict.fromkeys(
+        str(r.get("symbol")).upper() for r in rows[:320] if r.get("symbol")
+    ))
     fv_fund_egx: Dict[str, Dict[str, Any]] = {}
     if fv_syms_egx:
         try:
@@ -6143,7 +6335,7 @@ def _sync_get_fair_value(
         try:
             p_hist_res = (
                 sb.from_("stock_prices")
-                .select("symbol,date,close")
+                .select("symbol,date,high,low,close,volume")
                 .eq("exchange", "EGX")
                 .in_("symbol", fv_syms_egx)
                 .order("date", desc=True)
@@ -6157,9 +6349,16 @@ def _sync_get_fair_value(
         except Exception:
             split_history_by_sym = {}
 
+    fair_egx_session = get_exchange_session_state("EGX")
+    fair_quotes = _egx_session_quotes(fv_syms_egx) if symbols and fair_egx_session["is_live_session"] else {}
     items = []
     seen = set()
-    for r in rows:
+    candidates = list(rows)
+    if symbols:
+        indicators_seen = {str(row.get("symbol") or "").upper() for row in rows}
+        candidates.extend({"symbol": sym} for sym in fv_syms_egx
+                          if (sym in split_history_by_sym or sym in fair_quotes) and sym not in indicators_seen)
+    for r in candidates:
         sym = r.get("symbol")
         if not sym or sym in seen:
             continue
@@ -6168,16 +6367,21 @@ def _sync_get_fair_value(
         if sharia_only and not is_sharia_compliant(sym, market="EGX"):
             continue
 
-        close = _safe_price(r.get("close"))
-        if not close or close <= 0:
+        sym_up = str(sym).upper()
+        bars = split_history_by_sym.get(sym_up) or []
+        close, _, quote_day = _stock_session_quote(r, bars)
+        live = fair_quotes.get(sym_up)
+        if live:
+            close = live["close"]
+        if not close:
             continue
 
-        vwap = _safe_price(r.get("vwap_20")) or close
-        ema_raw = _safe_price(r.get("ema_50"))
-        ema200_raw = _safe_price(r.get("ema_200"))
-        sym_up = str(sym).upper()
+        tech = _indicators_at_quote(r, bars, quote_day)
+        vwap = _safe_price(tech.get("vwap_20")) or close
+        ema_raw = _safe_price(tech.get("ema_50"))
+        ema200_raw = _safe_price(tech.get("ema_200"))
         ema_adj, ema200_adj, fv_split_factor, _ = _detect_and_adjust_price_split(
-            split_history_by_sym.get(sym_up) or [],
+            bars,
             ema_raw,
             ema200_raw,
             close,
@@ -6213,6 +6417,9 @@ def _sync_get_fair_value(
             "exchange": "EGX",
             "currency": _reg_currency_for_symbol(sym, "EGX"),
             "current_price": close,
+            "date": None if live else quote_day,
+            "technical_date": _session_day(tech),
+            **(_egx_quote_metadata(live, fair_egx_session) if symbols else {}),
             "fair_value": fair_value,
             **gap_info,
             "status": st_code_egx,
@@ -10741,20 +10948,41 @@ def _sync_get_price_history(arguments: Dict[str, Any]) -> Dict[str, Any]:
                  .lte("date", end.isoformat()).order("date", desc=False).limit(370))
         query = query.eq("exchange", market)
         rows = (query.execute().data or [])
-        valid = [r for r in rows if isinstance(r, dict) and r.get("high") is not None and r.get("low") is not None]
-        if not valid:
+        bars: Dict[str, Tuple[float, float, Optional[float]]] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            day = _session_day(row)
+            high, low = _safe_price(row.get("high")), _safe_price(row.get("low"))
+            close = _safe_price(row.get("close"))
+            if day and high is not None and low is not None and high >= low > 0:
+                bars.setdefault(day, (high, low, close if close and low <= close <= high else None))
+        if not bars:
             result.append({"symbol": symbol, "status": "missing", "sessions": 0})
             continue
-        peak = max(valid, key=lambda r: float(r["high"]))
-        trough = min(valid, key=lambda r: float(r["low"]))
-        result.append({"symbol": symbol, "status": "success", "sessions": len(valid),
-                       "first_date": valid[0]["date"], "last_date": valid[-1]["date"],
-                       "highest_price": float(peak["high"]), "highest_date": peak["date"],
-                       "lowest_price": float(trough["low"]), "lowest_date": trough["date"],
-                       "range_drop_from_peak_pct": round(
-                           (float(peak["high"]) - float(trough["low"])) / float(peak["high"]) * 100, 2
-                       ) if float(peak["high"]) > 0 else None})
-    return {"status": "success", "market": market, "start_date": start.isoformat(),
+        days = sorted(bars)
+        peak_day = max(days, key=lambda day: bars[day][0])
+        trough_day = min(days, key=lambda day: bars[day][1])
+        high, low = bars[peak_day][0], bars[trough_day][1]
+        closing_peak = 0.0
+        closing_drawdown = 0.0
+        close_sessions = 0
+        for day in days:
+            close = bars[day][2]
+            if close is not None:
+                close_sessions += 1
+                closing_peak = max(closing_peak, close)
+                closing_drawdown = max(closing_drawdown, 1 - close / closing_peak)
+        result.append({"symbol": symbol, "status": "success", "sessions": len(days),
+                       "first_date": days[0], "last_date": days[-1],
+                       "highest_price": high, "highest_date": peak_day,
+                       "lowest_price": low, "lowest_date": trough_day,
+                       "high_low_range_pct": round((high - low) / high * 100, 2),
+                       "max_close_drawdown_pct": round(closing_drawdown * 100, 2) if close_sessions >= 2 else None,
+                       "close_sessions": close_sessions})
+    complete = sum(row["status"] == "success" for row in result)
+    status = "success" if complete == len(result) else "partial" if complete else "no_data"
+    return {"status": status, "market": market, "start_date": start.isoformat(),
             "end_date": end.isoformat(), "history": result}
 
 

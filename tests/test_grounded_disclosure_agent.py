@@ -183,3 +183,204 @@ def test_shadow_stored_context_uses_short_timeout_without_legacy_call(monkeypatc
 
     monkeypatch.setattr(job, "create_client", create)
     assert job.run_daily_sync() == {"is_context": True}
+
+
+
+PRIOR_URL = "https://www.egx.com.eg/downloads/Bulletins/347693_1.pdf"
+REFERENCE = "This is full execution of the request in announcement 298276 dated 2026-12-14."
+PRIOR = {
+    "id": "prior-request", "symbol": "SWDY", "disclosure_type": "major_shareholders",
+    "disclosure_date": "2026-12-14", "source_url": PRIOR_URL, "verified": True,
+    "announcement_id": "egx:298276", "party": "Electra", "direction": "sell",
+    "transaction_status": "requested", "quantity": 53483893, "unit": "shares",
+}
+
+
+def transition_fixture(*, quote=REFERENCE, source_text=REFERENCE):
+    doc = deepcopy(DOC)
+    doc["announcement_id"] = "egx:298500"
+    doc["pages"][0]["text"] += "\\n" + source_text
+    proposal = deepcopy(PROPOSAL)
+    proposal.update(op="transition", previous_id=PRIOR["id"], revision=fact(None, quote))
+    return doc, proposal
+
+
+def test_related_tool_and_verifier_see_compact_prior_and_count_only_execution():
+    doc, proposal = transition_fixture()
+    old = {**PRIOR, "metadata": {"private_unused": "never forward"}, "raw_content": "unused document"}
+    responses = iter([call("get_related", {"symbol": "SWDY"}), call("propose_record", proposal)])
+    observations = []
+
+    def complete(messages, tools=None):
+        if tools is None:
+            checked = json.loads(messages[-1]["content"])
+            assert checked["op"] == "transition" and checked["previous"]["id"] == PRIOR["id"]
+            assert checked["revision"]["quote"] == REFERENCE
+            return {"content": json.dumps({"approved": True, "invalid_fields": [], "summary_supported": True})}
+        if messages[-1].get("role") == "tool":
+            observations.extend(json.loads(messages[-1]["content"]))
+        return next(responses)
+
+    result = analyze_document(doc, complete, related=[old, {**PRIOR, "symbol": "OTHER"}])
+    assert len(observations) == 1 and observations[0]["quantity"] == 53483893
+    assert observations[0]["transaction_status"] == "requested"
+    assert "metadata" not in observations[0] and "raw_content" not in observations[0]
+    executed = staged_row(doc, result)
+    meta = executed["metadata"]["grounded_disclosure"]
+    assert meta["event_link"] == {
+        "kind": "transition", "previous_id": PRIOR["id"], "previous_status": "requested",
+        "status": "executed", "previous_source_url": PRIOR_URL, "previous_disclosure_date": "2026-12-14",
+    }
+    executed_only = [value for value in (None, executed["shares_count"]) if value is not None]
+    assert executed_only == [53483893]
+    assert executed["source_url"] == URL
+
+
+@pytest.mark.parametrize("patch", [
+    {"verified": False}, {"symbol": "OTHER"}, {"party": "Another shareholder"},
+    {"quantity": 3000}, {"direction": "buy"}, {"transaction_status": "executed"},
+    {"disclosure_date": "2026-12-20"}, {"source_url": URL},
+])
+def test_transition_never_guesses_from_a_similar_filing(patch):
+    doc, proposal = transition_fixture()
+    result = analyze_document(doc, complete_for(proposal), related=[{**PRIOR, **patch}])
+    assert result["status"] == "needs_review"
+    assert staged_row(doc, result) is None
+
+
+def test_matching_fields_without_prior_reference_are_not_enough():
+    doc, proposal = transition_fixture(quote=LINE, source_text="")
+    result = analyze_document(doc, complete_for(proposal), related=[PRIOR])
+    assert result["reason"] == "transition_reference_not_in_document"
+
+
+def test_later_duplicate_transition_does_not_count_twice():
+    doc, proposal = transition_fixture()
+    existing = {**PRIOR, "id": "already-executed", "previous_id": PRIOR["id"],
+                "relation_kind": "transition", "transaction_status": "executed"}
+    assert analyze_document(doc, complete_for(proposal), related=[PRIOR, existing])["reason"] == "trade_transition_already_recorded"
+
+
+def test_context_reader_projects_evidence_without_requesting_private_source_pages():
+    from types import SimpleNamespace
+    from scripts.disclosures.grounded_sources import read_related_disclosures
+
+    raw = {**PRIOR, "grounding_status": "verified", "grounding_source": "official",
+           "grounding_url": PRIOR_URL, "title": "Prior request", "raw_content": "not selected"}
+    legacy = {**raw, "id": "legacy", "grounding_status": "unverified", "quantity": 3}
+    same = {**raw, "id": "self", "grounding_url": URL, "announcement_id": "egx:298500"}
+    class Query:
+        def select(self, selection):
+            assert "metadata," not in selection and "raw_content" not in selection
+            assert "transaction_status:metadata->grounded_disclosure->>transaction_status" in selection
+            return self
+        def in_(self, col, syms):
+            assert (col, syms) == ("symbol", ["SWDY"])
+            return self
+        def lte(self, col, day):
+            assert (col, day) == ("disclosure_date", "2026-12-16")
+            return self
+        def order(self, *_args, **_kwargs): return self
+        def limit(self, n):
+            assert n == 24
+            return self
+        def execute(self): return SimpleNamespace(data=[raw, legacy, same])
+    doc, _ = transition_fixture()
+    first, second = read_related_disclosures(SimpleNamespace(table=lambda _: Query()), doc)
+    assert first["verified"] and first["quantity"] == 53483893
+    assert not second["verified"] and "quantity" not in second and "transaction_status" not in second
+    assert "raw_content" not in first
+
+
+def test_live_batch_writes_first_verified_stage_before_reading_second_context():
+    doc, final_proposal = transition_fixture()
+    request_doc = deepcopy(DOC)
+    request_doc.update(source_url=PRIOR_URL, announcement_id=PRIOR["announcement_id"],
+                       published_date=PRIOR["disclosure_date"])
+    request_line = LINE.replace("completed", "requested")
+    request_doc["pages"][0]["text"] = request_line
+    request_proposal = deepcopy(PROPOSAL)
+    request_proposal["summary_ar"] = "Earlier request"
+    request_proposal["facts"] = {key: {**value, "quote": request_line}
+                                 for key, value in request_proposal["facts"].items() if not key.startswith("stake_")}
+    request_proposal["facts"]["transaction_status"]["value"] = "requested"
+    responses = iter([call("propose_record", request_proposal), call("propose_record", final_proposal)])
+    written = []
+
+    def complete(messages, tools=None):
+        if tools is not None:
+            return next(responses)
+        return {"content": json.dumps({"approved": True, "invalid_fields": [], "summary_supported": True})}
+
+    def publish(entry, outcome):
+        written.append(outcome["record"])
+        return outcome
+
+    def context(entry):
+        if entry["announcement_id"] == doc["announcement_id"]:
+            assert len(written) == 1 and written[0]["shares_count"] is None
+            return [PRIOR]
+        return []
+
+    results = preview_manifest([request_doc, doc], complete, read=lambda entry: entry,
+                               related_reader=context, publish_verified=publish)
+    assert [result["status"] for result in results] == ["verified", "verified"]
+    assert [row["shares_count"] for row in written] == [None, 53483893]
+
+
+
+def test_chat_exposes_both_verified_sources_but_not_an_unofficial_predecessor():
+    from api.agentic_chat.tools_execution import _grounded_disclosure_for_chat
+
+    doc, proposal = transition_fixture()
+    record = staged_row(doc, analyze_document(doc, complete_for(proposal), related=[PRIOR]))
+    exposed = _grounded_disclosure_for_chat(record)
+    assert exposed["source_url"] == URL and exposed["event_link"]["previous_source_url"] == PRIOR_URL
+    record["metadata"]["grounded_disclosure"]["event_link"]["previous_source_url"] = "https://example.invalid/other.pdf"
+    assert "event_link" not in _grounded_disclosure_for_chat(record)
+
+
+
+@pytest.mark.parametrize("existing_successor,prior_quantity", [(False, 53483893), (True, 53483893), (False, 12)])
+def test_publish_rechecks_predecessor_and_refuses_second_terminal_row(existing_successor, prior_quantity):
+    from types import SimpleNamespace
+    from scripts.disclosures.grounded_sources import _publish_verified
+
+    doc, proposal = transition_fixture()
+    analysis = analyze_document(doc, complete_for(proposal), related=[PRIOR])
+    outcome = {**analysis, "source_url": URL, "record": staged_row(doc, analysis), "pages": doc["pages"]}
+    predecessor = {**PRIOR, "quantity": prior_quantity, "grounding_status": "verified",
+                   "grounding_source": "official", "grounding_url": PRIOR_URL}
+    writes = []
+
+    class Query:
+        def __init__(self):
+            self.filters = {}
+        def select(self, *_): return self
+        def eq(self, key, value):
+            self.filters[key] = value
+            return self
+        def limit(self, *_): return self
+        def execute(self):
+            if self.filters.get("id") == PRIOR["id"]:
+                return SimpleNamespace(data=[predecessor])
+            if "metadata->grounded_disclosure->>previous_id" in self.filters and existing_successor:
+                return SimpleNamespace(data=[{"id": "another-terminal-row"}])
+            return SimpleNamespace(data=[])
+
+    def rpc(name, params):
+        writes.append((name, params))
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=1))
+    client = SimpleNamespace(table=lambda _name: Query(), rpc=rpc)
+    if prior_quantity != 53483893:
+        with pytest.raises(ValueError, match="changed before publish"):
+            _publish_verified(client, doc, outcome)
+        assert not writes
+    else:
+        result = _publish_verified(client, doc, outcome)
+        if existing_successor:
+            assert result["reason"] == "trade_transition_already_recorded"
+            assert not writes
+        else:
+            assert result["publish_status"] == "published"
+            assert len(writes) == 1

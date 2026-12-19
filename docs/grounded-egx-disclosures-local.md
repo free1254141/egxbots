@@ -68,3 +68,10 @@ Pop-Location
 - Aggregate verifier input above 48,000 characters is held before any provider call. Missing credentials, unusable provider replies (including truncated or invalid JSON responses), timeouts and HTTP errors stop the current paid batch. A related-record lookup failure defers only the affected filing without paying or assuming there is no prior disclosure; known unstarted records can be picked up on a subsequent Cairo day.
 - EGX timestamps without an offset are interpreted as Cairo wall time to match the official detail page; explicit time zones are converted to Cairo before choosing a publication date.
 - Validation of the project in this checkout is local. A successful ORAS replay uses reviewed facts, not the paid provider, and could not prove the exchange attachment route. Installing code or schema on an external service, replaying live inference or sending reports is not part of this test.
+
+
+## ربط طلب العملية بنتيجته (محلي، دون نشر)
+
+- ترجع أداة الإفصاحات المرتبطة السياق المختصر للسهم نفسه: الطرف والاتجاه والكمية والوحدة وحالة العملية والمعرّف، من سجلات متحققة. لا تستخدم الإفصاح السابق لإثبات رقم في المستند الحالي.
+- الربط للتنفيذ الكامل أو إلغاء طلب/خطة، بعد تطابق الطرف والاتجاه والكمية ووجود مرجع الإعلان السابق أو تاريخه في اقتباس من المستند الحالي وموافقة المراجع. التنفيذ الجزئي أو الملتبس للمراجعة.
+- يبقى لكل إعلان مستنده. الطلب لا يدخل في عدد الأسهم المنفذة، وتظهر إحالة إلى مستند الطلب ومستند النتيجة في بيانات الشات المتحققة. التحقق المحلي لا ينشر ولا يغير قاعدة بيانات الإنتاج.

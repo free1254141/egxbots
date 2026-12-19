@@ -20,7 +20,7 @@ import requests
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
-from scripts.disclosures.grounded_agent import BudgetExhausted, TABLE_VERSION, analyze_document
+from scripts.disclosures.grounded_agent import BudgetExhausted, TABLE_VERSION, analyze_document, full_trade_transition_matches
 
 _SOURCE_HOSTS = {"egx.com.eg", "www.egx.com.eg", "beta.egx.com.eg", "apigateway.adx.ae"}
 _MAX_PDF = 8 * 1024 * 1024
@@ -518,11 +518,13 @@ def staged_row(document, analysis):
             "transaction_status": value("transaction_status"), "transaction_date": value("transaction_date"),
             "quantity": value("quantity"), "unit": value("unit"),
             "previous_id": analysis.get("previous_id"), "revision": analysis.get("revision"),
+            **({"event_link": analysis["event_link"]} if analysis.get("event_link") else {}),
         }},
     }
 
 
-def preview_manifest(entries, complete=deepseek_complete, *, read=read_official_document, related_reader=None, budget=None):
+def preview_manifest(entries, complete=deepseek_complete, *, read=read_official_document, related_reader=None,
+                     budget=None, publish_verified=None):
     if not isinstance(entries, list) or len(entries) > 25:
         raise ValueError("preview requires a list of at most 25 official documents")
     budget = budget or DisclosureRunBudget()
@@ -560,9 +562,12 @@ def preview_manifest(entries, complete=deepseek_complete, *, read=read_official_
                     continue
             prepared = True
             proposed = analyze_document(doc, call, related=related or ())
-            result.append({"source_url": doc.get("source_url", url), **proposed, "pages": doc["pages"],
-                           "record": staged_row(doc, proposed),
-                           **{k: doc[k] for k in ("mirror_url", "mirror_source", "fetched_via") if k in doc}})
+            outcome = {"source_url": doc.get("source_url", url), **proposed, "pages": doc["pages"],
+                       "record": staged_row(doc, proposed),
+                       **{k: doc[k] for k in ("mirror_url", "mirror_source", "fetched_via") if k in doc}}
+            if publish_verified is not None and outcome.get("record"):
+                outcome = publish_verified(entry, outcome)
+            result.append(outcome)
         except BudgetExhausted:
             result.append({"source_url": url, "status": "needs_review", "reason": "budget_deferred"})
         except (OSError, ValueError, KeyError, PyPdfError, requests.RequestException, httpx.HTTPError):
@@ -571,13 +576,58 @@ def preview_manifest(entries, complete=deepseek_complete, *, read=read_official_
     return result
 
 
+_RELATED_BASE_FIELDS = "id,symbol,disclosure_type,disclosure_date,title,source_url"
+_RELATED_GROUNDING = "metadata->grounded_disclosure"
+_RELATED_JSON_COLUMNS = {
+    "grounding_status": "->>status", "grounding_source": "->>source_kind", "grounding_url": "->>source_url",
+    "announcement_id": "->>announcement_id", "party": "->facts->party->>value",
+    "party_role": "->facts->party_role->>value", "direction": "->facts->direction->>value",
+    "transaction_status": "->>transaction_status", "transaction_date": "->>transaction_date",
+    "unit": "->>unit", "quantity": "->quantity", "previous_id": "->>previous_id",
+    "relation_kind": "->event_link->>kind",
+}
+_RELATED_SELECT = _RELATED_BASE_FIELDS + "," + ",".join(
+    f"{alias}:{_RELATED_GROUNDING}{suffix}" for alias, suffix in _RELATED_JSON_COLUMNS.items()
+)
+
+
+def _compact_related_row(row):
+    """Only prior source-backed fields enter context; never pass raw text or metadata."""
+    if not isinstance(row, dict) or not row.get("id"):
+        return None
+    official = official_url(row.get("grounding_url"))
+    verified = row.get("grounding_status") == "verified" and row.get("grounding_source") == "official" and official
+    out = {key: row[key] for key in ("id", "symbol", "disclosure_type", "disclosure_date") if key in row}
+    out["title"] = str(row.get("title") or "")[:250]
+    out["verified"] = bool(verified)
+    if verified:
+        out["source_url"] = row["grounding_url"]
+        for key in _RELATED_JSON_COLUMNS:
+            if key.startswith("grounding_"):
+                continue
+            value = row.get(key)
+            if isinstance(value, str) and 0 < len(value) <= 250:
+                out[key] = value
+            elif key == "quantity" and type(value) in (int, float):
+                out[key] = value
+    elif official_url(row.get("source_url")):
+        out["source_url"] = row["source_url"]
+    return out
+
+
 def read_related_disclosures(client, document):
+    symbols = document.get("allowed_symbols") or []
+    if not symbols:
+        return []
     rows = (client.table("egx_disclosures")
-            .select("id,symbol,disclosure_type,disclosure_date,title,source_url")
-            .in_("symbol", document["allowed_symbols"])
+            .select(_RELATED_SELECT)
+            .in_("symbol", symbols[:25])
             .lte("disclosure_date", document["published_date"])
-            .order("disclosure_date", desc=True).limit(24).execute())
-    return rows.data or []
+            .order("disclosure_date", desc=True).order("id").limit(24).execute()).data or []
+    return [context for row in rows if (context := _compact_related_row(row)) is not None
+            and context.get("symbol") in symbols
+            and (not document.get("announcement_id") or context.get("announcement_id") != document["announcement_id"])
+            and context.get("source_url") != document.get("source_url")]
 
 
 def run_shadow(client=None):
@@ -644,6 +694,33 @@ def _publish_verified(client, entry, outcome):
         if isinstance(grounding, dict) and grounding.get("status") == "verified" and grounding.get("source_hash") == source_hash:
             return {**outcome, "publish_status": "already_published", "row_id": row_id}
         return {**outcome, "publish_status": "exists_skipped", "row_id": row_id, "_ledger_state": "needs_review"}
+    if outcome.get("op") == "transition":
+        grounding = (record.get("metadata") or {}).get("grounded_disclosure") or {}
+        link = grounding.get("event_link") or {}
+        previous_id = link.get("previous_id")
+        if (link.get("kind") != "transition" or not previous_id or previous_id == row_id
+                or previous_id != outcome.get("previous_id") or not official_url(link.get("previous_source_url"))):
+            raise ValueError("verified trade stage lacks its predecessor")
+        predecessor_result = client.table("egx_disclosures").select(_RELATED_SELECT).eq("id", previous_id).limit(1).execute()
+        predecessor = next((item for item in getattr(predecessor_result, "data", []) or []
+                            if item.get("id") == previous_id), None)
+        prior_context = _compact_related_row(predecessor)
+        current = {key: fact.get("value") for key, fact in (grounding.get("facts") or {}).items()
+                   if isinstance(fact, dict)}
+        if (not prior_context or not full_trade_transition_matches(prior_context, current, {
+                    "source_url": source_url, "announcement_id": announcement_id, "published_date": record["disclosure_date"],
+                })
+                or prior_context.get("source_url") != link["previous_source_url"]
+                or prior_context.get("transaction_status") != link.get("previous_status")):
+            raise ValueError("prior verified trade stage changed before publish")
+        successor_result = (client.table("egx_disclosures").select("id")
+                            .eq("symbol", record["symbol"])
+                            .eq(_RELATED_GROUNDING + "->>status", "verified")
+                            .eq(_RELATED_GROUNDING + "->event_link->>kind", "transition")
+                            .eq(_RELATED_GROUNDING + "->>previous_id", previous_id).limit(1).execute())
+        if getattr(successor_result, "data", None):
+            return {**outcome, "status": "needs_review", "reason": "trade_transition_already_recorded",
+                    "_ledger_state": "needs_review"}
     changes = {key: record[key] for key in (
         "symbol", "company_name", "disclosure_type", "disclosure_date", "title", "ai_summary",
         "sentiment", "action_type", "shares_count", "stake_before", "stake_after",
@@ -742,18 +819,16 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
     def read_entry(entry):
         return read_official_or_mirror(entry, budget=budget)
 
+    def publish(entry, outcome):
+        try:
+            return _publish_verified(client, entry, outcome)
+        except Exception:
+            return {**outcome, "status": "needs_review", "reason": "publish_failed", "_ledger_state": "queued"}
+
     def process(entries):
-        outcomes = preview_manifest(entries, budget=budget, related_reader=related_reader, read=read_entry)
-        merged = []
-        for entry, outcome in zip(entries, outcomes):
-            if outcome.get("status") == "verified" and outcome.get("record"):
-                try:
-                    outcome = _publish_verified(client, entry, outcome)
-                except Exception:
-                    outcome = {**outcome, "status": "needs_review", "reason": "publish_failed",
-                               "_ledger_state": "queued"}
-            merged.append(outcome)
-        return merged, budget.usage()
+        outcomes = preview_manifest(entries, budget=budget, related_reader=related_reader, read=read_entry,
+                                    publish_verified=publish)
+        return outcomes, budget.usage()
 
     kwargs = {"read_feed": read_feed or discover}
     if utc_now is not None:
