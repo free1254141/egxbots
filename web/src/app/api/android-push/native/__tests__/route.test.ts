@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { NextRequest } from "next/server";
 import { POST } from "../route";
-import { devicesForUser, nativePushDisabledForUser, setNativePushDisabledForUser, upsertNativeDevice } from "@/lib/native-push-store";
+import { deleteAllDevicesForUser, devicesForUser, nativePushDisabledForUser, setNativePushDisabledForUser, upsertNativeDevice } from "@/lib/native-push-store";
 
 const mockGetUser = jest.fn();
 const mockDb = jest.fn();
@@ -111,4 +111,37 @@ test("automatic pairing stays disabled after opting out until explicit enable", 
   const response = await post({ action: "enable" });
   expect(response.status).toBe(200);
   expect(setNativePushDisabledForUser).toHaveBeenCalledWith(mockDb(), "owner", false);
+});
+
+test.each([false, true])("sign-out revokes grants and devices without changing the opt-out (%p)", async (disabled) => {
+  (nativePushDisabledForUser as jest.Mock).mockResolvedValue(disabled);
+  const eq = jest.fn().mockResolvedValue({ error: null });
+  const upsert = jest.fn().mockResolvedValue({ error: null });
+  const db = { from: jest.fn(() => ({ delete: () => ({ eq }), upsert })) };
+  mockDb.mockReturnValue(db);
+
+  expect((await post({ action: "disconnect_all", user_id: "other" })).status).toBe(200);
+  expect(eq).toHaveBeenCalledWith("user_id", "owner");
+  expect(deleteAllDevicesForUser).toHaveBeenCalledWith(db, "owner");
+  expect(setNativePushDisabledForUser).not.toHaveBeenCalled();
+
+  expect((await post({ action: "pair" })).status).toBe(disabled ? 409 : 200);
+  expect(upsert.mock.calls.length).toBe(disabled ? 0 : 1);
+});
+
+test("explicit disable still persists opt-out and revokes devices", async () => {
+  const db = { from: () => ({ delete: () => ({ eq: async () => ({ error: null }) }) }) };
+  mockDb.mockReturnValue(db);
+  expect((await post({ action: "disable_all" })).status).toBe(200);
+  expect(setNativePushDisabledForUser).toHaveBeenCalledWith(db, "owner", true);
+  expect(deleteAllDevicesForUser).toHaveBeenCalledWith(db, "owner");
+});
+
+test("disconnect blocks cross-origin and anonymous calls", async () => {
+  mockDb.mockReturnValue({ from: jest.fn() });
+  expect((await post({ action: "disconnect_all" }, "https://unrelated.example")).status).toBe(403);
+  mockGetUser.mockResolvedValue({ data: { user: { id: "anonymous", is_anonymous: true } } });
+  expect((await post({ action: "disconnect_all" })).status).toBe(401);
+  expect(deleteAllDevicesForUser).not.toHaveBeenCalled();
+  expect(setNativePushDisabledForUser).not.toHaveBeenCalled();
 });

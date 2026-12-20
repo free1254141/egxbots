@@ -116,7 +116,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             window.localStorage.removeItem("egx_pro_active");
             window.localStorage.removeItem("egx_chat_pro_active");
           } catch {}
-          // Signing out must stop account notifications on any linked Android device.
+          // Revoke active device registrations at sign-out without changing notification preferences.
           try {
             await fetch("/api/android-push/native", {
               method: "POST",
@@ -124,7 +124,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               cache: "no-store",
               keepalive: true,
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ action: "disable_all" }),
+              body: JSON.stringify({ action: "disconnect_all" }),
             });
           } catch {}
         }

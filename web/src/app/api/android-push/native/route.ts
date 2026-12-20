@@ -71,7 +71,7 @@ export async function POST(req: NextRequest) {
   try {
     const db = getSupabaseServiceClient();
 
-    if (body.action === "pair" || body.action === "enable" || body.action === "disable_all" || body.action === "status" || body.action === "test") {
+    if (body.action === "pair" || body.action === "enable" || body.action === "disconnect_all" || body.action === "disable_all" || body.action === "status" || body.action === "test") {
       if (req.headers.get("origin") !== req.nextUrl.origin) {
         return reply({ error: "bad_origin" }, 403);
       }
@@ -106,10 +106,15 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      if (body.action === "disable_all") {
+      if (body.action === "disconnect_all" || body.action === "disable_all") {
+        // Both paths revoke existing grants and devices. Only an explicit opt-out
+        // may change the preference. In particular sign-out must not clear an
+        // existing opt-out or accidentally block pairing at the next sign-in.
         const pending = await db.from("artoro_push_pairings").delete().eq("user_id", data.user.id);
         if (pending.error) return reply({ error: "not_ready" }, 503);
-        await setNativePushDisabledForUser(db, data.user.id, true);
+        if (body.action === "disable_all") {
+          await setNativePushDisabledForUser(db, data.user.id, true);
+        }
         await deleteAllDevicesForUser(db, data.user.id);
         return reply({ ok: true });
       }
