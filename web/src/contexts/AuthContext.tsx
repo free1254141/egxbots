@@ -116,19 +116,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             window.localStorage.removeItem("egx_pro_active");
             window.localStorage.removeItem("egx_chat_pro_active");
           } catch {}
-          // Revoke active device registrations at sign-out without changing notification preferences.
-          try {
-            await fetch("/api/android-push/native", {
-              method: "POST",
-              credentials: "same-origin",
-              cache: "no-store",
-              keepalive: true,
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ action: "disconnect_all" }),
-            });
-          } catch {}
+          // NativePushLink revokes only this installation, even on a slow sign-out.
+          window.dispatchEvent(new Event("artoro-local-signout"));
         }
-        await supabase.auth.signOut();
+        try {
+          const { error } = await supabase.auth.signOut({ scope: "local" });
+          if (error) throw error;
+        } catch (error) {
+          window.dispatchEvent(new Event("artoro-signout-failed"));
+          throw error;
+        }
       },
     }),
     [supabase, user, session, loading]

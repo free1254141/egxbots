@@ -1,5 +1,6 @@
 "use client";
 
+import { nativeLinkState } from "@/components/ArtoroNativeBridge";
 import Link from "next/link";
 import { Bell, CheckCheck, Trash2, ArrowUpLeft, Smartphone } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -14,6 +15,7 @@ type InboxItem = { id: string; kind: string; title: string; body: string; href: 
 type NativeStatus = {
   enabled: boolean;
   linked: boolean;
+  count: number;
 };
 
 async function post(body: object) {
@@ -80,7 +82,7 @@ export default function NativePushAccount() {
     try {
       const { response, data } = await post({ action: "status" });
       if (response.ok) {
-        setStatus({ enabled: Boolean(data?.enabled), linked: Boolean(data?.linked) });
+        setStatus({ enabled: Boolean(data?.enabled), linked: Boolean(data?.linked), count: Number(data?.device_count || 0) });
         setNotice("");
       } else {
         setNotice("تعذر قراءة حالة الإشعارات. جرّب تحديث الحالة.");
@@ -118,6 +120,11 @@ export default function NativePushAccount() {
     setBusy(true);
     setNotice("");
     try {
+      if (nativeLinkState(user?.id || "").native) {
+        setNotice("جاري ربط الجهاز. وافق على إذن الإشعارات لو ظهر لك.");
+        window.dispatchEvent(new Event("artoro-enable-current"));
+        return;
+      }
       const { response, data } = await post({ action: "enable" });
       if (response.ok && typeof data?.code === "string" && /^[A-Za-z0-9_-]{43}$/.test(data.code)) {
         const webFallback = `artoro://egxbots/pair/${data.code}`;
@@ -144,7 +151,8 @@ export default function NativePushAccount() {
     try {
       const { response } = await post({ action: "disable_all" });
       if (response.ok) {
-        setStatus((current) => current ? { ...current, linked: false } : current);
+        window.dispatchEvent(new Event("artoro-disabled"));
+        setStatus((current) => current ? { ...current, linked: false, count: 0 } : current);
         setNotice("تم إلغاء تفعيل الإشعارات.");
       } else {
         setNotice("تعذر إلغاء التفعيل دلوقتي. جرّب تاني.");
@@ -177,7 +185,7 @@ export default function NativePushAccount() {
     );
   }
 
-  const linked = Boolean(status?.linked);
+  const linked = Boolean(status?.linked && nativeLinkState(user.id).confirmed);
   const buttonClass = "min-h-11 rounded-xl border border-zinc-500 px-4 py-2 text-sm font-semibold disabled:opacity-50";
 
   return (
@@ -238,13 +246,14 @@ export default function NativePushAccount() {
         </p>
       )}
 
-      {status?.enabled && linked && (
+      {status?.enabled && <p>عدد الأجهزة المرتبطة بحسابك حاليًا {status.count}</p>}
+      {status?.enabled && status.linked && (
         <div className="space-y-3 rounded-xl border border-emerald-500/50 bg-emerald-500/10 p-3">
-          <p className="font-semibold text-emerald-700 dark:text-emerald-300">الإشعارات مفعّلة على موبايلك ✅</p>
-          <p className="text-sm leading-6">هتوصلك التنبيهات على التطبيق طالما مسجّل الدخول بحسابك.</p>
+          <p className="font-semibold text-emerald-700 dark:text-emerald-300">{linked ? "تم تأكيد ربط الجهاز الحالي ✅" : "فيه أجهزة مرتبطة بحسابك"}</p>
+          <p className="text-sm leading-6">تسجيل الخروج بيفصل الجهاز الحالي فقط.</p>
           <div>
             <button type="button" className={buttonClass} disabled={busy} onClick={() => void disableNotifications()}>
-              {confirmDisable ? "تأكيد إلغاء التفعيل" : "إلغاء تفعيل الإشعارات"}
+              {confirmDisable ? "تأكيد الإلغاء على كل الأجهزة" : "إلغاء الإشعارات على كل الأجهزة"}
             </button>
           </div>
         </div>
@@ -252,7 +261,7 @@ export default function NativePushAccount() {
 
       {status?.enabled && !linked && (
         <div className="space-y-3 rounded-xl border border-zinc-500/60 p-3">
-          <p className="font-semibold">الإشعارات مش مفعّلة على الموبايل لسه</p>
+          <p className="font-semibold">ربط الجهاز الحالي لسه مش متأكد</p>
           <ol className="list-decimal space-y-1 pr-5 text-sm leading-6">
             <li>حمّل تطبيق ARTORO وافتحه على موبايلك.</li>
             <li>سجّل الدخول بنفس الحساب.</li>

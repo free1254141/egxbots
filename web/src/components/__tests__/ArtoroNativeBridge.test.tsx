@@ -1,9 +1,9 @@
 /** @jest-environment jsdom */
 import { act, render, waitFor } from "@testing-library/react";
-import ArtoroNativeBridge from "../ArtoroNativeBridge";
+import ArtoroNativeBridge, { nativeLinkState } from "../ArtoroNativeBridge";
 let mockUser: { id: string } | null = { id: "owner" };
 jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: mockUser, loading: false }) }));
-beforeEach(() => { mockUser = { id: "owner" }; Object.defineProperty(crypto, "randomUUID", { configurable: true, value: () => "request-1" }); });
+beforeEach(() => { localStorage.setItem("artoro_open_recorded", "1"); mockUser = { id: "owner" }; Object.defineProperty(crypto, "randomUUID", { configurable: true, value: () => "request-1" }); });
 test("ignores channels from foreign origins and does not query the server in ordinary browsers", () => {
   global.fetch = jest.fn();
   render(<ArtoroNativeBridge />);
@@ -32,4 +32,58 @@ test("passes only a one-use grant through the validated native port", async () =
   render(<ArtoroNativeBridge />);
   window.dispatchEvent(new MessageEvent("message", { origin: "https://egxbots.com", data: "artoro.native.ready.v1", ports: [channel] }));
   await waitFor(() => expect(postMessage).toHaveBeenCalledWith(JSON.stringify({ type: "artoro.enroll", grant: "A".repeat(43), requestId: "request-1" })));
+});
+
+function connectPhone() {
+  const channel = { start: jest.fn(), close: jest.fn(), postMessage: jest.fn() } as unknown as MessagePort;
+  window.dispatchEvent(new MessageEvent("message", {
+    origin: "https://egxbots.com", data: "artoro.native.ready.v1", ports: [channel],
+  }));
+  return channel;
+}
+test("one native opening without a login, independent of push", async () => {
+  localStorage.clear();
+  mockUser = null;
+  global.fetch = jest.fn().mockResolvedValue({ ok: true });
+  render(<ArtoroNativeBridge />);
+  await act(async () => { connectPhone(); });
+  await act(async () => { connectPhone(); });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledWith("/api/android-apk-download", expect.objectContaining({
+    credentials: "omit", body: JSON.stringify({ event: "native_open", visitor_id: "request-1" }),
+  }));
+});
+test("local logout cancels a delayed enrollment and never unlinks other devices", async () => {
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: "A".repeat(43) }) });
+  render(<ArtoroNativeBridge />);
+  const channel = connectPhone();
+  window.dispatchEvent(new Event("artoro-local-signout"));
+  await act(async () => {});
+  expect(channel.postMessage).toHaveBeenCalledTimes(1);
+  expect(channel.postMessage).toHaveBeenCalledWith(JSON.stringify({type:"artoro.signout"}));
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+test.each([[503,3],[409,1]])("bounded retries for HTTP %i", async (status, attempts) => {
+  jest.useFakeTimers();
+  try {
+    global.fetch = jest.fn().mockResolvedValue({ ok:false, status });
+    render(<ArtoroNativeBridge />);
+    await act(async () => { connectPhone(); });
+    await act(async () => { await jest.advanceTimersByTimeAsync(60000); });
+    expect(fetch).toHaveBeenCalledTimes(attempts);
+  } finally { jest.useRealTimers(); }
+});
+test("confirmation belongs only to the responding phone and signed-in account", async () => {
+  global.fetch = jest.fn().mockResolvedValue({ ok:true, json:async () => ({ code:"A".repeat(43) }) });
+  render(<ArtoroNativeBridge />);
+  const channel = connectPhone();
+  await act(async () => {});
+  expect(nativeLinkState("owner").confirmed).toBe(false);
+  channel.onmessage?.(new MessageEvent("message", {data: JSON.stringify({
+    type:"artoro.enrolled", requestId:"request-1", ok:true,
+  })}));
+  expect(nativeLinkState("owner").confirmed).toBe(true);
+  expect(nativeLinkState("other").confirmed).toBe(false);
+  window.dispatchEvent(new Event("artoro-disabled"));
+  expect(nativeLinkState("owner").confirmed).toBe(false);
 });

@@ -32,12 +32,13 @@ export async function GET(req: NextRequest) {
     if (auth instanceof Response) return auth;
     const db = getSupabaseServiceClient();
     const cutoff = new Date(Date.now() - ACTIVE_DAYS * 86_400_000).toISOString();
-    const [allDevices, eventsRes, apkRes] = await Promise.all([
+    const [allDevices, eventsRes, apkRes, opens] = await Promise.all([
       listNativeDevices(db),
       db.from("market_cache").select("payload,computed_at").eq("country", "ARTORO_PUSH")
         .like("cache_key", "artoro_push_event_%").order("computed_at", { ascending: false }).limit(100),
       db.from("market_cache").select("payload,computed_at", { count: "exact" }).eq("country", "ARTORO_APK")
         .like("cache_key", "artoro_apk_download_%").order("computed_at", { ascending: false }).limit(2000),
+      db.from("market_cache").select("cache_key", { count: "exact", head: true }).eq("country", "ARTORO_OPEN"),
     ]);
     const devices = allDevices
       .sort((a, b) => String(b.seen_at).localeCompare(String(a.seen_at)))
@@ -99,6 +100,7 @@ export async function GET(req: NextRequest) {
         errors: errorCounts,
       },
       apk_downloads: {
+        native_opens: opens.error ? null : opens.count,
         total: typeof apkRes.count === "number" ? apkRes.count : apkDownloads.length,
         unique_visitors: uniqueVisitors.size,
         today: apkDownloads.filter((item: any) => item.day === todayCairo).length,

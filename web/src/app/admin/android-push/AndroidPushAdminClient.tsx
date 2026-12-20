@@ -21,6 +21,7 @@ type AdminData = {
   config: { enrollmentMode: string; enrollmentEnabled: boolean; packageName: string; firebase: { configured: boolean; projectId: string | null } };
   summary: { devices_total: number; devices_active: number; events: number; accepted: number; failed: number; errors: Record<string, number> };
   apk_downloads?: {
+    native_opens?: number | null;
     total: number;
     unique_visitors: number;
     today: number;
@@ -149,11 +150,11 @@ export default function AndroidPushAdminClient() {
               <section className="space-y-3 rounded-2xl border-2 border-black p-4 dark:border-white">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-black">تحميلات تطبيق ARTORO (APK)</h2>
-                  <p className="text-xs opacity-70">العداد بيبدأ من تاريخ تفعيل التتبع (تحميلات من روابط الموقع)</p>
+                  <p className="text-xs opacity-70">الضغطات من روابط الموقع. أول فتح تقديري لكل متصفح اتصل بالتطبيق من بداية التتبع، حتى بدون إشعارات.</p>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-4">
                   <div className="rounded-xl border p-3">
-                    <p className="text-xs opacity-70">إجمالي التحميلات</p>
+                    <p className="text-xs opacity-70">ضغطات التحميل</p>
                     <p className="mt-1 text-2xl font-black">{data.apk_downloads.total}</p>
                   </div>
                   <div className="rounded-xl border p-3">
@@ -169,6 +170,7 @@ export default function AndroidPushAdminClient() {
                     <p className="mt-1 text-2xl font-black">{data.apk_downloads.last7}</p>
                   </div>
                 </div>
+                <p className="rounded-xl border p-3">أول فتح مسجّل للتطبيق (تقديري) <strong>{data.apk_downloads.native_opens ?? "غير متاح"}</strong></p>
                 {Object.keys(data.apk_downloads.by_source || {}).length > 0 && (
                   <div className="flex flex-wrap gap-2 text-xs">
                     {Object.entries(data.apk_downloads.by_source).map(([source, count]) => (

@@ -113,7 +113,7 @@ test("automatic pairing stays disabled after opting out until explicit enable", 
   expect(setNativePushDisabledForUser).toHaveBeenCalledWith(mockDb(), "owner", false);
 });
 
-test.each([false, true])("sign-out revokes grants and devices without changing the opt-out (%p)", async (disabled) => {
+test.each([false, true])("legacy sign-out preserves other phones and opt-out (%p)", async (disabled) => {
   (nativePushDisabledForUser as jest.Mock).mockResolvedValue(disabled);
   const eq = jest.fn().mockResolvedValue({ error: null });
   const upsert = jest.fn().mockResolvedValue({ error: null });
@@ -121,8 +121,8 @@ test.each([false, true])("sign-out revokes grants and devices without changing t
   mockDb.mockReturnValue(db);
 
   expect((await post({ action: "disconnect_all", user_id: "other" })).status).toBe(200);
-  expect(eq).toHaveBeenCalledWith("user_id", "owner");
-  expect(deleteAllDevicesForUser).toHaveBeenCalledWith(db, "owner");
+  expect(eq).not.toHaveBeenCalled();
+  expect(deleteAllDevicesForUser).not.toHaveBeenCalled();
   expect(setNativePushDisabledForUser).not.toHaveBeenCalled();
 
   expect((await post({ action: "pair" })).status).toBe(disabled ? 409 : 200);

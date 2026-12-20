@@ -28,6 +28,14 @@ export async function POST(req: NextRequest) {
       timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit",
     }).format(now);
     const db = getSupabaseServiceClient();
+    if (body.event === "native_open") {
+      if (!origin || visitor === "anonymous") return NextResponse.json({ ok: false }, { status: 400, headers: NO_STORE });
+      const { error } = await db.from("market_cache").upsert({
+        cache_key: "artoro_open_" + visitor, country: "ARTORO_OPEN",
+        payload: { day }, computed_at: now.toISOString(),
+      }, { onConflict: "cache_key,country", ignoreDuplicates: true });
+      return NextResponse.json({ ok: !error }, { status: error ? 503 : 200, headers: NO_STORE });
+    }
     const { error } = await db.from("market_cache").insert({
       cache_key: `artoro_apk_download_${now.getTime()}_${randomUUID().slice(0, 8)}`,
       country: "ARTORO_APK",
