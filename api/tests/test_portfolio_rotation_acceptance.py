@@ -1,6 +1,7 @@
 """Offline acceptance: portfolio data -> real optimizer -> published rotation text/visuals."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -174,6 +175,23 @@ def test_snapshot_only_cannot_publish_a_fake_rotation(run_tools):
     assert "22,976" not in result["reply"]
 
 
+def test_portfolio_view_blocks_unsupported_levels_instead_of_snapshot(run_tools):
+    view, _ = run_tools(MemoryPortfolio(3))
+    analysis = "| السهم | الدعم | المقاومة |\n|---|---:|---:|\n| ABUK | 65 | 75 |"
+    result = verify_and_guard_reply(analysis, [view])
+    assert "65" not in result["reply"]
+    assert "portfolio_levels_without_stock_evidence" in result["warnings"]
+    assert "لقطة المحفظة" not in result["reply"]
+
+
+def test_portfolio_view_preserves_detailed_commentary(run_tools):
+    view, _ = run_tools(MemoryPortfolio(3))
+    analysis = "المحفظة فيها تركّز مرتفع في ABUK، ويحتاج المستخدم مراجعة المخاطر."
+    result = verify_and_guard_reply(analysis, [view])["reply"]
+    assert result.startswith(analysis)
+    assert "لقطة المحفظة" not in result
+
+
 def test_incident_prices_and_quantities_replay(run_tools):
     db = MemoryPortfolio(12, 1)
     # Replay the three visible quantities and session closes; the other nine are synthetic.
@@ -224,3 +242,71 @@ def test_cash_floor_uses_actual_integer_orders_and_final_fees(run_tools, min_cas
     rejected = verify_and_guard_reply("generated", [plan])["reply"]
     assert "الحد الأدنى المطلوب للكاش" in rejected
     assert "| السهم |" not in rejected
+
+
+@pytest.mark.parametrize("count", [1, 12, 16, 100])
+def test_portfolio_levels_sse_covers_every_held_symbol(monkeypatch, count):
+    prompt = "جدول دعم ومقاومة لأسهم محفظتي"
+    holdings = [{"symbol": f"FIX{i:03}", "market": "EGX"} for i in range(count)]
+    calls = []
+
+    async def fake_dispatch(name, args, **kwargs):
+        calls.append((name, args))
+        assert kwargs["user_id"] == "test-account"
+        if name == "manage_portfolio":
+            assert args == {"operation": "view"}
+            return {"status": "success", "positions": holdings,
+                    "watchlist_positions": [{"symbol": "NOTHELD"}]}
+        assert name == "get_stock_levels" and len(args["symbols"]) <= 10
+        return {"status": "success", "levels": [
+            {"symbol": sym, "exchange": "EGX", "levels_date": "2026-12-17",
+             "support_1": 14.5, "resistance_1": 18.5} for sym in args["symbols"]
+        ]}
+
+    monkeypatch.setattr(pipeline, "dispatch_tool", fake_dispatch)
+    monkeypatch.setattr(pipeline, "_get_deepseek_key", lambda: pytest.fail("no LLM needed for saved portfolio levels"))
+
+    async def collect():
+        return [json.loads(frame[6:]) async for frame in pipeline._run_agentic_chat_stream_impl(
+            prompt, user_id="test-account", remaining_quota=12,
+        ) if "[DONE]" not in frame]
+
+    done = asyncio.run(collect())[-1]
+    assert done["type"] == "done"
+    assert done["cached"] is False
+    assert done["remaining_quota"] == 12
+    assert done["reply"].count("| EGX | 14.5 | 18.5 | 2026-12-17 |") == count
+    assert "NOTHELD" not in done["reply"]
+    assert "لقطة المحفظة" not in done["reply"]
+    assert len(calls) == 1 + (count + 9) // 10
+
+
+def test_portfolio_levels_keeps_unverified_and_cross_market_quotes_out(monkeypatch):
+    async def fake_dispatch(name, args, **kwargs):
+        if name == "manage_portfolio":
+            return {"status": "success", "positions": [
+                {"symbol": "ABUK", "market": "EGX"}, {"symbol": "PRCL", "market": "EGX"},
+                {"symbol": "EGTS", "market": "EGX"},
+            ]}
+        return {"status": "success", "levels": [
+            {"symbol": "ABUK", "exchange": "TADAWUL", "levels_date": "2026-12-17",
+             "support_1": 999, "resistance_1": 1000},
+            {"symbol": "EGTS", "exchange": "EGX", "support_1": 888, "resistance_1": 889},
+            {"symbol": "PRCL", "exchange": "EGX", "levels_date": "2026-12-17",
+             "support_1": 12.5, "resistance_1": None},
+        ]}
+    monkeypatch.setattr(pipeline, "dispatch_tool", fake_dispatch)
+    reply, complete = asyncio.run(pipeline._portfolio_levels_reply(
+        "جدول الدعم والمقاومة لأسهم محفظتي", "test-account", "EGX",
+    ))
+    assert not complete
+    assert "999" not in reply and "888" not in reply
+    assert "| ABUK | EGX | غير متاح | غير متاح | غير متاح |" in reply
+    assert "| PRCL | EGX | 12.5 | غير متاح | 2026-12-17 |" in reply
+
+
+@pytest.mark.parametrize("prompt", [
+    "حلل محفظتي بالتفصيل", "هات دعم ومقاومة لأبو قير", "دور محفظتي مع دعم ومقاومة",
+])
+def test_portfolio_levels_does_not_capture_other_requests(prompt):
+    assert not pipeline._is_portfolio_levels_request(prompt)

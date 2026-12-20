@@ -2056,6 +2056,121 @@ def _fix_fair_value_direction_inversion(
     return "\n".join(new_lines), list(dict.fromkeys(warnings_out))
 
 
+def is_saved_portfolio_analysis_request(message: str) -> bool:
+    """Recognize explicit, standalone read-only analyses; do not intercept trades or follow-ups."""
+    prompt = re.sub(r"[\u064b-\u065f\u0670\u0640]", "", str(message or ""))
+    prompt = prompt.translate(str.maketrans("أإآىي", "ااايي"))
+    prompt = re.sub(r"[؟?!\.،💼]", " ", prompt).strip()
+    prompt = " ".join(prompt.split()).lower()
+    return bool(re.fullmatch(
+        r"(?:(?:لو سمحت|ممكن) )?(?:حلل|حلل لي|حللي|حلللي|تحليل) "
+        r"(?:(?:كل )?(?:اسهم|مراكز) (?:محفظتي|محفظتي الاستثمارية|المحفظة)|محفظتي(?: الاستثمارية)?|(?:كل )?اسهمي)"
+        r"(?: بالتفصيل)?(?: لو سمحت)?"
+        r"|(?:analy[sz]e|review) my (?:saved )?portfolio(?: in detail)?",
+        prompt,
+    ))
+
+
+def render_saved_portfolio_analysis(payload: Dict[str, Any]) -> str:
+    """Use verified open-position fields only. Group access and mutations stay outside this renderer."""
+    import math
+
+    def num(raw: Any) -> Optional[float]:
+        if raw is None or isinstance(raw, bool):
+            return None
+        try:
+            x = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return x if math.isfinite(x) else None
+
+    def code(raw: Any) -> str:
+        value = str(raw or "").strip()[:30]
+        return value if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,29}", value) else "مركز بدون رمز موثّق"
+
+    def date(raw: Any) -> str:
+        value = str(raw or "")
+        return value if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) else ""
+
+    def currency(raw: Any) -> str:
+        value = str(raw or "").strip()
+        return value if re.fullmatch(r"[A-Z]{3}|[جرد]\.[ملسإ]|[$€£]", value) else ""
+
+    if payload.get("requires_private_chat"):
+        return "تحليل المحفظة متاح في الخاص حفاظًا على بياناتك. افتح [أرتورو في الخاص](https://t.me/egxbots_bot?start=b2b_portfolio)."
+    if payload.get("requires_login"):
+        return "سجّل دخولك أولًا عشان أقدر أقرأ المراكز المسجّلة في محفظتك."
+    if payload.get("status") != "success" or payload.get("operation") != "view":
+        return "ما قدرتش أقرأ المراكز المسجّلة دلوقتي، فما حللتش أسهم من غير بيانات. جرّب لاحقًا."
+
+    rows = payload.get("positions")
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        return "بيانات المراكز ما وصلتش كاملة، فمش هفترض إن محفظتك فاضية أو أحلّل أسهم مش مؤكدة."
+    if not rows:
+        msg = "مفيش مراكز مفتوحة مسجّلة أقدر أحللها."
+        if payload.get("watchlist_count"):
+            msg += " الأسهم في قائمة المتابعة مش مراكز مملوكة."
+        return msg
+
+    totals = payload.get("totals") if isinstance(payload.get("totals"), dict) else {}
+    base_currency = currency(totals.get("currency"))
+    same_currency = bool(base_currency and all(currency(row.get("currency")) == base_currency for row in rows))
+    common_day = date(totals.get("price_as_of"))
+    can_use_weights = bool(same_currency and totals.get("price_snapshot_complete") is True and common_day
+                           and all(date(row.get("price_as_of")) == common_day for row in rows))
+    nd = len(rows)
+    lines = [f"### تحليل محفظتك المسجّلة | {nd} مركز"]
+    if can_use_weights:
+        lines.append(f"أسعار مرجعية من جلسة {common_day}. وزن كل مركز محسوب من إجمالي المحفظة بما فيه الكاش.")
+        weighted = [(num(row.get("weight_pct")), code(row.get("symbol"))) for row in rows]
+        weighted = [(w, symbol) for w, symbol in weighted if w is not None and 0 <= w <= 100]
+        if weighted:
+            w, symbol = max(weighted)
+            lines.append(f"أكبر وزن: **{symbol} ({w:.1f}%)**.")
+    else:
+        lines.append("الأوزان الإجمالية مش معروضة: الأسعار غير موحّدة في التاريخ أو العملة، أو بعض البيانات ناقصة.")
+
+    for row in rows:
+        ticker = code(row.get("symbol"))
+        cur = currency(row.get("currency"))
+        unit = f" {cur}" if cur else " (العملة غير موثّقة)"
+        day = date(row.get("price_as_of"))
+        price, pnl, pnl_pct = (num(row.get(key)) for key in ("last_price", "profit_value", "profit_pct"))
+        price_ok = price is not None and price > 0
+        priced = f"السعر {price:,.4f}".rstrip("0").rstrip(".") + unit if price_ok else "السعر غير متاح"
+        if price_ok and not can_use_weights:
+            priced += f" (جلسة {day})" if day else " (التاريخ غير موثّق)"
+        perf = "ربح/خسارة المركز غير متاح"
+        if price_ok and pnl is not None:
+            perf = f"ربح/خسارة المركز {pnl:+,.2f}{unit}"
+            if pnl_pct is not None:
+                perf += f" ({pnl_pct:+.2f}%)"
+        fields = [priced, perf]
+        weight = num(row.get("weight_pct"))
+        if can_use_weights and weight is not None and 0 <= weight <= 100:
+            fields.insert(0, f"وزن {weight:.1f}%")
+        flag = []
+        ema = num(row.get("ema_50"))
+        if price_ok and ema is not None and ema > 0:
+            flag.append("فوق متوسط 50" if price > ema else "تحت متوسط 50" if price < ema else "عند متوسط 50")
+        rsi = num(row.get("rsi_14"))
+        if rsi is not None and 0 <= rsi <= 100:
+            flag.append(f"RSI {rsi:.1f}")
+        if row.get("is_illiquid") is True:
+            flag.append("سيولة منعدمة حسب البيانات")
+        elif row.get("is_thin_liquidity") is True:
+            flag.append("سيولة ضعيفة")
+        if row.get("is_loss_making") is True:
+            flag.append("الشركة خاسرة حسب البيانات المالية")
+        if row.get("is_negative_equity") is True:
+            flag.append("قيمة دفترية للسهم سالبة")
+        lines.extend(("", f"**{ticker}**: " + " | ".join(fields),
+                      " · ".join(flag) if flag else "لا توجد إشارات فنية أو مخاطر مؤكدة في البيانات المتاحة."))
+
+    lines.extend(("", "الربح والخسارة هنا للمركز مقارنة بتكلفته، مش حركة جلسة واحدة. مفيش أوامر بيع أو شراء."))
+    return "\n".join(lines)
+
+
 def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> Optional[str]:
     """Saved-portfolio rotations render directly from reconciled tool data, not generated prose."""
     import math
@@ -2219,9 +2334,44 @@ def verify_and_guard_reply(
     market: str = "EGX",
 ) -> Dict[str, Any]:
     """Verify and enforce deterministic factual guardrails on the generated reply."""
-    rotation_reply = render_verified_portfolio_rotation(tool_payloads)
+    rotation_event = any(
+        isinstance(payload, dict) and payload.get("portfolioRotation") is True
+        for payload in tool_payloads or []
+    )
+    # A portfolio view is evidence for an answer, not an answer contract. Replacing
+    # every view-only draft with a fixed snapshot discarded legitimate analysis and
+    # support/resistance tables. Keep deterministic rendering for actual rotations
+    # and for drafts that assert an uncomputed trade/rotation plan.
+    unverified_rotation_claim = bool(re.search(
+        r"(?:أولوية\s+خروج|خطة\s+تدوير|محاكاة\s+تدوير|صف[ِّىي]|بع\s+\d|اشتر[ِي]\s+\d)",
+        reply or "", re.IGNORECASE,
+    ))
+    rotation_reply = render_verified_portfolio_rotation(tool_payloads) if (rotation_event or unverified_rotation_claim) else None
     if rotation_reply is not None:
         return {"reply": rotation_reply, "warnings": [], "block_cache": True, "prepended_warning": False}
+    portfolio_view_only = (
+        len(tool_payloads or []) == 1
+        and isinstance(tool_payloads[0], dict)
+        and tool_payloads[0].get("operation") == "view"
+    )
+    unsupported_level_number = re.search(
+        r"(?:دعم|مقاوم)[^\n]{0,60}\d|\d[^\n]{0,30}(?:دعم|مقاوم)",
+        reply or "", re.IGNORECASE,
+    )
+    unsupported_level_table = (
+        re.search(r"دعم|مقاوم", reply or "")
+        and re.search(r"\|\s*[A-Z0-9]{2,12}\s*\|\s*\d", reply or "")
+    )
+    if portfolio_view_only and (unsupported_level_number or unsupported_level_table):
+        # A valuation snapshot does not contain verified technical levels. The
+        # model should normally fetch them in the completion retry; if that
+        # failed, do not publish plausible-looking invented numbers.
+        return {
+            "reply": "قرأت أسهم محفظتك، لكن مستويات الدعم والمقاومة لم تُجلب لهذا الرد، فلا أقدر أعرض جدول أرقام موثوق الآن. أعد طلب الجدول وسأجلب المستويات لكل سهم.",
+            "warnings": ["portfolio_levels_without_stock_evidence"],
+            "block_cache": True,
+            "prepended_warning": False,
+        }
     valuation_reply = _render_verified_fair_value(tool_payloads)
     if valuation_reply is not None:
         return {"reply": valuation_reply, "warnings": [], "block_cache": True, "prepended_warning": False}
