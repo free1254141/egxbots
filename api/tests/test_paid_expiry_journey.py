@@ -137,6 +137,8 @@ class PaidExpiryTests(unittest.TestCase):
         for row in (
             SubscriptionPeriod("pro", "trialing", self.expired.current_period_end, True),
             SubscriptionPeriod("pro", "canceled", self.expired.current_period_end, False),
+            SubscriptionPeriod("pro", "canceled", self.expired.current_period_end, True, provider="trial"),
+            SubscriptionPeriod("pro", "canceled", self.expired.current_period_end, True, provider=" TRIAL "),
             SubscriptionPeriod("lifetime", "canceled", self.expired.current_period_end, True),
             SubscriptionPeriod("free", "canceled", self.expired.current_period_end, True),
             SubscriptionPeriod("vip_only", "canceled", self.expired.current_period_end, True),

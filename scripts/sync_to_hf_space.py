@@ -205,6 +205,7 @@ FILES_TO_SYNC = [
     "api/jobs/telegram_subscription_reminders.py",
     "api/jobs/easykash_reconcile.py",
     "api/jobs/monthly_journey_admin_reminder.py",
+    "api/jobs/expired_subscription_admin_alert.py",
     "api/social_scheduler.py",
     "requirements.txt",
 ]
@@ -238,7 +239,7 @@ def main():
         print("[INFO] No operations to commit.")
         return
 
-    commit_msg = "fix(chat): atomic portfolio ledger and verified market replies"
+    commit_msg = "chore(hf): sync expired-subscription admin alert and daily scheduler"
     print(f"\n[DEPLOY] Committing {len(operations)} files to HF Space '{repo_id}'...")
 
     api = HfApi(token=token)

@@ -58,6 +58,9 @@ class SubscriptionPeriod:
     current_period_end: datetime | None
     # The adapter must verify positive approved payment for THIS term.
     verified_paid: bool
+    # Production trial rows reuse plan_id="pro" + status="canceled" (provider="trial");
+    # they must never be selected as an expired paid term, even if verified_paid is mis-set.
+    provider: str | None = None
 
 
 @dataclass(frozen=True)
@@ -171,6 +174,10 @@ def _eligible_end(state: CustomerState, policy: ApprovedPolicy, now: datetime) -
         # select an older expiry while a newer paid-plan period is still open.
         if end > now or (row.status == "active" and row.plan_id not in _TERM_PLANS):
             return None
+        # Trial rows can share plan_id="pro"/status="canceled" with paid terms;
+        # they are never a paid expiry candidate (see SubscriptionPeriod.provider).
+        if isinstance(row.provider, str) and row.provider.strip().lower() == "trial":
+            continue
         if row.plan_id in _TERM_PLANS and end <= now:
             expired.append((end, row))
     if not expired:

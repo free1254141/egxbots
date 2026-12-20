@@ -69,6 +69,9 @@ _last_abandoned_recovery_at = time.monotonic()
 # Founder price-lock winback: the job guards the Cairo send window and a
 # once-per-Cairo-day dedupe itself, so 0.0 just means "evaluate on first tick".
 _last_founder_winback_at = 0.0
+# Per-expiry admin alert: runs once per Cairo day after the second (close)
+# daily run, including Friday and Saturday; paid subscribers only.
+_last_expired_subscription_alert_date: Optional[str] = None
 _last_phase_attempts = {}
 _saudi_last_phase_attempts = {}
 _gcc_last_phase_attempts = {}
@@ -294,6 +297,27 @@ def _minutes(value):
     if not 0 <= hour <= 23 or not 0 <= minute <= 59:
         raise ValueError("Invalid schedule time")
     return hour * 60 + minute
+
+
+def _expired_subscription_alert_run_minutes() -> int:
+    """Cairo clock time for the once-daily expiry alert, after the close run."""
+    raw = os.getenv("EXPIRED_SUBSCRIPTION_ALERT_RUN_TIME", "18:00")
+    try:
+        return _minutes(raw)
+    except Exception:
+        return _minutes("18:00")
+
+
+def _expired_subscription_alert_due(
+    now_cairo: datetime,
+    last_run_date: Optional[str],
+    run_minutes: int,
+) -> bool:
+    """True after the daily run time once per Cairo date (Fri/Sat included)."""
+    return (
+        last_run_date != now_cairo.date().isoformat()
+        and (now_cairo.hour * 60 + now_cairo.minute) >= run_minutes
+    )
 
 
 def _due_phase(now):
@@ -720,7 +744,7 @@ def _retry_saudi_stages(now_riyadh):
 
 
 def _scheduler_worker():
-    global _scheduler_state, _last_recommendation_retry_at, _last_vip_revocation_at, _last_subscription_reminders_at, _last_marketing_lifecycle_at, _last_short_swings_retry_at, _last_easykash_reconcile_at, _last_abandoned_recovery_at, _last_founder_winback_at
+    global _scheduler_state, _last_recommendation_retry_at, _last_vip_revocation_at, _last_subscription_reminders_at, _last_marketing_lifecycle_at, _last_short_swings_retry_at, _last_easykash_reconcile_at, _last_abandoned_recovery_at, _last_founder_winback_at, _last_expired_subscription_alert_date
     print("[DAILY-JOB-SCHEDULER] Worker started.")
 
     # Pending Telegram events are exceptional retries, not a realtime queue.
@@ -739,6 +763,8 @@ def _scheduler_worker():
     # enforces the Cairo 10:00-20:00 window and a once-per-day guard itself,
     # so a 6h tick can never message anyone twice or at night.
     founder_winback_interval = _positive_interval_seconds("FOUNDER_WINBACK_INTERVAL_SECONDS", 21600, 3600)
+    # Once-daily admin alert after the second (close) run, including Fri/Sat.
+    expired_alert_run_minutes = _expired_subscription_alert_run_minutes()
 
     while not _stop_event.is_set():
         try:
@@ -779,11 +805,6 @@ def _scheduler_worker():
                     run_subscription_reminders()
                 except Exception as reminder_err:
                     print(f"[DAILY-JOB-SCHEDULER] Subscription reminders check failed: {reminder_err}")
-                try:
-                    from api.jobs.monthly_journey_admin_reminder import run_monthly_journey_admin_reminder
-                    run_monthly_journey_admin_reminder()
-                except Exception as monthly_rem_err:
-                    print(f"[DAILY-JOB-SCHEDULER] Monthly journey admin reminder failed: {monthly_rem_err}")
                 _last_subscription_reminders_at = now_monotonic
 
             if now_monotonic - _last_marketing_lifecycle_at >= marketing_lifecycle_interval:
@@ -823,6 +844,19 @@ def _scheduler_worker():
                 except Exception as winback_err:
                     print(f"[DAILY-JOB-SCHEDULER] Founder winback failed: {winback_err}")
                 _last_founder_winback_at = now_monotonic
+
+            cairo_now = _now_cairo()
+            if _expired_subscription_alert_due(
+                cairo_now, _last_expired_subscription_alert_date, expired_alert_run_minutes,
+            ):
+                try:
+                    from api.jobs.expired_subscription_admin_alert import run_expired_subscription_admin_alert
+                    alert_result = run_expired_subscription_admin_alert(now=cairo_now.astimezone(timezone.utc))
+                    if alert_result.get("alerts_sent") or alert_result.get("failed") or alert_result.get("status") == "failed":
+                        print(f"[DAILY-JOB-SCHEDULER] Expired subscription admin alert: {alert_result}")
+                except Exception as alert_err:
+                    print(f"[DAILY-JOB-SCHEDULER] Expired subscription admin alert failed: {alert_err}")
+                _last_expired_subscription_alert_date = cairo_now.date().isoformat()
 
             # Independent Saudi (Tadawul / TASI) schedule runs in its own daemon thread so it never delays EGX.
             now_riyadh = _now_riyadh()
