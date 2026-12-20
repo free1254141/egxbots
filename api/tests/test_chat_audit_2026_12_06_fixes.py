@@ -105,7 +105,9 @@ class TestPivotAndEmaContextMetrics:
             "stock_fundamentals": [],
             "scan_results": [],
         })
-        levels = te._sync_get_stock_levels_for_market(fake_sb, ["ORHD"], "EGX", allow_recommendations=False)
+        # Keep this historical fixture independent of the current live session.
+        with patch.object(te, "_egx_session_quotes", return_value={}):
+            levels = te._sync_get_stock_levels_for_market(fake_sb, ["ORHD"], "EGX", allow_recommendations=False)
         assert len(levels) == 1
         item = levels[0]
         assert item["pivot_point"] is not None

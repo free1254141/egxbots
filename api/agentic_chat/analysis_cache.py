@@ -1148,10 +1148,14 @@ def build_analysis_cache_key(
             " وضع dfm ", " وضع adx ", " وضع qse ", " وضع تاسي ",
         )):
             return "vip_market_summary"
-        if any(k in norm for k in (
-            " اسهم التجميع ", " تجميع وايكوف ", " السيوله الذكيه ", " accumulation ",
-            " بتجمع سيوله ", " تجمع سيوله ", " تجميع سيوله ", " تجميع وسيوله ", " السيوله والتجميع ",
-        )):
+        # Never route a bespoke stock question via a market-wide phrase.
+        if norm.strip() in {
+            "اقوي اسهم التجميع والسيوله الذكيه اليوم",
+            "ايه اقوي الاسهم اللي بتجمع سيوله واحجام تداول النهارده",
+            "هل فيه اسهم في مناطق تجميع وايكوف ومؤشرات ايجابيه",
+            "اسهم التجميع", "اقوي اسهم التجميع", "اسهم التجميع اليوم",
+            "تجميع وايكوف", "السيوله الذكيه", "accumulation",
+        }:
             return "vip_accumulation"
         if any(k in norm for k in (" المسح الفني ", " مسح فني ", " الماسح الذكي ", " tech screener ")):
             return "vip_tech_screener"
@@ -1539,7 +1543,7 @@ def get_vip_analysis_cache(
     2. Tier 2: Supabase `market_cache` table.
     If hit, dynamically personalizes portfolio line for requesting user.
     """
-    if not cache_key or _bypass_stock_answer_cache(cache_key, market):
+    if not cache_key:
         return None
     if not allow_recommendations and is_recommendation_cache_key(cache_key):
         return None
@@ -1552,6 +1556,12 @@ def get_vip_analysis_cache(
     )
 
     # 1. Tier 1: In-Memory Check
+    if _bypass_stock_answer_cache(cache_key, market):
+        with _memory_lock:
+            _memory_cache.pop(storage_key, None)
+            if not is_b2b and allow_recommendations and exch == "EGX":
+                _memory_cache.pop(cache_key, None)
+        return None
     with _memory_lock:
         mem = _memory_cache.get(storage_key)
         if mem:

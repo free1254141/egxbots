@@ -27,7 +27,6 @@ from api.agentic_chat.tools_execution import (
     _resolve_symbol_and_market,
     _ui_market_label,
     dispatch_tool,
-    execute_manage_portfolio,
     reset_active_market_context,
     reset_allow_recommendations_context,
     reset_group_portfolio_blocked_context,
@@ -41,8 +40,6 @@ from api.agentic_chat.tools_execution import (
 )
 from api.agentic_chat.auth_guard import filter_output, strip_dsml
 from api.agentic_chat.output_guard import (
-    is_saved_portfolio_analysis_request,
-    render_saved_portfolio_analysis,
     render_verified_portfolio_rotation,
     verify_and_guard_reply,
 )
@@ -80,107 +77,6 @@ from api.agentic_chat.analysis_cache import (
 logger = logging.getLogger("agentic_chat")
 
 
-def _is_portfolio_levels_request(message: str) -> bool:
-    """Route explicit saved-portfolio level requests, not generic stock or trade prompts."""
-    text = re.sub(r"[\u064b-\u065f\u0670\u0640]", "", message or "")
-    return bool(
-        re.search(r"محفظت[ييىك]|محفظه\s+اسهمي|أسهمي|اسهمي|\bmy (?:stock )?portfolio\b|\bmy (?:stocks|holdings)\b", text, re.I)
-        and re.search(r"دعم|دعوم|\bsupport\b", text, re.I)
-        and re.search(r"مقاوم|\bresistance\b", text, re.I)
-        and not re.search(r"بيع|شراء|تدوير|(?<!\w)(?:دور|دوّر)(?!\w)|اضف|أضف|احذف|بالتفصيل|تحليل|حلل|\b(?:rotate|buy|sell|remove|add|analyze)\b", text, re.I)
-    )
-
-
-async def _portfolio_levels_reply(message: str, user_id: Optional[str], market: str) -> Tuple[str, bool]:
-    """Join authenticated portfolio symbols to dated level evidence, never to model text."""
-    english = not bool(re.search(r"[\u0600-\u06ff]", message))
-    unavailable = "Unavailable" if english else "غير متاح"
-    invalid = ("I couldn't read your saved portfolio. Link your account or try again."
-               if english else "لم أتمكن من قراءة محفظتك المحفوظة. اربط حسابك أو حاول مرة أخرى.")
-    try:
-        view = await asyncio.wait_for(dispatch_tool(
-            "manage_portfolio", {"operation": "view"}, user_id=user_id, default_market=market,
-        ), timeout=12)
-    except Exception:
-        logger.warning("Portfolio level request could not read the saved portfolio", exc_info=True)
-        return invalid, False
-    positions = view.get("positions") if isinstance(view, dict) and view.get("status") == "success" else None
-    if not isinstance(positions, list):
-        return invalid, False
-    if not positions:
-        return ("Your saved portfolio has no open holdings." if english
-                else "محفظتك المحفوظة لا تحتوي على مراكز مفتوحة."), False
-
-    def symbol(row):
-        value = str(row.get("symbol") or "").strip().upper()
-        return value if re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,19}", value) else None
-
-    grouped: Dict[str, List[str]] = {}
-    keys = []
-    seen = set()
-    for row in positions:
-        if not isinstance(row, dict) or not symbol(row):
-            continue
-        exchange = normalize_exchange_code(row.get("exchange") or row.get("market") or market)
-        key = exchange, symbol(row)
-        if key not in seen:
-            seen.add(key)
-            keys.append(key)
-            grouped.setdefault(exchange, []).append(key[1])
-    if not keys:
-        return (("No supported stock symbols in your saved portfolio." if english
-                 else "لم أجد رموز أسهم مدعومة في محفظتك المحفوظة."), False)
-
-    by_key = {}
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + 20
-    remaining = 100
-    for exchange, symbols in grouped.items():
-        for offset in range(0, len(symbols), 10):
-            batch = symbols[offset:offset + min(10, remaining)]
-            if not batch or loop.time() >= deadline:
-                break
-            remaining -= len(batch)
-            try:
-                fetched = await asyncio.wait_for(dispatch_tool(
-                    "get_stock_levels", {"symbols": batch, "market": exchange},
-                    user_id=user_id, default_market=exchange,
-                ), timeout=deadline - loop.time())
-            except Exception:
-                logger.warning("Portfolio levels batch unavailable", exc_info=True)
-                continue
-            if not isinstance(fetched, dict) or fetched.get("status") != "success":
-                continue
-            for row in fetched.get("levels") or []:
-                if not isinstance(row, dict) or row.get("status") in ("error", "missing"):
-                    continue
-                row_market = row.get("exchange") or row.get("market")
-                if row_market and normalize_exchange_code(row_market) == exchange and symbol(row) in batch:
-                    by_key[exchange, symbol(row)] = row
-
-    def cell(value):
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
-            return f"{value:.6f}".rstrip("0").rstrip(".")
-        return unavailable
-
-    title = "**Portfolio support and resistance**" if english else "**الدعم والمقاومة لأسهم محفظتك**"
-    header = "| Stock | Market | Support 1 | Resistance 1 | Levels date |" if english else "| السهم | السوق | الدعم الأول | المقاومة الأولى | تاريخ المستويات |"
-    lines = [title, "", header, "|---|---|---:|---:|---|"]
-    complete = True
-    for exchange, ticker in keys:
-        row = by_key.get((exchange, ticker)) or {}
-        date = str(row.get("levels_date") or row.get("date") or "")
-        date = date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else unavailable
-        support = cell(row.get("support_1")) if date != unavailable else unavailable
-        resistance = cell(row.get("resistance_1")) if date != unavailable else unavailable
-        complete &= unavailable not in (support, resistance)
-        lines.append(f"| {ticker} | {exchange} | {support} | {resistance} | {date} |")
-    if not complete:
-        lines.extend(["", "No estimate is shown where dated levels could not be verified." if english
-                      else "لم أعرض أرقامًا تقديرية للأسهم التي لم تتوفر لها مستويات موثقة بتاريخ."])
-    return "\n".join(lines), complete
-
-
 async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, str],
                                   user_message: str, draft: str, tool_names: List[str],
                                    recent_messages: Optional[List[Dict[str, Any]]] = None,
@@ -192,8 +88,11 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
         "ومستويات السوق قبل تحديد التنفيذ. والسؤال عن أعلى/أدنى سعر بين تاريخين يحتاج get_price_history، "
         "ولا تكفيه لقطة get_stock. إذا كان الرد مجرد تأجيل أو طلب إعادة الصياغة مع وجود "
         "أداة مناسبة، فالأدوات مطلوبة. إذا جُلبت لقطة المحفظة فقط وطُلب تحليل تفصيلي "
-        "أو دعوم ومقاومات لأسهمها، تحقق هل بيانات كل سهم المطلوبة موجودة؛ اطلب get_stock "
+        "أو دعوم ومقاومات لأسهمها، تحقق هل بيانات كل سهم المطلوبة موجودة؛ اطلب get_stock_levels "
+        "للمستويات أو get_stock للتحليل الفني الشامل "
         "للرموز المسجلة إن كانت ناقصة. لا تفترض أن ذكر أرقام في المسودة دليل على جلبها. "
+        "مسح السوق لا يكفي لتحليل سهم محدد، اطلب get_stock للسهم نفسه. خطة بيع وشراء بكميات أو حصيلة "
+        "تتطلب optimize_portfolio للمحفظة المسجلة ولو جُلبت مستوياتها. "
         "أعد JSON فقط: {\"requires_tools\": boolean, \"tool_names\": [أسماء الأدوات المناسبة], "
         "\"reason\": نص قصير}. لا تطلب أداة للأسئلة العامة أو سؤال توضيحي لازم فعلاً.\n"
         f"الأدوات المتاحة: {', '.join(tool_names)}\n"
@@ -1902,48 +1801,6 @@ async def _run_agentic_chat_stream_impl(
     start_time = time.time()
     usage_acc = _new_usage_accumulator()
     ui_label = _ui_market_label(ui_exch)
-    if (not images and not is_group_context and not is_b2b and (user_id or telegram_user_id is not None)
-            and _is_portfolio_levels_request(message)):
-        yield f"data: {json.dumps({'type': 'status', 'status': 'executing_tools', 'step_id': 'fetch_data', 'message': 'جاري جلب مستويات أسهم محفظتك…'}, ensure_ascii=False)}\n\n"
-        reply, complete = await _portfolio_levels_reply(message, user_id, ui_exch)
-        reply = filter_output(reply)
-        yield f"data: {json.dumps({'type': 'token', 'token': reply}, ensure_ascii=False)}\n\n"
-        done = {
-            "type": "done", "reply": reply, "session_id": session_id, "tables": [],
-            "is_pro": is_pro, "remaining_quota": remaining_quota, "quota_limit": quota_limit,
-            "latency_ms": int((time.time() - start_time) * 1000), "cached": False,
-            "usage": _finalize_usage_cost(usage_acc, cached=False),
-            **_answer_outcome_fields(reply, verified=complete),
-        }
-        yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
-        yield "data: [DONE]\n\n"
-        return
-    if not images and is_saved_portfolio_analysis_request(message):
-        if is_group_context or is_b2b:
-            view = {"requires_private_chat": True}
-        elif not user_id and telegram_user_id is None:
-            view = {"requires_login": True}
-        else:
-            yield f"data: {json.dumps({'type': 'status', 'status': 'executing_tools', 'step_id': 'fetch_data', 'message': 'جاري قراءة المراكز المسجّلة…'}, ensure_ascii=False)}\n\n"
-            try:
-                view = await execute_manage_portfolio(
-                    user_id=user_id, operation="view", telegram_user_id=telegram_user_id,
-                )
-            except Exception as exc:
-                logger.warning("Portfolio analysis read failed (%s)", type(exc).__name__)
-                view = {}
-        reply = render_saved_portfolio_analysis(view if isinstance(view, dict) else {})
-        event = {
-            "type": "done", "reply": reply, "session_id": session_id,
-            "suggested_buttons": [], "tables": [], "is_pro": is_pro,
-            "latency_ms": int((time.time() - start_time) * 1000),
-            "remaining_quota": remaining_quota, "quota_limit": quota_limit,
-            "cached": False, "cache_key": None, "usage": _finalize_usage_cost(usage_acc, cached=False),
-        }
-        yield f"data: {json.dumps({'type': 'token', 'token': reply}, ensure_ascii=False)}\n\n"
-        yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-        yield "data: [DONE]\n\n"
-        return
     api_key = _get_deepseek_key()
     if not api_key:
         err_event = {
@@ -2382,6 +2239,7 @@ async def _run_agentic_chat_stream_impl(
     round_count = 0
     completion_retry_used = False
     force_completion_tools = False
+    completion_required_tool_names: List[str] = []
     completion_retry_base_count = 0
     portfolio_write_success = False
     emitted_generating_status = False
@@ -2653,15 +2511,21 @@ async def _run_agentic_chat_stream_impl(
                     yield f"data: {json.dumps({'type': 'status', 'status': 'generating', 'step_id': 'synthesize', 'message': 'جاري صياغة التقرير النهائي ومراجعة الحارس الآلي للأرقام...'}, ensure_ascii=False)}\n\n"
                     emitted_generating_status = True
 
+                completion_tools = (
+                    [tool for tool in active_tools_schema
+                     if tool["function"]["name"] in completion_required_tool_names]
+                    if force_completion_tools and completion_required_tool_names else active_tools_schema
+                )
                 req_payload = {
                     "model": "deepseek-chat",
                     "messages": formatted_messages,
-                    "tools": active_tools_schema,
+                    "tools": completion_tools,
                     "tool_choice": "required" if force_completion_tools else "auto",
                     "temperature": 0.2,
                     "max_tokens": 4096,
                 }
                 force_completion_tools = False
+                completion_required_tool_names = []
 
                 t_turn1_start = time.time()
                 resp = None
@@ -2728,9 +2592,17 @@ async def _run_agentic_chat_stream_impl(
                         and turn_tool_payloads[0].get("operation") == "view"
                         and isinstance(turn_tool_payloads[0].get("positions"), list)
                     )
-                    if (tools_executed_count == 0 or portfolio_view_only) and not completion_retry_used and active_tools_schema:
+                    used = set(usage_acc.get("tools_used") or [])
+                    partial_reads = portfolio_view_only or (bool(used) and (
+                        used <= {"get_accumulation_stocks", "get_technical_scan"}
+                        or ("manage_portfolio" in used and used <= {"manage_portfolio", "get_stock_levels", "get_stock"}
+                            and any(p.get("operation") == "view" for p in turn_tool_payloads))
+                    ))
+                    if (tools_executed_count == 0 or partial_reads) and not completion_retry_used and active_tools_schema:
                         available_names = [t["function"]["name"] for t in active_tools_schema]
-                        evidence_summary = ""
+                        evidence_summary = ", ".join(sorted(used))
+                        if partial_reads:
+                            available_names = [n for n in available_names if n.startswith(("get_", "search_", "calculate_")) or n == "optimize_portfolio"]
                         if portfolio_view_only:
                             symbols = [
                                 str(row.get("symbol") or "") for row in turn_tool_payloads[0]["positions"]
@@ -2738,7 +2610,7 @@ async def _run_agentic_chat_stream_impl(
                             ]
                             evidence_summary = (
                                 f"manage_portfolio(view) فقط؛ رموز المحفظة: {', '.join(symbols[:30])}. "
-                                "لم تُستدعَ أداة get_stock لهذه الرموز في هذا الدور."
+                                "لم تُستدعَ أدوات المستويات أو التحليل الفني لهذه الرموز في هذا الدور."
                             )
                         review_started = time.time()
                         review = await _review_tool_free_draft(
@@ -2751,11 +2623,13 @@ async def _run_agentic_chat_stream_impl(
                         if review.get("usage"):
                             _accumulate_deepseek_usage(usage_acc, review["usage"])
                         needs_tools = review["requires_tools"] or _claims_completed_portfolio_write(content)
-                        if needs_tools:
+                        if needs_tools and (not partial_reads or review["tool_names"]):
+                            max_rounds = max(max_rounds, round_count + 1)
                             completion_retry_used = True
                             force_completion_tools = True
                             completion_retry_base_count = tools_executed_count
                             requested = review["tool_names"]
+                            completion_required_tool_names = requested
                             formatted_messages.append({
                                 "role": "system",
                                 "content": (
