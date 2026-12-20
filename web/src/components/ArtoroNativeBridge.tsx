@@ -5,8 +5,13 @@ import { useAuth } from "@/contexts/AuthContext";
 
 let linkedUser: string | null = null;
 let nativeReady = false;
+const preferenceKey = (id: string) => "artoro:push:phone:" + id;
+function preference(id: string) {
+  try { return localStorage.getItem(preferenceKey(id)); }
+  catch { return "off"; }
+}
 export function nativeLinkState(userId: string) {
-  return { native: nativeReady, confirmed: !!userId && linkedUser === userId };
+  return { disabled: nativeReady && preference(userId) === "off", native: nativeReady, confirmed: !!userId && linkedUser === userId };
 }
 
 function recordOpen() {
@@ -37,7 +42,7 @@ export default function ArtoroNativeBridge() {
     let retry: ReturnType<typeof setTimeout> | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
     let signingOut = false;
-    let enable = false;
+    let previousUser: string | undefined;
     let paused = false;
     const retryLater = () => {
       if (stopped || signingOut || retries >= 2 || retry) return;
@@ -47,43 +52,64 @@ export default function ArtoroNativeBridge() {
     let pending: { requestId: string; user: string; channel: MessagePort } | null = null;
     const disconnect = () => {
       clearTimeout(retry); retry = undefined; clearTimeout(deadline);
-      pending = null; linked = undefined; linkedUser = null; enable = false;
+      pending = null; linked = undefined; linkedUser = null;
       port.current?.postMessage(JSON.stringify({ type: "artoro.signout" }));
     };
     const logout = () => { signingOut = true; disconnect(); };
     const resume = () => { signingOut = false; void sync.current(); };
-    const activate = () => {
+    const disable = (event: Event) => {
+      const id = identity.current.id;
+      if (!port.current || !id || id !== linkedUser) return;
+      try {
+        localStorage.setItem(preferenceKey(id), "off");
+        paused = true;
+        disconnect();
+        event.preventDefault(); // Command handed to the local APK.
+      } catch { /* Do not report a saved preference on storage failure. */ }
+    };
+    const activate = (event: Event) => {
       if (!port.current || !identity.current.id || signingOut || pending || busy) return;
-      paused = false; enable = true; retries = 0; linked = null; void sync.current();
+      try { localStorage.setItem(preferenceKey(identity.current.id), "on"); }
+      catch { return; }
+      event.preventDefault();
+      paused = false; retries = 0; linked = null; void sync.current();
     };
     sync.current = async () => {
       const current = identity.current;
       const channel = port.current;
       if (current.loading) return;
+      if (previousUser !== current.id) {
+        paused = false;
+        previousUser = current.id;
+      }
       if (!current.id) {
         if (!signingOut) disconnect();
         signingOut = false; paused = false; retries = 0; return;
       }
-      if (!channel || signingOut || paused) return;
+      if (!channel || signingOut) return;
       if ((linked && linked !== current.id) || (pending && pending.user !== current.id)) disconnect();
-      if (busy || linked === current.id || pending?.user === current.id) return;
+      const choice = preference(current.id);
+      if (choice === "off") {
+        if (linked || pending) disconnect();
+        return;
+      }
+      if (paused || busy || linked === current.id || pending?.user === current.id) return;
       busy = true;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 12000);
-      const action = enable ? "enable" : "pair";
-      enable = false;
+      const action = choice === "on" ? "enable" : "pair";
       try {
         const response = await fetch("/api/android-push/native", {
           method: "POST", credentials: "same-origin", cache: "no-store",
           headers: { "Content-Type": "application/json" }, signal: controller.signal, body: JSON.stringify({ action }),
         });
         if (!response.ok) {
-          if (response.status === 409) paused = true;
+          if (response.status === 409 && current.id === identity.current.id) paused = true;
           if (response.status >= 500 || response.status === 429) retryLater();
           return;
         }
         const result = await response.json();
-        if (!stopped && !signingOut && response.ok && identity.current.id === current.id &&
+        if (!stopped && !signingOut && preference(current.id) !== "off" && response.ok && identity.current.id === current.id &&
             typeof result.code === "string" && /^[A-Za-z0-9_-]{43}$/.test(result.code)) {
           if (channel !== port.current) return;
           const requestId = crypto.randomUUID();
@@ -123,6 +149,7 @@ export default function ArtoroNativeBridge() {
         } catch { /* Unrecognized native message. */ }
       };
       port.current.start();
+      window.dispatchEvent(new Event("artoro-native-change"));
       linked = null;
       void sync.current();
     };
@@ -130,7 +157,7 @@ export default function ArtoroNativeBridge() {
     window.addEventListener("artoro-local-signout", logout);
     window.addEventListener("artoro-signout-failed", resume);
     window.addEventListener("artoro-enable-current", activate);
-    window.addEventListener("artoro-disabled", disconnect);
+    window.addEventListener("artoro-disable-current", disable);
     const focus = () => { void sync.current(); };
     window.addEventListener("focus", focus);
     return () => {
@@ -138,7 +165,7 @@ export default function ArtoroNativeBridge() {
       window.removeEventListener("artoro-local-signout", logout);
       window.removeEventListener("artoro-signout-failed", resume);
       window.removeEventListener("artoro-enable-current", activate);
-      window.removeEventListener("artoro-disabled", disconnect);
+      window.removeEventListener("artoro-disable-current", disable);
       stopped = true; window.removeEventListener("message", receive); window.removeEventListener("focus", focus); port.current?.close(); port.current = null; };
   }, []);
   useEffect(() => { void sync.current(); }, [user?.id, loading]);

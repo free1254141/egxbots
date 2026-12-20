@@ -3,11 +3,9 @@ import { type NextRequest, NextResponse } from "next/server";
 import { firebasePushStatus } from "@/lib/firebase-push";
 import { dispatchToDevices } from "@/lib/native-push-events";
 import {
-  deleteAllDevicesForUser,
   deleteNativeDeviceBySecret,
   devicesForUser,
   nativePushDisabledForUser,
-  setNativePushDisabledForUser,
   refreshNativeDevice,
   upsertNativeDevice,
 } from "@/lib/native-push-store";
@@ -93,8 +91,7 @@ export async function POST(req: NextRequest) {
             device_count: 0,
           });
         }
-        const disabled = await nativePushDisabledForUser(db, data.user.id);
-        const devices = disabled ? [] : await devicesForUser(db, data.user.id);
+        const devices = await devicesForUser(db, data.user.id);
         const list = devices.slice(0, 10).map((item) => ({ seen_at: item.seen_at || null }));
         return reply({
           enabled: true,
@@ -109,13 +106,8 @@ export async function POST(req: NextRequest) {
       // Cached web clients still send disconnect_all at logout. The APK
       // handles local revocation with its own device secret.
       if (body.action === "disconnect_all") return reply({ ok: true });
-      if (body.action === "disable_all") {
-        const pending = await db.from("artoro_push_pairings").delete().eq("user_id", data.user.id);
-        if (pending.error) return reply({ error: "not_ready" }, 503);
-        await setNativePushDisabledForUser(db, data.user.id, true);
-        await deleteAllDevicesForUser(db, data.user.id);
-        return reply({ ok: true });
-      }
+      // Old clients must not silently turn a phone action into an account opt-out.
+      if (body.action === "disable_all") return reply({ error: "update_required" }, 410);
 
       if (body.action === "test") {
         if (!allowed) return reply({ error: "not_ready" }, 503);
@@ -174,7 +166,7 @@ export async function POST(req: NextRequest) {
       if (body.action === "pair" && await nativePushDisabledForUser(db, data.user.id)) {
         return reply({ error: "push_disabled" }, 409);
       }
-      if (body.action === "enable") await setNativePushDisabledForUser(db, data.user.id, false);
+      // A manual grant authorizes this enrollment only. Keep legacy opt-outs intact.
       const code = randomBytes(32).toString("base64url");
       const update = await db.from("artoro_push_pairings").upsert({
         user_id: data.user.id, code_hash: sha(code),
@@ -210,7 +202,7 @@ export async function POST(req: NextRequest) {
         }
         const ownerId = Array.isArray(consumed) && consumed[0]?.user_id ? String(consumed[0].user_id) : "";
         if (!ownerId) return reply({ error: "invalid_or_expired" }, 401);
-        if (await nativePushDisabledForUser(db, ownerId)) return reply({ error: "push_disabled" }, 409);
+        // Consent is checked when issuing the single-use grant above.
         await upsertNativeDevice(db, { userId: ownerId, token: body.token, secretHash: secret });
         return reply({ ok: true });
       } catch (error) {

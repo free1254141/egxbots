@@ -110,7 +110,8 @@ test("automatic pairing stays disabled after opting out until explicit enable", 
   expect(upsert).not.toHaveBeenCalled();
   const response = await post({ action: "enable" });
   expect(response.status).toBe(200);
-  expect(setNativePushDisabledForUser).toHaveBeenCalledWith(mockDb(), "owner", false);
+  expect(setNativePushDisabledForUser).not.toHaveBeenCalled();
+  expect((await post({ action: "pair" })).status).toBe(409);
 });
 
 test.each([false, true])("legacy sign-out preserves other phones and opt-out (%p)", async (disabled) => {
@@ -129,12 +130,12 @@ test.each([false, true])("legacy sign-out preserves other phones and opt-out (%p
   expect(upsert.mock.calls.length).toBe(disabled ? 0 : 1);
 });
 
-test("explicit disable still persists opt-out and revokes devices", async () => {
+test("obsolete disable_all never touches another phone", async () => {
   const db = { from: () => ({ delete: () => ({ eq: async () => ({ error: null }) }) }) };
   mockDb.mockReturnValue(db);
-  expect((await post({ action: "disable_all" })).status).toBe(200);
-  expect(setNativePushDisabledForUser).toHaveBeenCalledWith(db, "owner", true);
-  expect(deleteAllDevicesForUser).toHaveBeenCalledWith(db, "owner");
+  expect((await post({ action: "disable_all" })).status).toBe(410);
+  expect(setNativePushDisabledForUser).not.toHaveBeenCalled();
+  expect(deleteAllDevicesForUser).not.toHaveBeenCalled();
 });
 
 test("disconnect blocks cross-origin and anonymous calls", async () => {

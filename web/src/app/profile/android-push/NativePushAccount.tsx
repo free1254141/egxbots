@@ -34,7 +34,7 @@ export default function NativePushAccount() {
   const { user, loading: authLoading } = useAuth();
   const [status, setStatus] = useState<NativeStatus | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
+
   const [notice, setNotice] = useState("");
   const [confirmDisable, setConfirmDisable] = useState(false);
   const [items, setItems] = useState<InboxItem[]>([]);
@@ -115,54 +115,16 @@ export default function NativePushAccount() {
     };
   }, [loadStatus, user?.id]);
 
-  async function activateOnPhone() {
-    if (busy) return;
-    setBusy(true);
-    setNotice("");
-    try {
-      if (nativeLinkState(user?.id || "").native) {
-        setNotice("جاري ربط الجهاز. وافق على إذن الإشعارات لو ظهر لك.");
-        window.dispatchEvent(new Event("artoro-enable-current"));
-        return;
-      }
-      const { response, data } = await post({ action: "enable" });
-      if (response.ok && typeof data?.code === "string" && /^[A-Za-z0-9_-]{43}$/.test(data.code)) {
-        const webFallback = `artoro://egxbots/pair/${data.code}`;
-        const intentLink = `intent://egxbots/pair/${data.code}#Intent;scheme=artoro;package=com.egxbots.artoro;end`;
-        window.location.href = /Android/i.test(navigator.userAgent) ? intentLink : webFallback;
-        window.setTimeout(() => { void loadStatus(); }, 2500);
-      } else {
-        setNotice("مش قادرين نفعّل الإشعارات دلوقتي. جرّب تاني بعد شوية.");
-      }
-    } catch {
-      setNotice("فيه مشكلة في الاتصال. جرّب تاني.");
-    } finally {
-      setBusy(false);
-    }
+  function activateOnPhone() {
+    const handled = !window.dispatchEvent(new Event("artoro-enable-current", { cancelable: true }));
+    setNotice(handled ? "جاري ربط الجهاز. وافق على إذن الإشعارات لو ظهر لك." : "افتح التطبيق وانتظر اكتمال الاتصال، ثم جرّب تاني.");
   }
 
-  async function disableNotifications() {
-    if (!confirmDisable) {
-      setConfirmDisable(true);
-      return;
-    }
-    setBusy(true);
-    setNotice("");
-    try {
-      const { response } = await post({ action: "disable_all" });
-      if (response.ok) {
-        window.dispatchEvent(new Event("artoro-disabled"));
-        setStatus((current) => current ? { ...current, linked: false, count: 0 } : current);
-        setNotice("تم إلغاء تفعيل الإشعارات.");
-      } else {
-        setNotice("تعذر إلغاء التفعيل دلوقتي. جرّب تاني.");
-      }
-    } catch {
-      setNotice("فيه مشكلة في الاتصال. جرّب تاني.");
-    } finally {
-      setBusy(false);
-      setConfirmDisable(false);
-    }
+  function disableNotifications() {
+    if (!confirmDisable) { setConfirmDisable(true); return; }
+    const handled = !window.dispatchEvent(new Event("artoro-disable-current", { cancelable: true }));
+    setConfirmDisable(false);
+    setNotice(handled ? "تم طلب إيقاف الإشعارات على الجهاز ده فقط." : "تعذر حفظ الاختيار. افتح التطبيق وجرّب تاني.");
   }
 
   if (authLoading || (user?.id && loading && !status)) {
@@ -185,7 +147,8 @@ export default function NativePushAccount() {
     );
   }
 
-  const linked = Boolean(status?.linked && nativeLinkState(user.id).confirmed);
+  const phone = nativeLinkState(user.id);
+  const linked = Boolean(status?.linked && phone.confirmed && !phone.disabled);
   const buttonClass = "min-h-11 rounded-xl border border-zinc-500 px-4 py-2 text-sm font-semibold disabled:opacity-50";
 
   return (
@@ -246,14 +209,14 @@ export default function NativePushAccount() {
         </p>
       )}
 
-      {status?.enabled && <p>عدد الأجهزة المرتبطة بحسابك حاليًا {status.count}</p>}
-      {status?.enabled && status.linked && (
+      {status?.enabled && !phone.disabled && <p>عدد الأجهزة المرتبطة بحسابك حاليًا {status.count}</p>}
+      {status?.enabled && linked && (
         <div className="space-y-3 rounded-xl border border-emerald-500/50 bg-emerald-500/10 p-3">
-          <p className="font-semibold text-emerald-700 dark:text-emerald-300">{linked ? "تم تأكيد ربط الجهاز الحالي ✅" : "فيه أجهزة مرتبطة بحسابك"}</p>
+          <p className="font-semibold text-emerald-700 dark:text-emerald-300">تم تأكيد ربط الجهاز الحالي ✅</p>
           <p className="text-sm leading-6">تسجيل الخروج بيفصل الجهاز الحالي فقط.</p>
           <div>
-            <button type="button" className={buttonClass} disabled={busy} onClick={() => void disableNotifications()}>
-              {confirmDisable ? "تأكيد الإلغاء على كل الأجهزة" : "إلغاء الإشعارات على كل الأجهزة"}
+            <button type="button" className={buttonClass} onClick={() => void disableNotifications()}>
+              {confirmDisable ? "تأكيد الإلغاء على الجهاز ده فقط" : "إلغاء الإشعارات على الجهاز ده فقط"}
             </button>
           </div>
         </div>
@@ -261,16 +224,16 @@ export default function NativePushAccount() {
 
       {status?.enabled && !linked && (
         <div className="space-y-3 rounded-xl border border-zinc-500/60 p-3">
-          <p className="font-semibold">ربط الجهاز الحالي لسه مش متأكد</p>
+          <p className="font-semibold">{phone.disabled ? "الإشعارات متوقفة على الجهاز ده" : phone.native ? "ربط الجهاز الحالي لسه مش متأكد" : "افتح تطبيق ARTORO على الموبايل لإدارة إشعاراته"}</p>
           <ol className="list-decimal space-y-1 pr-5 text-sm leading-6">
             <li>حمّل تطبيق ARTORO وافتحه على موبايلك.</li>
             <li>سجّل الدخول بنفس الحساب.</li>
             <li>وافق على الإشعارات لو ظهرلك طلب الإذن — التفعيل هيكمل لوحده.</li>
           </ol>
           <div className="flex flex-wrap gap-2">
-            <button type="button" className={buttonClass} disabled={busy} onClick={() => void activateOnPhone()}>
-              تفعيل الإشعارات على الموبايل
-            </button>
+            {phone.native && <button type="button" className={buttonClass} onClick={activateOnPhone}>
+              تفعيل الإشعارات على الجهاز ده
+            </button>}
             <a
               href={ANDROID_APK_URL}
               onClick={() => trackApkDownload("profile_notifications")}

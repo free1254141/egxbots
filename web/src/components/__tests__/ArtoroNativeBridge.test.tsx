@@ -3,7 +3,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import ArtoroNativeBridge, { nativeLinkState } from "../ArtoroNativeBridge";
 let mockUser: { id: string } | null = { id: "owner" };
 jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: mockUser, loading: false }) }));
-beforeEach(() => { localStorage.setItem("artoro_open_recorded", "1"); mockUser = { id: "owner" }; Object.defineProperty(crypto, "randomUUID", { configurable: true, value: () => "request-1" }); });
+beforeEach(() => { localStorage.clear(); localStorage.setItem("artoro_open_recorded", "1"); mockUser = { id: "owner" }; Object.defineProperty(crypto, "randomUUID", { configurable: true, value: () => "request-1" }); });
 test("ignores channels from foreign origins and does not query the server in ordinary browsers", () => {
   global.fetch = jest.fn();
   render(<ArtoroNativeBridge />);
@@ -84,6 +84,27 @@ test("confirmation belongs only to the responding phone and signed-in account", 
   })}));
   expect(nativeLinkState("owner").confirmed).toBe(true);
   expect(nativeLinkState("other").confirmed).toBe(false);
-  window.dispatchEvent(new Event("artoro-disabled"));
+  expect(window.dispatchEvent(new Event("artoro-disable-current", { cancelable: true }))).toBe(false);
+  expect(channel.postMessage).toHaveBeenLastCalledWith(JSON.stringify({type:"artoro.signout"}));
+  expect(nativeLinkState("owner").disabled).toBe(true);
+  expect(nativeLinkState("other").disabled).toBe(false);
+  window.dispatchEvent(new Event("focus"));
+  connectPhone();
+  expect(fetch).toHaveBeenCalledTimes(1);
   expect(nativeLinkState("owner").confirmed).toBe(false);
+});
+test("phone opt-out survives sign-in and remount until local activation", async () => {
+  localStorage.setItem("artoro:push:phone:owner", "off");
+  global.fetch = jest.fn().mockResolvedValue({ ok:true, json:async () => ({code:"A".repeat(43)}) });
+  const view = render(<ArtoroNativeBridge />);
+  connectPhone();
+  mockUser = null; view.rerender(<ArtoroNativeBridge />);
+  mockUser = {id:"owner"}; view.rerender(<ArtoroNativeBridge />);
+  view.unmount();
+  render(<ArtoroNativeBridge />);
+  connectPhone();
+  expect(fetch).not.toHaveBeenCalled();
+  await act(async () => { window.dispatchEvent(new Event("artoro-enable-current", {cancelable:true})); });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledWith("/api/android-push/native",expect.objectContaining({ body: JSON.stringify({action:"enable"}) }));
 });
