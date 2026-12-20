@@ -2951,6 +2951,47 @@ def _egx_quote_metadata(quote: Optional[Dict[str, Any]], session: Dict[str, Any]
     }
 
 
+def _egx_strategy_context(sb, symbols=None, sharia_only=False):
+    """Read only current signals, never infer open status from a Telegram receipt."""
+    if not _ALLOW_RECOMMENDATIONS_CTX.get():
+        return {}
+    wanted = {_normalize_symbol(s) for s in symbols or [] if s}
+    signals, missing = [], []
+    for label, table, column, key, projection in (
+        ("لحظية", "bot_states", "bot_id", "scanner_alerts", "items:state->active_signals"),
+        ("قصيرة", "short_swing_checkpoints", "checkpoint_key", "short_swings_latest", "items:payload->swings->active_trades"),
+    ):
+        try:
+            rows = sb.from_(table).select(projection).eq(column, key).limit(1).execute().data
+            items = rows[0]["items"]
+            if not isinstance(items, list):
+                raise ValueError("invalid signal snapshot")
+            for item in items:
+                sym = _normalize_symbol(item.get("symbol") or "")
+                if not sym or (wanted and sym not in wanted):
+                    continue
+                if label == "لحظية" and item.get("delivered") is not True:
+                    continue
+                if item.get("status", "active") not in ("active", "open") or item.get("exit_date"):
+                    continue
+                if sharia_only and not is_sharia_compliant(sym, market="EGX"):
+                    continue
+                signals.append(dict(
+                    {k: item[k] for k in ("entry_date", "entry_time", "updated_at", "scanner_type",
+                     "entry_price", "target_1", "target_2", "target_price", "stop_loss", "t1_reached") if k in item},
+                    symbol=sym, timeframe=label, status="active"))
+        except Exception:
+            missing.append(label)
+    return {"strategy_signals": signals, "unavailable_strategies": missing,
+            "strategy_note_ar": "اذكر الإشارة النشطة وتوقيتها وإطارها عند تحليل السهم وفسّر اختلافها عن الاتجاه العام. إشارة الارتداد ليست إثبات تجميع. التوصيات التقليدية وحصيلة عددها منفصلة عن هذه الإشارات. لا تنفِ إشارة عند تعذر المصدر."}
+
+
+def _signals_for_stock(context, sym):
+    if not context:
+        return {}
+    return {**context, "strategy_signals": [r for r in context["strategy_signals"] if r["symbol"] == sym]}
+
+
 def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[str, Any]:
     grouped_syms = _group_symbols_by_exchange(symbols, market=market)
     if not grouped_syms:
@@ -3095,6 +3136,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
             except Exception:
                 pass
 
+        strategies = _egx_strategy_context(sb, egx_syms) if egx_syms else {}
         for sym in egx_syms:
             meta_row = stocks_meta_map.get(sym, {})
             canon_row = CANONICAL_EGX_STOCK_NAMES.get(sym) or {}
@@ -3288,6 +3330,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 "distribution_score": dist_score,
                 "consecutive_acc_days": wyckoff_info.get("consecutive_acc_days"),
                 "verdict": verdict,
+                **_signals_for_stock(strategies, sym),
                 "has_active_recommendation": sym in rec_by_sym,
                 **(
                     {
@@ -4050,6 +4093,7 @@ def _sync_get_stock_levels_for_market(
             pass
 
     egx_session = get_exchange_session_state("EGX")
+    strategies = _egx_strategy_context(sb, syms) if syms and eff_allow_recs and exchange_code == "EGX" else {}
     egx_quotes = _egx_session_quotes(syms) if exchange_code == "EGX" and egx_session["is_live_session"] else {}
     for sym in syms:
         rows = rows_by_sym.get(sym, [])
@@ -4203,6 +4247,7 @@ def _sync_get_stock_levels_for_market(
             "target_1": resistance_1,
             "target_2": resistance_2,
             "entry_zone": entry_zone,
+            **_signals_for_stock(strategies, sym),
             "has_active_recommendation": has_rec,
             "active_recommendation": rec_data,
             **lvl_ctx,
@@ -4875,11 +4920,10 @@ def _sync_get_recommendations(
         "sharia_only": sharia_only,
         "recommendations": recs,
     }
+    if status in ("open", "all"):
+        egx_out.update(_egx_strategy_context(sb, symbols, sharia_only))
     if open_count == 0 and (recs or status in ("all", "open")):
-        egx_out["open_status_note"] = (
-            "⚠️ لا توجد حالياً أي توصية رسمية مفتوحة (open_count = 0)؛ "
-            "أي صفوف واردة هنا هي صفقات تاريخية مغلقة فقط ويُمنع تماماً وصفها بأنها «مفتوحة حالياً»."
-        )
+        egx_out["open_status_note"] = "لا توجد توصية مفتوحة ضمن نتائج scan_results فقط. راجع إشارات الاستراتيجيات المنفصلة قبل الإجابة."
     return egx_out
 
 
@@ -5775,6 +5819,7 @@ def _sync_get_accumulation_stocks(
         "exchange": "EGX",
         "currency": currency,
         "accumulation_stocks": stocks,
+        "coverage_note_ar": "غياب السهم عن النتائج لا ينفي التجميع. اذكر تاريخ المسح وحدوده وافصل بين التجميع وإشارات التداول.",
         "stocks": stocks,
     }
     if has_temporal_gap_egx:
