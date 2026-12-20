@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { recordPushStage } from "@/lib/native-push-telemetry";
 import { useAuth } from "@/contexts/AuthContext";
 
 let linkedUser: string | null = null;
@@ -16,14 +17,14 @@ export function nativeLinkState(userId: string) {
 
 function recordOpen() {
   try {
-    if (localStorage.getItem("artoro_open_recorded")) return;
+    if (localStorage.getItem("artoro_open_recorded_v2")) return;
     const visitor = localStorage.getItem("artoro_open_id") || crypto.randomUUID();
     localStorage.setItem("artoro_open_id", visitor);
     void fetch("/api/android-apk-download", {
       method: "POST", credentials: "omit", keepalive: true,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ event: "native_open", visitor_id: visitor }),
-    }).then(r => { if (r.ok) localStorage.setItem("artoro_open_recorded", "1"); }).catch(() => {});
+    }).then(r => { if (r.ok) localStorage.setItem("artoro_open_recorded_v2", "1"); }).catch(() => {});
   } catch { /* Storage may be unavailable. */ }
 }
 
@@ -87,9 +88,11 @@ export default function ArtoroNativeBridge() {
         signingOut = false; paused = false; retries = 0; return;
       }
       if (!channel || signingOut) return;
+      recordPushStage("signed_in");
       if ((linked && linked !== current.id) || (pending && pending.user !== current.id)) disconnect();
       const choice = preference(current.id);
       if (choice === "off") {
+        recordPushStage("local_opt_out");
         if (linked || pending) disconnect();
         return;
       }
@@ -104,6 +107,7 @@ export default function ArtoroNativeBridge() {
           headers: { "Content-Type": "application/json" }, signal: controller.signal, body: JSON.stringify({ action }),
         });
         if (!response.ok) {
+          recordPushStage(response.status === 409 ? "account_opt_out" : response.status === 401 ? "auth_required" : "grant_failed");
           if (response.status === 409 && current.id === identity.current.id) paused = true;
           if (response.status >= 500 || response.status === 429) retryLater();
           return;
@@ -114,13 +118,14 @@ export default function ArtoroNativeBridge() {
           if (channel !== port.current) return;
           const requestId = crypto.randomUUID();
           pending = { requestId, user: current.id, channel };
+          recordPushStage("grant_issued");
           deadline = setTimeout(() => {
-            if (pending?.requestId === requestId) { pending = null; retryLater(); }
+            if (pending?.requestId === requestId) { pending = null; recordPushStage("native_timeout"); retryLater(); }
           }, 45000);
           channel.postMessage(JSON.stringify({ type: "artoro.enroll", grant: result.code, requestId }));
         }
       } catch {
-        retryLater();
+        recordPushStage("network_error"); retryLater();
       } finally {
         clearTimeout(timer); busy = false;
         if (!stopped && (identity.current.id !== current.id || channel !== port.current)) void sync.current();
@@ -130,7 +135,7 @@ export default function ArtoroNativeBridge() {
       if (event.origin !== "https://egxbots.com" || event.data !== "artoro.native.ready.v1" ||
           !event.ports?.[0]) return;
       clearTimeout(deadline); clearTimeout(retry); retry = undefined; retries = 0;
-      paused = false; nativeReady = true; linkedUser = null; recordOpen();
+      paused = false; nativeReady = true; linkedUser = null; recordOpen(); recordPushStage("native_ready");
       port.current?.close();
       port.current = event.ports[0];
       pending = null;
@@ -142,6 +147,7 @@ export default function ArtoroNativeBridge() {
           clearTimeout(deadline);
           linked = result.ok === true ? pending.user : null;
           linkedUser = linked;
+          recordPushStage(linked ? "linked" : "native_failed_unknown");
           if (linked) retries = 0;
           else paused = true; // The APK also reports permission denial as false.
           pending = null;

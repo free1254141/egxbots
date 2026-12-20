@@ -32,13 +32,16 @@ export async function GET(req: NextRequest) {
     if (auth instanceof Response) return auth;
     const db = getSupabaseServiceClient();
     const cutoff = new Date(Date.now() - ACTIVE_DAYS * 86_400_000).toISOString();
-    const [allDevices, eventsRes, apkRes, opens] = await Promise.all([
+    const [allDevices, eventsRes, apkRes, opens, stages] = await Promise.all([
       listNativeDevices(db),
       db.from("market_cache").select("payload,computed_at").eq("country", "ARTORO_PUSH")
         .like("cache_key", "artoro_push_event_%").order("computed_at", { ascending: false }).limit(100),
       db.from("market_cache").select("payload,computed_at", { count: "exact" }).eq("country", "ARTORO_APK")
         .like("cache_key", "artoro_apk_download_%").order("computed_at", { ascending: false }).limit(2000),
       db.from("market_cache").select("cache_key", { count: "exact", head: true }).eq("country", "ARTORO_OPEN"),
+      db.from("market_cache").select("payload,computed_at").eq("country", "ARTORO_PUSH_STAGE")
+        .gte("computed_at", new Date(Date.now() - 7 * 86400000).toISOString())
+        .order("computed_at", { ascending: false }).limit(2000),
     ]);
     const devices = allDevices
       .sort((a, b) => String(b.seen_at).localeCompare(String(a.seen_at)))
@@ -107,6 +110,14 @@ export async function GET(req: NextRequest) {
         last7: apkRows.filter((row) => row.computed_at && new Date(row.computed_at).getTime() >= weekCutoff).length,
         by_source: bySource,
         recent: recentDownloads,
+      },
+      enrollment_diagnostics: {
+        available: !stages.error,
+        // Client-reported observations, not Firebase delivery or unique hardware counts.
+        recent: (stages.data || []).map((row: any) => ({
+          stage: row.payload?.stage, day: row.payload?.day, at: row.computed_at,
+        })),
+        limited: (stages.data || []).length === 2000,
       },
       devices,
       events: events.slice(0, 60),

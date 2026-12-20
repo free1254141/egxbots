@@ -28,6 +28,23 @@ export async function POST(req: NextRequest) {
       timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit",
     }).format(now);
     const db = getSupabaseServiceClient();
+    if (body.event === "push_stage") {
+      const stages = ["native_ready", "signed_in", "local_opt_out", "account_opt_out",
+        "auth_required", "grant_failed", "grant_issued", "native_timeout", "network_error",
+        "linked", "native_failed_unknown"];
+      if (!origin || visitor === "anonymous" || !stages.includes(String(body.stage))) {
+        return NextResponse.json({ ok: false }, { status: 400, headers: NO_STORE });
+      }
+      const { error } = await db.from("market_cache").upsert({
+        cache_key: `artoro_stage_${day}_${visitor}_${body.stage}`,
+        country: "ARTORO_PUSH_STAGE", payload: { stage: body.stage, day },
+        computed_at: now.toISOString(),
+      }, { onConflict: "cache_key,country", ignoreDuplicates: true });
+      return NextResponse.json({ ok: !error }, { status: error ? 503 : 200, headers: NO_STORE });
+    }
+    if (body.event && body.event !== "native_open") {
+      return NextResponse.json({ ok: false }, { status: 400, headers: NO_STORE });
+    }
     if (body.event === "native_open") {
       if (!origin || visitor === "anonymous") return NextResponse.json({ ok: false }, { status: 400, headers: NO_STORE });
       const { error } = await db.from("market_cache").upsert({

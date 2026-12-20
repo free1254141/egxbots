@@ -1,9 +1,10 @@
 /** @jest-environment jsdom */
 import { act, render, waitFor } from "@testing-library/react";
 import ArtoroNativeBridge, { nativeLinkState } from "../ArtoroNativeBridge";
+jest.mock("@/lib/native-push-telemetry", () => ({ recordPushStage: jest.fn() }));
 let mockUser: { id: string } | null = { id: "owner" };
 jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: mockUser, loading: false }) }));
-beforeEach(() => { localStorage.clear(); localStorage.setItem("artoro_open_recorded", "1"); mockUser = { id: "owner" }; Object.defineProperty(crypto, "randomUUID", { configurable: true, value: () => "request-1" }); });
+beforeEach(() => { localStorage.clear(); localStorage.setItem("artoro_open_recorded_v2", "1"); mockUser = { id: "owner" }; Object.defineProperty(crypto, "randomUUID", { configurable: true, value: () => "request-1" }); });
 test("ignores channels from foreign origins and does not query the server in ordinary browsers", () => {
   global.fetch = jest.fn();
   render(<ArtoroNativeBridge />);

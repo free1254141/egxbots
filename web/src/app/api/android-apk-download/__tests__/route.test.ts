@@ -21,3 +21,21 @@ test("first open uses one idempotent anonymous key per browser, separate from cl
   expect(keys[0]).toBe(keys[1]);
   expect(keys[1]).not.toBe(keys[2]);
 });
+
+test("bounded diagnostics reject arbitrary stages and store no raw device or account data", async () => {
+  mockUpsert.mockClear();
+  const request = (stage: string, origin = "https://egxbots.com") => POST(new NextRequest("https://egxbots.com/api/android-apk-download", {
+    method: "POST", headers: { origin, "content-type": "application/json" },
+    body: JSON.stringify({ event: "push_stage", stage, visitor_id: "browser-123" }),
+  }));
+  expect((await request("arbitrary-secret")).status).toBe(400);
+  expect((await request("linked", "https://evil.example")).status).toBe(403);
+  expect(mockUpsert).not.toHaveBeenCalled();
+  expect((await request("native_failed_unknown")).status).toBe(200);
+  const row = mockUpsert.mock.calls[0][0];
+  expect(row.country).toBe("ARTORO_PUSH_STAGE");
+  expect(row.payload.stage).toBe("native_failed_unknown");
+  expect(JSON.stringify(row)).not.toContain("browser-123");
+  mockUpsert.mockResolvedValueOnce({ error: { message: "offline" } });
+  expect((await request("linked")).status).toBe(503);
+});

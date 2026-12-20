@@ -29,6 +29,7 @@ type AdminData = {
     by_source: Record<string, number>;
     recent: Array<{ at: string | null; source: string; day: string }>;
   };
+  enrollment_diagnostics?: { available: boolean; limited: boolean; recent: Array<{ stage: string; day: string; at: string }> };
   devices: AdminDevice[];
   events: AdminEvent[];
 };
@@ -146,7 +147,25 @@ export default function AndroidPushAdminClient() {
               </div>
             </section>
 
-            {data.apk_downloads && (
+            {data.enrollment_diagnostics && <section className="rounded-xl border p-4 my-4" dir="rtl">
+        <h2 className="font-bold">تشخيص ربط إشعارات التطبيق</h2>
+        <p>مراحل أبلغ عنها التطبيق خلال آخر ٧ أيام. لا تثبت اكتمال التحميل أو عدد الأجهزة الفعلية. النسخ القديمة قد لا تحدد سبب فشل الربط.</p>
+        {!data.enrollment_diagnostics.available ? <p>تعذر تحميل التشخيص</p> :
+          <ul>{Object.entries(data.enrollment_diagnostics.recent.reduce((acc, item) => {
+            acc[item.stage] = (acc[item.stage] || 0) + 1; return acc;
+          }, {} as Record<string, number>)).map(([stage, count]) => <li key={stage}>{({
+            native_ready: "فتح التطبيق ووصول الجسر", signed_in: "تسجيل الدخول",
+            local_opt_out: "الإشعارات موقوفة على الهاتف", account_opt_out: "الإشعارات موقوفة للحساب",
+            auth_required: "يلزم تسجيل الدخول", grant_failed: "فشل إصدار إذن الربط",
+            grant_issued: "بدأ الربط الأصلي وطلب الإذن والتوكن",
+            native_timeout: "انتهت مهلة رد التطبيق", network_error: "خطأ اتصال",
+            linked: "أكد التطبيق نجاح الربط", native_failed_unknown: "فشل أصلي دون سبب مفصل",
+          } as Record<string, string>)[stage] || stage}: {count}</li>)}</ul>}
+        <ul>{data.enrollment_diagnostics.recent.slice(0, 15).map((item, index) =>
+          <li key={index}>{fmt(item.at)} — {item.stage}</li>)}</ul>
+        {data.enrollment_diagnostics.limited && <p>المعروض أحدث ٢٠٠٠ سجل فقط</p>}
+      </section>}
+      {data.apk_downloads && (
               <section className="space-y-3 rounded-2xl border-2 border-black p-4 dark:border-white">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-black">تحميلات تطبيق ARTORO (APK)</h2>
