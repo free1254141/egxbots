@@ -1518,8 +1518,9 @@ def _versioned_analysis_storage_key(cache_key: str, **scope: Any) -> str:
 def _bypass_stock_answer_cache(cache_key: str, market: str) -> bool:
     return (
         normalize_exchange_code(market) == "EGX"
-        and cache_key.startswith(("vip_stock_", "vip_compare_", "vip_fair_value_"))
-        and is_egx_live_session()
+        and (cache_key in ("vip_open_recommendations", "vip_accumulation")
+             or (cache_key.startswith(("vip_stock_", "vip_compare_", "vip_fair_value_"))
+                 and is_egx_live_session()))
     )
 
 
