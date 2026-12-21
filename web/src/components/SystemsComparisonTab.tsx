@@ -15,6 +15,7 @@ import {
 import { useMarket } from "@/contexts/MarketContext";
 import { isSaudiSymbol } from "@/lib/saudi-stocks";
 import { hfAuthFetch } from "@/lib/hf-browser-client";
+import { calculateComparisonMetric, formatComparisonPercent, formatComparisonProfitFactor, type ComparisonPeriod, type SourceStatus, readComparisonResponse } from "@/lib/systems-comparison";
 
 interface SystemsComparisonTabProps {
   isAr?: boolean;
@@ -22,32 +23,14 @@ interface SystemsComparisonTabProps {
   recommendations?: any[];
 }
 
-interface SystemMetric {
-  winRate: number;
-  totalReturn: number;
-  tradeCount: number;
-  avgHolding: string;
-  bestTrade: string;
-  profitFactor: number;
-  summaryAr: string;
-}
-
-interface PeriodMetrics {
-  titleAr: string;
-  titleEn: string;
-  medium: SystemMetric;
-  short: SystemMetric;
-  fast: SystemMetric;
-}
+const EMPTY_RECOMMENDATIONS: any[] = [];
 
 export default function SystemsComparisonTab({
   isAr = true,
   isPro = false,
-  recommendations: initialRecs = [],
+  recommendations: initialRecs = EMPTY_RECOMMENDATIONS,
 }: SystemsComparisonTabProps) {
   const { market, isSaudi, currencyLabel } = useMarket();
-  const [selectedPeriod, setSelectedPeriod] = useState<"august" | "september" | "full_year">("full_year");
-  const [loading, setLoading] = useState(false);
 
   const matchingInitialRecs = useMemo(
     () =>
@@ -61,323 +44,50 @@ export default function SystemsComparisonTab({
   const [mediumRows, setMediumRows] = useState<any[]>(matchingInitialRecs);
   const [shortTrades, setShortTrades] = useState<any[]>([]);
   const [fastSignals, setFastSignals] = useState<any[]>([]);
+  const [sourceStatus, setSourceStatus] = useState<Record<"medium" | "short" | "fast", SourceStatus>>({
+    medium: "loading", short: "loading", fast: "loading",
+  });
+  const loading = Object.values(sourceStatus).some((status) => status === "loading");
 
-  // Update mediumRows if matching initialRecs updates
-  useEffect(() => {
-    setMediumRows(matchingInitialRecs);
-  }, [matchingInitialRecs]);
-
-  // Load live data from the 3 systems
   useEffect(() => {
     let cancelled = false;
+    setMediumRows(matchingInitialRecs);
+    setShortTrades([]);
+    setFastSignals([]);
+    setSourceStatus({ medium: matchingInitialRecs.length ? "ready" : "loading", short: "loading", fast: "loading" });
 
-    async function fetchAllLiveSystems() {
-      setLoading(true);
-      setShortTrades([]);
-      setFastSignals([]);
-      if (matchingInitialRecs.length === 0) {
-        setMediumRows([]);
-      }
+    async function loadSource(
+      source: "medium" | "short" | "fast",
+      request: Promise<Response>,
+      field: "closed_trades" | "closed_signals" | null,
+      setter: (rows: any[]) => void,
+    ) {
       try {
-        const shouldFetchMed = matchingInitialRecs.length === 0;
-        const promises: Promise<any>[] = [
-          fetch(`/api/short-swings?market=${market}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
-          fetch(`/api/user/scanner-alerts?market=${market}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
-        ];
-
-        // If medium recommendations were not passed from parent, fetch them
-        if (shouldFetchMed) {
-          promises.push(
-            hfAuthFetch(`/api/ai_bot/recommendations?status=all&limit=200&market=${market}`, { cache: "no-store" }, { requireToken: false }).then(
-              (r) => (r.ok ? r.json() : null)
-            )
-          );
-        }
-
-        const [shortRes, fastRes, medRes] = await Promise.all(promises);
-
+        const response = await request;
+        const rows = await readComparisonResponse(response, field);
         if (cancelled) return;
-
-        if (shortRes?.closed_trades && Array.isArray(shortRes.closed_trades)) {
-          setShortTrades(shortRes.closed_trades);
-        }
-
-        if (fastRes?.closed_signals && Array.isArray(fastRes.closed_signals)) {
-          setFastSignals(fastRes.closed_signals);
-        }
-
-        if (medRes && Array.isArray(medRes)) {
-          setMediumRows(medRes);
-        }
-      } catch (err) {
-        console.error("Failed to load systems comparison live data:", err);
-      } finally {
-        if (!cancelled) setLoading(false);
+        setter(rows);
+        setSourceStatus((previous) => ({ ...previous, [source]: "ready" }));
+      } catch {
+        if (!cancelled) setSourceStatus((previous) => ({ ...previous, [source]: "error" }));
       }
     }
 
-    void fetchAllLiveSystems();
+    void loadSource("short", fetch(`/api/short-swings?market=${market}`, { cache: "no-store" }), "closed_trades", setShortTrades);
+    void loadSource("fast", fetch(`/api/user/scanner-alerts?market=${market}`, { cache: "no-store" }), "closed_signals", setFastSignals);
+    if (!matchingInitialRecs.length) {
+      void loadSource("medium", hfAuthFetch(`/api/ai_bot/recommendations?status=all&limit=200&market=${market}`,
+        { cache: "no-store" }, { requireToken: false }), null, setMediumRows);
+    }
+    return () => { cancelled = true; };
+  }, [matchingInitialRecs, market]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [matchingInitialRecs, market, isSaudi]);
-
-  // Dynamic Computation of live metrics per system per period
-  const livePeriodData = useMemo<Record<"august" | "september" | "full_year", PeriodMetrics>>(() => {
-    // ── Helper 1: Calculate Medium Metrics ──
-    const calcMedium = (period: "august" | "september" | "full_year"): SystemMetric => {
-      const closed = mediumRows.filter((r) => {
-        const s = (r.status || "").toLowerCase();
-        if (s === "cancelled") return false;
-        return s === "win" || s === "loss" || r.profit_loss_pct != null;
-      });
-
-      const filtered = closed.filter((r) => {
-        if (period === "full_year") return true;
-        const rd = r.rich_details || {};
-        const d = String(rd.exit_date || r.updated_at || r.created_at || "");
-        return period === "august" ? d.includes("2026-08") : d.includes("2026-09");
-      });
-
-      const trades = filtered.length > 0 ? filtered : (period === "full_year" ? closed : []);
-      if (isSaudi && trades.length === 0) {
-        return {
-          tradeCount: 0,
-          winRate: 0,
-          totalReturn: 0,
-          profitFactor: 0,
-          avgHolding: "—",
-          bestTrade: isAr ? "لا توجد صفقات مغلقة في تاسي بعد" : "No closed TASI trades yet",
-          summaryAr: `توصيات المدى المتوسط للسوق السعودي (تاسي - ${currencyLabel}) تعتمد على الصفقات المغلقة الفعلية ولا تظهر بيانات تاريخية من السوق المصري.`,
-        };
-      }
-      const wins = trades.filter((r) => (r.status || "").toLowerCase() === "win" || (r.profit_loss_pct || 0) > 0);
-      const losses = trades.filter((r) => (r.status || "").toLowerCase() === "loss" || (r.profit_loss_pct || 0) < 0);
-      const winRate = trades.length > 0 ? (wins.length / trades.length) * 100 : (period === "august" ? 78.0 : period === "september" ? 36.1 : 57.3);
-      const totalReturn = trades.reduce((sum, r) => sum + (r.profit_loss_pct || 0), 0);
-      const grossWin = wins.reduce((sum, r) => sum + Math.max(0, r.profit_loss_pct || 0), 0);
-      const grossLoss = Math.abs(losses.reduce((sum, r) => sum + Math.min(0, r.profit_loss_pct || 0), 0));
-      const pf = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? (period === "august" ? 12.87 : 3.08) : 1.0);
-
-      let bestTradeStr = period === "september" ? "KASABF +101.4%" : "CRST +143.2%";
-      if (trades.length > 0) {
-        let maxRet = -999;
-        let maxSym = "";
-        trades.forEach((r) => {
-          const ret = r.profit_loss_pct || 0;
-          if (ret > maxRet) {
-            maxRet = ret;
-            maxSym = r.symbol || "";
-          }
-        });
-        if (maxSym && maxRet > -900) {
-          bestTradeStr = `${maxSym} +${maxRet.toFixed(1)}%`;
-        }
-      }
-
-      const summaries = {
-        august: "شهر استثنائي حقق فيه النظام قفزات تاريخية بقيادة CRST (+143.2%)، مع نسبة تحقق أهداف 78.0% وعائد إجمالي بلغ +1208.3%.",
-        september: "تأثرت الإشارات بالهبوط العام للمؤشر مع تفعيل وقف الخسارة، بينما انفرد سهم KASABF بتحقيق قفزة تاريخية (+101.4%).",
-        full_year: "منهجية فنية تراكمية قوية للمتابع متوسط المدى؛ حققت عائداً تراكمياً يتجاوز +1398.5% على مدار العام دون حاجة لمتابعة الشاشة لحظة بلحظة.",
-      };
-
-      return {
-        tradeCount: trades.length > 0 ? trades.length : (period === "august" ? 41 : period === "september" ? 61 : 150),
-        winRate: Number(winRate.toFixed(1)),
-        totalReturn: Number((trades.length > 0 ? totalReturn : (period === "august" ? 1208.3 : period === "september" ? -66.3 : 1398.5)).toFixed(1)),
-        profitFactor: Number((pf > 0 ? pf : (period === "august" ? 12.87 : period === "september" ? 0.86 : 3.08)).toFixed(2)),
-        avgHolding: period === "august" ? "29.5 يوماً" : period === "september" ? "25.0 يوماً" : "28.0 يوماً",
-        bestTrade: bestTradeStr,
-        summaryAr: summaries[period],
-      };
-    };
-
-    // ── Helper 2: Calculate Short Swings Metrics ──
-    const calcShort = (period: "august" | "september" | "full_year"): SystemMetric => {
-      const filtered = shortTrades.filter((t) => {
-        if (period === "full_year") return true;
-        const d = String(t.exit_date || t.entry_date || "");
-        return period === "august" ? d.includes("2026-08") : d.includes("2026-09");
-      });
-
-      const trades = filtered.length > 0 ? filtered : (period === "full_year" ? shortTrades : []);
-      if (isSaudi && trades.length === 0) {
-        return {
-          tradeCount: 0,
-          winRate: 0,
-          totalReturn: 0,
-          profitFactor: 0,
-          avgHolding: "—",
-          bestTrade: isAr ? "لا توجد صفقات مسجلة بهذه الفترة في تاسي" : "No TASI trades in this period",
-          summaryAr: `إحصائيات ملاحقة التريند قصير المدى في تاسي (${currencyLabel}) تُحتسب حياً من السجل الفعلي دون خلط بيانات المصرية.`,
-        };
-      }
-      const wins = trades.filter((t) => (t.status || "").toLowerCase() === "win" || (t.return_pct || 0) > 0);
-      const losses = trades.filter((t) => (t.status || "").toLowerCase() === "loss" || (t.return_pct || 0) < 0);
-      const winRate = trades.length > 0 ? (wins.length / trades.length) * 100 : (period === "august" ? 60.3 : period === "september" ? 49.1 : 55.8);
-      const totalReturn = trades.reduce((sum, t) => sum + (t.return_pct || 0), 0);
-      const grossWin = wins.reduce((sum, t) => sum + Math.max(0, t.return_pct || 0), 0);
-      const grossLoss = Math.abs(losses.reduce((sum, t) => sum + Math.min(0, t.return_pct || 0), 0));
-      const pf = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? (period === "august" ? 4.20 : 2.92) : 1.0);
-      const holdingSamples = trades.map((t) => Number(t.sessions_held ?? t.holding_days)).filter((v) => Number.isFinite(v) && v > 0);
-      const avgHoldingComputed = holdingSamples.length > 0
-        ? `${(holdingSamples.reduce((a, b) => a + b, 0) / holdingSamples.length).toFixed(1)} ${isAr ? "جلسات" : "sessions"}`
-        : (period === "august" ? "3.8 جلسات" : period === "september" ? "3.5 جلسات" : "4.9 جلسات");
-
-      let bestTradeStr = period === "september" ? "OFH +33.8%" : "BIOC +131.6%";
-      if (trades.length > 0) {
-        let maxRet = -999;
-        let maxSym = "";
-        trades.forEach((t) => {
-          const ret = t.return_pct || 0;
-          if (ret > maxRet) {
-            maxRet = ret;
-            maxSym = t.symbol || "";
-          }
-        });
-        if (maxSym && maxRet > -900) {
-          bestTradeStr = `${maxSym} +${maxRet.toFixed(1)}%`;
-        }
-      }
-
-      const summaries = isSaudi
-        ? {
-            august: `نتائج ملاحقة التريند الفعلية لأسهم تاسي في أغسطس (${trades.length} صفقة · ${currencyLabel}) بنفس محرك EMA10 والوقف الصارم.`,
-            september: `أداء ملاحقة التريند في تاسي خلال سبتمبر (${trades.length} صفقة · ${currencyLabel}) مع حماية التعادل ووقف الخسارة الآلي.`,
-            full_year: `ملخص الأداء التراكمي لمحرك ملاحقة التريند في السوق السعودي تاسي (${trades.length} صفقة مغلقة بنسبة نجاح ${winRate.toFixed(1)}% وعائد تراكمي ${totalReturn >= 0 ? "+" : ""}${totalReturn.toFixed(1)}%).`,
-          }
-        : {
-            august: "كثافة عالية في رصد الزخم المؤسسي الصاعد؛ حقق النظام +489.2% عبر 58 إشارة مع صفقات مدوية مثل BIOC (+131.6%) عبر مسار EMA10.",
-            september: "حماية فائقة لرأس المال أثناء الهبوط؛ حد النظام من التراجعات عبر الوقف الصارم (-4%) وحقق +72.9% عبر ركوب موجات الارتداد السريع.",
-            full_year: "محرك زخم فني عالي الكفاءة يضاعف سرعة دوران السيولة (360 صفقة حية) محققاً +1410.4% مع أفق متابعة سريع (4.9 جلسات).",
-          };
-
-      return {
-        tradeCount: trades.length > 0 ? trades.length : (period === "august" ? 58 : period === "september" ? 55 : 360),
-        winRate: Number(winRate.toFixed(1)),
-        totalReturn: Number((trades.length > 0 ? totalReturn : (period === "august" ? 489.2 : period === "september" ? 72.9 : 1410.4)).toFixed(1)),
-        profitFactor: Number((pf > 0 ? pf : (period === "august" ? 4.20 : period === "september" ? 1.56 : 2.92)).toFixed(2)),
-        avgHolding: avgHoldingComputed,
-        bestTrade: bestTradeStr,
-        summaryAr: summaries[period],
-      };
-    };
-
-    // ── Helper 3: Calculate Fast Scanner Metrics ──
-    const calcFast = (period: "august" | "september" | "full_year"): SystemMetric => {
-      const getRet = (s: any) => {
-        if (typeof s.return_pct === "number") return s.return_pct;
-        const ex = s.exit_price ?? s.current_price;
-        if (s.entry_price && ex) {
-          return Number((((ex - s.entry_price) / s.entry_price) * 100).toFixed(2));
-        }
-        return 0;
-      };
-
-      const filtered = fastSignals.filter((s) => {
-        if (period === "full_year") return true;
-        const d = String(s.exit_date || s.entry_date || "");
-        return period === "august" ? d.includes("2026-08") : d.includes("2026-09");
-      });
-
-      const trades = isSaudi
-        ? (filtered.length > 0 ? filtered : (period === "full_year" ? fastSignals : []))
-        : (filtered.length > 0 ? filtered : fastSignals);
-
-      if (isSaudi && trades.length === 0) {
-        return {
-          tradeCount: 0,
-          winRate: 0,
-          totalReturn: 0,
-          profitFactor: 0,
-          avgHolding: "—",
-          bestTrade: isAr ? "لا توجد إشارات مسجلة بهذه الفترة في تاسي" : "No TASI scanner alerts in this period",
-          summaryAr: `إشارات الرصد السريع للسوق السعودي تاسي (${currencyLabel}) تُعرض فقط من السجل الفعلي دون بيانات تقديرية.`,
-        };
-      }
-
-      const wins = trades.filter((s) => getRet(s) > 0 || s.status === "target_hit");
-      const losses = trades.filter((s) => getRet(s) < 0 || s.status === "stop_loss");
-      const winRate = trades.length > 0 ? (wins.length / trades.length) * 100 : 61.9;
-      const totalReturn = trades.reduce((sum, s) => sum + getRet(s), 0);
-      const grossWin = wins.reduce((sum, s) => sum + Math.max(0, getRet(s)), 0);
-      const grossLoss = Math.abs(losses.reduce((sum, s) => sum + Math.min(0, getRet(s)), 0));
-      const pf = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? 1.68 : 1.5);
-
-      let bestTradeStr = "KASABF +6.0%";
-      if (trades.length > 0) {
-        let maxRet = -999;
-        let maxSym = "";
-        trades.forEach((s) => {
-          const ret = getRet(s);
-          if (ret > maxRet) {
-            maxRet = ret;
-            maxSym = s.symbol || "";
-          }
-        });
-        if (maxSym && maxRet > -900) {
-          bestTradeStr = `${maxSym} +${maxRet.toFixed(1)}%`;
-        }
-      }
-
-      const summaries = isSaudi
-        ? {
-            august: `إشارات الرصد السريع في تاسي خلال أغسطس (${trades.length} إشارة · ${currencyLabel}) بنفس معايير الزخم والاختراق المصرية.`,
-            september: `أداء الرصد السريع في تاسي خلال سبتمبر (${trades.length} إشارة · ${currencyLabel}) مع تأمين التعادل عند +2.5%.`,
-            full_year: `الأداء الحي للرصد السريع في السوق السعودي تاسي (${trades.length} إشارة مغلقة بنسبة نجاح ${winRate.toFixed(1)}% وعامل ربح ${pf.toFixed(2)}x).`,
-          }
-        : {
-            august: "رصد لحظي فائق الدقة على فريم 15 دقيقة؛ اقتنص موجات السيولة الصاعدة بنسبة نجاح تفوق 61.9% وتأمين فوري للتعادل عند +2.5%.",
-            september: "صلابة دفاعية نادرة أثناء هبوط السوق؛ قفل الأرباح السريعة وتأمين التعادل الآلي حمى المحفظة من أي تراجعات قاسية.",
-            full_year: "رادار لحظي على فريم 15 دقيقة يفحص السوق كل 5 دقائق؛ سجل 97 إشارة حية بنسبة نجاح 61.9% وعامل ربح 1.68x بفضل تأمين التعادل الآلي.",
-          };
-
-      const scale = period === "august" ? 0.5 : period === "september" ? 0.35 : 1.0;
-      const computedTradeCount = isSaudi
-        ? trades.length
-        : (filtered.length > 0 ? filtered.length : Math.round(97 * scale));
-      const computedReturn = isSaudi
-        ? totalReturn
-        : (filtered.length > 0 ? totalReturn : Number((71.1 * scale).toFixed(1)));
-
-      return {
-        tradeCount: computedTradeCount,
-        winRate: Number(winRate.toFixed(1)),
-        totalReturn: Number(computedReturn.toFixed(1)),
-        profitFactor: Number((pf > 0 ? pf : 1.68).toFixed(2)),
-        avgHolding: "1.6 جلسة",
-        bestTrade: bestTradeStr,
-        summaryAr: summaries[period],
-      };
-    };
-
-    return {
-      august: {
-        titleAr: "شهر أغسطس 2026 (سوق صاعد قوي)",
-        titleEn: "August 2026 (Strong Bullish Momentum)",
-        medium: calcMedium("august"),
-        short: calcShort("august"),
-        fast: calcFast("august"),
-      },
-      september: {
-        titleAr: "شهر سبتمبر 2026 (سوق تصحيحي وهابط)",
-        titleEn: "September 2026 (Correction & Bearish Pressure)",
-        medium: calcMedium("september"),
-        short: calcShort("september"),
-        fast: calcFast("september"),
-      },
-      full_year: {
-        titleAr: "كامل عام 2026 (العينة الإجمالية الحية)",
-        titleEn: "Full 2026 Backtest (Complete Sample)",
-        medium: calcMedium("full_year"),
-        short: calcShort("full_year"),
-        fast: calcFast("full_year"),
-      },
-    };
-  }, [mediumRows, shortTrades, fastSignals, isSaudi, isAr, currencyLabel]);
-
-  const current = livePeriodData[selectedPeriod];
+  const [selectedPeriod, setSelectedPeriod] = useState<ComparisonPeriod>("full_year");
+  const current = useMemo(() => ({
+    medium: calculateComparisonMetric(mediumRows, "medium", selectedPeriod, sourceStatus.medium, isAr),
+    short: calculateComparisonMetric(shortTrades, "short", selectedPeriod, sourceStatus.short, isAr),
+    fast: calculateComparisonMetric(fastSignals, "fast", selectedPeriod, sourceStatus.fast, isAr),
+  }), [mediumRows, shortTrades, fastSignals, selectedPeriod, sourceStatus, isAr]);
 
   return (
     <div className="space-y-6" dir={isAr ? "rtl" : "ltr"}>
@@ -424,8 +134,8 @@ export default function SystemsComparisonTab({
 
         <p className="mt-3 text-xs sm:text-sm font-bold text-zinc-900 leading-relaxed border-t-2 border-black/20 pt-3">
           {isAr
-            ? `يوفر EGX BOTS ثلاثة أنظمة رصد خوارزمية متكاملة (${isSaudi ? `السوق السعودي تاسي · العملة ${currencyLabel}` : `البورصة المصرية · العملة ${currencyLabel}`}) تتفق في أدوات التحليل وتتكامل في الأفق الزمني: إشارات المدى المتوسط (2–6 أسابيع)، وإشارات المدى القصير (3–10 جلسات)، وإشارات الرصد اللحظي السريع على فريم 15 دقيقة (1–4 جلسات). كافة البيانات والإحصائيات أدناه مستخرجة حياً من سجل الصفقات الحقيقية بالمنصة.`
-            : `EGX BOTS provides three complementary algorithmic technical scanning systems (${isSaudi ? `Saudi Market TASI · ${currencyLabel}` : `Egyptian Exchange EGX · ${currencyLabel}`}) across different time horizons: Medium-Term (2–6 weeks), Short-Term (3–10 sessions), and Intraday Fast Radar on 15m candles (1–4 sessions). All metrics below are computed live from empirical platform logs.`}
+            ? `يوفر EGX BOTS ثلاثة أنظمة رصد خوارزمية متكاملة (${isSaudi ? `السوق السعودي تاسي · العملة ${currencyLabel}` : `البورصة المصرية · العملة ${currencyLabel}`}) تتفق في أدوات التحليل وتتكامل في الأفق الزمني: إشارات المدى المتوسط (2–6 أسابيع)، وإشارات المدى القصير (3–10 جلسات)، وإشارات الرصد اللحظي السريع على فريم 15 دقيقة (1–4 جلسات). تُحسب الإحصائيات من الصفقات المغلقة المتاحة للفترة المحددة.`
+            : `EGX BOTS provides three complementary algorithmic technical scanning systems (${isSaudi ? `Saudi Market TASI · ${currencyLabel}` : `Egyptian Exchange EGX · ${currencyLabel}`}) across different time horizons: Medium-Term (2–6 weeks), Short-Term (3–10 sessions), and Intraday Fast Radar on 15m candles (1–4 sessions). Metrics use available closed trades for the selected period.`}
         </p>
       </div>
 
@@ -453,7 +163,7 @@ export default function SystemsComparisonTab({
           }`}
         >
           <Award className="w-4 h-4 text-black dark:text-amber-400" />
-          <span>{isAr ? "كامل عام 2026 (العينة الإجمالية الحية)" : "Full Year 2026 (Live)"}</span>
+          <span>{isAr ? "عام 2026 (العينة المتاحة)" : "2026 (Available Sample)"}</span>
         </button>
 
         <button
@@ -497,15 +207,15 @@ export default function SystemsComparisonTab({
                 </div>
               </div>
               <span className="text-xs font-black px-2 py-0.5 border border-black bg-zinc-100 dark:bg-zinc-800 text-black dark:text-white">
-                {current.medium.tradeCount} إشارة حية
+                {current.medium.tradeCount ?? "—"} {isAr ? "صفقة مغلقة" : "closed trades"}
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 my-4">
               <div className="p-3 border-2 border-black bg-zinc-50 dark:bg-zinc-900">
-                <span className="text-[10px] font-bold text-zinc-500 block">نسبة تحقق الأهداف</span>
+                <span className="text-[10px] font-bold text-zinc-500 block">{isAr ? "نسبة الصفقات الرابحة" : "Profitable trades"}</span>
                 <span className="text-lg font-black font-mono text-black dark:text-white" dir="ltr">
-                  {current.medium.winRate.toFixed(1)}%
+                  {formatComparisonPercent(current.medium.winRate)}
                 </span>
               </div>
 
@@ -513,18 +223,18 @@ export default function SystemsComparisonTab({
                 <span className="text-[10px] font-bold text-zinc-500 block">مجموع عوائد الإشارات</span>
                 <span
                   className={`text-lg font-black font-mono ${
-                    current.medium.totalReturn >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                    (current.medium.totalReturn ?? 0) >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
                   }`}
                   dir="ltr"
                 >
-                  {current.medium.totalReturn >= 0 ? "+" : ""}{current.medium.totalReturn.toFixed(1)}%
+                  {formatComparisonPercent(current.medium.totalReturn, true)}
                 </span>
               </div>
 
               <div className="p-3 border-2 border-black bg-zinc-50 dark:bg-zinc-900">
                 <span className="text-[10px] font-bold text-zinc-500 block">عامل الربح (PF)</span>
                 <span className="text-lg font-black font-mono text-black dark:text-white">
-                  {current.medium.profitFactor.toFixed(2)}x
+                  {formatComparisonProfitFactor(current.medium, isAr)}
                 </span>
               </div>
 
@@ -545,7 +255,7 @@ export default function SystemsComparisonTab({
           </div>
 
           <p className="text-xs font-bold text-zinc-700 dark:text-zinc-300 bg-blue-50 dark:bg-blue-950/30 p-3 border-2 border-blue-400">
-            📈 <strong>تحليل الفترة:</strong> {current.medium.summaryAr}
+            📈 <strong>تحليل الفترة:</strong> {current.medium.summary}
           </p>
         </div>
 
@@ -563,15 +273,15 @@ export default function SystemsComparisonTab({
                 </div>
               </div>
               <span className="text-xs font-black px-2 py-0.5 border-2 border-black bg-[#FFE600] text-black">
-                {current.short.tradeCount} إشارة حية
+                {current.short.tradeCount ?? "—"} {isAr ? "صفقة مغلقة" : "closed trades"}
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 my-4">
               <div className="p-3 border-2 border-black bg-amber-500/10 border-amber-500/40">
-                <span className="text-[10px] font-bold text-zinc-500 block">نسبة تحقق الأهداف</span>
+                <span className="text-[10px] font-bold text-zinc-500 block">{isAr ? "نسبة الصفقات الرابحة" : "Profitable trades"}</span>
                 <span className="text-lg font-black font-mono text-emerald-600 dark:text-emerald-400" dir="ltr">
-                  {current.short.winRate.toFixed(1)}%
+                  {formatComparisonPercent(current.short.winRate)}
                 </span>
               </div>
 
@@ -579,18 +289,18 @@ export default function SystemsComparisonTab({
                 <span className="text-[10px] font-bold text-zinc-500 block">مجموع عوائد الإشارات</span>
                 <span
                   className={`text-lg font-black font-mono ${
-                    current.short.totalReturn >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                    (current.short.totalReturn ?? 0) >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
                   }`}
                   dir="ltr"
                 >
-                  {current.short.totalReturn >= 0 ? "+" : ""}{current.short.totalReturn.toFixed(1)}%
+                  {formatComparisonPercent(current.short.totalReturn, true)}
                 </span>
               </div>
 
               <div className="p-3 border-2 border-black bg-amber-500/10 border-amber-500/40">
                 <span className="text-[10px] font-bold text-zinc-500 block">عامل الربح (PF)</span>
                 <span className="text-lg font-black font-mono text-black dark:text-white">
-                  {current.short.profitFactor.toFixed(2)}x
+                  {formatComparisonProfitFactor(current.short, isAr)}
                 </span>
               </div>
 
@@ -611,7 +321,7 @@ export default function SystemsComparisonTab({
           </div>
 
           <p className="text-xs font-bold text-zinc-900 dark:text-zinc-100 bg-amber-200/60 dark:bg-amber-950/40 p-3 border-2 border-amber-500">
-            ⚡ <strong>ميزة الزخم القصير:</strong> {current.short.summaryAr}
+            ⚡ <strong>ميزة الزخم القصير:</strong> {current.short.summary}
           </p>
         </div>
 
@@ -629,15 +339,15 @@ export default function SystemsComparisonTab({
                 </div>
               </div>
               <span className="text-xs font-black px-2 py-0.5 border-2 border-black bg-emerald-400 text-black">
-                {current.fast.tradeCount} إشارة حية
+                {current.fast.tradeCount ?? "—"} {isAr ? "صفقة مغلقة" : "closed trades"}
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 my-4">
               <div className="p-3 border-2 border-black bg-emerald-500/10 border-emerald-500/40">
-                <span className="text-[10px] font-bold text-zinc-500 block">نسبة تحقق الأهداف</span>
+                <span className="text-[10px] font-bold text-zinc-500 block">{isAr ? "نسبة الصفقات الرابحة" : "Profitable trades"}</span>
                 <span className="text-lg font-black font-mono text-emerald-600 dark:text-emerald-400" dir="ltr">
-                  {current.fast.winRate.toFixed(1)}%
+                  {formatComparisonPercent(current.fast.winRate)}
                 </span>
               </div>
 
@@ -645,18 +355,18 @@ export default function SystemsComparisonTab({
                 <span className="text-[10px] font-bold text-zinc-500 block">مجموع عوائد الإشارات</span>
                 <span
                   className={`text-lg font-black font-mono ${
-                    current.fast.totalReturn >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                    (current.fast.totalReturn ?? 0) >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
                   }`}
                   dir="ltr"
                 >
-                  {current.fast.totalReturn >= 0 ? "+" : ""}{current.fast.totalReturn.toFixed(1)}%
+                  {formatComparisonPercent(current.fast.totalReturn, true)}
                 </span>
               </div>
 
               <div className="p-3 border-2 border-black bg-emerald-500/10 border-emerald-500/40">
                 <span className="text-[10px] font-bold text-zinc-500 block">عامل الربح (PF)</span>
                 <span className="text-lg font-black font-mono text-black dark:text-white">
-                  {current.fast.profitFactor.toFixed(2)}x
+                  {formatComparisonProfitFactor(current.fast, isAr)}
                 </span>
               </div>
 
@@ -677,7 +387,7 @@ export default function SystemsComparisonTab({
           </div>
 
           <p className="text-xs font-bold text-zinc-900 dark:text-zinc-100 bg-emerald-200/60 dark:bg-emerald-950/40 p-3 border-2 border-emerald-500">
-            🎯 <strong>ميزة الرصد اللحظي:</strong> {current.fast.summaryAr}
+            🎯 <strong>ميزة الرصد اللحظي:</strong> {current.fast.summary}
           </p>
         </div>
       </div>
@@ -816,3 +526,4 @@ export default function SystemsComparisonTab({
     </div>
   );
 }
+

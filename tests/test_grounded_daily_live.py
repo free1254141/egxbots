@@ -147,16 +147,14 @@ def test_publish_falls_back_to_direct_insert_only_when_rpc_is_missing():
     with pytest.raises(RuntimeError):
         _publish_verified(rejected, entry, verified_outcome())
     assert rejected.inserted == []
-    duplicate = FakeClient(rpc_error="Could not find the function public.apply_egx_disclosure_revision (PGRST202)",
-                           insert_error='duplicate key value violates unique constraint "egx_disclosures_pkey" (23505)')
-    assert _publish_verified(duplicate, entry, verified_outcome())["publish_status"] == "already_published"
+
 
 
 def test_publish_verified_detects_existing_rows_and_rejects_unsafe_sources():
     entry = feed_records()[0]
     outcome = verified_outcome()
     row_id, _ = grounded_identifiers("egx:298276", SOURCE_HASH)
-    same = FakeClient(existing=[{"id": row_id, "metadata": outcome["record"]["metadata"]}])
+    same = FakeClient(existing=[{"id": row_id, "source_url": SRC, "metadata": outcome["record"]["metadata"]}])
     assert _publish_verified(same, entry, outcome)["publish_status"] == "already_published"
     assert same.calls == []
     different = FakeClient(existing=[{"id": row_id, "metadata": {"grounded_disclosure": {"status": "verified", "source_hash": "b" * 64}}}])
@@ -225,3 +223,119 @@ def test_daily_job_is_grounded_only(monkeypatch):
     monkeypatch.setenv("EGX_GROUNDED_DISCLOSURES_MODE", "off")
     with pytest.raises(ValueError):
         job.run_daily_sync()
+
+
+
+class _RacingQuery(_Query):
+    def execute(self):
+        self.client.reads += 1
+        if self.client.reads == 1:
+            return _Result([])
+        if self.client.read_error:
+            raise RuntimeError("read unavailable")
+        return _Result(self.client.winner)
+
+
+class _RacingClient(FakeClient):
+    def __init__(self, winner, read_error=False):
+        super().__init__(
+            rpc_error="Could not find the function public.apply_egx_disclosure_revision (PGRST202)",
+            insert_error='duplicate key value violates unique constraint "egx_disclosures_pkey" (23505)',
+        )
+        self.winner = winner
+        self.read_error = read_error
+        self.reads = 0
+
+    def table(self, name):
+        assert name == "egx_disclosures"
+        return _RacingQuery(self)
+
+
+def _winning_row():
+    row_id, _ = grounded_identifiers("egx:298276", SOURCE_HASH)
+    return {"id": row_id, "source_url": SRC, "metadata": verified_outcome()["record"]["metadata"]}
+
+
+def test_direct_insert_race_acknowledges_only_matching_verified_winner():
+    client = _RacingClient([_winning_row()])
+    result = _publish_verified(client, feed_records()[0], verified_outcome())
+    assert client.reads == 2
+    assert result["publish_status"] == "already_published"
+    assert result["_ledger_state"] == "published"
+
+
+@pytest.mark.parametrize("change", ["hash", "status", "source_url", "grounded_url"])
+def test_direct_insert_race_conflicting_winner_needs_review(change):
+    row = _winning_row()
+    grounding = row["metadata"]["grounded_disclosure"]
+    if change == "hash":
+        grounding["source_hash"] = "b" * 64
+    elif change == "status":
+        grounding["status"] = "unverified"
+    elif change == "source_url":
+        row["source_url"] = "https://www.egx.com.eg/downloads/Bulletins/other.pdf"
+    else:
+        grounding["source_url"] = "https://www.egx.com.eg/downloads/Bulletins/other.pdf"
+    client = _RacingClient([row])
+    result = _publish_verified(client, feed_records()[0], verified_outcome())
+    assert result["publish_status"] == "exists_skipped"
+    assert result["_ledger_state"] == "needs_review"
+    assert client.reads == 2
+
+
+@pytest.mark.parametrize("winner", [[], None, {}, [{"id": "wrong"}], [None]])
+def test_direct_insert_race_missing_or_malformed_winner_never_succeeds(winner):
+    client = _RacingClient(winner)
+    with pytest.raises(RuntimeError, match="Cannot verify concurrent disclosure insert"):
+        _publish_verified(client, feed_records()[0], verified_outcome())
+    assert client.reads == 2
+
+
+def test_direct_insert_race_read_failure_never_succeeds():
+    client = _RacingClient([], read_error=True)
+    with pytest.raises(RuntimeError, match="read unavailable"):
+        _publish_verified(client, feed_records()[0], verified_outcome())
+    assert client.reads == 2
+
+
+@pytest.mark.parametrize("winner,expected_state", [
+    ("matching", "published"), ("conflict", "needs_review"),
+    ("missing", "queued"), ("read_error", "queued"),
+])
+def test_live_race_persists_verified_winner_or_review_or_retry(tmp_path, monkeypatch, winner, expected_state):
+    import json
+    import sqlite3
+
+    row = _winning_row()
+    if winner == "conflict":
+        row["metadata"]["grounded_disclosure"]["source_hash"] = "b" * 64
+    client = _RacingClient([row] if winner in {"matching", "conflict"} else [],
+                           read_error=winner == "read_error")
+    monkeypatch.setattr(sources, "preview_manifest", lambda entries, **kw: [
+        kw["publish_verified"](entry, verified_outcome()) for entry in entries
+    ])
+    ledger = tmp_path / "state.sqlite"
+    result = run_grounded_live(client, ledger_path=str(ledger), read_feed=feed_records, utc_now=NOW)
+    # A matching concurrent insert is already published, so this run adds no new row.
+    assert result["published"] == 0 and result["added"] == 0
+    with sqlite3.connect(ledger) as db:
+        state, payload, outcome = db.execute(
+            "select state, payload, outcome from disclosure_shadow_items"
+        ).fetchone()
+    assert state == expected_state
+    assert json.loads(payload)["source_url"] == SRC
+    saved = json.loads(outcome)
+    assert saved["source_url"] == SRC
+    assert saved["source_hash"] == SOURCE_HASH
+    assert saved["record"]["metadata"]["grounded_disclosure"]["facts"] == verified_outcome()["facts"]
+    assert saved["pages"] == verified_outcome()["pages"]
+    if winner in {"missing", "read_error"}:
+        retry = run_grounded_live(FakeClient(), ledger_path=str(ledger), read_feed=feed_records,
+                                  utc_now=NOW + timedelta(days=1))
+        assert retry["published"] == 1
+        with sqlite3.connect(ledger) as db:
+            assert db.execute("select state from disclosure_shadow_items").fetchone()[0] == "published"
+    else:
+        retry = run_grounded_live(FakeClient(), ledger_path=str(ledger), read_feed=feed_records,
+                                  utc_now=NOW + timedelta(days=1))
+        assert retry["published"] == 0

@@ -1515,7 +1515,7 @@ def is_cached_reply_consistent_with_key(cache_key: str, reply: Optional[str]) ->
 def _versioned_analysis_storage_key(cache_key: str, **scope: Any) -> str:
     key = resolve_scoped_cache_key(cache_key, **scope)
     if cache_key.startswith(("vip_stock_", "vip_compare_", "vip_fair_value_")):
-        return f"session_quote_valuation_v4__{key}"
+        return f"session_quote_valuation_v5__{key}"
     return key
 
 

@@ -671,6 +671,20 @@ def grounded_identifiers(announcement_id, source_hash):
     )
 
 
+def _matches_verified_source(row, row_id, source_hash, source_url):
+    if not isinstance(row, dict) or row.get("id") != row_id or row.get("source_url") != source_url:
+        return False
+    metadata = row.get("metadata")
+    grounding = metadata.get("grounded_disclosure") if isinstance(metadata, dict) else None
+    return (
+        official_url(source_url)
+        and isinstance(grounding, dict)
+        and grounding.get("status") == "verified"
+        and grounding.get("source_hash") == source_hash
+        and grounding.get("source_url") == source_url
+    )
+
+
 def _publish_verified(client, entry, outcome):
     """Publish one verified proposal through the service-role-only revision RPC."""
     if outcome.get("status") != "verified" or not isinstance(outcome.get("record"), dict):
@@ -686,12 +700,10 @@ def _publish_verified(client, entry, outcome):
             or not isinstance(outcome.get("pages"), list) or not outcome["pages"]):
         raise ValueError("verified proposal cannot be published safely")
     row_id, operation_id = grounded_identifiers(announcement_id, source_hash)
-    existing = client.table("egx_disclosures").select("id,metadata").eq("id", row_id).limit(1).execute()
+    existing = client.table("egx_disclosures").select("id,metadata,source_url").eq("id", row_id).limit(1).execute()
     rows = getattr(existing, "data", None) or []
     if rows:
-        prior = rows[0].get("metadata") if isinstance(rows[0], dict) else None
-        grounding = prior.get("grounded_disclosure") if isinstance(prior, dict) else None
-        if isinstance(grounding, dict) and grounding.get("status") == "verified" and grounding.get("source_hash") == source_hash:
+        if len(rows) == 1 and _matches_verified_source(rows[0], row_id, source_hash, source_url):
             return {**outcome, "publish_status": "already_published", "row_id": row_id}
         return {**outcome, "publish_status": "exists_skipped", "row_id": row_id, "_ledger_state": "needs_review"}
     if outcome.get("op") == "transition":
@@ -768,8 +780,18 @@ def _publish_direct_insert(client, row_id, changes, outcome):
     except Exception as exc:  # noqa: BLE001 - unique violation means another writer won the race
         text = str(exc)
         if "23505" in text or "duplicate key" in text.lower():
-            return {**outcome, "publish_status": "already_published", "row_id": row_id,
-                    "publish_channel": "direct_insert", "_ledger_state": "published"}
+            # A concurrent writer may have published a different version.
+            winner = (client.table("egx_disclosures").select("id,metadata,source_url")
+                      .eq("id", row_id).limit(1).execute())
+            rows = getattr(winner, "data", None)
+            if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or rows[0].get("id") != row_id:
+                raise RuntimeError("Cannot verify concurrent disclosure insert") from exc
+            grounding = changes.get("metadata", {}).get("grounded_disclosure", {})
+            if _matches_verified_source(rows[0], row_id, grounding.get("source_hash"), changes.get("source_url")):
+                return {**outcome, "publish_status": "already_published", "row_id": row_id,
+                        "publish_channel": "direct_insert", "_ledger_state": "published"}
+            return {**outcome, "publish_status": "exists_skipped", "row_id": row_id,
+                    "_ledger_state": "needs_review"}
         raise
     rows = getattr(response, "data", None)
     if not isinstance(rows, list) or len(rows) != 1:

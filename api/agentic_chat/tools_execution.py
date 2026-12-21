@@ -19,7 +19,7 @@ import urllib.request
 import urllib.error
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Sequence, Set, Tuple
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 import pytz
 
 from api.stock_ai import _init_supabase, supabase
@@ -1848,6 +1848,11 @@ def _compute_stock_context_metrics(
         return {}
     from api.agentic_chat.domain_facts import format_ordered_levels_ar
     metrics: Dict[str, Any] = {}
+    if ema_50 or ema_200:
+        metrics["ema_distance_basis_ar"] = (
+            "dist_to_ema*_pct = (EMA - السعر) / السعر × 100، وهي مسافة المتوسط من السعر. "
+            "price_vs_ema*_pct = (السعر - EMA) / EMA × 100، وهي نسبة موقع السعر من المتوسط."
+        )
     if ema_50:
         metrics["above_ema50"] = close >= ema_50
         metrics["dist_to_ema50_pct"] = round(((ema_50 - close) / close) * 100.0, 2)
@@ -2055,14 +2060,17 @@ def _build_fundamental_diagnosis(
     *,
     close_price: Optional[float] = None,
     name: Optional[str] = None,
+    valuation_unverified: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """
     Build a deterministic, sector-aware institutional fundamental diagnosis in plain Arabic
     so ARTORO gives users a crystal-clear bottom-line answer: is this stock financially good or bad, and WHY?
     """
-    pe = metrics.get("pe_ratio")
-    forward_pe = metrics.get("forward_pe")
-    pb = metrics.get("pb_ratio")
+    pe = None if valuation_unverified else metrics.get("pe_ratio")
+    forward_pe = None if valuation_unverified else metrics.get("forward_pe")
+    pb = None if valuation_unverified else metrics.get("pb_ratio")
+    if valuation_unverified:
+        close_price = None
     ev_ebitda = metrics.get("ev_ebitda")
     eps = metrics.get("eps")
     bvps = metrics.get("book_value_per_share")
@@ -2078,7 +2086,7 @@ def _build_fundamental_diagnosis(
     debt = metrics.get("total_debt")
     de = metrics.get("debt_to_equity")
     cr = metrics.get("current_ratio")
-    dy = metrics.get("dividend_yield_pct")
+    dy = None if valuation_unverified else metrics.get("dividend_yield_pct")
     payout = metrics.get("payout_ratio_pct")
     f_score = metrics.get("piotroski_score")
     z_score = metrics.get("altman_z_score")
@@ -2130,7 +2138,7 @@ def _build_fundamental_diagnosis(
             valuation_label = "مرتفع مقارنة بالقيمة الدفترية"
             weaknesses.append(f"مضاعف القيمة الدفترية مرتفع (P/B = {pb:.2f}x)")
     else:
-        valuation_label = "بيانات التقييم محدودة"
+        valuation_label = "أساس التقييم غير متحقق" if valuation_unverified else "بيانات التقييم محدودة"
 
     if pb is not None and pb > 0 and not loss_making:
         if pb <= 1.25 and (roe is None or roe >= 12):
@@ -2284,11 +2292,13 @@ def _build_fundamental_diagnosis(
         verdict_ar = "🟠 حذر (فخ قيمة محتمل) — السعر يبدو رخيصاً لكن الأساسيات فيها مخاطر"
         suitable_for = "للمراقبة فقط حتى يتحسن التدفق النقدي أو تنخفض المديونية"
     elif (eff_score is not None and eff_score >= 75) and not is_expensive and not is_growth_priced:
-        verdict_ar = "🟢 ممتاز مالياً — شركة قوية وسعرها جذاب/عادل"
+        verdict_ar = ("شركة قوية وفق بياناتها المالية المتاحة؛ أساس التقييم السعري غير متحقق"
+                      if valuation_unverified else "🟢 ممتاز مالياً — شركة قوية وسعرها جذاب/عادل")
         suitable_for = (
             "مناسب للاستثمار المتوسط والطويل (قيمة + توزيعات نقدية)"
             if (dy is not None and dy >= 3.5)
-            else "مناسب للاستثمار المتوسط والطويل (جودة مالية عالية وتقييم منطقي)"
+            else ("متابعة جودة البيانات المالية وأساس التقييم" if valuation_unverified
+                  else "مناسب للاستثمار المتوسط والطويل (جودة مالية عالية وتقييم منطقي)")
         )
     elif (eff_score is not None and eff_score >= 65) or (roe is not None and roe >= 15 and not high_solvency_risk):
         if is_expensive:
@@ -2339,11 +2349,13 @@ def _extract_rich_fundamentals(
     split_factor: Optional[float] = None,
     symbol: str = "",
     market: str = "EGX",
+    quote_date: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Extract normalized financial & fundamental ratios (camelCase + snake_case) plus deterministic diagnosis."""
     if not isinstance(fd, dict):
         fd = {}
     eff_sym = str(symbol or fd.get("symbol") or "").strip().upper()
+    raw_fd = dict(fd)
     raw_fin_curr = str(fd.get("financialCurrency") or fd.get("currency") or "").strip().upper()
     fd, fund_split_adjusted = _normalize_split_adjusted_fundamentals(
         fd,
@@ -2388,6 +2400,11 @@ def _extract_rich_fundamentals(
         "fund_score": _safe_float(fund_score),
     }
     clean = {k: v for k, v in raw.items() if v is not None}
+    if not clean:
+        return {}
+    from api.agentic_chat.valuation_provenance import valuation_snapshot
+    snapshot = valuation_snapshot(raw_fd, fd, close_price, trade_currency, quote_date, fund_split_adjusted)
+    clean["valuation_snapshot"] = snapshot
     eps_chk = clean.get("eps")
     ni_chk = clean.get("net_income")
     roe_chk = clean.get("roe_pct")
@@ -2411,8 +2428,8 @@ def _extract_rich_fundamentals(
         implied_roe_end = round((float(pb_v) / float(pe_v)) * 100.0, 1)
         if abs(float(roe_v) - implied_roe_end) >= 4.0:
             clean["roe_basis_note_ar"] = (
-                f"ملاحظة محاسبية: ROE المعلن ({float(roe_v):.1f}%) محسوب على متوسط حقوق الملكية للفترة، "
-                f"بينما قسمة P/B على P/E تعطي ~{implied_roe_end:.1f}% على حقوق الملكية الختامية."
+                f"ROE المعلن ({float(roe_v):.1f}%) يختلف عن النسبة الضمنية P/B ÷ P/E (~{implied_roe_end:.1f}%). "
+                "قد تختلف الفترات أو أسس الحساب، ولا يمكن تحديد السبب من هذه البيانات وحدها."
             )
     if trade_currency == "$" and raw_fin_curr == "EGP":
         clean["financials_currency"] = "ج.م"
@@ -2437,7 +2454,10 @@ def _extract_rich_fundamentals(
         )
     if fund_split_adjusted:
         clean["fundamentals_split_adjusted"] = True
-    diag = _build_fundamental_diagnosis(clean, close_price=close_price, name=name or pick("name", "name_ar"))
+    diag = _build_fundamental_diagnosis(
+        clean, close_price=close_price, name=name or pick("name", "name_ar"),
+        valuation_unverified=snapshot["status"] in ("mismatch", "currency_mismatch", "unverified"),
+    )
     if diag:
         clean["fundamental_diagnosis"] = diag
     return clean
@@ -3099,7 +3119,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
         try:
             res_fund_batch = (
                 sb.from_("stock_fundamentals")
-                .select("symbol,data,fund_score")
+                .select("symbol,data,fund_score,updated_at")
                 .eq("exchange", "EGX")
                 .in_("symbol", egx_syms)
                 .limit(len(egx_syms) + 5)
@@ -3109,7 +3129,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 if isinstance(row, dict) and row.get("symbol"):
                     s_k = str(row["symbol"]).upper()
                     if isinstance(row.get("data"), dict):
-                        fund_map[s_k] = row["data"]
+                        fund_map[s_k] = {**row["data"], "_source_updated_at": row.get("updated_at")}
                     if row.get("fund_score") is not None:
                         fund_score_map[s_k] = row.get("fund_score")
         except Exception:
@@ -3182,6 +3202,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                     name=stock_name_en,
                     trade_currency=_reg_currency_for_symbol(sym, "EGX"),
                     split_factor=split_factor,
+                    quote_date=egx_session["today_str"] if live else quote_day,
                 )
 
             is_unlisted_egx = bool(not meta_row and close_price is None and not fundamentals and not canon_row)
@@ -3673,7 +3694,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 for sym in equity_syms:
                     meta = sa_meta_map.get(sym, {})
                     raw_fund = sa_fund_map.get(sym, {})
-                    fd = raw_fund.get("data") if isinstance(raw_fund.get("data"), dict) else {}
+                    fd = dict(raw_fund["data"]) if isinstance(raw_fund.get("data"), dict) else {}
 
                     stock_name_ar = meta.get("name_ar") or _alias_name_for_symbol(sym, market=exch_code)
                     if stock_name_ar:
@@ -3845,6 +3866,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                             split_factor=split_factor_sa,
                             symbol=sym,
                             market=exch_code,
+                            quote_date=ti_date,
                         ),
                         **({"price_split_adjusted": True} if split_adj_sa else {}),
                         "verdict": verdict,
@@ -5852,8 +5874,14 @@ def _grounded_disclosure_for_chat(row: Dict[str, Any]) -> Optional[Dict[str, Any
         return None
     clean = {key: value for key, value in row.items() if key not in ("metadata", "raw_content")}
     facts = meta.get("facts") or meta.get("evidence") or {}
+    # Validate the official source above before exposing the platform PDF proxy.
+    try:
+        disclosure_id = str(UUID(str(row.get("id") or "")))
+    except (ValueError, TypeError, AttributeError):
+        disclosure_id = None
     clean.update(
-        source_url=url,
+        source_url=f"https://egxbots.com/api/disclosures/pdf/{disclosure_id}" if disclosure_id else url,
+        official_source_url=url,
         transaction_status=meta.get("transaction_status"),
         transaction_date=meta.get("transaction_date"),
         quantity=meta.get("quantity"),
@@ -5948,7 +5976,7 @@ def _sync_get_news(
     news_items = []
     egx_syms, _ = _split_symbols_by_market(symbols)
     grounded_only = os.getenv("EGX_GROUNDED_DISCLOSURES_CHAT", "off") == "verified"
-    projection = "symbol,company_name,disclosure_type,disclosure_date,title,ai_summary,sentiment,source_url"
+    projection = "id,symbol,company_name,disclosure_type,disclosure_date,title,ai_summary,sentiment,source_url"
     if grounded_only:
         projection += ",metadata"
     try:
@@ -5978,6 +6006,7 @@ def _sync_get_news(
                     "type": filing.get("disclosure_type"),
                     "date": filing.get("disclosure_date"),
                     "source_url": filing["source_url"],
+                    "official_source_url": filing["official_source_url"],
                     "source_kind": "verified_disclosure",
                     "transaction_status": filing.get("transaction_status"),
                     "transaction_date": filing.get("transaction_date"),
