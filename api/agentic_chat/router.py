@@ -83,6 +83,7 @@ class ChatRequest(BaseModel):
     userId: Optional[str] = None
     user_id: Optional[str] = None
     clientMessageId: Optional[str] = None
+    client_message_id: Optional[str] = None
     autonomousRecommendations: Optional[bool] = False
     autonomous_recommendations: Optional[bool] = False
     action: Optional[str] = None
@@ -790,7 +791,7 @@ async def chat_stream_endpoint(
                 remaining_quota=remaining_quota,
                 quota_limit=quota_limit,
                 market=active_market,
-                client_message_id=body.clientMessageId,
+                client_message_id=body.clientMessageId or body.client_message_id,
                 portfolio_access_token=extract_jwt_token(request),
             ):
                 line = sse_chunk.strip()
@@ -887,7 +888,7 @@ async def chat_stream_endpoint(
             remaining_quota=remaining_quota,
             quota_limit=quota_limit,
             market=active_market,
-            client_message_id=body.clientMessageId,
+            client_message_id=body.clientMessageId or body.client_message_id,
             portfolio_access_token=extract_jwt_token(request),
         ):
             line = sse_chunk.strip()
