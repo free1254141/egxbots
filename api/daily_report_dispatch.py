@@ -30,7 +30,7 @@ LINK_PRICING = "https://egxbots.com/pricing?plan=pro"
 LINK_TECHNICAL = "https://egxbots.com/scanner/technical"
 LINK_FAIR_VALUE = "https://egxbots.com/fair-value"
 LINK_DIVIDENDS = "https://egxbots.com/dividends"
-LINK_DISCLOSURES = "https://egxbots.com/disclosures"
+LINK_DISCLOSURES = "https://egxbots.com/disclosures?market=egx"
 LINK_SIMILARITY = "https://egxbots.com/scanner/backtests?tab=similarity"
 
 _CONFIG_PATH = os.path.join(os.path.dirname(__file__), "..", "daily_job_config.json")
@@ -65,7 +65,7 @@ def _load_disclosures(client, limit: int = 5) -> List[Dict[str, Any]]:
     try:
         rows = (
             client.table("egx_disclosures")
-            .select("symbol, company_name, disclosure_type, disclosure_date, title, action_type, shares_count, sentiment, metadata, source_url")
+            .select("id, symbol, company_name, disclosure_type, disclosure_date, title, action_type, shares_count, sentiment, metadata, source_url")
             .order("disclosure_date", desc=True)
             .order("created_at", desc=True)
             .limit(limit)
@@ -375,8 +375,13 @@ def disclosure_report_lines(
             continue
         title = _html.escape(str(disclosure.get("title") or "")[:65], quote=False)
         grounding = verified_disclosure_metadata(disclosure)
-        source = (grounding.get("source_url") or disclosure.get("source_url")) if grounding else None
-        source_html = f'\n<a href="{_html.escape(source, quote=True)}">المصدر الرسمي</a>' if source else ""
+        # Never link users straight to beta.egx.com.eg: its WAF rejects
+        # direct PDF opens (Request Rejected). Route through our own PDF
+        # proxy, which fetches the official file server-side with the
+        # reviewed mirror as fallback.
+        disc_id = str(disclosure.get("id") or "").strip()
+        source = f"https://egxbots.com/api/disclosures/pdf/{disc_id}" if (grounding and disc_id) else None
+        source_html = f'\n<a href="{_html.escape(source, quote=True)}">المصدر الرسمي (PDF)</a>' if source else ""
         blocks.append(f"<blockquote>{icon} {sym_html} — {label}\n<i>{title}</i>{source_html}</blockquote>")
     return "\n\n".join(blocks)
 

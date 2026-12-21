@@ -152,6 +152,8 @@ def test_unregistered_device_is_removed_on_rejection(monkeypatch):
     monkeypatch.setattr(push, "_access_token", lambda *a, **k: "mock")
     result = push.dispatch_event(db, "signal", "tg:test:2", audience="all")
     assert result["failed"] == 1
+    payload = db.table("market_cache").upsert.call_args.args[0]["payload"]
+    assert payload["results"][0]["failure_code"] == "TOKEN_UNREGISTERED"
     cache_query = db.table("market_cache")
     assert cache_query.delete.called
 

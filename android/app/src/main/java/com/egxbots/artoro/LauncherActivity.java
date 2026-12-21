@@ -30,6 +30,7 @@ public class LauncherActivity
         extends com.google.androidbrowserhelper.trusted.LauncherActivity {
     private static final String ORIGIN = "https://egxbots.com";
     private Object nativeBridge;
+    private boolean resumedOnce;
 
     @Override
     protected boolean shouldLaunchImmediately() {
@@ -42,7 +43,7 @@ public class LauncherActivity
         if (code == 992 && nativeBridge != null) {
             String method = results.length > 0
                     && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
-                    ? "enroll" : "permissionDenied";
+                    ? "permissionGranted" : "permissionDenied";
             try { nativeBridge.getClass().getMethod(method).invoke(nativeBridge); }
             catch (ReflectiveOperationException ignored) {}
         }
@@ -80,6 +81,16 @@ public class LauncherActivity
         } else {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Returning to the app (e.g. after fixing notification settings or
+        // regaining connectivity) retries token refresh / pending recovery.
+        // onLaunch throttles itself; skip the resume that follows onCreate.
+        if (resumedOnce) refreshNativePushLink();
+        resumedOnce = true;
     }
 
     private void refreshNativePushLink() {

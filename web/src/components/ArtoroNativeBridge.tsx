@@ -15,6 +15,46 @@ export function nativeLinkState(userId: string) {
   return { disabled: nativeReady && preference(userId) === "off", native: nativeReady, confirmed: !!userId && linkedUser === userId };
 }
 
+/** Stable failure codes shared with the APK and server (see
+ * lib/native-push-diagnostics.ts). Old APKs reply without a code; those
+ * failures stay paused exactly as before instead of retry-looping. */
+const TRANSIENT_CODES = new Set([
+  "NETWORK_ERROR", "TOKEN_TIMEOUT", "TOKEN_FETCH_FAILED",
+  "BRIDGE_TIMEOUT", "DATABASE_WRITE_FAILED", "GRANT_EXPIRED",
+]);
+/** Paused, but a return to the app may have fixed it (settings/Play services). */
+const RECOVERABLE_ON_RETURN = new Set([
+  "NOTIFICATIONS_DISABLED", "PLAY_SERVICES_MISSING", "TOKEN_UNREGISTERED",
+]);
+
+function visitorId(): string | null {
+  try {
+    const existing = localStorage.getItem("artoro_open_id");
+    if (existing) return existing;
+    const created = crypto.randomUUID();
+    localStorage.setItem("artoro_open_id", created);
+    return created;
+  } catch { return null; }
+}
+
+const reportedStages = new Set<string>();
+/** Best-effort journey diagnostics: stage + failure code only, never a
+ * token, grant or user id. Deduped per page session; the server dedupes
+ * per install. */
+function reportJourney(event: string, code?: string) {
+  const key = event + ":" + (code || "");
+  if (reportedStages.has(key)) return;
+  const visitor = visitorId();
+  if (!visitor) return;
+  reportedStages.add(key);
+  void fetch("/api/android-push/native", {
+    method: "POST", credentials: "omit", keepalive: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "diagnostic", visitor_id: visitor, event, ...(code ? { code } : {}) }),
+  }).then(r => { if (!r.ok) reportedStages.delete(key); })
+    .catch(() => { reportedStages.delete(key); });
+}
+
 function recordOpen() {
   try {
     if (localStorage.getItem("artoro_open_recorded_v2")) return;
@@ -45,6 +85,7 @@ export default function ArtoroNativeBridge() {
     let signingOut = false;
     let previousUser: string | undefined;
     let paused = false;
+    let pausedCode: string | null = null;
     const retryLater = () => {
       if (stopped || signingOut || retries >= 2 || retry) return;
       retry = setTimeout(() => { retry = undefined; void sync.current(); }, [2000, 8000][retries++]);
@@ -63,7 +104,7 @@ export default function ArtoroNativeBridge() {
       if (!port.current || !id || id !== linkedUser) return;
       try {
         localStorage.setItem(preferenceKey(id), "off");
-        paused = true;
+        paused = true; pausedCode = "ACCOUNT_OPT_OUT";
         disconnect();
         event.preventDefault(); // Command handed to the local APK.
       } catch { /* Do not report a saved preference on storage failure. */ }
@@ -73,19 +114,22 @@ export default function ArtoroNativeBridge() {
       try { localStorage.setItem(preferenceKey(identity.current.id), "on"); }
       catch { return; }
       event.preventDefault();
-      paused = false; retries = 0; linked = null; void sync.current();
+      paused = false; pausedCode = null; retries = 0; linked = null; void sync.current();
     };
     sync.current = async () => {
       const current = identity.current;
       const channel = port.current;
       if (current.loading) return;
       if (previousUser !== current.id) {
-        paused = false;
+        // Sign-in (or account switch) is a recovery trigger: a previous
+        // AUTH_REQUIRED / transient pause must not block the new session.
+        paused = false; pausedCode = null; retries = 0;
         previousUser = current.id;
+        if (current.id && nativeReady) reportJourney("signed_in");
       }
       if (!current.id) {
         if (!signingOut) disconnect();
-        signingOut = false; paused = false; retries = 0; return;
+        signingOut = false; paused = false; pausedCode = null; retries = 0; return;
       }
       if (!channel || signingOut) return;
       recordPushStage("signed_in");
@@ -104,28 +148,49 @@ export default function ArtoroNativeBridge() {
       try {
         const response = await fetch("/api/android-push/native", {
           method: "POST", credentials: "same-origin", cache: "no-store",
-          headers: { "Content-Type": "application/json" }, signal: controller.signal, body: JSON.stringify({ action }),
+          headers: { "Content-Type": "application/json" }, signal: controller.signal,
+          body: JSON.stringify({ action, visitor_id: visitorId() || undefined }),
         });
+        const result = await response.json?.().catch(() => ({})) ?? {};
         if (!response.ok) {
           recordPushStage(response.status === 409 ? "account_opt_out" : response.status === 401 ? "auth_required" : "grant_failed");
-          if (response.status === 409 && current.id === identity.current.id) paused = true;
-          if (response.status >= 500 || response.status === 429) retryLater();
+          const code = typeof result?.error_code === "string" ? result.error_code
+            : response.status === 401 ? "AUTH_REQUIRED"
+            : response.status === 409 ? "ACCOUNT_OPT_OUT"
+            : response.status >= 500 ? "DATABASE_WRITE_FAILED" : null;
+          if (code) reportJourney("grant_failed", code);
+          if (current.id !== identity.current.id) return;
+          if (code && TRANSIENT_CODES.has(code)) retryLater();
+          else if (response.status === 429) retryLater();
+          else { paused = true; pausedCode = code; }
           return;
         }
-        const result = await response.json();
         if (!stopped && !signingOut && preference(current.id) !== "off" && response.ok && identity.current.id === current.id &&
             typeof result.code === "string" && /^[A-Za-z0-9_-]{43}$/.test(result.code)) {
           if (channel !== port.current) return;
+          reportJourney("grant_issued");
+          reportJourney("registration_started");
           const requestId = crypto.randomUUID();
           pending = { requestId, user: current.id, channel };
           recordPushStage("grant_issued");
+          // 120s: the user may be reading the Android permission prompt.
+          // The grant itself stays valid for 5 minutes server-side.
           deadline = setTimeout(() => {
-            if (pending?.requestId === requestId) { pending = null; recordPushStage("native_timeout"); retryLater(); }
-          }, 45000);
+            if (pending?.requestId === requestId) {
+              pending = null;
+              reportJourney("native_timeout", "BRIDGE_TIMEOUT");
+              reportJourney("registration_failed", "BRIDGE_TIMEOUT");
+              recordPushStage("native_timeout");
+              retryLater();
+            }
+          }, 120000);
           channel.postMessage(JSON.stringify({ type: "artoro.enroll", grant: result.code, requestId }));
         }
       } catch {
-        recordPushStage("network_error"); retryLater();
+        reportJourney("network_error", "NETWORK_ERROR");
+        reportJourney("grant_failed", "NETWORK_ERROR");
+        recordPushStage("network_error");
+        retryLater();
       } finally {
         clearTimeout(timer); busy = false;
         if (!stopped && (identity.current.id !== current.id || channel !== port.current)) void sync.current();
@@ -135,7 +200,11 @@ export default function ArtoroNativeBridge() {
       if (event.origin !== "https://egxbots.com" || event.data !== "artoro.native.ready.v1" ||
           !event.ports?.[0]) return;
       clearTimeout(deadline); clearTimeout(retry); retry = undefined; retries = 0;
-      paused = false; nativeReady = true; linkedUser = null; recordOpen(); recordPushStage("native_ready");
+      paused = false; pausedCode = null; nativeReady = true; linkedUser = null; recordOpen(); recordPushStage("native_ready");
+      reportedStages.clear(); // a fresh app launch may re-report its stages
+      reportJourney("app_first_open");
+      reportJourney("native_ready");
+      if (identity.current.id) reportJourney("signed_in");
       port.current?.close();
       port.current = event.ports[0];
       pending = null;
@@ -145,11 +214,33 @@ export default function ArtoroNativeBridge() {
           if (result.type !== "artoro.enrolled" || !pending || result.requestId !== pending.requestId ||
               pending.channel !== port.current || pending.user !== identity.current.id) return;
           clearTimeout(deadline);
+          const code = typeof result.errorCode === "string" ? result.errorCode : null;
+          if (result.tokenOk === true) reportJourney("token_received");
           linked = result.ok === true ? pending.user : null;
           linkedUser = linked;
-          recordPushStage(linked ? "linked" : "native_failed_unknown");
-          if (linked) retries = 0;
-          else paused = true; // The APK also reports permission denial as false.
+          recordPushStage(linked ? "linked" : code ? "native_failed_" + code.toLowerCase() : "native_failed_unknown");
+          if (linked) {
+            retries = 0; paused = false; pausedCode = null;
+            reportJourney("registration_succeeded");
+            reportJourney("linked");
+          } else if (code && TRANSIENT_CODES.has(code)) {
+            // Network/token/grant hiccup: keep trying with a fresh grant
+            // instead of pausing enrollment for the whole session.
+            reportJourney("registration_failed", code);
+            if (code === "NETWORK_ERROR") reportJourney("network_error", code);
+            if (code === "TOKEN_TIMEOUT" || code === "TOKEN_FETCH_FAILED") reportJourney("token_failed", code);
+            pending = null;
+            retryLater();
+            try { window.dispatchEvent(new Event("artoro-native-change")); } catch { /* non-browser test */ }
+            return;
+          } else {
+            // Permission denial / opt-out / old APK without a code: pause
+            // until explicit activation, sign-in change or app relaunch.
+            paused = true; pausedCode = code;
+            if (code === "PERMISSION_DENIED") reportJourney("permission_denied", code);
+            else if (code === "NOTIFICATIONS_DISABLED") reportJourney("notifications_disabled", code);
+            else if (code) reportJourney("registration_failed", code);
+          }
           pending = null;
           try { window.dispatchEvent(new Event("artoro-native-change")); } catch { /* non-browser test */ }
         } catch { /* Unrecognized native message. */ }
@@ -164,15 +255,29 @@ export default function ArtoroNativeBridge() {
     window.addEventListener("artoro-signout-failed", resume);
     window.addEventListener("artoro-enable-current", activate);
     window.addEventListener("artoro-disable-current", disable);
-    const focus = () => { void sync.current(); };
-    window.addEventListener("focus", focus);
+    const recover = () => {
+      // Returning to the app / regaining connectivity retries transient and
+      // settings-fixable pauses, but never re-prompts after a permission
+      // denial or overrides an account opt-out.
+      if (paused && pausedCode && (TRANSIENT_CODES.has(pausedCode) || RECOVERABLE_ON_RETURN.has(pausedCode))) {
+        paused = false; pausedCode = null; retries = 0;
+      }
+      void sync.current();
+    };
+    window.addEventListener("focus", recover);
+    window.addEventListener("online", recover);
+    const visibility = () => { if (document.visibilityState === "visible") recover(); };
+    document.addEventListener("visibilitychange", visibility);
     return () => {
       clearTimeout(deadline); clearTimeout(retry); nativeReady = false; linkedUser = null;
       window.removeEventListener("artoro-local-signout", logout);
       window.removeEventListener("artoro-signout-failed", resume);
       window.removeEventListener("artoro-enable-current", activate);
       window.removeEventListener("artoro-disable-current", disable);
-      stopped = true; window.removeEventListener("message", receive); window.removeEventListener("focus", focus); port.current?.close(); port.current = null; };
+      stopped = true; window.removeEventListener("message", receive);
+      window.removeEventListener("focus", recover); window.removeEventListener("online", recover);
+      document.removeEventListener("visibilitychange", visibility);
+      port.current?.close(); port.current = null; };
   }, []);
   useEffect(() => { void sync.current(); }, [user?.id, loading]);
   return null;

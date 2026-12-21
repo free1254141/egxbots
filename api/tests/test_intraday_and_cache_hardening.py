@@ -460,7 +460,7 @@ def test_pipeline_degraded_scan_blocks_cache_and_fast_track_skips_tools() -> Non
 
         def json(self):
             return {
-                "choices": [{"message": {"content": "تحليل فني من مسار Fast-Track بسعر 104.5 ج.م."}}],
+                "choices": [{"message": {"content": "تحليل فني من مسار Fast-Track بسعر 104.5 ج.م."}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 1200, "completion_tokens": 80, "prompt_cache_hit_tokens": 1000},
             }
 

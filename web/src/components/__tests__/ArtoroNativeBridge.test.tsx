@@ -4,6 +4,19 @@ import ArtoroNativeBridge, { nativeLinkState } from "../ArtoroNativeBridge";
 jest.mock("@/lib/native-push-telemetry", () => ({ recordPushStage: jest.fn() }));
 let mockUser: { id: string } | null = { id: "owner" };
 jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: mockUser, loading: false }) }));
+/** Enrollment (pair/enable) fetches only; journey diagnostics are separate. */
+function enrollFetches() {
+  return (global.fetch as jest.Mock).mock.calls.filter(([, init]) => {
+    try { return ["pair", "enable"].includes(JSON.parse(init?.body || "{}").action); }
+    catch { return false; }
+  });
+}
+function diagnosticEvents() {
+  return (global.fetch as jest.Mock).mock.calls
+    .map(([, init]) => { try { return JSON.parse(init?.body || "{}"); } catch { return {}; } })
+    .filter((body) => body.action === "diagnostic")
+    .map((body) => body.code ? `${body.event}:${body.code}` : body.event);
+}
 beforeEach(() => { localStorage.clear(); localStorage.setItem("artoro_open_recorded_v2", "1"); mockUser = { id: "owner" }; Object.defineProperty(crypto, "randomUUID", { configurable: true, value: () => "request-1" }); });
 test("ignores channels from foreign origins and does not query the server in ordinary browsers", () => {
   global.fetch = jest.fn();
@@ -18,12 +31,12 @@ test("signed-out launch, login, logout before ACK clears pending and permits log
   const view = render(<ArtoroNativeBridge />);
   act(() => { window.dispatchEvent(new MessageEvent("message", { origin: "https://egxbots.com", data: "artoro.native.ready.v1", ports: [channel] })); });
   mockUser = { id: "owner" }; view.rerender(<ArtoroNativeBridge />);
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(enrollFetches()).toHaveLength(1));
   await act(async () => {});
   mockUser = null; view.rerender(<ArtoroNativeBridge />);
   expect(channel.postMessage).toHaveBeenLastCalledWith(JSON.stringify({ type: "artoro.signout" }));
   mockUser = { id: "owner" }; view.rerender(<ArtoroNativeBridge />);
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(enrollFetches()).toHaveLength(2));
 });
 test("passes only a one-use grant through the validated native port", async () => {
   Object.defineProperty(crypto, "randomUUID", { configurable: true, value: () => "request-1" });
@@ -49,7 +62,7 @@ test("one native opening without a login, independent of push", async () => {
   render(<ArtoroNativeBridge />);
   await act(async () => { connectPhone(); });
   await act(async () => { connectPhone(); });
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect((global.fetch as jest.Mock).mock.calls.filter(([url]) => url === "/api/android-apk-download")).toHaveLength(1);
   expect(fetch).toHaveBeenCalledWith("/api/android-apk-download", expect.objectContaining({
     credentials: "omit", body: JSON.stringify({ event: "native_open", visitor_id: "request-1" }),
   }));
@@ -62,7 +75,7 @@ test("local logout cancels a delayed enrollment and never unlinks other devices"
   await act(async () => {});
   expect(channel.postMessage).toHaveBeenCalledTimes(1);
   expect(channel.postMessage).toHaveBeenCalledWith(JSON.stringify({type:"artoro.signout"}));
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(enrollFetches()).toHaveLength(1);
 });
 test.each([[503,3],[409,1]])("bounded retries for HTTP %i", async (status, attempts) => {
   jest.useFakeTimers();
@@ -71,7 +84,7 @@ test.each([[503,3],[409,1]])("bounded retries for HTTP %i", async (status, attem
     render(<ArtoroNativeBridge />);
     await act(async () => { connectPhone(); });
     await act(async () => { await jest.advanceTimersByTimeAsync(60000); });
-    expect(fetch).toHaveBeenCalledTimes(attempts);
+    expect(enrollFetches()).toHaveLength(attempts);
   } finally { jest.useRealTimers(); }
 });
 test("confirmation belongs only to the responding phone and signed-in account", async () => {
@@ -91,7 +104,7 @@ test("confirmation belongs only to the responding phone and signed-in account", 
   expect(nativeLinkState("other").disabled).toBe(false);
   window.dispatchEvent(new Event("focus"));
   connectPhone();
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(enrollFetches()).toHaveLength(1);
   expect(nativeLinkState("owner").confirmed).toBe(false);
 });
 test("phone opt-out survives sign-in and remount until local activation", async () => {
@@ -104,8 +117,55 @@ test("phone opt-out survives sign-in and remount until local activation", async 
   view.unmount();
   render(<ArtoroNativeBridge />);
   connectPhone();
-  expect(fetch).not.toHaveBeenCalled();
+  expect(enrollFetches()).toHaveLength(0);
   await act(async () => { window.dispatchEvent(new Event("artoro-enable-current", {cancelable:true})); });
-  expect(fetch).toHaveBeenCalledTimes(1);
-  expect(fetch).toHaveBeenCalledWith("/api/android-push/native",expect.objectContaining({ body: JSON.stringify({action:"enable"}) }));
+  expect(enrollFetches()).toHaveLength(1);
+  expect(fetch).toHaveBeenCalledWith("/api/android-push/native",expect.objectContaining({ body: JSON.stringify({action:"enable",visitor_id:"request-1"}) }));
+});
+
+test("transient native failure retries with a fresh grant; permission denial does not", async () => {
+  jest.useFakeTimers();
+  try {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: "A".repeat(43) }) });
+    render(<ArtoroNativeBridge />);
+    const channel = connectPhone();
+    await act(async () => {});
+    expect(enrollFetches()).toHaveLength(1);
+    channel.onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      type: "artoro.enrolled", requestId: "request-1", ok: false, errorCode: "TOKEN_TIMEOUT",
+    }) }));
+    await act(async () => { await jest.advanceTimersByTimeAsync(3000); });
+    expect(enrollFetches()).toHaveLength(2);
+    channel.onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      type: "artoro.enrolled", requestId: "request-1", ok: false, errorCode: "PERMISSION_DENIED",
+    }) }));
+    await act(async () => { await jest.advanceTimersByTimeAsync(60000); });
+    window.dispatchEvent(new Event("online"));
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => { await jest.advanceTimersByTimeAsync(60000); });
+    expect(enrollFetches()).toHaveLength(2);
+    expect(diagnosticEvents()).toEqual(expect.arrayContaining([
+      "native_ready", "grant_issued", "registration_started",
+      "registration_failed:TOKEN_TIMEOUT", "permission_denied:PERMISSION_DENIED",
+    ]));
+    const bodies = (global.fetch as jest.Mock).mock.calls.map(([, init]) => String(init?.body || ""));
+    expect(bodies.join(" ")).not.toContain("A".repeat(43).slice(0, 20) + "diagnostic");
+    for (const body of bodies.filter((b) => b.includes("diagnostic"))) {
+      expect(body).not.toContain("A".repeat(43));
+    }
+  } finally { jest.useRealTimers(); }
+});
+
+test("account opt-out from the server pauses without retrying", async () => {
+  jest.useFakeTimers();
+  try {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false, status: 409, json: async () => ({ error: "push_disabled", error_code: "ACCOUNT_OPT_OUT" }),
+    });
+    render(<ArtoroNativeBridge />);
+    connectPhone();
+    await act(async () => { await jest.advanceTimersByTimeAsync(60000); });
+    expect(enrollFetches()).toHaveLength(1);
+    expect(diagnosticEvents()).toContain("grant_failed:ACCOUNT_OPT_OUT");
+  } finally { jest.useRealTimers(); }
 });

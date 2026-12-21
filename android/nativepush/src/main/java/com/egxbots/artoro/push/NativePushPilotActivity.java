@@ -60,9 +60,10 @@ public final class NativePushPilotActivity extends Activity {
         disable = button(root, R.string.artoro_native_push_remove);
         disable.setOnClickListener(v -> {
             setBusy(true);
-            NativePushLink.disable(getApplicationContext(), result -> runOnUiThread(() -> {
+            NativePushLink.disable(getApplicationContext(), (result, errorCode, tokenOk) -> runOnUiThread(() -> {
                 setBusy(false);
-                status.setText(result == 200 ? R.string.artoro_native_push_removed : R.string.artoro_native_push_remove_error);
+                status.setText(result == 200 ? getString(R.string.artoro_native_push_removed)
+                        : getString(R.string.artoro_native_push_remove_error) + codeSuffix(errorCode));
             }));
         });
         Button settings = button(root, R.string.artoro_native_push_settings);
@@ -96,6 +97,10 @@ public final class NativePushPilotActivity extends Activity {
         }
     }
 
+    private static String codeSuffix(String errorCode) {
+        return errorCode == null ? "" : " (" + errorCode + ")";
+    }
+
     private Button button(LinearLayout root, int text) {
         Button result = new Button(this);
         result.setText(text);
@@ -119,19 +124,22 @@ public final class NativePushPilotActivity extends Activity {
         }
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
+            NativePushLink.reportJourney(this, "permission_requested", null);
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, ASK_NOTIFICATIONS);
             return;
         }
         if (!NativePushNotifications.canDisplay(this)) {
-            status.setText(R.string.artoro_native_push_permission);
+            NativePushLink.reportJourney(this, "notifications_disabled", "NOTIFICATIONS_DISABLED");
+            status.setText(getString(R.string.artoro_native_push_permission) + codeSuffix("NOTIFICATIONS_DISABLED"));
             return;
         }
         setBusy(true);
-        NativePushLink.pair(getApplicationContext(), code, result -> runOnUiThread(() -> {
+        NativePushLink.pair(getApplicationContext(), code, (result, errorCode, tokenOk) -> runOnUiThread(() -> {
             setBusy(false);
             if (result == 200) codeField.setText("");
-            status.setText(result == 200 ? R.string.artoro_native_push_ready
-                    : result == 401 ? R.string.artoro_native_push_invalid : R.string.artoro_native_push_failed);
+            status.setText(result == 200 ? getString(R.string.artoro_native_push_ready)
+                    : getString(result == 401 ? R.string.artoro_native_push_invalid
+                            : R.string.artoro_native_push_failed) + codeSuffix(errorCode));
             if (result == 200 && launchedFromLink) {
                 status.postDelayed(() -> { if (!isFinishing()) finish(); }, 900);
             }
@@ -142,7 +150,12 @@ public final class NativePushPilotActivity extends Activity {
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         if (code != ASK_NOTIFICATIONS) return;
-        if (results.length != 0 && results[0] == PackageManager.PERMISSION_GRANTED) begin();
-        else status.setText(R.string.artoro_native_push_permission);
+        if (results.length != 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            NativePushLink.reportJourney(this, "permission_granted", null);
+            begin();
+        } else {
+            NativePushLink.reportJourney(this, "permission_denied", "PERMISSION_DENIED");
+            status.setText(getString(R.string.artoro_native_push_permission) + codeSuffix("PERMISSION_DENIED"));
+        }
     }
 }

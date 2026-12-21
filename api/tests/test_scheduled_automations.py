@@ -61,9 +61,17 @@ class TestScheduledAutomationsWorker(unittest.TestCase):
             self.assertTrue(worker._is_user_pro("active-pro-user"))
 
     def test_resolve_user_telegram(self):
-        # 1. Custom chat id has highest priority
-        resolved = worker._resolve_user_telegram("u-1", "custom-12345")
-        self.assertEqual(resolved, "custom-12345")
+        # 1. A custom chat id is honoured only when verified as linked to
+        #    the account; an unverified recipient never receives personal data.
+        def fake_req(path, **kwargs):
+            if path.startswith("profiles?"):
+                return [{"telegram_chat_id": "111222"}]
+            return []
+        with patch.object(worker, "_supabase_request", side_effect=fake_req):
+            self.assertEqual(worker._resolve_user_telegram("u-1", "111222"), "111222")
+            self.assertEqual(worker._resolve_user_telegram("u-1", "custom-12345"), "111222")
+        with patch.object(worker, "_supabase_request", return_value=[]):
+            self.assertIsNone(worker._resolve_user_telegram("u-1", "custom-12345"))
 
         # 2. Profile telegram_chat_id fallback
         with patch.object(worker, "_supabase_request", return_value=[{"telegram_chat_id": "999888"}]):

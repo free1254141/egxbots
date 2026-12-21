@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { type NextRequest, NextResponse } from "next/server";
 import { firebasePushStatus } from "@/lib/firebase-push";
 import { dispatchToDevices } from "@/lib/native-push-events";
+import { recordJourneyEvent, type PushFailureCode } from "@/lib/native-push-diagnostics";
 import {
   deleteNativeDeviceBySecret,
   devicesForUser,
@@ -29,6 +30,10 @@ const valid = (s: unknown, pattern: RegExp): s is string =>
 const reply = (body: object, status = 200) => NextResponse.json(body, {
   status, headers: { "Cache-Control": "private, no-store, max-age=0" },
 });
+/** Legacy `error` strings stay for old APKs; `error_code` is the stable,
+ * machine-readable failure code new clients branch and retry on. */
+const fail = (error: string, errorCode: PushFailureCode, status: number) =>
+  reply({ error, error_code: errorCode }, status);
 
 function isPilotAccount(user: { id?: string; email?: string | null }) {
   const pilotOwner = process.env.ARTORO_PUSH_PILOT_USER_ID;
@@ -68,6 +73,22 @@ export async function POST(req: NextRequest) {
 
   try {
     const db = getSupabaseServiceClient();
+    const journey = async (event: string, code?: PushFailureCode) => {
+      // Best-effort funnel diagnostics; never fail enrollment for a log row.
+      try { await recordJourneyEvent(db, { visitorId: body.visitor_id, event, code }); } catch { /* ignore */ }
+    };
+
+    if (body.action === "diagnostic") {
+      // Web clients send a same-origin Origin header; the APK sends none.
+      // A present-but-foreign Origin is always rejected. Payloads are
+      // allowlisted in recordJourneyEvent (no tokens/grants/user ids).
+      const origin = req.headers.get("origin");
+      if (origin && origin !== req.nextUrl.origin) return reply({ error: "bad_origin" }, 403);
+      const recorded = await recordJourneyEvent(db, {
+        visitorId: body.visitor_id, event: body.event, code: body.code,
+      }).catch(() => false);
+      return recorded ? reply({ ok: true }) : reply({ error: "bad_request" }, 400);
+    }
 
     if (body.action === "pair" || body.action === "enable" || body.action === "disconnect_all" || body.action === "disable_all" || body.action === "status" || body.action === "test") {
       if (req.headers.get("origin") !== req.nextUrl.origin) {
@@ -75,7 +96,7 @@ export async function POST(req: NextRequest) {
       }
       const auth = await createSupabaseServerClient(req);
       const { data, error } = await auth.auth.getUser();
-      if (error || !data.user || data.user.is_anonymous) return reply({ error: "sign_in" }, 401);
+      if (error || !data.user || data.user.is_anonymous) { await journey("grant_failed", "AUTH_REQUIRED"); return fail("sign_in", "AUTH_REQUIRED", 401); }
       const mode = enrollmentMode();
       const isPilot = isPilotAccount(data.user);
       const allowed = mode === "enabled" || (mode === "owner" && isPilot);
@@ -110,7 +131,7 @@ export async function POST(req: NextRequest) {
       if (body.action === "disable_all") return reply({ error: "update_required" }, 410);
 
       if (body.action === "test") {
-        if (!allowed) return reply({ error: "not_ready" }, 503);
+        if (!allowed) return fail("not_ready", "ENROLLMENT_DISABLED", 503);
         if (!firebasePushStatus().configured) return reply({ error: "firebase_not_configured" }, 503);
         const userDevices = await devicesForUser(db, data.user.id);
         const devices = userDevices.slice(0, 20).map((item) => ({ id: item.id, user_id: data.user.id, token: item.token }));
@@ -161,10 +182,11 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      if (mode === "owner" && !isPilot) return reply({ error: "not_ready" }, 503);
-      if (mode === "disabled") return reply({ error: "not_ready" }, 503);
+      if (mode === "owner" && !isPilot) { await journey("grant_failed", "ENROLLMENT_DISABLED"); return fail("not_ready", "ENROLLMENT_DISABLED", 503); }
+      if (mode === "disabled") { await journey("grant_failed", "ENROLLMENT_DISABLED"); return fail("not_ready", "ENROLLMENT_DISABLED", 503); }
       if (body.action === "pair" && await nativePushDisabledForUser(db, data.user.id)) {
-        return reply({ error: "push_disabled" }, 409);
+        await journey("grant_failed", "ACCOUNT_OPT_OUT");
+        return fail("push_disabled", "ACCOUNT_OPT_OUT", 409);
       }
       // A manual grant authorizes this enrollment only. Keep legacy opt-outs intact.
       const code = randomBytes(32).toString("base64url");
@@ -172,7 +194,9 @@ export async function POST(req: NextRequest) {
         user_id: data.user.id, code_hash: sha(code),
         expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
       }, { onConflict: "user_id" });
-      return update.error ? reply({ error: "not_ready" }, 503) : reply({ code });
+      if (update.error) { await journey("grant_failed", "DATABASE_WRITE_FAILED"); return fail("not_ready", "DATABASE_WRITE_FAILED", 503); }
+      await journey("grant_issued");
+      return reply({ code });
     }
 
     if (!valid(body.secret, opaque)) return reply({ error: "bad_request" }, 400);
@@ -183,10 +207,10 @@ export async function POST(req: NextRequest) {
         return reply({ ok: true });
       } catch (error) {
         console.error("[android-push] disable failed", error instanceof Error ? error.message : "unknown");
-        return reply({ error: "not_ready" }, 503);
+        return fail("not_ready", "DATABASE_WRITE_FAILED", 503);
       }
     }
-    if (enrollmentMode() === "disabled") return reply({ error: "not_ready" }, 503);
+    if (enrollmentMode() === "disabled") return fail("not_ready", "ENROLLMENT_DISABLED", 503);
     if (!valid(body.token, fcmToken)) return reply({ error: "bad_request" }, 400);
     if (body.action === "redeem") {
       if (!valid(body.code, opaque)) return reply({ error: "bad_request" }, 400);
@@ -198,29 +222,29 @@ export async function POST(req: NextRequest) {
           .select("user_id");
         if (consumeError) {
           console.error("[android-push] pairing consume failed", consumeError.message || consumeError.code || "unknown");
-          return reply({ error: "not_ready" }, 503);
+          return fail("not_ready", "DATABASE_WRITE_FAILED", 503);
         }
         const ownerId = Array.isArray(consumed) && consumed[0]?.user_id ? String(consumed[0].user_id) : "";
-        if (!ownerId) return reply({ error: "invalid_or_expired" }, 401);
+        if (!ownerId) return fail("invalid_or_expired", "GRANT_EXPIRED", 401);
         // Consent is checked when issuing the single-use grant above.
         await upsertNativeDevice(db, { userId: ownerId, token: body.token, secretHash: secret });
         return reply({ ok: true });
       } catch (error) {
         console.error("[android-push] redeem failed", error instanceof Error ? error.message : "unknown");
-        return reply({ error: "not_ready" }, 503);
+        return fail("not_ready", "DATABASE_WRITE_FAILED", 503);
       }
     }
     if (body.action === "refresh") {
       try {
         const refreshed = await refreshNativeDevice(db, { secretHash: secret, token: body.token });
-        return refreshed ? reply({ ok: true }) : reply({ error: "pair_again" }, 401);
+        return refreshed ? reply({ ok: true }) : fail("pair_again", "TOKEN_UNREGISTERED", 401);
       } catch (error) {
         console.error("[android-push] refresh failed", error instanceof Error ? error.message : "unknown");
-        return reply({ error: "not_ready" }, 503);
+        return fail("not_ready", "DATABASE_WRITE_FAILED", 503);
       }
     }
     return reply({ error: "bad_request" }, 400);
   } catch {
-    return reply({ error: "not_ready" }, 503);
+    return fail("not_ready", "DATABASE_WRITE_FAILED", 503);
   }
 }

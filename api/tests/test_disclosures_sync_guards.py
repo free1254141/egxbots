@@ -10,6 +10,7 @@ from api.saudi_disclosures_sync import (
     _match_symbol,
 )
 from api.gcc_disclosures_sync import (
+    _insert_disclosures,
     _is_foreign_market_headline,
     _is_junk_disclosure_title,
 )
@@ -163,3 +164,39 @@ def test_gcc_disclosure_guards_reject_egypt_and_analysis_articles():
     assert _is_junk_disclosure_title(
         "إعمار العقارية تعلن ارتفاع صافي الأرباح 18% خلال الربع الثالث"
     ) is False
+
+
+def test_gcc_insert_skips_duplicate_source_instead_of_failing_batch():
+    """Regression: one already-stored source_url (23505 on
+    idx_egx_disclosures_unique_source) must not discard the whole chunk."""
+    stored_urls = {"https://example.com/already-stored"}
+
+    class _Query:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def execute(self):
+            if any(r["source_url"] in stored_urls for r in self._rows):
+                raise Exception(
+                    "{'code': '23505', 'message': 'duplicate key value violates "
+                    "unique constraint \"idx_egx_disclosures_unique_source\"'}"
+                )
+            stored_urls.update(r["source_url"] for r in self._rows)
+            return self
+
+    class _Table:
+        def insert(self, rows):
+            return _Query(rows)
+
+    class _SB:
+        def table(self, _name):
+            return _Table()
+
+    rows = [
+        {"source_url": "https://example.com/new-1"},
+        {"source_url": "https://example.com/already-stored"},
+        {"source_url": "https://example.com/new-2"},
+    ]
+    inserted, skipped = _insert_disclosures(_SB(), rows)
+    assert inserted == 2
+    assert skipped == 1

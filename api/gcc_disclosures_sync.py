@@ -26,6 +26,7 @@ _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _BASE_DIR not in sys.path:
     sys.path.insert(0, _BASE_DIR)
 
+from api.disclosure_llm_gate import gate_disclosures
 from api.saudi_disclosures_sync import (
     _HEADERS,
     _classify_disclosure,
@@ -261,6 +262,35 @@ def _fetch_rss(query: str, hl: str, gl: str, ceid: str, days_back: int) -> List[
     return out
 
 
+def _insert_disclosures(sb, rows: List[Dict[str, Any]]) -> Tuple[int, int]:
+    """Insert rows, skipping duplicates instead of failing the whole batch.
+
+    The unique index is on md5(source_url); a candidate whose source already
+    exists (possibly outside the recent-rows dedupe window) must not discard
+    the other new disclosures in its chunk. Mirrors the Saudi sync fallback.
+    Returns (inserted, skipped).
+    """
+    inserted = 0
+    skipped = 0
+    for i in range(0, len(rows), 15):
+        chunk = rows[i : i + 15]
+        try:
+            sb.table("egx_disclosures").insert(chunk).execute()
+            inserted += len(chunk)
+        except Exception as exc:
+            msg = str(exc)
+            if "23505" in msg or "54000" in msg or "duplicate key" in msg.lower():
+                for row in chunk:
+                    try:
+                        sb.table("egx_disclosures").insert([row]).execute()
+                        inserted += 1
+                    except Exception:
+                        skipped += 1
+            else:
+                raise
+    return inserted, skipped
+
+
 def sync_gcc_market_disclosures(
     market: str, days_back: int = 30, dry_run: bool = False
 ) -> Dict[str, Any]:
@@ -287,12 +317,20 @@ def sync_gcc_market_disclosures(
                 continue
             seen_urls.add(link)
 
-            if _is_foreign_market_headline(item["title"], market) or _is_junk_disclosure_title(item["title"]):
+            norm_title = _normalize_ar(item["title"])
+            symbol_candidates = []
+            for cand_sym, cand_ex, cand_name, aliases in matcher:
+                if any(len(a) >= 4 and a in norm_title for a in aliases):
+                    symbol_candidates.append(
+                        {"symbol": cand_sym, "company_name": cand_name, "exchange": cand_ex}
+                    )
+                if len(symbol_candidates) >= 5:
+                    break
+            if not symbol_candidates:
                 continue
-
-            sym, ex, company_name = _match_gcc_symbol(item["title"], matcher, exchanges[0])
-            if not sym:
-                continue
+            sym = symbol_candidates[0]["symbol"]
+            ex = symbol_candidates[0]["exchange"]
+            company_name = symbol_candidates[0]["company_name"]
 
             try:
                 dt = parsedate_to_datetime(item["pub_date"]).astimezone(timezone.utc)
@@ -300,7 +338,7 @@ def sync_gcc_market_disclosures(
             except Exception:
                 disc_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
-            d_type, sentiment, impact, action = _classify_disclosure(item["title"])
+            d_type, sentiment, impact, action = "material_event", "neutral", "medium", "general"
             raw_source = (item["source"] or "").strip()
             source_name = "أرقام" if ("ارقام" in raw_source or "أرقام" in raw_source) else (raw_source or cfg["default_source"])
             candidates.append({
@@ -316,6 +354,7 @@ def sync_gcc_market_disclosures(
                 "party_role": source_name,
                 "source_url": link,
                 "metadata": {"exchange": ex, "market": market, "source": source_name, "impact_level": impact},
+                "candidates": symbol_candidates,
             })
 
     if not candidates:
@@ -332,8 +371,26 @@ def sync_gcc_market_disclosures(
         or []
     )
 
+    # Exact source_url check beyond the recent-400 dedupe window: the unique
+    # index covers every stored row, so an older duplicate must be filtered
+    # here instead of failing (or wasting enrichment on) the insert batch.
+    candidate_urls = [c["source_url"] for c in candidates if c.get("source_url")]
+    existing_urls: set[str] = set()
+    for i in range(0, len(candidate_urls), 50):
+        url_rows = (
+            sb.table("egx_disclosures")
+            .select("source_url")
+            .in_("source_url", candidate_urls[i : i + 50])
+            .execute()
+            .data
+            or []
+        )
+        existing_urls.update(str(r.get("source_url")) for r in url_rows if r.get("source_url"))
+
     to_insert: List[Dict[str, Any]] = []
     for cand in candidates:
+        if cand.get("source_url") in existing_urls:
+            continue
         if _is_duplicate_saudi_event(cand, ex_rows):
             continue
         if _is_duplicate_saudi_event(cand, to_insert):
@@ -342,18 +399,22 @@ def sync_gcc_market_disclosures(
         if len(to_insert) >= 25:
             break
 
+    inserted = 0
+    skipped_duplicates = 0
+    gate_stats = {}
     if to_insert and not dry_run:
-        _enrich_with_deepseek(to_insert, ds_key)
-        for i in range(0, len(to_insert), 15):
-            sb.table("egx_disclosures").insert(to_insert[i : i + 15]).execute()
+        to_insert, gate_stats = gate_disclosures(to_insert, ds_key)
+        inserted, skipped_duplicates = _insert_disclosures(sb, to_insert)
 
     return {
         "ok": True,
         "market": market,
         "dry_run": dry_run,
         "candidates": len(candidates),
-        "inserted": 0 if dry_run else len(to_insert),
+        "inserted": inserted,
+        "skipped_duplicates": skipped_duplicates,
         "would_insert": len(to_insert),
+        "gate": gate_stats,
     }
 
 

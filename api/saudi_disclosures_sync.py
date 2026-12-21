@@ -21,6 +21,7 @@ import requests
 from dotenv import load_dotenv
 from supabase import Client, create_client
 
+from api.disclosure_llm_gate import gate_disclosures
 from api.saudi_stock_aliases import (
     SAUDI_STOCK_NAMES_AR,
     extract_all_saudi_symbols,
@@ -140,6 +141,25 @@ def _match_symbol(title: str, matcher: List[Tuple[str, str, List[str]]]) -> Tupl
         return best_match[2], best_match[3]
 
     return None, "السوق السعودي (تداول)"
+
+
+def _symbol_candidates(title: str, matcher, limit: int = 5):
+    """Shortlist possible owner symbols by plain substring alias matching.
+
+    Bookkeeping only: the LLM gate decides which candidate (if any) is the
+    disclosing company. No regex, no classification rules here.
+    """
+    norm_title = _normalize_ar(title)
+    scored = []
+    for sym, disp, aliases in matcher:
+        best = 0
+        for alias in aliases:
+            if len(alias) >= 4 and alias in norm_title:
+                best = max(best, len(alias))
+        if best:
+            scored.append((-best, sym, disp))
+    scored.sort()
+    return [{"symbol": sym, "company_name": disp} for _, sym, disp in scored[:limit]]
 
 
 _EXPLICIT_BEAR_PHRASES = (
@@ -420,13 +440,11 @@ def run_saudi_disclosures_sync(days_back: int = 30) -> Dict[str, Any]:
                 except Exception:
                     pass
 
-            if _is_excluded_saudi_headline(raw_title):
+            candidates = _symbol_candidates(raw_title, matcher)
+            if not candidates:
                 continue
-
-            sym, company_name = _match_symbol(raw_title, matcher)
-            if not sym:
-                continue
-            d_type, sentiment, action_type, ai_summary = _classify_disclosure(raw_title)
+            sym, company_name = candidates[0]["symbol"], candidates[0]["company_name"]
+            d_type, sentiment, action_type, ai_summary = "material_event", "neutral", "general", raw_title
 
             seen_urls.add(link)
             seen_titles.add(raw_title)
@@ -447,6 +465,7 @@ def run_saudi_disclosures_sync(days_back: int = 30) -> Dict[str, Any]:
                 "party_role": source_name,
                 "source_url": link,
                 "metadata": {"exchange": "TADAWUL", "source": source_name},
+                "candidates": candidates,
             })
 
         time.sleep(0.2)
@@ -469,7 +488,7 @@ def run_saudi_disclosures_sync(days_back: int = 30) -> Dict[str, Any]:
         existing_pool.append(candidate)
         new_rows.append(candidate)
 
-    _enrich_with_deepseek(new_rows[:20], ds_key)
+    new_rows, gate_stats = gate_disclosures(new_rows, ds_key)
 
     saved = 0
     for i in range(0, len(new_rows), 25):
@@ -491,7 +510,7 @@ def run_saudi_disclosures_sync(days_back: int = 30) -> Dict[str, Any]:
             else:
                 raise
 
-    return {"ok": True, "fetched": len(rows), "saved": saved}
+    return {"ok": True, "fetched": len(rows), "saved": saved, "gate": gate_stats}
 
 
 if __name__ == "__main__":

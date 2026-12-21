@@ -40,6 +40,8 @@ from api.agentic_chat.tools_execution import (
 )
 from api.agentic_chat.auth_guard import filter_output, strip_dsml
 from api.agentic_chat.output_guard import (
+    build_fair_value_rephrase_instruction,
+    fair_value_contradiction_warnings,
     render_verified_portfolio_rotation,
     verify_and_guard_reply,
 )
@@ -2964,7 +2966,22 @@ async def _run_agentic_chat_stream_impl(
                     try:
                         from api.agentic_chat.goals import evaluate_user_goals
                         from api.agentic_chat.tools_execution import _get_sb
-                        await asyncio.to_thread(evaluate_user_goals, _get_sb(), user_id)
+                        goal_evaluations = await asyncio.to_thread(
+                            evaluate_user_goals, _get_sb(), user_id
+                        )
+                        if goal_evaluations:
+                            # Hand evaluation results to Artoro so a stalled
+                            # goal triggers a plan review in this reply,
+                            # instead of being computed and discarded.
+                            formatted_messages.append({
+                                "role": "system",
+                                "content": (
+                                    "نتائج تقييم أهداف المستخدم بعد تحديث المحفظة: "
+                                    + json.dumps(goal_evaluations, ensure_ascii=False, default=str)
+                                    + "؛ إذا كان review_needed=true فاذكر أن الهدف لم يتحسن خلال 7 أيام "
+                                    "وراجع القيود والخطة مع المستخدم قبل اقتراح تعديلها، دون تنفيذ أي صفقة."
+                                ),
+                            })
                     except Exception as exc:
                         logger.warning("Could not evaluate goals after portfolio update: %s", exc)
                 _validation_error = _validate_tool_results_before_synthesis(
@@ -3195,6 +3212,49 @@ async def _run_agentic_chat_stream_impl(
                             answer_completed = False
                             filtered_synth = "لم أتمكن من تأكيد حفظ العملية في المحفظة. راجع مراكزك في البروفايل، ثم أعد الطلب إذا لم تظهر العملية."
                         guard_res = verify_and_guard_reply(filtered_synth, turn_tool_payloads, market=effective_market)
+                        if fair_value_contradiction_warnings(guard_res["warnings"]):
+                            # Draft contradicted tool fair-value data: one
+                            # rephrase with verified facts, then re-guard.
+                            # Any failure keeps the guarded original.
+                            try:
+                                rephrase_payload = {
+                                    "model": "deepseek-chat",
+                                    "messages": formatted_messages + [
+                                        {"role": "assistant", "content": filtered_synth},
+                                        {"role": "system", "content": build_fair_value_rephrase_instruction(
+                                            guard_res["warnings"], turn_tool_payloads)},
+                                    ],
+                                    "temperature": 0.2,
+                                    "max_tokens": 4096,
+                                    "tools": active_tools_schema,
+                                    "tool_choice": "none",
+                                }
+                                rephrase_resp = await client.post(
+                                    "https://api.deepseek.com/chat/completions",
+                                    headers=headers,
+                                    json=rephrase_payload,
+                                )
+                                if rephrase_resp.status_code == 200:
+                                    rephrase_json = rephrase_resp.json()
+                                    _accumulate_deepseek_usage(usage_acc, rephrase_json.get("usage"))
+                                    rephrase_choice = rephrase_json.get("choices", [{}])[0]
+                                    rephrased = filter_output(
+                                        rephrase_choice.get("message", {}).get("content", "")
+                                    )
+                                    if rephrased:
+                                        re_guard = verify_and_guard_reply(
+                                            rephrased, turn_tool_payloads, market=effective_market
+                                        )
+                                        if len(fair_value_contradiction_warnings(re_guard["warnings"])) < len(
+                                            fair_value_contradiction_warnings(guard_res["warnings"])
+                                        ):
+                                            guard_res = re_guard
+                                            answer_completed = (
+                                                rephrase_choice.get("finish_reason") == "stop"
+                                            )
+                                            guard_warnings.append("fair_value_rephrased_once")
+                            except Exception as rephrase_err:
+                                logger.warning(f"[agentic_chat] Fair-value rephrase failed: {rephrase_err}")
                         accumulated_reply = guard_res["reply"]
                         if guard_res["warnings"]:
                             guard_warnings = list(dict.fromkeys(guard_warnings + guard_res["warnings"]))
@@ -3480,6 +3540,7 @@ async def _run_agentic_chat_stream_impl(
         and not visuals_data.get("portfolio")
         and not visuals_data.get("dca_plan")
         and accumulated_reply
+        and answer_completed
         and not vision_data
         and (not images or len(images) == 0)
     ):

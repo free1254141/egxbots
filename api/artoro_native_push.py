@@ -471,6 +471,7 @@ def dispatch_event(db: Any, kind: str, event_key: str, *,
                         continue
                     failed += 1
                     if status == "unregistered":
+                        outcome["failure_code"] = "TOKEN_UNREGISTERED"
                         try:
                             db.table("market_cache").delete().eq(
                                 "cache_key", f"artoro_push_device_{device['id']}"

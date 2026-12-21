@@ -104,6 +104,11 @@ def test_real_tools_reconcile_small_and_large_rotation(count, scale, run_tools):
     assert view["positions"][0]["profit_pct"] > 0
     assert view["positions"][0]["is_loss_making"] is False
     assert plan["status"] == "success", plan
+    timings = plan["stage_timings_ms"]
+    assert set(timings) == {"resolve_holdings_ms", "market_data_ms",
+                            "assemble_assets_ms", "optimize_ms", "enrich_ms", "total_ms"}
+    assert all(isinstance(v, float) and v >= 0 for v in timings.values())
+    assert timings["total_ms"] >= timings["resolve_holdings_ms"]
     assert plan["priceAsOf"] == "2026-12-16"
     assert plan["beforeHoldingsValue"] == pytest.approx(view["totals"]["market_value"], abs=0.03)
     math = plan["optimization"]

@@ -9,6 +9,7 @@ import asyncio
 import base64
 import contextvars
 import json
+import logging
 import math
 import os
 import re
@@ -63,6 +64,7 @@ except ImportError:
     def get_gcc_stock_name_en(symbol: str, exchange: str = "") -> str:
         return ""
 
+logger = logging.getLogger("agentic_chat.tools")
 CAIRO_TZ = pytz.timezone("Africa/Cairo")
 RIYADH_TZ = pytz.timezone("Asia/Riyadh")
 
@@ -389,7 +391,35 @@ def _get_tool_cached(cache_key: str) -> Optional[Any]:
         return None
 
 
+def _tool_result_cacheable(val: Any) -> bool:
+    """Empty/incomplete tool results must never enter the shared tool cache."""
+    if val is None:
+        return False
+    if isinstance(val, dict):
+        if not val:
+            return False
+        if str(val.get("status") or "").lower() in ("error", "failed", "degraded"):
+            return False
+        stocks = val.get("stocks")
+        if isinstance(stocks, list):
+            if not stocks:
+                return False
+            if any(not isinstance(r, dict) or r.get("close") is None for r in stocks):
+                return False
+        levels = val.get("levels")
+        if isinstance(levels, list):
+            if not levels:
+                return False
+            if any(not isinstance(r, dict) or r.get("status") == "missing" for r in levels):
+                return False
+    if isinstance(val, (list, str)) and not val:
+        return False
+    return True
+
+
 def _set_tool_cached(cache_key: str, val: Any) -> None:
+    if not _tool_result_cacheable(val):
+        return
     with _TOOL_CACHE_LOCK:
         if len(_TOOL_CACHE) > 500:
             oldest = min(_TOOL_CACHE.keys(), key=lambda k: _TOOL_CACHE[k]["ts"])
@@ -2454,6 +2484,54 @@ def _extract_rich_fundamentals(
         )
     if fund_split_adjusted:
         clean["fundamentals_split_adjusted"] = True
+    # Ratio provenance + calculation-basis verification: record which source
+    # field each headline ratio came from, and cross-check price-based
+    # ratios against close / per-share inputs when available.
+    _ratio_fields = {
+        "pe_ratio": ("peRatio", "pe_ratio", "trailing_pe"),
+        "pb_ratio": ("pbRatio", "pb_ratio"),
+        "roe_pct": ("roe", "return_on_equity"),
+        "debt_to_equity": ("debtToEquity", "debt_to_equity"),
+        "dividend_yield_pct": ("dividendYield", "dividend_yield"),
+    }
+    ratio_sources = {}
+    for ratio_key, candidates in _ratio_fields.items():
+        if ratio_key not in clean:
+            continue
+        for cand in candidates:
+            if fd.get(cand) is not None and fd.get(cand) != "":
+                ratio_sources[ratio_key] = cand
+                break
+    if ratio_sources:
+        clean["ratio_sources"] = ratio_sources
+    basis_notes = []
+    if close_price and float(close_price) > 0:
+        eps_v = clean.get("eps")
+        if isinstance(eps_v, (int, float)) and eps_v > 0 and isinstance(clean.get("pe_ratio"), (int, float)):
+            implied_pe = float(close_price) / float(eps_v)
+            if implied_pe > 0 and abs(float(clean["pe_ratio"]) - implied_pe) / implied_pe > 0.25:
+                basis_notes.append(
+                    f"P/E المعلن ({float(clean['pe_ratio']):.1f}) لا يطابق السعر/EPS "
+                    f"(~{implied_pe:.1f})؛ قد يكون محسوبًا على أرباح فترة مختلفة أو سعر أقدم."
+                )
+        bvps_v = clean.get("book_value_per_share")
+        if isinstance(bvps_v, (int, float)) and bvps_v > 0 and isinstance(clean.get("pb_ratio"), (int, float)):
+            implied_pb = float(close_price) / float(bvps_v)
+            if implied_pb > 0 and abs(float(clean["pb_ratio"]) - implied_pb) / implied_pb > 0.25:
+                basis_notes.append(
+                    f"P/B المعلن ({float(clean['pb_ratio']):.2f}) لا يطابق السعر/القيمة الدفترية "
+                    f"(~{implied_pb:.2f})؛ قد يكون محسوبًا على قيمة دفترية لفترة مختلفة."
+                )
+        dps_v = clean.get("dividend_per_share")
+        if isinstance(dps_v, (int, float)) and dps_v >= 0 and isinstance(clean.get("dividend_yield_pct"), (int, float)):
+            implied_dy = float(dps_v) / float(close_price) * 100.0
+            if abs(float(clean["dividend_yield_pct"]) - implied_dy) > max(1.5, implied_dy * 0.35):
+                basis_notes.append(
+                    f"عائد التوزيع المعلن ({float(clean['dividend_yield_pct']):.1f}%) لا يطابق "
+                    f"التوزيع للسهم/السعر (~{implied_dy:.1f}%)."
+                )
+    if basis_notes:
+        clean["ratio_basis_notes_ar"] = basis_notes
     diag = _build_fundamental_diagnosis(
         clean, close_price=close_price, name=name or pick("name", "name_ar"),
         valuation_unverified=snapshot["status"] in ("mismatch", "currency_mismatch", "unverified"),
@@ -3027,7 +3105,11 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
     cache_key = f"get_stock:{','.join(cache_parts)}:rec={1 if allow_recs else 0}"
     egx_session = get_exchange_session_state("EGX")
     egx_open = bool(egx_syms and egx_session["is_live_session"])
-    cached = None if egx_open else _get_tool_cached(cache_key)
+    any_live = egx_open or any(
+        get_exchange_session_state(exch)["is_live_session"]
+        for exch in grouped_syms if exch != "EGX"
+    )
+    cached = None if any_live else _get_tool_cached(cache_key)
     if cached is not None:
         return cached
 
@@ -4005,7 +4087,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
         res["warnings"] = errors
     if suggested_map:
         res["suggested_matches"] = suggested_map
-    if not egx_open:
+    if not any_live:
         _set_tool_cached(cache_key, res)
     return res
 
@@ -4295,7 +4377,11 @@ def _sync_get_stock_levels(
         cache_parts.extend(f"{exch_k}:{s}" for s in sorted(grouped_syms[exch_k]))
     cache_key = f"get_stock_levels:{','.join(cache_parts)}:rec={1 if eff_allow_recs else 0}"
     egx_open = bool(grouped_syms.get("EGX") and get_exchange_session_state("EGX")["is_live_session"])
-    cached = None if egx_open else _get_tool_cached(cache_key)
+    any_live = egx_open or any(
+        get_exchange_session_state(exch)["is_live_session"]
+        for exch in grouped_syms if exch != "EGX"
+    )
+    cached = None if any_live else _get_tool_cached(cache_key)
     if cached is not None:
         return cached
 
@@ -4325,7 +4411,7 @@ def _sync_get_stock_levels(
             )
 
     res = {"status": "success", "levels": levels}
-    if not egx_open:
+    if not any_live:
         _set_tool_cached(cache_key, res)
     return res
 
@@ -9498,6 +9584,12 @@ def _sync_optimize_portfolio(
     capital_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run Operations Research portfolio optimization on user holdings and/or requested symbols."""
+    _stage_t0 = time.perf_counter()
+    _stage_marks: Dict[str, float] = {}
+
+    def _mark_stage(name: str) -> None:
+        _stage_marks[name] = round((time.perf_counter() - _stage_t0) * 1000.0, 1)
+
     import math as _math
     from datetime import datetime, timedelta, timezone
     from api.portfolio_or_optimizer import (
@@ -9628,6 +9720,7 @@ def _sync_optimize_portfolio(
             "message": "لم يتم العثور على أسهم للتحسين. اذكر رموز الأسهم المطلوب توزيع رأس المال عليها أو أضف مراكز إلى محفظتك أولاً.",
         }
 
+    _mark_stage("resolve_holdings_ms")
     # Determine canonical exchange code (EGX, TADAWUL, DFM, ADX, QSE)
     if market:
         exch = normalize_exchange_code(market)
@@ -9784,6 +9877,7 @@ def _sync_optimize_portfolio(
         price_rows = []
 
     returns_map = compute_returns_by_date(price_rows)
+    _mark_stage("market_data_ms")
     price_rows_by_sym: Dict[str, List[Dict[str, Any]]] = {}
     for row in price_rows:
         s_u = str(row.get("symbol") or "").strip().upper()
@@ -10108,6 +10202,7 @@ def _sync_optimize_portfolio(
     else:
         total_capital = 10000.0 if is_pure_usd_egx else (100000.0 if exch == "EGX" else 50000.0)
 
+    _mark_stage("assemble_assets_ms")
     try:
         res = optimize_portfolio_or(
             assets,
@@ -10125,6 +10220,7 @@ def _sync_optimize_portfolio(
             "message": "لم يمكن تحقيق الحد الأدنى للكاش بعد الرسوم ضمن قيود الخطة؛ لم تُحسب أوامر.",
         }
 
+    _mark_stage("optimize_ms")
     # Enrich OR allocations with fundamental metrics & portfolio-level weighted fund_score / dividend yield
     allocs = res.get("allocations") if isinstance(res, dict) else None
     if isinstance(allocs, list):
@@ -10147,8 +10243,19 @@ def _sync_optimize_portfolio(
         if w_dy_num > 0:
             res["expectedDividendYieldPct"] = round(w_dy_num, 2)
 
+    _mark_stage("enrich_ms")
+    _stage_timings = {
+        "resolve_holdings_ms": _stage_marks.get("resolve_holdings_ms", 0.0),
+        "market_data_ms": round(_stage_marks.get("market_data_ms", 0.0) - _stage_marks.get("resolve_holdings_ms", 0.0), 1),
+        "assemble_assets_ms": round(_stage_marks.get("assemble_assets_ms", 0.0) - _stage_marks.get("market_data_ms", 0.0), 1),
+        "optimize_ms": round(_stage_marks.get("optimize_ms", 0.0) - _stage_marks.get("assemble_assets_ms", 0.0), 1),
+        "enrich_ms": round(_stage_marks.get("enrich_ms", 0.0) - _stage_marks.get("optimize_ms", 0.0), 1),
+        "total_ms": _stage_marks.get("enrich_ms", 0.0),
+    }
+    logger.info("[optimize_portfolio] stage timings ms: %s", _stage_timings)
     return {
         "status": "success",
+        "stage_timings_ms": _stage_timings,
         "currency": currency,
         "exchange": exch,
         "capitalMode": capital_mode if parsed_capital is not None and use_pf else ("independent" if parsed_capital is not None else "saved_portfolio"),

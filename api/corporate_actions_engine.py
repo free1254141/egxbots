@@ -20,8 +20,13 @@ Two entry points:
 
 from api.rss_budget import RSSBudget, RSSUnavailable
 import re
+import os
+import json
 import hashlib
 import datetime as dt
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import List, Dict, Any, Optional, Tuple
 
 from api.news_sentiment_engine import (
@@ -274,6 +279,131 @@ PRICE_ADJUSTING_ACTION_TYPES = (
     "dividend",
 )
 
+# A missing table in a regional database is a deployment/schema problem, not
+# a per-scan event. Warn once per exchange per process until it is fixed.
+_MISSING_CORPORATE_ACTIONS_TABLE_WARNED = set()
+_SAUDI_CORPORATE_ACTIONS_REPAIR_ATTEMPTED = False
+
+_SAUDI_CORPORATE_ACTIONS_SQL = """
+create table if not exists public.corporate_actions (
+  id bigserial primary key,
+  symbol text not null,
+  exchange text not null default 'TADAWUL',
+  action_type text not null,
+  title text not null,
+  action_date date,
+  published_at timestamptz,
+  url text,
+  source text,
+  sentiment_score double precision,
+  sentiment_label text,
+  details jsonb,
+  confidence double precision default 0.5,
+  origin text default 'scheduler',
+  dedupe_key text not null,
+  created_at timestamptz default now(),
+  updated_at timestamptz default now()
+);
+alter table public.corporate_actions
+  add column if not exists symbol text,
+  add column if not exists exchange text default 'TADAWUL',
+  add column if not exists action_type text,
+  add column if not exists title text,
+  add column if not exists action_date date,
+  add column if not exists published_at timestamptz,
+  add column if not exists url text,
+  add column if not exists source text,
+  add column if not exists sentiment_score double precision,
+  add column if not exists sentiment_label text,
+  add column if not exists details jsonb,
+  add column if not exists confidence double precision default 0.5,
+  add column if not exists origin text default 'scheduler',
+  add column if not exists dedupe_key text,
+  add column if not exists created_at timestamptz default now(),
+  add column if not exists updated_at timestamptz default now();
+create unique index if not exists corporate_actions_dedupe_idx
+  on public.corporate_actions (dedupe_key);
+create index if not exists corporate_actions_symbol_published_idx
+  on public.corporate_actions (symbol, exchange, published_at desc);
+create index if not exists corporate_actions_type_published_idx
+  on public.corporate_actions (action_type, published_at desc);
+alter table public.corporate_actions enable row level security;
+grant select, insert, update, delete on table public.corporate_actions to service_role;
+grant usage, select on sequence public.corporate_actions_id_seq to service_role;
+notify pgrst, 'reload schema';
+""".strip()
+
+
+def _repair_saudi_corporate_actions_table() -> bool:
+    """Apply the idempotent Saudi migration once, using the runtime env token.
+
+    The token value is read only from SAUDI_SUPABASE_ACCESS_TOKEN in the
+    deployed environment and is never logged or returned.
+    """
+    global _SAUDI_CORPORATE_ACTIONS_REPAIR_ATTEMPTED
+    if _SAUDI_CORPORATE_ACTIONS_REPAIR_ATTEMPTED:
+        return False
+    _SAUDI_CORPORATE_ACTIONS_REPAIR_ATTEMPTED = True
+
+    token = (os.getenv("SAUDI_SUPABASE_ACCESS_TOKEN") or "").strip()
+    if not token:
+        print("[CA-ENGINE] SAUDI_SUPABASE_ACCESS_TOKEN is not configured; cannot repair corporate_actions.")
+        return False
+
+    saudi_url = (
+        os.getenv("SAUDI_SUPABASE_URL")
+        or os.getenv("NEXT_PUBLIC_SAUDI_SUPABASE_URL")
+        or ""
+    ).strip()
+    host = urllib.parse.urlparse(saudi_url).hostname or ""
+    project_ref = host.split(".")[0] if host.endswith(".supabase.co") else ""
+    if not re.fullmatch(r"[a-z0-9]{20}", project_ref or ""):
+        project_ref = "ughyugwlqbdxibklcddv"
+
+    endpoints = [
+        (
+            f"https://api.supabase.com/v1/projects/{project_ref}/database/migrations",
+            {
+                "name": "20261220110000_saudi_corporate_actions",
+                "query": _SAUDI_CORPORATE_ACTIONS_SQL,
+            },
+        ),
+        (
+            f"https://api.supabase.com/v1/projects/{project_ref}/database/query",
+            {"query": _SAUDI_CORPORATE_ACTIONS_SQL},
+        ),
+    ]
+    for url, payload in endpoints:
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                status = int(getattr(response, "status", 200) or 200)
+            if 200 <= status < 300:
+                print("[CA-ENGINE] Applied Saudi corporate_actions migration via Management API.")
+                return True
+            print(f"[CA-ENGINE] Saudi corporate_actions repair returned HTTP {status}.")
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = exc.read().decode("utf-8", "replace")[:300]
+            except Exception:
+                detail = ""
+            detail = detail.replace(token, "[redacted]") if token else detail
+            print(
+                "[CA-ENGINE] Saudi corporate_actions repair failed "
+                f"with HTTP {exc.code}: {detail}"
+            )
+        except Exception as exc:
+            print(f"[CA-ENGINE] Saudi corporate_actions repair failed: {type(exc).__name__}")
+    return False
+
 
 def load_price_adjusting_action_dates(
     client: Any,
@@ -311,7 +441,19 @@ def load_price_adjusting_action_dates(
             if pub_str not in dates_list:
                 dates_list.append(pub_str)
     except Exception as exc:
-        print(f"[CA-ENGINE] Could not load price-adjusting action dates for {exchange}: {exc}")
+        if "PGRST205" in str(exc):
+            if ex in ("TADAWUL", "TASI"):
+                _repair_saudi_corporate_actions_table()
+            if ex not in _MISSING_CORPORATE_ACTIONS_TABLE_WARNED:
+                _MISSING_CORPORATE_ACTIONS_TABLE_WARNED.add(ex)
+                print(
+                    "[CA-ENGINE] corporate_actions is missing from the "
+                    f"{ex} database schema cache; apply the corporate_actions "
+                    "migration to that regional Supabase project. "
+                    "Continuing with disclosure fallback."
+                )
+        else:
+            print(f"[CA-ENGINE] Could not load price-adjusting action dates for {exchange}: {exc}")
 
     disc_table = "egx_disclosures" if ex in ("EGX", "TADAWUL", "TASI") else ""
     if disc_table:

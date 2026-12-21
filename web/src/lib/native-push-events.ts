@@ -13,8 +13,17 @@ export type DevicePushOutcome = {
   user_id?: string;
   status: PushSendResult["status"];
   error_code?: string;
+  /** Stable cross-platform failure code (see native-push-diagnostics). */
+  failure_code?: string;
   attempts: number;
 };
+
+export function pushFailureCode(result: PushSendResult): string | undefined {
+  if (result.status === "unregistered") return "TOKEN_UNREGISTERED";
+  if (result.status === "retryable") return "NETWORK_ERROR";
+  if (result.status === "auth_error") return "AUTH_REQUIRED";
+  return undefined;
+}
 
 export type PushEventLog = {
   event_key: string;
@@ -91,6 +100,7 @@ export async function dispatchToDevices(db: any, options: {
         ...(device.user_id ? { user_id: device.user_id } : {}),
         status: result.status,
         ...(result.errorCode ? { error_code: result.errorCode } : {}),
+        ...(pushFailureCode(result) ? { failure_code: pushFailureCode(result) } : {}),
         attempts: result.attempts,
       });
       if (result.status === "unregistered" && options.removeUnregistered) {

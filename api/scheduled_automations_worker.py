@@ -203,9 +203,26 @@ def _execute_supabase_rest_request(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             content = resp.read().decode("utf-8")
             return json.loads(content) if content else {}
+    except urllib.error.HTTPError as e:
+        prefix = f"[{tag}] " if tag else ""
+        try:
+            detail = e.read().decode("utf-8", "replace").strip()[:500]
+        except Exception:
+            detail = ""
+        endpoint_path = endpoint.split("?", 1)[0]
+        logger.warning(
+            "[AUTOMATIONS_WORKER] %s%s %s failed: HTTP %s %s",
+            prefix,
+            method,
+            endpoint_path,
+            e.code,
+            detail or e.reason,
+        )
+        return None
     except Exception as e:
         prefix = f"[{tag}] " if tag else ""
-        logger.warning(f"[AUTOMATIONS_WORKER] {prefix}{method} {endpoint} failed: {e}")
+        endpoint_path = endpoint.split("?", 1)[0]
+        logger.warning(f"[AUTOMATIONS_WORKER] {prefix}{method} {endpoint_path} failed: {e}")
         return None
 
 
@@ -555,24 +572,42 @@ def _is_user_pro(user_id: str) -> bool:
     return False
 
 
-def _resolve_user_telegram(user_id: str, custom_chat_id: Optional[str]) -> Optional[str]:
-    """Finds the best Telegram chat or channel ID for delivering the automation."""
-    if custom_chat_id and str(custom_chat_id).strip():
-        return str(custom_chat_id).strip()
-
+def _linked_telegram_ids(user_id: str) -> List[str]:
+    """Telegram identities verifiably linked to this account, in priority order."""
+    linked: List[str] = []
     prof = _supabase_request(f"profiles?id=eq.{user_id}&select=telegram_chat_id&limit=1") or []
-    if prof and prof[0].get("telegram_chat_id"):
-        return str(prof[0]["telegram_chat_id"])
-
+    if prof and isinstance(prof, list) and prof[0].get("telegram_chat_id"):
+        linked.append(str(prof[0]["telegram_chat_id"]).strip())
     invites = _supabase_request(f"pro_telegram_invites?user_id=eq.{user_id}&select=vip_telegram_user_id&limit=1") or []
-    if invites and invites[0].get("vip_telegram_user_id"):
-        return str(invites[0]["vip_telegram_user_id"])
-
+    if invites and isinstance(invites, list) and invites[0].get("vip_telegram_user_id"):
+        linked.append(str(invites[0]["vip_telegram_user_id"]).strip())
     state = _supabase_request(f"telegram_vip_chat_state?linked_user_id=eq.{user_id}&select=telegram_user_id&limit=1") or []
-    if state and state[0].get("telegram_user_id"):
-        return str(state[0]["telegram_user_id"])
+    if state and isinstance(state, list) and state[0].get("telegram_user_id"):
+        linked.append(str(state[0]["telegram_user_id"]).strip())
+    return [x for x in dict.fromkeys(linked) if x]
 
-    return None
+
+def _resolve_user_telegram(user_id: str, custom_chat_id: Optional[str]) -> Optional[str]:
+    """Deliver only to a Telegram identity verified as belonging to user_id.
+
+    A chat id stored on the automation row is not proof of ownership: it is
+    honoured only when it matches an identity linked to the account.
+    Otherwise personal content (portfolio/goals) could be sent to someone
+    else, so fall back to the account's own linked identity, or None.
+    """
+    if not user_id:
+        return None
+    linked = _linked_telegram_ids(user_id)
+    custom = str(custom_chat_id).strip() if custom_chat_id and str(custom_chat_id).strip() else ""
+    if custom:
+        if custom in linked:
+            return custom
+        logger.warning(
+            "[AUTOMATIONS_WORKER] Automation chat id is not linked to user %s; "
+            "refusing unverified recipient.", user_id,
+        )
+        return linked[0] if linked else None
+    return linked[0] if linked else None
 
 
 def _consume_user_quota(user_id: str, today_cairo: str) -> bool:
@@ -2076,7 +2111,7 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
             if is_public_snapshot and not _is_test_runtime():
                 try:
                     _supabase_request(
-                        "market_cache?on_conflict=cache_key",
+                        "market_cache?on_conflict=cache_key,country",
                         method="POST",
                         payload={
                             "cache_key": snap_key,
@@ -2326,7 +2361,7 @@ def execute_single_automation(automation: Dict[str, Any], is_test: bool = False)
     # Prevents duplicate runs between HF Space and local dev servers running concurrently
     if not is_test:
         claim_patch = _supabase_request(
-            f"scheduled_chat_automations?id=eq.{auto_id}&or=(last_run_date.is.null,last_run_date.neq.{today_cairo})&select=id",
+            f"scheduled_chat_automations?id=eq.{auto_id}&user_id=eq.{user_id}&or=(last_run_date.is.null,last_run_date.neq.{today_cairo})&select=id",
             method="PATCH",
             payload={
                 "last_run_date": today_cairo,
@@ -2394,13 +2429,32 @@ def execute_single_automation(automation: Dict[str, Any], is_test: bool = False)
     auto_cached = bool(getattr(_AUTO_METRICS_TLS, "last_cached", False))
     auto_cache_key = getattr(_AUTO_METRICS_TLS, "last_cache_key", None)
 
+    # 4b. Evaluate goals and surface stalled-goal review to the owner
+    goal_review_note = ""
+    if not is_test:
+        try:
+            from api.agentic_chat.goals import evaluate_user_goals
+            from api.agentic_chat.tools_execution import _get_sb
+            evaluations = evaluate_user_goals(_get_sb(), user_id)
+            stalled = [e for e in evaluations if isinstance(e, dict) and e.get("review_needed")]
+            if stalled:
+                goal_review_note = (
+                    "\n\n🎯 **مراجعة أهداف:** " + "؛ ".join(
+                        f"هدف لم يتحسن خلال 7 أيام (التقدم {e.get('progress_pct')}٪، "
+                        f"التغير {e.get('progress_delta_7d_pct')}٪) — راجع الخطة والقيود قبل تعديلها"
+                        for e in stalled[:3]
+                    )
+                )
+        except Exception as exc:
+            logger.warning("Could not evaluate user goals for scheduled consultation: %s", exc)
+
     # 5. Format Telegram Message
     telegram_message = (
         f"🤖 **استشارة أرتورو AI المجدولة: {name}**\n"
         f"⏰ **الموعد:** `{scheduled_time}` بتوقيت القاهرة {('(تجربة فورية)' if is_test else '')}\n"
         f"📌 **السؤال:** _{prompt}_\n"
         f"━━━━━━━━━━━━━━━━━━━\n\n"
-        f"{reply_text}\n\n"
+        f"{reply_text}{goal_review_note}\n\n"
         f"━━━━━━━━━━━━━━━━━━━\n"
         f"💡 _تم خصم رسالة واحدة من كوتتك الشهرية | للتحكم وإدارة المواعيد: [egxbots.com/profile](https://egxbots.com/profile)_"
     )
@@ -2441,14 +2495,6 @@ def execute_single_automation(automation: Dict[str, Any], is_test: bool = False)
         cached=auto_cached,
         cache_key=auto_cache_key,
     )
-    if not is_test:
-        try:
-            from api.agentic_chat.goals import evaluate_user_goals
-            from api.agentic_chat.tools_execution import _get_sb
-            evaluate_user_goals(_get_sb(), user_id)
-        except Exception as exc:
-            logger.warning("Could not evaluate user goals after scheduled consultation: %s", exc)
-
     if native_device and automation_finished(user_id, f"automation:{auto_id}:{today_cairo}"):
         if not telegram_sent:
             sent, status, err = True, "success", None

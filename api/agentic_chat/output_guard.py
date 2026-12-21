@@ -842,6 +842,151 @@ def _collect_all_fetched_stock_grounding(
     return fetched_syms, fetched_prices
 
 
+
+def _collect_tool_levels(tool_payloads: List[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
+    """Authoritative support/resistance per symbol from this turn's tools."""
+    levels: Dict[str, Dict[str, float]] = {}
+
+    def _visit(node: Any, depth: int) -> None:
+        if depth > 5:
+            return
+        if isinstance(node, list):
+            for item in node:
+                _visit(item, depth + 1)
+            return
+        if not isinstance(node, dict):
+            return
+        sym = str(node.get("symbol") or "").strip().upper().split(".")[0]
+        if sym:
+            rec = levels.setdefault(sym, {})
+            for key in ("support_1", "support_2", "resistance_1", "resistance_2"):
+                val = node.get(key)
+                if val is not None and key not in rec:
+                    try:
+                        fv = float(val)
+                    except (TypeError, ValueError):
+                        continue
+                    if fv > 0:
+                        rec[key] = fv
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                _visit(v, depth + 1)
+
+    for payload in tool_payloads or []:
+        _visit(payload, 0)
+    return {sym: rec for sym, rec in levels.items() if rec}
+
+
+def _fix_level_table_values(
+    guarded: str, tool_payloads: List[Dict[str, Any]]
+) -> Tuple[str, List[str]]:
+    """Correct support/resistance table cells that conflict with tool data.
+
+    Only cells in explicit support/resistance columns of a symbol table are
+    touched, and only when the tool returned that level for that symbol and
+    the stated value differs by more than 2.5%.
+    """
+    tool_levels = _collect_tool_levels(tool_payloads)
+    if not tool_levels or "|" not in guarded:
+        return guarded, []
+    lines = guarded.splitlines()
+    warnings: List[str] = []
+    i = 0
+    while i < len(lines):
+        if not (lines[i].strip().startswith("|") and lines[i].strip().count("|") >= 3):
+            i += 1
+            continue
+        start = i
+        while i < len(lines) and lines[i].strip().startswith("|") and lines[i].strip().count("|") >= 3:
+            i += 1
+        end = i
+        if end - start < 3 or "---" not in lines[start + 1]:
+            continue
+        hdr = [
+            _norm_ar_guard(c.strip().replace("*", "").replace("`", "")).replace("ة", "ه").lower()
+            for c in lines[start].strip().strip("|").split("|")
+        ]
+        id_cols = [j for j, h in enumerate(hdr)
+                   if _TABLE_STOCK_ID_HDR_RE.search(h) and not _TABLE_NON_ID_HDR_RE.search(h)]
+        level_cols: Dict[int, str] = {}
+        for j, h in enumerate(hdr):
+            if j in id_cols:
+                continue
+            second = bool(re.search(r"(?:2|٢|الثاني|ثاني)", h))
+            if "دعم" in h or "support" in h:
+                level_cols[j] = "support_2" if second else "support_1"
+            elif "مقاوم" in h or "resistance" in h:
+                level_cols[j] = "resistance_2" if second else "resistance_1"
+        if not id_cols or not level_cols:
+            continue
+        for r in range(start + 2, end):
+            cells = [c.strip() for c in lines[r].strip().strip("|").split("|")]
+            row_sym = None
+            for j in id_cols:
+                if j >= len(cells):
+                    continue
+                for tok in _TABLE_TICKER_TOKEN_RE.findall(cells[j].replace("*", "").replace("`", "")):
+                    if tok in tool_levels:
+                        row_sym = tok
+                        break
+                if row_sym:
+                    break
+            if not row_sym:
+                continue
+            changed = False
+            for j, key in level_cols.items():
+                if j >= len(cells):
+                    continue
+                actual = tool_levels[row_sym].get(key)
+                m = _TABLE_NUM_RE.search(cells[j].replace("*", "").replace("`", ""))
+                if actual is None or not m:
+                    continue
+                try:
+                    stated = float(m.group(1).replace(",", ""))
+                except ValueError:
+                    continue
+                if stated > 0 and abs(stated - actual) / actual > 0.025:
+                    cells[j] = f"{actual:g}"
+                    changed = True
+                    tag = f"level_table_corrected:{row_sym}:{key}"
+                    if tag not in warnings:
+                        warnings.append(tag)
+            if changed:
+                lines[r] = "| " + " | ".join(cells) + " |"
+    return "\n".join(lines), warnings
+
+
+_FAIR_VALUE_CONTRADICTION_PREFIXES = (
+    "fair_value_hallucination:",
+    "fair_value_direction_fixed:",
+    "valuation_direction_contradiction:",
+    "fv_denominator_swapped_fixed:",
+)
+
+
+def fair_value_contradiction_warnings(warnings: List[str]) -> List[str]:
+    """Guard warnings that mean the draft contradicted tool fair-value data."""
+    return [w for w in (warnings or [])
+            if any(str(w).startswith(pfx) for pfx in _FAIR_VALUE_CONTRADICTION_PREFIXES)]
+
+
+def build_fair_value_rephrase_instruction(
+    warnings: List[str], tool_payloads: List[Dict[str, Any]]
+) -> str:
+    """One-shot correction instruction carrying only verified valuation facts."""
+    facts = []
+    for sym, (close_v, fv_v) in sorted(_collect_symbol_close_fv(tool_payloads).items()):
+        rel = "أقل من السعر" if fv_v < close_v else ("أعلى من السعر" if fv_v > close_v else "مساوية للسعر")
+        facts.append(f"{sym}: السعر {close_v:g}، القيمة العادلة {fv_v:g} ({rel})")
+    return (
+        "مسودتك السابقة ناقضت بيانات القيمة العادلة من الأدوات ("
+        + ", ".join(fair_value_contradiction_warnings(warnings)[:4])
+        + "). أعد صياغة الرد مرة واحدة ملتزمًا بهذه الأرقام فقط: "
+        + ("؛ ".join(facts) if facts else "أرقام الأدوات في السياق")
+        + ". لا تغيّر اتجاه المقارنة ولا تخترع أرقامًا جديدة."
+    )
+
+
 def _verify_markdown_stock_tables(
     guarded: str,
     tool_payloads: List[Dict[str, Any]],
@@ -2213,6 +2358,60 @@ def _render_verified_fair_value(payloads: List[Dict[str, Any]]) -> Optional[str]
     return "\n".join(lines)
 
 
+# Affirmative profit-guarantee phrasing must never reach the customer.
+# Negated/disclaimer phrasing ("مفيش ضمان ربح", "أي حد يوعدك بعائد مضمون")
+# is correct compliance language and is left untouched: a match is skipped
+# when a negation or hypothetical-promise marker precedes it in the sentence.
+# Single-pass substitution so a replacement can never mask a later claim
+# in the same sentence.
+_PROFIT_GUARANTEE_PATTERNS = (
+    (r"مضمون(?:ة)?\s+(?:ال)?ربح", "مؤمِّن ربح الجزء المنفَّذ فعليًا فقط"),
+    (r"(?:ال)?ربح\s+مضمون", "الربح محتمل وغير مضمون"),
+    (r"ربح\s+مؤكد", "ربح محتمل غير مؤكد"),
+    (r"عائد\s+مضمون", "عائد محتمل غير مضمون"),
+    (r"مكسب\s+مضمون", "مكسب محتمل غير مضمون"),
+    (r"صعود\s+مضمون", "صعود محتمل غير مضمون"),
+    (r"ضمان\s+(?:ال)?ربح", "احتمالية ربح غير مضمونة"),
+    (r"محمي(?:ة)?\s+من\s+(?:ال)?خسارة", "أقل تعرضًا للخسارة دون حماية كاملة منها"),
+    (r"حماية\s+كاملة\s+من\s+(?:ال)?خسارة", "تقليل للتعرض للخسارة دون حماية كاملة منها"),
+    (r"(?:بدون|من\s+غير)\s+أي\s+مخاطرة", "مع بقاء مخاطرة قائمة"),
+    (r"صفر\s+مخاطرة", "مخاطرة قائمة"),
+    (r"guaranteed\s+(?:profit|return)", "possible, not guaranteed, return"),
+)
+_PROFIT_GUARANTEE_RE = re.compile(
+    "|".join(f"(?P<g{i}>{pat})" for i, (pat, _) in enumerate(_PROFIT_GUARANTEE_PATTERNS)),
+    re.IGNORECASE,
+)
+_GUARANTEE_NEGATION_RE = re.compile(
+    r"(?:مفيش|لا\s+يوجد|ليس|ليست|مش|غير|لا\s+أضمن|لا\s+نضمن|يوعدك|وعد|أي\s+حد|اي\s+حد|"
+    r"not\s+guaranteed|no\s+guarantee|never\s+guarantee)",
+    re.IGNORECASE,
+)
+
+
+def _fix_profit_guarantee_claims(text: str) -> Tuple[str, bool]:
+    """Rewrite affirmative profit-guarantee claims into conditional wording."""
+    changed = False
+
+    def _sub(m: re.Match) -> str:
+        nonlocal changed
+        start = max(
+            text.rfind(".", 0, m.start()),
+            text.rfind("\n", 0, m.start()),
+            text.rfind("—", 0, m.start()),
+            text.rfind("؛", 0, m.start()),
+        )
+        if _GUARANTEE_NEGATION_RE.search(text[start + 1:m.start()]):
+            return m.group(0)
+        changed = True
+        for i, (_, replacement) in enumerate(_PROFIT_GUARANTEE_PATTERNS):
+            if m.group(f"g{i}") is not None:
+                return replacement
+        return m.group(0)
+
+    return _PROFIT_GUARANTEE_RE.sub(_sub, text), changed
+
+
 def verify_and_guard_reply(
     reply: str,
     tool_payloads: List[Dict[str, Any]],
@@ -2234,11 +2433,15 @@ def verify_and_guard_reply(
     rotation_reply = render_verified_portfolio_rotation(tool_payloads) if (rotation_event or unverified_rotation_claim) else None
     if rotation_reply is not None:
         return {"reply": rotation_reply, "warnings": [], "block_cache": True, "prepended_warning": False}
-    portfolio_view_only = (
-        len(tool_payloads or []) == 1
-        and isinstance(tool_payloads[0], dict)
-        and tool_payloads[0].get("operation") == "view"
+    # Any turn whose only evidence is a portfolio view (possibly alongside
+    # non-level payloads) must not publish invented levels, and the analysis
+    # must never be replaced by a portfolio snapshot. If real level/stock
+    # evidence was fetched, the analysis stands.
+    has_portfolio_view = any(
+        isinstance(p, dict) and p.get("operation") == "view"
+        for p in tool_payloads or []
     )
+    portfolio_view_only = has_portfolio_view and not _collect_tool_levels(tool_payloads)
     unsupported_level_number = re.search(
         r"(?:دعم|مقاوم)[^\n]{0,60}\d|\d[^\n]{0,30}(?:دعم|مقاوم)",
         reply or "", re.IGNORECASE,
@@ -2420,6 +2623,13 @@ def verify_and_guard_reply(
     if _SHARIA_TAX_TYPO_RE.search(guarded):
         guarded = _SHARIA_TAX_TYPO_RE.sub("الضوابط الشرعية", guarded)
         warnings.append("sharia_typo_fixed")
+
+    # Check D2b: Affirmative profit-guarantee claims are rewritten to
+    # conditional wording; negated disclaimers pass through unchanged.
+    guarded, guarantee_fixed = _fix_profit_guarantee_claims(guarded)
+    if guarantee_fixed:
+        warnings.append("profit_guarantee_fixed")
+        block_cache = True
 
     # Check D3: Piotroski scale sanitizer (F-Score is /9, never /10)
     if _PIOTROSKI_SCALE_RE.search(guarded):
@@ -2817,6 +3027,12 @@ def verify_and_guard_reply(
         block_cache = True
     if tbl_prepended:
         prepended_warning = True
+
+    # Check G1b: Correct level-table cells conflicting with tool levels
+    guarded, lvl_tbl_warnings = _fix_level_table_values(guarded, tool_payloads)
+    if lvl_tbl_warnings:
+        warnings.extend(lvl_tbl_warnings)
+        block_cache = True
 
     # Check G2: Screener prose price-vs-resistance & <1% change claim verifier (blocks bad VIP cache writes)
     guarded, g2_warnings, g2_block_cache = _verify_screener_prose_claims(guarded, tool_payloads)

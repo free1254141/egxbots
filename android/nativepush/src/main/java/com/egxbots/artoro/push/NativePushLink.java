@@ -1,23 +1,43 @@
 package com.egxbots.artoro.push;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.util.AtomicFile;
 import android.util.Base64;
 import com.google.firebase.messaging.FirebaseMessaging;
 import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
+/**
+ * Enrollment link between this device and the signed-in account.
+ *
+ * Every failure carries a stable machine-readable code (PERMISSION_DENIED,
+ * TOKEN_TIMEOUT, NETWORK_ERROR, GRANT_EXPIRED, ...) instead of a bare 0, so
+ * the web bridge can retry transient failures, respect permission denial,
+ * and report which stage of the device journey actually broke. Journey
+ * reports contain only a random install id, the stage and the failure code:
+ * never the FCM token, the enrollment grant or the device secret.
+ */
 public final class NativePushLink {
     private static final String ENDPOINT = "https://egxbots.com/api/android-push/native";
     private static final Executor IO = Executors.newSingleThreadExecutor();
     private static final long DAY = 86_400_000L;
+    private static final String JOURNEY_PREFS = "artoro_native_push_journey";
     private static boolean maintenanceQueued;
     private static long generation;
 
@@ -33,20 +53,23 @@ public final class NativePushLink {
         try { stream.write(value.getBytes(StandardCharsets.UTF_8)); target.finishWrite(stream); }
         catch (Exception error) { target.failWrite(stream); throw error; }
     }
-    private static boolean recover(Context ctx) throws Exception {
+    /** Returns null when any pending revocation is settled, else a failure code. */
+    private static String recover(Context ctx) {
         String candidate;
         try { candidate = new String(journal(ctx).readFully(), StandardCharsets.UTF_8); }
-        catch (java.io.FileNotFoundException missing) { return true; }
+        catch (java.io.FileNotFoundException missing) { return null; }
+        catch (Exception unreadable) { return "DATABASE_WRITE_FAILED"; }
         // The active secret + enabled marker constitute a committed enrollment.
         // A process death immediately before removing its journal must not revoke it.
         if (candidate.equals(secret(ctx)) && NativePushNotifications.isEnrolled(ctx)
                 && !NativePushNotifications.revocationPending(ctx)) {
             journal(ctx).delete();
-            return true;
+            return null;
         }
-        if (request("disable", candidate, null, null) != 200) return false;
+        Response response = request("disable", candidate, null, null);
+        if (response.status != 200) return response.errorCode;
         journal(ctx).delete();
-        return true;
+        return null;
     }
     public static synchronized void cancelPending() { ++generation; }
     static synchronized String secret(Context ctx) {
@@ -64,12 +87,36 @@ public final class NativePushLink {
             throw error;
         }
     }
-    private static int request(String action, String secret, String token, String code) throws Exception {
-        JSONObject body = new JSONObject().put("action", action).put("secret", secret);
-        if (token != null) body.put("token", token);
-        if (code != null) body.put("code", code);
-        HttpURLConnection request = (HttpURLConnection) new URL(ENDPOINT).openConnection();
+
+    private static final class Response {
+        final int status;
+        final String errorCode;
+        Response(int status, String errorCode) { this.status = status; this.errorCode = errorCode; }
+    }
+
+    private static String readBody(HttpURLConnection request, int status) {
         try {
+            InputStream stream = status >= 400 ? request.getErrorStream() : request.getInputStream();
+            if (stream == null) return "";
+            byte[] buffer = new byte[2048];
+            int read = stream.read(buffer);
+            stream.close();
+            return read <= 0 ? "" : new String(buffer, 0, read, StandardCharsets.UTF_8);
+        } catch (Exception ignored) { return ""; }
+    }
+
+    private static Response request(String action, String secret, String token, String code) {
+        return post(new JSONObject(), action, secret, token, code);
+    }
+
+    private static Response post(JSONObject extra, String action, String secret, String token, String code) {
+        HttpURLConnection request = null;
+        try {
+            JSONObject body = extra.put("action", action);
+            if (secret != null) body.put("secret", secret);
+            if (token != null) body.put("token", token);
+            if (code != null) body.put("code", code);
+            request = (HttpURLConnection) new URL(ENDPOINT).openConnection();
             request.setRequestMethod("POST");
             request.setConnectTimeout(5000);
             request.setReadTimeout(5000);
@@ -79,92 +126,256 @@ public final class NativePushLink {
             byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
             request.setFixedLengthStreamingMode(bytes.length);
             try (java.io.OutputStream out = request.getOutputStream()) { out.write(bytes); }
-            return request.getResponseCode();
-        } finally { request.disconnect(); }
+            int status = request.getResponseCode();
+            if (status == 200) return new Response(status, null);
+            String serverCode = null;
+            try { serverCode = new JSONObject(readBody(request, status)).optString("error_code", null); }
+            catch (Exception ignored) { /* fall through to status mapping */ }
+            return new Response(status, serverCode != null && !serverCode.isEmpty()
+                    ? serverCode : codeForStatus(action, status));
+        } catch (SocketTimeoutException timeout) {
+            return new Response(0, "NETWORK_ERROR");
+        } catch (IOException network) {
+            return new Response(0, "NETWORK_ERROR");
+        } catch (Exception unexpected) {
+            return new Response(0, "NETWORK_ERROR");
+        } finally { if (request != null) request.disconnect(); }
     }
-    interface Result { void done(int status); }
+
+    private static String codeForStatus(String action, int status) {
+        if (status == 401 && "redeem".equals(action)) return "GRANT_EXPIRED";
+        if (status == 401 && "refresh".equals(action)) return "TOKEN_UNREGISTERED";
+        if (status == 401) return "AUTH_REQUIRED";
+        if (status == 409) return "ACCOUNT_OPT_OUT";
+        if (status >= 500 || status == 429) return "DATABASE_WRITE_FAILED";
+        return "NETWORK_ERROR";
+    }
+
+    // --- Journey diagnostics (stage + failure code only, no secrets) ---
+
+    private static String installId(Context ctx) {
+        SharedPreferences prefs = ctx.getSharedPreferences(JOURNEY_PREFS, Context.MODE_PRIVATE);
+        String id = prefs.getString("install_id", null);
+        if (id == null) {
+            id = UUID.randomUUID().toString();
+            prefs.edit().putString("install_id", id).apply();
+        }
+        return id;
+    }
+
+    /** Fire-and-forget; a failed report is retried by the next journey event. */
+    static void reportJourney(Context ctx, String event, String code) {
+        final Context app = ctx.getApplicationContext();
+        IO.execute(() -> {
+            try {
+                JSONObject body = new JSONObject()
+                        .put("visitor_id", installId(app))
+                        .put("event", event);
+                if (code != null) body.put("code", code);
+                Response response = post(body, "diagnostic", null, null, null);
+                if (response.status == 200 && "app_first_open".equals(event)) {
+                    app.getSharedPreferences(JOURNEY_PREFS, Context.MODE_PRIVATE)
+                            .edit().putBoolean("first_open_reported", true).apply();
+                }
+                if (response.status == 200 && "native_ready".equals(event)) {
+                    app.getSharedPreferences(JOURNEY_PREFS, Context.MODE_PRIVATE)
+                            .edit().putLong("native_ready_at", System.currentTimeMillis()).apply();
+                }
+            } catch (Exception ignored) { /* diagnostics must never break enrollment */ }
+        });
+    }
+
+    private static boolean playServicesAvailable(Context ctx) {
+        try {
+            return ctx.getPackageManager()
+                    .getApplicationInfo("com.google.android.gms", 0).enabled;
+        } catch (PackageManager.NameNotFoundException missing) {
+            return false;
+        }
+    }
+
+    /** Fetches the FCM token, classifying every failure instead of hiding it. */
+    private static String fetchToken(Context ctx, String[] failureCode) {
+        if (!playServicesAvailable(ctx)) {
+            failureCode[0] = "PLAY_SERVICES_MISSING";
+            reportJourney(ctx, "token_failed", failureCode[0]);
+            return null;
+        }
+        reportJourney(ctx, "token_requested", null);
+        try {
+            String token = com.google.android.gms.tasks.Tasks.await(
+                    FirebaseMessaging.getInstance().getToken(), 15, TimeUnit.SECONDS);
+            if (token == null || token.isEmpty()) {
+                failureCode[0] = "TOKEN_FETCH_FAILED";
+                reportJourney(ctx, "token_failed", failureCode[0]);
+                return null;
+            }
+            reportJourney(ctx, "token_received", null);
+            return token;
+        } catch (TimeoutException timeout) {
+            failureCode[0] = "TOKEN_TIMEOUT";
+        } catch (ExecutionException failed) {
+            failureCode[0] = classifyTokenFailure(failed.getCause());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            failureCode[0] = "TOKEN_FETCH_FAILED";
+        } catch (Exception unexpected) {
+            // Includes IllegalStateException when the Firebase client config
+            // (google-services.json / default FirebaseApp) is missing.
+            failureCode[0] = classifyTokenFailure(unexpected);
+        }
+        reportJourney(ctx, "token_failed", failureCode[0]);
+        return null;
+    }
+
+    private static String classifyTokenFailure(Throwable cause) {
+        String detail = cause == null ? "" : String.valueOf(cause.getMessage());
+        if (detail.contains("MISSING_INSTANCEID_SERVICE") || detail.contains("SERVICE_NOT_AVAILABLE")
+                || detail.contains("Google Play services")) {
+            return "PLAY_SERVICES_MISSING";
+        }
+        return "TOKEN_FETCH_FAILED";
+    }
+
+    interface Result { void done(int status, String errorCode, boolean tokenOk); }
+
     static void pair(Context ctx, String code, Result result) {
         final long attempt;
         synchronized (NativePushLink.class) { attempt = ++generation; }
         IO.execute(() -> {
-                try {
-                    if (!recover(ctx)) { result.done(0); return; }
-                    String token = com.google.android.gms.tasks.Tasks.await(
-                            FirebaseMessaging.getInstance().getToken(), 15, java.util.concurrent.TimeUnit.SECONDS);
-                    byte[] entropy = new byte[32];
-                    new SecureRandom().nextBytes(entropy);
-                    String secret = Base64.encodeToString(entropy, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+            boolean tokenOk = false;
+            try {
+                reportJourney(ctx, "registration_started", null);
+                String recoverCode = recover(ctx);
+                if (recoverCode != null) { fail(ctx, result, 0, recoverCode, false); return; }
+                String[] failureCode = new String[1];
+                String token = fetchToken(ctx, failureCode);
+                if (token == null) { fail(ctx, result, 0, failureCode[0], false); return; }
+                tokenOk = true;
+                byte[] entropy = new byte[32];
+                new SecureRandom().nextBytes(entropy);
+                String secret = Base64.encodeToString(entropy, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+                synchronized (NativePushLink.class) {
+                    if (attempt != generation) { result.done(409, "SUPERSEDED", true); return; }
+                }
+                // Journal before the network write: even a timeout or process death
+                // leaves a durable capability with which to revoke the candidate.
+                write(journal(ctx), secret);
+                Response response = request("redeem", secret, token, code);
+                if (response.status == 200) {
                     synchronized (NativePushLink.class) {
-                        if (attempt != generation) { result.done(409); return; }
-                    }
-                    // Journal before the network write: even a timeout or process death
-                    // leaves a durable capability with which to revoke the candidate.
-                    write(journal(ctx), secret);
-                    int status = request("redeem", secret, token, code);
-                    if (status == 200) {
-                        synchronized (NativePushLink.class) {
-                            if (attempt != generation) {
-                                recover(ctx);
-                                result.done(409); return;
-                            }
-                            save(ctx, secret);
-                            NativePushNotifications.setEnrollment(ctx, true, false);
-                            touch(ctx);
-                            journal(ctx).delete();
+                        if (attempt != generation) {
+                            recover(ctx);
+                            result.done(409, "SUPERSEDED", true); return;
                         }
+                        save(ctx, secret);
+                        NativePushNotifications.setEnrollment(ctx, true, false);
+                        touch(ctx);
+                        journal(ctx).delete();
                     }
-                    if (status != 200) recover(ctx);
-                    result.done(status);
-                } catch (Exception network) { result.done(0); }
+                    reportJourney(ctx, "registration_succeeded", null);
+                    reportJourney(ctx, "linked", null);
+                    result.done(200, null, true);
+                    return;
+                }
+                recover(ctx);
+                fail(ctx, result, response.status, response.errorCode, tokenOk);
+            } catch (Exception unexpected) {
+                fail(ctx, result, 0, tokenOk ? "DATABASE_WRITE_FAILED" : "TOKEN_FETCH_FAILED", tokenOk);
+            }
         });
     }
+
+    private static void fail(Context ctx, Result result, int status, String code, boolean tokenOk) {
+        reportJourney(ctx, "registration_failed", code);
+        if ("NETWORK_ERROR".equals(code)) reportJourney(ctx, "network_error", code);
+        result.done(status, code, tokenOk);
+    }
+
     static void disable(Context ctx, Result result) {
         synchronized (NativePushLink.class) { ++generation; }
         NativePushNotifications.setEnrollment(ctx, false, true);
         IO.execute(() -> {
             String secret = secret(ctx);
+            String recoverCode = recover(ctx);
+            if (recoverCode != null) { result.done(0, recoverCode, false); return; }
+            if (!secret.isEmpty()) {
+                Response response = request("disable", secret, null, null);
+                if (response.status != 200) { result.done(response.status, response.errorCode, false); return; }
+            }
+            file(ctx).delete();
             try {
-                if (!recover(ctx)) { result.done(0); return; }
-                if (!secret.isEmpty() && request("disable", secret, null, null) != 200) {
-                    result.done(0); return;
-                }
-                file(ctx).delete();
                 com.google.android.gms.tasks.Tasks.await(FirebaseMessaging.getInstance().deleteToken(),
-                        15, java.util.concurrent.TimeUnit.SECONDS);
-                NativePushNotifications.setEnrollment(ctx, false, false);
-                result.done(200);
-            } catch (Exception network) { result.done(0); }
+                        15, TimeUnit.SECONDS);
+            } catch (TimeoutException timeout) {
+                result.done(0, "TOKEN_TIMEOUT", false); return;
+            } catch (Exception failed) {
+                result.done(0, "TOKEN_FETCH_FAILED", false); return;
+            }
+            NativePushNotifications.setEnrollment(ctx, false, false);
+            reportJourney(ctx, "device_unregistered", null);
+            result.done(200, null, false);
         });
     }
+
     static void rotate(Context ctx, String token) {
         String secret = secret(ctx);
         if (secret.isEmpty() || !NativePushNotifications.isEnrolled(ctx)) return;
-        try {
-            int status = request("refresh", secret, token, null);
-            if (status == 200) touch(ctx);
-            if (status == 401) NativePushNotifications.setEnrollment(ctx, false, false);
-        } catch (Exception ignored) { /* next foreground event retries */ }
+        Response response = request("refresh", secret, token, null);
+        if (response.status == 200) {
+            touch(ctx);
+            reportJourney(ctx, "token_refreshed", null);
+        } else if (response.status == 401) {
+            // Server no longer knows this device secret: stop claiming to be
+            // enrolled so the next sign-in re-registers from scratch.
+            NativePushNotifications.setEnrollment(ctx, false, false);
+            reportJourney(ctx, "registration_failed", "TOKEN_UNREGISTERED");
+        } else {
+            // Transient (network / server): stay enrolled, next launch retries
+            // because touch() only runs after a successful refresh.
+            reportJourney(ctx, "registration_failed", response.errorCode);
+            if ("NETWORK_ERROR".equals(response.errorCode)) {
+                reportJourney(ctx, "network_error", response.errorCode);
+            }
+        }
     }
+
     private static void touch(Context ctx) {
         ctx.getSharedPreferences("artoro_native_push_maintenance", Context.MODE_PRIVATE)
                 .edit().putLong("seen", System.currentTimeMillis()).apply();
     }
+
     /** Event-driven, throttled to one refresh per day after a successful refresh. */
     public static synchronized void onLaunch(Context ctx) {
         Context app = ctx.getApplicationContext();
-        IO.execute(() -> { try { recover(app); } catch (Exception ignored) {} });
+        // Native-side journey: recorded even if the TWA message channel never
+        // validates, which is exactly the blind spot the web-only counter had.
+        SharedPreferences journey = app.getSharedPreferences(JOURNEY_PREFS, Context.MODE_PRIVATE);
+        if (!journey.getBoolean("first_open_reported", false)) {
+            reportJourney(app, "app_first_open", null);
+        }
+        if (System.currentTimeMillis() - journey.getLong("native_ready_at", 0) >= DAY) {
+            reportJourney(app, "native_ready", null);
+        }
+        IO.execute(() -> recover(app));
         if (NativePushNotifications.revocationPending(ctx)) {
-            disable(app, status -> {});
+            disable(app, (status, code, tokenOk) -> {});
             return;
         }
         if (maintenanceQueued || !NativePushNotifications.isEnrolled(ctx)) return;
+        if (!NativePushNotifications.canDisplay(ctx)) {
+            reportJourney(app, "notifications_disabled", "NOTIFICATIONS_DISABLED");
+        }
         long age = System.currentTimeMillis() - ctx.getSharedPreferences(
                 "artoro_native_push_maintenance", Context.MODE_PRIVATE).getLong("seen", 0);
         if (age >= 0 && age < DAY) return;
         maintenanceQueued = true;
         FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> IO.execute(() -> {
-            try { if (task.isSuccessful()) rotate(app, task.getResult()); }
-            finally { synchronized (NativePushLink.class) { maintenanceQueued = false; } }
+            try {
+                if (task.isSuccessful() && task.getResult() != null) rotate(app, task.getResult());
+                else reportJourney(app, "token_failed",
+                        playServicesAvailable(app) ? "TOKEN_FETCH_FAILED" : "PLAY_SERVICES_MISSING");
+            } finally { synchronized (NativePushLink.class) { maintenanceQueued = false; } }
         }));
     }
 }

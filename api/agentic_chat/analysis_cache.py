@@ -1520,12 +1520,16 @@ def _versioned_analysis_storage_key(cache_key: str, **scope: Any) -> str:
 
 
 def _bypass_stock_answer_cache(cache_key: str, market: str) -> bool:
-    return (
-        normalize_exchange_code(market) == "EGX"
-        and (cache_key in ("vip_open_recommendations", "vip_accumulation")
-             or (cache_key.startswith(("vip_stock_", "vip_compare_", "vip_fair_value_"))
-                 and is_egx_live_session()))
-    )
+    if normalize_exchange_code(market) == "EGX" and cache_key in ("vip_open_recommendations", "vip_accumulation"):
+        return True
+    # Live prices must never be served from (or written to) the shared
+    # answer cache during ANY market's session, not only EGX.
+    if not cache_key.startswith(("vip_stock_", "vip_compare_", "vip_fair_value_")):
+        return False
+    try:
+        return bool(is_market_live_session(market))
+    except Exception:
+        return normalize_exchange_code(market) == "EGX" and is_egx_live_session()
 
 
 def get_vip_analysis_cache(
@@ -1663,7 +1667,9 @@ def set_vip_analysis_cache(
     1. Tier 1: In-Memory RAM.
     2. Tier 2: Supabase `market_cache` table (persists permanently across restarts).
     """
-    if (not cache_key or not reply or _bypass_stock_answer_cache(cache_key, market)
+    if (not cache_key or not reply or not reply.strip()
+            or is_uncacheable_error_reply(reply)
+            or _bypass_stock_answer_cache(cache_key, market)
             or not is_cached_reply_consistent_with_key(cache_key, reply)):
         return
     if not allow_recommendations and is_recommendation_cache_key(cache_key):

@@ -66,7 +66,7 @@ public final class NativePushBridge {
                 if ("artoro.signout".equals(item.optString("type"))) {
                     ++generation;
                     pending = null;
-                    NativePushLink.disable(activity.getApplicationContext(), status -> {});
+                    NativePushLink.disable(activity.getApplicationContext(), (status, code, tokenOk) -> {});
                 } else if ("artoro.enroll".equals(item.optString("type"))) {
                     String grant = item.optString("grant");
                     if (!grant.matches("[A-Za-z0-9_-]{43}")) return;
@@ -83,20 +83,25 @@ public final class NativePushBridge {
         NativePushNotifications.ensureChannel(activity);
         if (android.os.Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(
                 android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            NativePushLink.reportJourney(activity, "permission_requested", null);
             activity.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 992);
             return;
         }
-        if (!NativePushNotifications.canDisplay(activity)) { permissionDenied(); return; }
+        if (!NativePushNotifications.canDisplay(activity)) { notificationsDisabled(); return; }
         String grant = pending; pending = null; busy = true;
         final String id = requestId;
         final long attempt = generation;
-        NativePushLink.pair(activity.getApplicationContext(), grant, status -> {
+        NativePushLink.pair(activity.getApplicationContext(), grant, (status, errorCode, tokenOk) -> {
             activity.runOnUiThread(() -> {
                 busy = false;
                 if (!destroyed && attempt == generation && session != null) {
-                    try { session.postMessage(new JSONObject().put("type", "artoro.enrolled")
-                            .put("requestId", id).put("ok", status == 200).toString(), null); }
-                    catch (Exception ignored) {}
+                    try {
+                        JSONObject reply = new JSONObject().put("type", "artoro.enrolled")
+                                .put("requestId", id).put("ok", status == 200)
+                                .put("tokenOk", tokenOk);
+                        if (errorCode != null) reply.put("errorCode", errorCode);
+                        session.postMessage(reply.toString(), null);
+                    } catch (Exception ignored) {}
                 }
                 if (pending != null) enroll();
             });
@@ -111,10 +116,23 @@ public final class NativePushBridge {
         pending = null;
         try { activity.unbindService(connection); } catch (IllegalArgumentException ignored) {}
     }
+    public void permissionGranted() {
+        NativePushLink.reportJourney(activity, "permission_granted", null);
+        enroll();
+    }
     public void permissionDenied() {
+        NativePushLink.reportJourney(activity, "permission_denied", "PERMISSION_DENIED");
+        replyFailure("PERMISSION_DENIED");
+    }
+    private void notificationsDisabled() {
+        NativePushLink.reportJourney(activity, "notifications_disabled", "NOTIFICATIONS_DISABLED");
+        replyFailure("NOTIFICATIONS_DISABLED");
+    }
+    private void replyFailure(String errorCode) {
         if (pending != null && session != null) {
             try { session.postMessage(new JSONObject().put("type", "artoro.enrolled")
-                    .put("requestId", requestId).put("ok", false).toString(), null); }
+                    .put("requestId", requestId).put("ok", false)
+                    .put("errorCode", errorCode).toString(), null); }
             catch (Exception ignored) {}
         }
         pending = null;

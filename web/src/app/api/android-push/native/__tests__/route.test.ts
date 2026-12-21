@@ -146,3 +146,39 @@ test("disconnect blocks cross-origin and anonymous calls", async () => {
   expect(deleteAllDevicesForUser).not.toHaveBeenCalled();
   expect(setNativePushDisabledForUser).not.toHaveBeenCalled();
 });
+
+test("diagnostic action stores allowlisted journey stages only", async () => {
+  const upsert = jest.fn().mockResolvedValue({ error: null });
+  mockDb.mockReturnValue({ from: () => ({ upsert }) });
+  const ok = await post({ action: "diagnostic", visitor_id: "install-12345678", event: "registration_failed", code: "TOKEN_TIMEOUT" }, "");
+  expect(ok.status).toBe(200);
+  const row = upsert.mock.calls[0][0];
+  expect(row.country).toBe("ARTORO_PUSH_JOURNEY");
+  expect(JSON.stringify(row)).not.toContain("install-12345678");
+  const bad = await post({ action: "diagnostic", visitor_id: "install-12345678", event: "token_failed", code: "secret-token" }, "");
+  expect(bad.status).toBe(400);
+  const foreign = await post({ action: "diagnostic", visitor_id: "install-12345678", event: "native_ready" }, "https://unrelated.example");
+  expect(foreign.status).toBe(403);
+});
+
+test("failures carry stable error_code alongside legacy error", async () => {
+  const select = jest.fn().mockResolvedValue({ data: [], error: null });
+  const gt = jest.fn().mockReturnValue({ select });
+  const eq = jest.fn().mockReturnValue({ gt });
+  const del = jest.fn().mockReturnValue({ eq });
+  mockDb.mockReturnValue({ from: () => ({ delete: del }) });
+  const expired = await post({ action: "redeem", code: "a".repeat(43), secret: "b".repeat(43), token: "c".repeat(64) });
+  expect(expired.status).toBe(401);
+  expect(await expired.json()).toEqual({ error: "invalid_or_expired", error_code: "GRANT_EXPIRED" });
+
+  (nativePushDisabledForUser as jest.Mock).mockResolvedValue(true);
+  mockDb.mockReturnValue({ from: jest.fn(() => ({ upsert: jest.fn().mockResolvedValue({ error: null }) })) });
+  const optOut = await post({ action: "pair", visitor_id: "install-12345678" });
+  expect(optOut.status).toBe(409);
+  expect((await optOut.json()).error_code).toBe("ACCOUNT_OPT_OUT");
+
+  mockGetUser.mockResolvedValue({ data: { user: null }, error: new Error("no") });
+  const anon = await post({ action: "pair", visitor_id: "install-12345678" });
+  expect(anon.status).toBe(401);
+  expect((await anon.json()).error_code).toBe("AUTH_REQUIRED");
+});

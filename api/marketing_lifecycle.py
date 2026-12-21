@@ -1417,8 +1417,35 @@ def _send_telegram_onboarding_nudge(chat_id: Any, html_text: str) -> bool:
                 data = json.loads(resp.read().decode("utf-8"))
                 if data.get("ok"):
                     return True
+                error_code = data.get("error_code")
+                description = str(data.get("description") or "unknown Telegram error")[:300]
+                print(
+                    "[MARKETING] Telegram onboarding send via "
+                    f"{base} failed: HTTP {error_code or resp.status} {description}"
+                )
+                if error_code in (400, 403):
+                    return False
+        except urllib.error.HTTPError as exc:
+            description = ""
+            error_code = exc.code
+            try:
+                data = json.loads(exc.read().decode("utf-8", "replace"))
+                if isinstance(data, dict):
+                    error_code = data.get("error_code") or error_code
+                    description = str(data.get("description") or "")[:300]
+            except Exception:
+                description = ""
+            print(
+                "[MARKETING] Telegram onboarding send via "
+                f"{base} failed: HTTP {error_code} {description or exc.reason}"
+            )
+            # Telegram itself rejected the recipient (blocked bot, no prior
+            # conversation, or unknown chat). Retrying through the direct API
+            # cannot change that and only adds a long HF network timeout.
+            if description and error_code in (400, 403):
+                return False
         except Exception as exc:
-            print(f"[MARKETING] Telegram onboarding send via {base} failed for {chat_id}: {exc}")
+            print(f"[MARKETING] Telegram onboarding send via {base} failed: {exc}")
     return False
 
 

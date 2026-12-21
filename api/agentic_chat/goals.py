@@ -1,5 +1,5 @@
 """Owner-scoped, deterministic portfolio goals. No trades are performed here."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from math import isfinite
 from typing import Any, Dict, Optional
 from uuid import UUID
@@ -74,7 +74,7 @@ def manage_goal(sb: Any, user_id: Optional[str], operation: str, *, goal_id: Opt
                    "deadline": due.isoformat()}).execute()).data
             return {"status": "success", "goal": row[0] if row else None}
         UUID(goal_id or "")
-        found = (sb.from_("user_goals").select("id,kind,title,target,baseline,deadline,status")
+        found = (sb.from_("user_goals").select("id,kind,title,target,baseline,deadline,status,created_at")
                  .eq("id", goal_id).eq("user_id", user_id).limit(1).execute()).data or []
         if not found:
             return {"status": "error", "message": "الهدف غير موجود."}
@@ -113,15 +113,48 @@ def manage_goal(sb: Any, user_id: Optional[str], operation: str, *, goal_id: Opt
             pct = _progress(goal["kind"], float(goal["baseline"]), float(goal["target"]), value)
             state = "completed" if pct == 100 else ("expired" if date.fromisoformat(goal["deadline"]) < datetime.now(CAIRO_TZ).date() else "active")
             explanation = f"القيمة الحالية {value:g}، الهدف {float(goal['target']):g}، التقدم {pct:g}%."
-            prior = (sb.from_("goal_observations").select("measured_at,progress_pct")
-                     .eq("goal_id", goal_id).eq("user_id", user_id)
-                     .order("measured_at", desc=True).limit(1).execute()).data or []
+            # Compare against the latest observation at least 7 days old, not
+            # merely the previous one: with daily measurements the previous
+            # row is ~1 day old, so a latest-row comparison could never
+            # detect a week without improvement.
+            now_utc = datetime.now(timezone.utc)
+            cutoff = now_utc - timedelta(days=7)
+            history = (sb.from_("goal_observations").select("measured_at,progress_pct")
+                       .eq("goal_id", goal_id).eq("user_id", user_id)
+                       .order("measured_at", desc=True).limit(60).execute()).data or []
+            week_ago = None
+            for obs in history:
+                try:
+                    measured = datetime.fromisoformat(
+                        str(obs["measured_at"]).replace("Z", "+00:00"))
+                except (TypeError, ValueError):
+                    continue
+                if measured.tzinfo is None:
+                    measured = measured.replace(tzinfo=timezone.utc)
+                if measured <= cutoff:
+                    week_ago = obs
+                    break
+            progress_7d_ago = float(week_ago["progress_pct"]) if week_ago else None
+            if progress_7d_ago is None:
+                # No observation that old: fall back to goal creation when
+                # the goal itself is at least a week old (progress was 0
+                # at baseline by construction).
+                try:
+                    created = datetime.fromisoformat(
+                        str(goal.get("created_at") or "").replace("Z", "+00:00"))
+                    if created.tzinfo is None:
+                        created = created.replace(tzinfo=timezone.utc)
+                    if created <= cutoff:
+                        progress_7d_ago = 0.0
+                except (TypeError, ValueError):
+                    pass
+            progress_delta_7d = (
+                round(pct - progress_7d_ago, 2) if progress_7d_ago is not None else None
+            )
             review_needed = bool(
-                state == "active" and prior
-                and float(prior[0]["progress_pct"]) >= pct
-                and (datetime.now(timezone.utc) - datetime.fromisoformat(
-                    str(prior[0]["measured_at"]).replace("Z", "+00:00")
-                )).days >= 7
+                state == "active"
+                and progress_delta_7d is not None
+                and progress_delta_7d <= 0
             )
             sb.from_("goal_observations").insert({"goal_id": goal_id, "user_id": user_id,
                  "value": value, "progress_pct": pct, "explanation": explanation}).execute()
@@ -130,6 +163,8 @@ def manage_goal(sb: Any, user_id: Optional[str], operation: str, *, goal_id: Opt
             return {"status": "success", "goal_id": goal_id, "goal_status": state,
                     "value": value, "progress_pct": pct, "explanation": explanation,
                     "review_needed": review_needed,
+                    "progress_7d_ago_pct": progress_7d_ago,
+                    "progress_delta_7d_pct": progress_delta_7d,
                     "suggested_next_step": ("راجع القيود والخطة مع المستخدم قبل اقتراح تعديلها."
                                             if review_needed else None)}
         raise ValueError("unsupported_operation")

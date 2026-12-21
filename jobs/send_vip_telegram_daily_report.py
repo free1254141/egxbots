@@ -9,7 +9,7 @@ SAFETY RULES:
   * NEVER send to the public group (-1002083067817) or general topics.
   * Verified fair value link: https://egxbots.com/fair-value
   * Verified technical scanner link: https://egxbots.com/scanner/technical
-  * Verified disclosures radar link: https://egxbots.com/disclosures
+  * Verified disclosures radar link: https://egxbots.com/disclosures?market=egx
   * Verified similarity & backtests link: https://egxbots.com/scanner/backtests?tab=similarity
 """
 
@@ -41,7 +41,7 @@ from api.daily_report_dispatch import _rtl_html, disclosure_report_lines, disclo
 STRICT_VIP_CHANNEL_ID = "-1003906516349"
 LINK_TECHNICAL = "https://egxbots.com/scanner/technical"
 LINK_FAIR_VALUE = "https://egxbots.com/fair-value"
-LINK_DISCLOSURES = "https://egxbots.com/disclosures"
+LINK_DISCLOSURES = "https://egxbots.com/disclosures?market=egx"
 LINK_SIMILARITY = "https://egxbots.com/scanner/backtests?tab=similarity"
 
 

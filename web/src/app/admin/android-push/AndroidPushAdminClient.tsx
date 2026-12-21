@@ -30,6 +30,7 @@ type AdminData = {
     recent: Array<{ at: string | null; source: string; day: string }>;
   };
   enrollment_diagnostics?: { available: boolean; limited: boolean; recent: Array<{ stage: string; day: string; at: string }> };
+  journey?: { stages: Record<string, number>; failures: Record<string, number>; installs: number } | null;
   devices: AdminDevice[];
   events: AdminEvent[];
 };
@@ -46,7 +47,7 @@ export default function AndroidPushAdminClient() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [testUserId, setTestUserId] = useState("");
-  const [version, setVersion] = useState("1.0.2");
+  const [version, setVersion] = useState("1.0.3");
   const [reportDate, setReportDate] = useState(() => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(Date.now() - 86_400_000)));
   const [confirmBroadcast, setConfirmBroadcast] = useState(false);
 
@@ -216,6 +217,27 @@ export default function AndroidPushAdminClient() {
                 </div>
               </section>
             )}
+
+            <section className="space-y-3 rounded-2xl border-2 border-black p-4 dark:border-white">
+              <h2 className="font-black">رحلة تسجيل الجهاز (أجهزة مختلفة لكل مرحلة)</h2>
+              <p className="text-xs opacity-70">من أول فتح للتطبيق لحد الربط، مع أكواد الفشل. صفر في مرحلة يعني إن مفيش جهاز وصلها أو إن نسخة التطبيق/الموقع اللي بتبلّغ عنها لسه ما اتنشرتش.</p>
+              {data.journey ? (
+                <>
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    {["app_first_open","native_ready","signed_in","permission_requested","permission_granted","permission_denied","notifications_disabled","token_received","token_failed","grant_issued","registration_started","registration_succeeded","registration_failed","linked"].map((stage) => (
+                      <span key={stage} className="rounded-full border px-2 py-1 font-mono">{stage}: {data.journey?.stages[stage] || 0}</span>
+                    ))}
+                  </div>
+                  {Object.keys(data.journey.failures).length > 0 && (
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      {Object.entries(data.journey.failures).map(([code, count]) => (
+                        <span key={code} className="rounded-full border border-red-500 px-2 py-1 font-mono text-red-600">{code}: {count}</span>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : <p className="text-xs">بيانات الرحلة غير متاحة.</p>}
+            </section>
 
             {Object.keys(data.summary.errors).length > 0 && (
               <section className="rounded-2xl border-2 border-black p-4 dark:border-white">
