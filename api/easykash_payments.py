@@ -47,6 +47,9 @@ from api.payment_common import (
     is_payments_enabled,
 
     normalize_duration_months,
+    B2B_ANNUAL_DISCOUNT_PCT,
+    B2B_PLAN_PRICES_EGP,
+    b2b_annual_amount_egp,
 
     plan_amount_egp,
 
@@ -144,6 +147,11 @@ _SAUDI_SAR_EXCHANGE_MAP = {
     1850: 185,
     2250: 225,
     2500: 250,
+    3000: 300,
+    6000: 600,
+    14400: 1440,
+    28800: 2880,
+    57600: 5760,
 }
 
 
@@ -497,7 +505,9 @@ def _build_payment_config(*, user_id: str | None, free_limits, pro_limits, chat_
                 "id": "b2b_starter",
                 "name_ar": "باقة القنوات الناشئة (Starter B2B)",
                 "name_en": "Channel Starter",
-                "amount_egp": 1000,
+                "amount_egp": int(B2B_PLAN_PRICES_EGP["b2b_starter"]),
+                "annual_amount_egp": int(b2b_annual_amount_egp("b2b_starter")),
+                "annual_discount_pct": B2B_ANNUAL_DISCOUNT_PCT,
                 "days": 30,
                 "daily_limit": 50,
                 "max_members": 150,
@@ -515,7 +525,9 @@ def _build_payment_config(*, user_id: str | None, free_limits, pro_limits, chat_
                 "id": "b2b_pro",
                 "name_ar": "باقة المحللين المحترفين (Pro VIP B2B)",
                 "name_en": "Channel Pro VIP",
-                "amount_egp": 1500,
+                "amount_egp": int(B2B_PLAN_PRICES_EGP["b2b_pro"]),
+                "annual_amount_egp": int(b2b_annual_amount_egp("b2b_pro")),
+                "annual_discount_pct": B2B_ANNUAL_DISCOUNT_PCT,
                 "days": 30,
                 "daily_limit": 120,
                 "max_members": 500,
@@ -532,7 +544,9 @@ def _build_payment_config(*, user_id: str | None, free_limits, pro_limits, chat_
                 "id": "b2b_enterprise",
                 "name_ar": "باقة كبار المحللين والجروبات الكبرى (Enterprise B2B)",
                 "name_en": "Enterprise & Multi-Group",
-                "amount_egp": 2500,
+                "amount_egp": int(B2B_PLAN_PRICES_EGP["b2b_enterprise"]),
+                "annual_amount_egp": int(b2b_annual_amount_egp("b2b_enterprise")),
+                "annual_discount_pct": B2B_ANNUAL_DISCOUNT_PCT,
                 "days": 30,
                 "daily_limit": 250,
                 "max_members": 1500,
@@ -967,7 +981,7 @@ def create_checkout(user_id: str, plan_id: str, email: str, name: str, mobile: s
 
             amount = Decimal(str(plan_amount_egp("pro", user_id=user_id))).quantize(Decimal("0.01"))
 
-    elif plan_id in ("chat_only", "vip_only"):
+    elif plan_id in ("chat_only", "vip_only") or plan_id in B2B_PLAN_PRICES_EGP:
 
         amount = Decimal(str(plan_amount_egp(plan_id, user_id=user_id, duration_months=resolved_months))).quantize(Decimal("0.01"))
 

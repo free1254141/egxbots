@@ -19,6 +19,23 @@ _ELIGIBILITY_MEMO: ContextVar[dict | None] = ContextVar("billing_eligibility_mem
 # 14 days balances payday/forgotten-renewal flexibility with strong urgency.
 GRANDFATHER_GRACE_DAYS = 14
 
+# B2B Telegram group licensing — single source of truth for backend pricing.
+# Web mirror: web/src/lib/b2b-plans.ts (keep amounts in sync; covered by tests).
+B2B_PLAN_PRICES_EGP: dict[str, float] = {
+    "b2b_starter": 1500.0,
+    "b2b_pro": 3000.0,
+    "b2b_enterprise": 6000.0,
+}
+B2B_ANNUAL_DISCOUNT_PCT = 20
+B2B_DURATION_MONTHS = (1, 12)
+
+
+def b2b_annual_amount_egp(plan_id: str) -> float:
+    """Annual prepaid B2B price: 12 months with B2B_ANNUAL_DISCOUNT_PCT off."""
+    monthly = B2B_PLAN_PRICES_EGP[(plan_id or "").strip().lower()]
+    total = Decimal(str(monthly)) * 12 * (Decimal(100 - B2B_ANNUAL_DISCOUNT_PCT) / Decimal(100))
+    return float(total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
 
 @contextmanager
 def eligibility_scope():
@@ -360,6 +377,20 @@ def normalize_duration_months(plan_id: str, duration_months: int | None = None) 
         return 6
     if plan == "pro_1y":
         return 12
+    if plan in B2B_PLAN_PRICES_EGP:
+        if duration_months is None:
+            return 1
+        if isinstance(duration_months, bool):
+            raise ValueError("باقات B2B متاحة شهرياً أو سنوياً فقط")
+        try:
+            months_int = int(duration_months)
+            if isinstance(duration_months, float) and duration_months != float(months_int):
+                raise ValueError("non-integer")
+        except (TypeError, ValueError):
+            raise ValueError("باقات B2B متاحة شهرياً أو سنوياً فقط")
+        if months_int not in B2B_DURATION_MONTHS:
+            raise ValueError("باقات B2B متاحة شهرياً أو سنوياً فقط")
+        return months_int
     if plan not in DURATION_SLIDER_PLANS:
         return None
     if duration_months is None:
@@ -428,6 +459,12 @@ def plan_amount_egp(plan_id: str, user_id: str | None = None, duration_months: i
             raise ValueError("اختر مدة اشتراك صحيحة بين 1 و 12 شهراً")
         if months_int not in DURATION_SLIDER_SCHEDULE:
             raise ValueError("اختر مدة اشتراك صحيحة بين 1 و 12 شهراً")
+        if plan in B2B_PLAN_PRICES_EGP:
+            if months_int == 1:
+                return B2B_PLAN_PRICES_EGP[plan]
+            if months_int == 12:
+                return b2b_annual_amount_egp(plan)
+            raise ValueError("باقات B2B متاحة شهرياً أو سنوياً فقط")
         if plan not in {"pro", "pro_renewal", "chat_only", "vip_only"}:
             raise ValueError("Unsupported duration pricing for this plan")
         base_plan = "pro" if plan == "pro_renewal" else plan
@@ -438,12 +475,8 @@ def plan_amount_egp(plan_id: str, user_id: str | None = None, duration_months: i
             _, billed_months, _ = DURATION_SLIDER_SCHEDULE[months_int]
             total = (base_monthly * billed_months).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
         return float(total)
-    if plan == "b2b_starter":
-        return 1000.0
-    if plan == "b2b_pro":
-        return 1500.0
-    if plan == "b2b_enterprise":
-        return 2500.0
+    if plan in B2B_PLAN_PRICES_EGP:
+        return B2B_PLAN_PRICES_EGP[plan]
     if plan == "chat_only":
         return _env_price("CHAT_ONLY_PRICE_EGP", 100.0)
     if plan == "vip_only":

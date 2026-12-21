@@ -594,7 +594,7 @@ export default function AffiliateClient() {
                 {isAr
                   ? isGulfMarket
                     ? "تُضاف عمولتك 25% على كل اشتراك مكتمل (أفراد أو باقات قنوات B2B) وتُحول لك عبر STC Pay أو تحويل بنكي أو فودافون كاش."
-                    : "تُضاف عمولتك 25% على كل اشتراك مكتمل (169 ج.م على باقة 6 شهور، 304 ج.م على السنوية، 506 ج.م على مدى الحياة، وحتى 563 ج.م على باقات B2B) وتُحول لك على محفظتك أو إنستاباي."
+                    : "تُضاف عمولتك 25% على كل اشتراك مكتمل (169 ج.م على باقة 6 شهور، 304 ج.م على السنوية، 506 ج.م على مدى الحياة، وحتى 1,350 ج.م على باقات B2B الشهرية وأكثر على السنوية) وتُحول لك على محفظتك أو إنستاباي."
                   : "Earn 25% commission per confirmed subscription (individual plans or B2B channel licenses), transferred via Vodafone Cash, InstaPay, STC Pay, or bank transfer."}
               </p>
             </div>

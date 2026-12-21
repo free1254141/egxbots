@@ -24,9 +24,9 @@ def test_b2b_plans_in_easykash_and_common():
     assert "b2b_pro" in _PLANS
     assert "b2b_enterprise" in _PLANS
 
-    assert plan_amount_egp("b2b_starter") == 1000.0
-    assert plan_amount_egp("b2b_pro") == 1500.0
-    assert plan_amount_egp("b2b_enterprise") == 2500.0
+    assert plan_amount_egp("b2b_starter") == 1500.0
+    assert plan_amount_egp("b2b_pro") == 3000.0
+    assert plan_amount_egp("b2b_enterprise") == 6000.0
 
     assert subscription_days("b2b_starter") == 30
     assert subscription_days("b2b_pro") == 30

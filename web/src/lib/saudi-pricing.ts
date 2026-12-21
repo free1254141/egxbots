@@ -2,7 +2,7 @@
  * Shared Saudi (TASI / SAR) pricing & EasyKash settlement conversion helpers.
  *
  * Saudi tiers keep a clean 20 SAR/month anchor and preserve the exact Egyptian
- * multi-period / B2B ratios (6m = 5x, 1y = 9x, lifetime = 11.25x, b2b = 5x/7.5x/12.5x).
+ * multi-period / B2B ratios (6m = 5x, 1y = 9x, lifetime = 11.25x, b2b = 150/300/600 SAR monthly, annual -20%).
  * Because EasyKash DirectPayV1 bills in EGP, Saudi checkout requests convert the
  * SAR price to EGP using EGP_PER_SAR so the customer's card is billed the honest
  * equivalent of the displayed SAR price.
@@ -40,6 +40,11 @@ export const SAUDI_SAR_EXCHANGE_MAP: Record<number, number> = {
   1850: 185,
   2250: 225,
   2500: 250,
+  3000: 300,
+  6000: 600,
+  14400: 1440,
+  28800: 2880,
+  57600: 5760,
   25000: 2500,
   40000: 4000,
 };

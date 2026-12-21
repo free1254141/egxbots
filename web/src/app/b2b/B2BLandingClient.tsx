@@ -8,7 +8,7 @@ import { useMarket } from "@/contexts/MarketContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { trackPartnerStep } from "@/lib/partner-funnel";
-import { B2B_CONTACT, B2B_TIERS, B2BTierId, toB2BDisplayAmount } from "@/lib/b2b-plans";
+import { B2B_ANNUAL_DISCOUNT_PCT, B2B_CONTACT, B2B_MAX_MONTHLY_EGP, B2B_MIN_MONTHLY_EGP, B2B_TIERS, B2BTierId, toB2BDisplayAmount } from "@/lib/b2b-plans";
 import {
   ArrowRight,
   Bot,
@@ -190,8 +190,8 @@ export default function B2BLandingClient() {
         ? "أعضاء جروبك يسألون عن عشرات الأسهم يومياً وأنت لا تملك وقتاً للرد على كل عضو؟ البوت يرد في ثوانٍ بتوقيع قناتك الرسمي ويمنع السبام بمهلة 90 ثانية."
         : "Turn repetitive member stock questions into instant 24/7 value with your group brand signature and built-in anti-spam controls.",
       priceHint: isAr
-        ? `من ${toB2BDisplayAmount(1000, isSaudi).toLocaleString()} إلى ${toB2BDisplayAmount(2500, isSaudi).toLocaleString()} ${currencyLabel} / شهر`
-        : `${toB2BDisplayAmount(1000, isSaudi).toLocaleString()} – ${toB2BDisplayAmount(2500, isSaudi).toLocaleString()} ${currencyCode} / mo`,
+        ? `من ${toB2BDisplayAmount(B2B_MIN_MONTHLY_EGP, isSaudi).toLocaleString()} إلى ${toB2BDisplayAmount(B2B_MAX_MONTHLY_EGP, isSaudi).toLocaleString()} ${currencyLabel} / شهر`
+        : `${toB2BDisplayAmount(B2B_MIN_MONTHLY_EGP, isSaudi).toLocaleString()} – ${toB2BDisplayAmount(B2B_MAX_MONTHLY_EGP, isSaudi).toLocaleString()} ${currencyCode} / mo`,
       accent: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/40",
     },
     {
@@ -606,7 +606,7 @@ export default function B2BLandingClient() {
               {isAr ? "باقات ترخيص القنوات والمجموعات" : "TELEGRAM GROUP LICENSING PLANS"}
             </span>
             <h2 className="text-2xl sm:text-3xl font-black text-zinc-950 dark:text-white">
-              {isAr ? `خطط واضحة تبدأ من ${formatPrice(1000)} شهرياً + 3 أيام تجربة مجانية` : `Transparent Plans Starting at ${toB2BDisplayAmount(1000, isSaudi).toLocaleString()} ${currencyCode}/mo + 3-Day Free Trial`}
+              {isAr ? `خطط واضحة تبدأ من ${formatPrice(B2B_MIN_MONTHLY_EGP)} شهرياً + 3 أيام تجربة مجانية` : `Transparent Plans Starting at ${toB2BDisplayAmount(B2B_MIN_MONTHLY_EGP, isSaudi).toLocaleString()} ${currencyCode}/mo + 3-Day Free Trial`}
             </h2>
             <p className="text-xs sm:text-sm font-bold text-zinc-600 dark:text-zinc-400">
               {isAr
@@ -655,6 +655,11 @@ export default function B2BLandingClient() {
                         {isAr ? `${currencyLabel} / شهرياً` : `${currencyCode} / mo`}
                       </span>
                     </div>
+                    <p className="text-xs font-bold text-zinc-500 mt-1.5">
+                      {isAr
+                        ? `أو ${formatPrice(tier.annual_amount_egp)} سنوياً (خصم ${B2B_ANNUAL_DISCOUNT_PCT}% عند الدفع المقدم)`
+                        : `or ${formatPrice(tier.annual_amount_egp)}/yr (${B2B_ANNUAL_DISCOUNT_PCT}% off prepaid)`}
+                    </p>
                     <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400 mt-1.5 flex items-center gap-1">
                       <Zap className="w-3.5 h-3.5" />
                       {isAr

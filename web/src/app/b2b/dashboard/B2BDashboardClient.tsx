@@ -9,6 +9,7 @@ import { useMarket } from "@/contexts/MarketContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { toDisplayAmount } from "@/lib/saudi-pricing";
+import { B2B_MIN_MONTHLY_EGP, B2B_TIER_PRICE_EGP } from "@/lib/b2b-plans";
 import {
   Bot,
   Zap,
@@ -56,7 +57,7 @@ const TIER_DETAILS = {
     members_ar: "حتى 150 عضو",
     members_en: "Up to 150 members",
     limit: 50,
-    price: 1000,
+    price: B2B_TIER_PRICE_EGP.b2b_starter,
     badgeColor: "bg-blue-400 text-black",
   },
   b2b_pro: {
@@ -65,7 +66,7 @@ const TIER_DETAILS = {
     members_ar: "حتى 500 عضو",
     members_en: "Up to 500 members",
     limit: 120,
-    price: 1500,
+    price: B2B_TIER_PRICE_EGP.b2b_pro,
     badgeColor: "bg-emerald-400 text-black",
   },
   b2b_enterprise: {
@@ -74,7 +75,7 @@ const TIER_DETAILS = {
     members_ar: "حتى 1,500 عضو",
     members_en: "Up to 1,500 members",
     limit: 250,
-    price: 2500,
+    price: B2B_TIER_PRICE_EGP.b2b_enterprise,
     badgeColor: "bg-purple-400 text-black",
   },
 };
@@ -415,8 +416,8 @@ export default function B2BDashboardClient() {
                 </span>
                 <h3 className="text-lg font-black text-zinc-900 dark:text-white">
                   {isAr
-                    ? `اختر باقة لقناتك من ${toDisplayAmount(1000, market).toLocaleString()} ${currencyLabel}/شهر`
-                    : `Choose a Plan Starting from ${toDisplayAmount(1000, market).toLocaleString()} ${currencyCode}/mo`}
+                    ? `اختر باقة لقناتك من ${toDisplayAmount(B2B_MIN_MONTHLY_EGP, market).toLocaleString()} ${currencyLabel}/شهر`
+                    : `Choose a Plan Starting from ${toDisplayAmount(B2B_MIN_MONTHLY_EGP, market).toLocaleString()} ${currencyCode}/mo`}
                 </h3>
                 <p className="text-xs font-bold text-zinc-600 dark:text-zinc-400">
                   {isAr

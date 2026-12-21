@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { requireAdmin } from "@/lib/admin-auth";
+import { B2B_MIN_MONTHLY_EGP, B2B_TIER_PRICE_EGP } from "@/lib/b2b-plans";
 
 export const runtime = "nodejs";
 
@@ -103,12 +104,10 @@ export async function GET(request: Request) {
     const totalDailyUsed = activeLicenses.reduce((sum, l) => sum + (l.daily_used || 0), 0);
     const totalDailyLimit = activeLicenses.reduce((sum, l) => sum + (l.daily_limit || 0), 0);
 
-    const tierPrices: Record<string, number> = {
-      b2b_starter: 1000,
-      b2b_pro: 1500,
-      b2b_enterprise: 2500,
-    };
-    const estimatedMRR = activeLicenses.reduce((sum, l) => sum + (tierPrices[l.tier] || 1000), 0);
+    const estimatedMRR = activeLicenses.reduce(
+      (sum, l) => sum + (B2B_TIER_PRICE_EGP[l.tier as keyof typeof B2B_TIER_PRICE_EGP] || B2B_MIN_MONTHLY_EGP),
+      0,
+    );
 
     return NextResponse.json({
       ok: true,

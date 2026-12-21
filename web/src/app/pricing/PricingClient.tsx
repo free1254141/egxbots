@@ -63,6 +63,7 @@ import {
   getDurationScheduleEntry,
 } from "@/lib/duration-pricing";
 import { SAUDI_VIP_TELEGRAM_WEB_URL } from "@/lib/telegramProInvite";
+import { B2B_ANNUAL_DISCOUNT_PCT, B2B_TIERS, b2bAnnualAmountEgp } from "@/lib/b2b-plans";
 import { getTrialDeviceFingerprint, notifyTrialActivationError } from "@/lib/device-fingerprint";
 export { broadcastEntitlements };
 
@@ -171,6 +172,7 @@ export default function PricingClient() {
   const [trialLoading, setTrialLoading] = useState(false);
   const [trialExpiresAt, setTrialExpiresAt] = useState<string | null>(null);
   const [pricingCategory, setPricingCategory] = useState<"retail" | "b2b">("retail");
+  const [b2bAnnual, setB2bAnnual] = useState(false);
 
   const handleStartTrial = async () => {
     if (!user) {
@@ -741,9 +743,10 @@ export default function PricingClient() {
     const resolvedPlanId =
       planId === "pro_6m" || planId === "pro_1y" ? "pro" : planId;
     if (appliedPromo) trackPartnerStep("affiliate_checkout_started", { plan: resolvedPlanId, market });
-    const includeSliderDuration = DURATION_SLIDER_PLANS.has(resolvedPlanId);
+    const isB2bPlan = resolvedPlanId.startsWith("b2b_");
+    const includeSliderDuration = DURATION_SLIDER_PLANS.has(resolvedPlanId) || isB2bPlan;
     const resolvedMonths =
-      planId === "pro_6m" ? 6 : planId === "pro_1y" ? 12 : selectedMonths;
+      planId === "pro_6m" ? 6 : planId === "pro_1y" ? 12 : isB2bPlan ? (b2bAnnual ? 12 : 1) : selectedMonths;
     try {
       const res = await fetch("/api/payment/easykash/create", {
         method: "POST",
@@ -955,7 +958,7 @@ export default function PricingClient() {
       id: "b2b_starter",
       name_ar: "باقة القنوات الناشئة (Starter B2B)",
       name_en: "Channel Starter (B2B)",
-      amount_egp: 1000,
+      amount_egp: B2B_TIERS[0].amount_egp,
       original_amount_egp: null as number | null,
       monthlyEquivalent: null as number | null,
       savingsPct: 0,
@@ -1002,7 +1005,7 @@ export default function PricingClient() {
       id: "b2b_pro",
       name_ar: "باقة المحللين المحترفين (Pro VIP B2B)",
       name_en: "Channel Pro VIP (B2B)",
-      amount_egp: 1500,
+      amount_egp: B2B_TIERS[1].amount_egp,
       original_amount_egp: null as number | null,
       monthlyEquivalent: null as number | null,
       savingsPct: 0,
@@ -1031,7 +1034,7 @@ export default function PricingClient() {
       id: "b2b_enterprise",
       name_ar: "باقة كبار المحللين والشركات (Enterprise B2B)",
       name_en: "Enterprise & Multi-Group",
-      amount_egp: 2500,
+      amount_egp: B2B_TIERS[2].amount_egp,
       original_amount_egp: null as number | null,
       monthlyEquivalent: null as number | null,
       savingsPct: 0,
@@ -1058,10 +1061,18 @@ export default function PricingClient() {
     },
   ].map((plan) => {
     const configured = localConfig?.b2b_plans?.find((item: any) => item.id === plan.id);
-    if (configured?.amount_egp != null && Number.isFinite(Number(configured.amount_egp))) {
-      return { ...plan, amount_egp: Number(configured.amount_egp), days: Number(configured.days ?? plan.days) };
+    const monthly =
+      configured?.amount_egp != null && Number.isFinite(Number(configured.amount_egp))
+        ? Number(configured.amount_egp)
+        : plan.amount_egp;
+    if (b2bAnnual) {
+      const annual =
+        configured?.annual_amount_egp != null && Number.isFinite(Number(configured.annual_amount_egp))
+          ? Number(configured.annual_amount_egp)
+          : b2bAnnualAmountEgp(monthly);
+      return { ...plan, amount_egp: annual, days: 365 };
     }
-    return plan;
+    return { ...plan, amount_egp: monthly, days: 30 };
   });
 
   const allAvailablePlans = [...paidPlans, ...b2bPlans];
@@ -3217,6 +3228,24 @@ export default function PricingClient() {
               </button>
             </div>
 
+            {/* B2B billing period toggle: monthly vs annual prepaid (-20%) */}
+            <div className="flex items-center justify-center gap-2" role="group" aria-label={isAr ? "فترة دفع B2B" : "B2B billing period"}>
+              <button
+                type="button"
+                onClick={() => setB2bAnnual(false)}
+                className={`border-2 border-black dark:border-white px-4 py-2 text-xs font-black uppercase cursor-pointer ${!b2bAnnual ? "bg-zinc-900 text-white dark:bg-white dark:text-black" : "bg-white text-zinc-900 dark:bg-zinc-950 dark:text-white"}`}
+              >
+                {isAr ? "شهري" : "Monthly"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setB2bAnnual(true)}
+                className={`border-2 border-black dark:border-white px-4 py-2 text-xs font-black uppercase cursor-pointer ${b2bAnnual ? "bg-emerald-500 text-black" : "bg-white text-zinc-900 dark:bg-zinc-950 dark:text-white"}`}
+              >
+                {isAr ? `سنوي مقدم (خصم ${B2B_ANNUAL_DISCOUNT_PCT}%)` : `Annual prepaid (-${B2B_ANNUAL_DISCOUNT_PCT}%)`}
+              </button>
+            </div>
+
             {/* 3 B2B Cards Grid */}
             <div className="grid lg:grid-cols-3 gap-6 items-stretch">
               {b2bPlans.map((plan) => {
@@ -3269,7 +3298,7 @@ export default function PricingClient() {
                           <span className="text-4xl sm:text-5xl font-black text-zinc-950 dark:text-white">
                             {b2bCardPricing.finalDisplay.toLocaleString()}
                           </span>
-                          <span className="text-sm font-bold text-zinc-500">{isAr ? `${currencyLabel} / شهرياً` : `${currencyCode} / mo`}</span>
+                          <span className="text-sm font-bold text-zinc-500">{isAr ? `${currencyLabel} / ${b2bAnnual ? "سنوياً" : "شهرياً"}` : `${currencyCode} / ${b2bAnnual ? "yr" : "mo"}`}</span>
                           {b2bHasPromo && (
                             <span className="ms-1 text-lg font-black text-zinc-400 line-through decoration-red-500/80 decoration-2">
                               {formatPrice(plan.amount_egp)}

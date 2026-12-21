@@ -832,6 +832,27 @@ def handle_b2b_group_message(
         _send_unlicensed_welcome(bot_token, chat_id, msg_id, thread_id)
         return True
 
+    # 3b. Handle expired/paused license: renewal prompt, not generic welcome
+    if not allowed and reason == "license_expired":
+        expired_msg = (
+            "⏰ <b>انتهت صلاحية ترخيص B2B لهذه المجموعة.</b>\n\n"
+            "لاستئناف الردود التحليلية بالتوقيع المخصص لقناتكم، يمكن لمالك القناة التجديد من لوحة التحكم:\n"
+            "https://egxbots.com/b2b/dashboard\n"
+            "أو اختيار باقة جديدة (شهري أو سنوي بخصم 20%): https://egxbots.com/pricing?mode=b2b"
+        )
+        _call_telegram_api(
+            bot_token,
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": expired_msg,
+                "parse_mode": "HTML",
+                "reply_to_message_id": msg_id,
+                "message_thread_id": thread_id,
+            },
+        )
+        return True
+
     # 4. Handle daily group quota reached
     if not allowed and reason == "group_daily_limit_reached":
         limit = result.get("daily_limit", 50)

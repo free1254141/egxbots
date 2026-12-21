@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useMemo } from "react";
 import { toast } from "sonner";
+import { B2B_TIER_PRICE_EGP } from "@/lib/b2b-plans";
 import {
   Bot,
   Plus,
@@ -59,17 +60,17 @@ interface Stats {
 const TIER_META = {
   b2b_starter: {
     label: "Starter B2B (150 عضو)",
-    price: 1000,
+    price: B2B_TIER_PRICE_EGP.b2b_starter,
     color: "bg-blue-100 text-blue-900 border-blue-500 dark:bg-blue-950/50 dark:text-blue-300",
   },
   b2b_pro: {
     label: "Pro VIP B2B (500 عضو)",
-    price: 1500,
+    price: B2B_TIER_PRICE_EGP.b2b_pro,
     color: "bg-emerald-100 text-emerald-900 border-emerald-500 dark:bg-emerald-950/50 dark:text-emerald-300",
   },
   b2b_enterprise: {
     label: "Enterprise B2B (1,500 عضو)",
-    price: 2500,
+    price: B2B_TIER_PRICE_EGP.b2b_enterprise,
     color: "bg-purple-100 text-purple-900 border-purple-500 dark:bg-purple-950/50 dark:text-purple-300",
   },
 };
@@ -406,9 +407,9 @@ export default function B2BTab() {
             className="border-2 border-black dark:border-white bg-zinc-50 dark:bg-zinc-800 px-3 py-2 text-xs font-black outline-none text-zinc-950 dark:text-white"
           >
             <option value="all">كل الباقات</option>
-            <option value="b2b_starter">Starter (1,000 ج.م)</option>
-            <option value="b2b_pro">Pro VIP (1,500 ج.م)</option>
-            <option value="b2b_enterprise">Enterprise (2,500 ج.م)</option>
+            <option value="b2b_starter">Starter ({B2B_TIER_PRICE_EGP.b2b_starter.toLocaleString()} ج.م)</option>
+            <option value="b2b_pro">Pro VIP ({B2B_TIER_PRICE_EGP.b2b_pro.toLocaleString()} ج.م)</option>
+            <option value="b2b_enterprise">Enterprise ({B2B_TIER_PRICE_EGP.b2b_enterprise.toLocaleString()} ج.م)</option>
           </select>
 
           <select

@@ -212,7 +212,7 @@ class SaudiCheckoutParityTests(unittest.TestCase):
             ("pro_6m", 100, 1275.0),   # 100 SAR * 12.75 = 1275 EGP
             ("pro_1y", 180, 2295.0),   # 180 SAR * 12.75 = 2295 EGP
             ("lifetime", 225, 2869.0), # round(225 * 12.75) = 2869 EGP
-            ("b2b_pro", 150, 1913.0),  # ROUND_HALF_UP(150 * 12.75 = 1912.5) = 1913 EGP
+            ("b2b_pro", 300, 3825.0),  # 300 SAR * 12.75 = 3825 EGP
         ]
 
         class _FakeQuery:
@@ -1110,8 +1110,8 @@ class SplitPlanCheckoutAndEntitlementTests(unittest.TestCase):
             ("qatar", "+97450123456", "chat_only", 1, 132.0, 10, "QAR"),
             ("qatar", "+97450123456", "pro", 1, 197.0, 15, "QAR"),
             ("qatar", "+97450123456", "pro", 3, 539.0, 41, "QAR"),
-            ("uae", "+971501234567", "b2b_starter", None, 1300.0, 100, "AED"),
-            ("qatar", "+97450123456", "b2b_pro", None, 1973.0, 150, "QAR"),
+            ("uae", "+971501234567", "b2b_starter", None, 1950.0, 150, "AED"),
+            ("qatar", "+97450123456", "b2b_pro", None, 3945.0, 300, "QAR"),
         ]
 
         for market, mobile, plan_id, months, expected_egp, expected_display, expected_ccy in gcc_cases:
