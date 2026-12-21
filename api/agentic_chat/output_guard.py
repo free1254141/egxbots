@@ -2140,6 +2140,11 @@ def _collect_symbol_close_fv(tool_payloads: List[Dict[str, Any]]) -> Dict[str, T
     return out
 
 
+def _valuation_line_symbols(line: str, symbol_values: Dict[str, Tuple[float, float]]) -> List[str]:
+    upper = line.upper()
+    return [sym for sym in symbol_values if re.search(rf"(?<![A-Z0-9]){re.escape(sym)}(?![A-Z0-9])", upper)]
+
+
 def _fix_fair_value_direction_inversion(
     reply: str,
     tool_payloads: List[Dict[str, Any]],
@@ -2159,19 +2164,25 @@ def _fix_fair_value_direction_inversion(
     warnings_out: List[str] = []
     lines = reply.splitlines()
     new_lines: List[str] = []
+    active_symbol: Optional[str] = None
     for ln in lines:
+        # Match an evidence ticker in this clause or its explicit stock section.
+        # Never use the first ticker when multiple securities share a line.
+        mentioned = _valuation_line_symbols(ln, sym_map)
+        if len(mentioned) > 1:
+            active_symbol = None
+            new_lines.append(ln)
+            continue
+        if mentioned:
+            active_symbol = mentioned[0]
+        elif ln.lstrip().startswith("#") or not ln.strip() or re.match(r"^\s*(?:[-•]|\d+[.)])\s+", ln):
+            active_symbol = None
         if "من السعر" not in ln:
             new_lines.append(ln)
             continue
-        matched_sym: Optional[str] = None
-        if len(sym_map) == 1:
+        matched_sym = mentioned[0] if mentioned else active_symbol
+        if not matched_sym and len(sym_map) == 1:
             matched_sym = next(iter(sym_map))
-        else:
-            ln_up = ln.upper()
-            for sym in sym_map:
-                if re.search(rf"(?<![A-Z0-9]){re.escape(sym)}(?![A-Z0-9])", ln_up):
-                    matched_sym = sym
-                    break
         if not matched_sym:
             new_lines.append(ln)
             continue

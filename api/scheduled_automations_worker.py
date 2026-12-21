@@ -1984,7 +1984,7 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
     try:
         from api.agentic_chat.market_events import build_market_events_context
 
-        events_ctx = build_market_events_context(market=target_exchange)
+        events_ctx = build_market_events_context(now=now_cairo, market=target_exchange)
     except Exception:
         events_ctx = ""
 

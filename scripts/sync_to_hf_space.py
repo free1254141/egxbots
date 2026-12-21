@@ -39,6 +39,7 @@ FILES_TO_SYNC = [
     "api/agentic_chat/tools_schema.py",
     "api/agentic_chat/user_preferences.py",
     "api/agentic_chat/vision.py",
+    "api/agentic_chat/valuation_provenance.py",
     "api/__init__.py",
     "api/main.py",
     "api/health.py",

@@ -68,8 +68,12 @@ class TestWindowAndStatus:
         assert "10 شركات سمسرة" not in ctx
         assert "لم تبدأ" not in ctx and "مفعلة رسمياً" not in ctx
         assert "لجنة السياسة النقدية" not in ctx
-        # Macro context is background and stays.
-        assert "51,325.3" in ctx
+        assert "51,325.3" not in ctx
+
+    def test_stale_index_does_not_mix_with_dec20_stock_snapshot(self):
+        ctx = build_market_events_context(_cairo(2026, 12, 20))
+        assert "51,325.3" not in ctx and "50,725.2" not in ctx
+        assert "لجنة السياسة النقدية" in ctx
 
     def test_far_future_events_are_not_described(self):
         ctx = build_market_events_context(_cairo(2026, 11, 1))
@@ -100,6 +104,7 @@ class TestWiring:
         assert "140%" in text and "130%" in text
         assert "20.5%" in text
         assert "توصية شورت" in text
+        assert "50,725.2" not in text and "51,325.3" not in text
 
     def test_automation_prompt_has_dated_event_rule(self):
         from api import scheduled_automations_worker as worker

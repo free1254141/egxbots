@@ -40,7 +40,7 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_price_history",
-            "description": "جلب أعلى وأدنى سعر يومي وتواريخ حدوثهما خلال فترة يحددها المستخدم لسهم أو قائمة أسهم، من جدول أسعار البورصة التاريخي. استدعها للسؤال عن قمة أو قاع بين تاريخين؛ لقطة get_stock الحالية لا تكفي. high_low_range_pct مدى غير زمني؛ max_close_drawdown_pct أكبر تراجع زمني محسوب من الإغلاقات فقط.",
+            "description": "جلب أعلى وأدنى سعر يومي وتواريخ حدوثهما خلال فترة يحددها المستخدم لسهم أو قائمة أسهم، من جدول أسعار البورصة التاريخي. استدعها للسؤال عن قمة أو قاع بين تاريخين؛ لقطة get_stock الحالية لا تكفي. high_low_range_pct مدى غير زمني؛ max_close_drawdown_pct أكبر تراجع زمني محسوب من الإغلاقات فقط. OTE uses dated, opposite daily local pivots with a confirming bar on each side. If ote is null, say the requested period has no verified daily swing pair; never substitute support/resistance or present the daily range as an intraday swing.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -150,7 +150,9 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
             "description": (
                 "جلب إشارات وتوصيات الشراء الصادرة رسمياً من خوارزميات المنصة في السوق المصري (EGX) أو السعودي (TASI)، "
                 "تشمل صفقات السوينغ والإشارات اللحظية. يدعم فلترة الشريعة عبر sharia_only واختيار السوق عبر market. "
-                "استدعِ هذه الأداة حتماً عند سؤال المستخدم عن ترشيح سهم أو مضاربة أو فرص شراء أو إشارات اليوم."
+                "استدعِ هذه الأداة حتماً عند سؤال المستخدم عن ترشيح سهم أو مضاربة أو فرص شراء أو إشارات اليوم. "
+                "لطلب الإشارات اللحظية المفتوحة من السياق اختر strategy=intraday وstatus=open واعرض فقط النوع المطلوب من النتيجة، "
+                "ولا ترسل symbols إلا إذا طلب المستخدم حصرها. غياب الإشارات لا يحوّل نتائج المسح إلى توصيات."
             ),
             "parameters": {
                 "type": "object",
@@ -159,6 +161,11 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                         "type": "string",
                         "enum": ["open", "closed", "all"],
                         "description": "حالة التوصية: open للمفتوحة، closed للمغلقة، all للكل",
+                    },
+                    "strategy": {
+                        "type": "string",
+                        "enum": ["all", "intraday"],
+                        "description": "intraday للإشارات اللحظية المنشورة والنشطة فقط في EGX مع status=open؛ all لباقي التوصيات.",
                     },
                     "timeframe": {
                         "type": "string",

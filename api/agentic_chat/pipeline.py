@@ -85,6 +85,16 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
                                    evidence_summary: str = "") -> Dict[str, Any]:
     """Let the primary model check task completion before a draft is published."""
     prompt = (
+        "Review the actual requested deliverable in context. A portfolio inventory alone is not "
+        "stock analysis. OTE requires dated OHLC swing anchors from get_price_history, not "
+        "support/resistance. For contextual requests for current actionable signals, distinguish "
+        "get_recommendations open signals from watchlist scans and prior-turn entities. "
+        "For EGX intraday use get_recommendations(strategy='intraday', status='open'); "
+        "Judge whether the draft completed the latest request, not whether any tools ran. "
+        "Do not ask for support/resistance if the user only asks for portfolio analysis. "
+        "Distinguish this request's scope from the last mentioned stock; keep that stock only "
+        "when the user actually refers to it. If the platform signal tool returned no qualifying "
+        "signals, report that outcome; do not substitute a screener.\n"
         "راجع إتمام طلب المستخدم، لا تكتب إجابة للمستخدم. هل تحتاج الإجابة إلى بيانات سوق/محفظة "
         "أو تنفيذ تغيير محفوظ لم يحدث بعد؟ خطة بيع/شراء لمحفظة تحتاج قراءة حالة المحفظة الحالية "
         "ومستويات السوق قبل تحديد التنفيذ. والسؤال عن أعلى/أدنى سعر بين تاريخين يحتاج get_price_history، "
@@ -98,7 +108,7 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
         "أعد JSON فقط: {\"requires_tools\": boolean, \"tool_names\": [أسماء الأدوات المناسبة], "
         "\"reason\": نص قصير}. لا تطلب أداة للأسئلة العامة أو سؤال توضيحي لازم فعلاً.\n"
         f"الأدوات المتاحة: {', '.join(tool_names)}\n"
-        f"سياق المتابعة: {json.dumps((recent_messages or [])[-4:], ensure_ascii=False)[:1800]}\n"
+        f"سياق المتابعة: {json.dumps([m for m in (recent_messages or []) if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)][-5:], ensure_ascii=False)[:1800]}\n"
         f"الدليل الذي جُلب: {evidence_summary[:1800]}\n"
         f"طلب المستخدم: {user_message[:1500]}\nالمسودة: {draft[:2200]}"
     )
@@ -113,7 +123,12 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
             raise ValueError(f"HTTP {response.status_code}")
         body = response.json()
         verdict = json.loads(body["choices"][0]["message"]["content"])
-        selected = [name for name in verdict.get("tool_names", []) if name in tool_names]
+        if not isinstance(verdict, dict):
+            raise ValueError("Review must be a JSON object")
+        suggested = verdict.get("tool_names")
+        selected = list(dict.fromkeys(
+            name for name in suggested if isinstance(name, str) and name in tool_names
+        )) if isinstance(suggested, list) else []
         return {"requires_tools": verdict.get("requires_tools") is True,
                 "tool_names": selected, "reason": str(verdict.get("reason") or "")[:200],
                 "usage": body.get("usage")}
@@ -1067,6 +1082,69 @@ def _validate_tool_results_before_synthesis(
     return None
 
 
+def _recover_partial_stock_batch(
+    calls: List[Tuple[int, str, Dict[str, Any]]], results: List[Any],
+    active_args: Dict[int, Dict[str, Any]],
+) -> Optional[List[Any]]:
+    """Preserve validated reads when a different stock in the same batch failed."""
+    if len(calls) < 2 or len(calls) != len(results) or any(
+        name not in {"get_stock", "get_stock_levels"} for _, name, _ in calls
+    ):
+        return None
+    output: List[Any] = []
+    verified = False
+    skipped = False
+    for call, result in zip(calls, results):
+        idx, name, args = call
+        effective = active_args.get(idx, args)
+        rows = result.get("stocks" if name == "get_stock" else "levels") if isinstance(result, dict) else None
+        if _validate_tool_results_before_synthesis([call], [result], active_args) is None and rows:
+            if not _tool_result_has_missing_stock(result):
+                verified = True
+            output.append(result)
+        else:
+            requested = effective.get("symbols") or [effective.get("symbol")]
+            output.append({
+                "status": "error",
+                "missing_symbols": [str(sym)[:24] for sym in requested[:30] if sym] if isinstance(requested, list) else [],
+                "message": "The requested stock data could not be verified; report it as unavailable and do not infer it.",
+            })
+            skipped = True
+    return output if verified and skipped else None
+
+
+def _exchange_clock_message(market: str) -> Dict[str, str]:
+    from api.agentic_chat.intraday_volume import get_exchange_session_state
+
+    session = get_exchange_session_state(market)
+    return {
+        "role": "system",
+        "content": (
+            f"Authoritative regular session observation: {session['exchange']} {session['today_str']} "
+            f"({session['timezone_name']}) is {'OPEN' if session['is_live_session'] else 'CLOSED'}. "
+            "This applies only to the named exchange. A listed open signal is not an open exchange. "
+            "Do not present prior-session prices or scans as live. Use dated swing evidence for OTE, "
+            "and do not substitute support/resistance."
+        ),
+    }
+
+
+def _guard_closed_egx_claim(reply: str, market: str, cross_market: bool) -> str:
+    """Fact correction only: repair an explicit present-tense Egyptian exchange claim."""
+    if cross_market or market != "EGX" or not reply:
+        return reply
+    from api.agentic_chat.intraday_volume import get_exchange_session_state
+
+    if get_exchange_session_state(market)["is_live_session"]:
+        return reply
+    return re.sub(
+        r"(?m)^([ \t]*(?:[-•] |\*\*)?)(?:(?:السوق المصري|البورصة المصرية|السوق)\s+مفتوح(?:ة)?|الجلسة\s+مفتوحة)"
+        r"\s+(?:الآن|حالي[ًّ]?ا)(?=\*\*|[\s.!،؛:]|$)",
+        r"\1جلسة البورصة المصرية مغلقة حاليًا",
+        reply,
+    )
+
+
 def _answer_outcome_fields(reply: str, *, verified: bool) -> Dict[str, Any]:
     """Positive-only analytics contract, not a statement about answer quality or user visibility."""
     if not verified or not reply.strip() or is_uncacheable_error_reply(reply):
@@ -1090,6 +1168,31 @@ def _graceful_fallback_reply(tool_payloads: List[Dict[str, Any]]) -> str:
     rotation_reply = render_verified_portfolio_rotation(tool_payloads)
     if rotation_reply is not None:
         return rotation_reply
+    stock_quotes: Dict[str, str] = {}
+    for payload in tool_payloads or []:
+        rows = payload.get("stocks") if isinstance(payload, dict) else None
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            symbol = str(row.get("symbol") or "").strip()
+            close = row.get("close")
+            if not symbol or stock_quotes.get(symbol):
+                continue
+            if isinstance(close, (int, float)) and not isinstance(close, bool) and 0 < close < float("inf"):
+                day = str(row.get("price_session_date") or row.get("session_date") or "")[:10]
+                dated = f" ({day})" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else ""
+                stock_quotes[symbol] = f"{close:g} {row.get('currency') or ''}{dated}".strip()
+            else:
+                stock_quotes[symbol] = ""
+    for payload in tool_payloads or []:
+        missing = payload.get("missing_symbols") if isinstance(payload, dict) else None
+        for symbol in missing if isinstance(missing, list) else []:
+            if isinstance(symbol, str) and symbol:
+                stock_quotes.setdefault(symbol, "")
+    if any(stock_quotes.values()):
+        lines = [f"- {symbol}: {quote or chr(8212)}" for symbol, quote in stock_quotes.items()]
+        heading = "التحليل ما اكتملش. دي آخر الأسعار المتاحة؛ الشرطة تعني غير متاح:"
+        return heading + "\n" + "\n".join(lines)
     for payload in reversed(tool_payloads or []):
         if not isinstance(payload, dict):
             continue
@@ -2208,7 +2311,7 @@ async def _run_agentic_chat_stream_impl(
                 logger.info(f"[agentic_chat] Serving from Early Two-Tier Cache: {early_key} ({cached_hit.get('origin')})")
                 yield f"data: {json.dumps({'type': 'status', 'status': 'cached', 'step_id': 'fetch_data', 'message': f'تم استرجاع أحدث قراءة فنية موثقة من {origin_label}...'}, ensure_ascii=False)}\n\n"
 
-                cached_reply = cached_hit["reply"]
+                cached_reply = _guard_closed_egx_claim(cached_hit["reply"], effective_market, is_cross_market)
                 words = cached_reply.split(" ")
                 chunk_size = 20
                 for i in range(0, len(words), chunk_size):
@@ -2502,6 +2605,7 @@ async def _run_agentic_chat_stream_impl(
     if attachment_only:
         active_tools_schema = [t for t in active_tools_schema if t["function"]["name"].startswith(("get_", "search_", "calculate_"))]
     fetched_stock_syms_turn: set = set()
+    completion_read_only = False
     fetched_disc_syms_turn: set = set()
     searched_keys_turn: set = set()
     searched_term_counts_turn: Dict[str, int] = {}
@@ -2520,7 +2624,7 @@ async def _run_agentic_chat_stream_impl(
                 )
                 req_payload = {
                     "model": "deepseek-chat",
-                    "messages": formatted_messages,
+                    "messages": [*formatted_messages, _exchange_clock_message(effective_market)],
                     "tools": completion_tools,
                     "tool_choice": "required" if force_completion_tools else "auto",
                     "temperature": 0.2,
@@ -2556,6 +2660,9 @@ async def _run_agentic_chat_stream_impl(
 
                 if resp.status_code != 200:
                     logger.error(f"[agentic_chat] DeepSeek error: HTTP {resp.status_code} - {resp.text[:300]}")
+                    if turn_tool_payloads and resp.status_code in (429, 500, 502, 503, 504):
+                        # Reuse verified evidence rather than discarding a completed tool batch.
+                        raise httpx.HTTPStatusError("Transient synthesis failure", request=resp.request, response=resp)
                     yield f"data: {json.dumps({'type': 'error', 'detail': 'تعذر الاتصال بمحرك الذكاء الاصطناعي، يرجى المحاولة بعد قليل.'}, ensure_ascii=False)}\n\n"
                     yield "data: [DONE]\n\n"
                     return
@@ -2597,6 +2704,7 @@ async def _run_agentic_chat_stream_impl(
                     used = set(usage_acc.get("tools_used") or [])
                     partial_reads = portfolio_view_only or (bool(used) and (
                         used <= {"get_accumulation_stocks", "get_technical_scan"}
+                        or (has_conversation_history and used <= {"get_stock", "get_stock_levels", "search_stocks", "get_technical_scan", "get_accumulation_stocks"})
                         or ("manage_portfolio" in used and used <= {"manage_portfolio", "get_stock_levels", "get_stock"}
                             and any(p.get("operation") == "view" for p in turn_tool_payloads))
                     ))
@@ -2625,12 +2733,13 @@ async def _run_agentic_chat_stream_impl(
                         if review.get("usage"):
                             _accumulate_deepseek_usage(usage_acc, review["usage"])
                         needs_tools = review["requires_tools"] or _claims_completed_portfolio_write(content)
-                        if needs_tools and (not partial_reads or review["tool_names"]):
-                            max_rounds = max(max_rounds, round_count + 1)
+                        if needs_tools:
+                            max_rounds = max(max_rounds, round_count + 2)
                             completion_retry_used = True
+                            completion_read_only = partial_reads
                             force_completion_tools = True
                             completion_retry_base_count = tools_executed_count
-                            requested = review["tool_names"]
+                            requested = review["tool_names"] or (available_names if partial_reads else [])
                             completion_required_tool_names = requested
                             formatted_messages.append({
                                 "role": "system",
@@ -2656,6 +2765,7 @@ async def _run_agentic_chat_stream_impl(
                         accumulated_reply = "أهلاً بك! 👋 يرجى كتابة اسم أو كود السهم أو تحديد السؤال وسأقوم بجلبه وتحليله فوراً."
 
                     if accumulated_reply:
+                        accumulated_reply = _guard_closed_egx_claim(accumulated_reply, effective_market, is_cross_market)
                         guard_res = verify_and_guard_reply(accumulated_reply, turn_tool_payloads, market=effective_market)
                         accumulated_reply = guard_res["reply"]
                         if guard_res["warnings"]:
@@ -2784,7 +2894,7 @@ async def _run_agentic_chat_stream_impl(
                             logger.info(f"[agentic_chat] Serving from Model-Driven Two-Tier Cache: {lookup_key} ({cached_hit.get('origin')})")
                             yield f"data: {json.dumps({'type': 'status', 'status': 'cached', 'step_id': 'fetch_data', 'message': f'تم استرجاع أحدث قراءة فنية موثقة من {origin_label}...'}, ensure_ascii=False)}\n\n"
 
-                            cached_reply = cached_hit["reply"]
+                            cached_reply = _guard_closed_egx_claim(cached_hit["reply"], effective_market, is_cross_market)
                             words = cached_reply.split(" ")
                             chunk_size = 20
                             for i in range(0, len(words), chunk_size):
@@ -2842,7 +2952,13 @@ async def _run_agentic_chat_stream_impl(
                     if has_user_rules:
                         from api.agentic_chat.user_preferences import apply_user_rules_to_tool_args
                         fn_args = apply_user_rules_to_tool_args(fn_name, fn_args, user_rules)
-                    prepared_calls.append((idx, fn_name, fn_args))
+                    if completion_read_only and (
+                        not (fn_name.startswith(("get_", "search_", "calculate_")) or fn_name == "optimize_portfolio")
+                    ):
+                        # Ignore unsolicited mutation suggestions during a read-only repair round.
+                        prepared_calls.append((idx, "_blocked_completion_tool", {}))
+                    else:
+                        prepared_calls.append((idx, fn_name, fn_args))
 
                 tool_default_mkt = effective_market if not is_cross_market else ui_exch
                 active_prepared_calls, results_by_idx = _dedupe_redundant_levels_calls(
@@ -2984,9 +3100,17 @@ async def _run_agentic_chat_stream_impl(
                             })
                     except Exception as exc:
                         logger.warning("Could not evaluate goals after portfolio update: %s", exc)
+                has_partial_stock_batch = False
                 _validation_error = _validate_tool_results_before_synthesis(
                     prepared_calls, tool_results, active_args_by_idx
                 )
+                if _validation_error:
+                    partial_results = _recover_partial_stock_batch(prepared_calls, tool_results, active_args_by_idx)
+                    if partial_results is not None:
+                        tool_results = partial_results
+                        has_partial_stock_batch = True
+                        has_missing_stock_data = True
+                        _validation_error = None
                 if _validation_error:
                     successful_writes = [
                         f"{args.get('operation')} {args.get('symbol') or ''}".strip()
@@ -3063,8 +3187,26 @@ async def _run_agentic_chat_stream_impl(
                     visuals_data,
                     acc_fallback_rows=acc_fallback_rows,
                 )
+                # News and disclosure records establish the corporate event, not a quote.
+                # Keep the requested entity and the price evidence separate at synthesis.
+                evidence_names = {name for _, name, _ in prepared_calls}
+                if evidence_names and evidence_names <= {"get_news", "get_disclosures"}:
+                    formatted_messages.append({"role": "system", "content": (
+                        "The current tools supplied news/disclosures only. Do not state a stock price, "
+                        "technical indicator, support, resistance, or valuation from memory, chat history, "
+                        "or another stock. Answer the corporate-news request using these records only. "
+                        "If a current quote is essential, call get_stock for the exact requested symbol first."
+                        " An empty platform result proves only that this source has no matching record; "
+                        "never infer that the event was not announced or did not happen. Explicitly limit "
+                        "negative findings to the platform records searched."
+                    )})
                 yield f"data: {json.dumps({'type': 'status', 'status': 'quant_engine', 'step_id': 'quant_verify', 'message': _build_quant_stage_label(round_tool_names, visuals_data)}, ensure_ascii=False)}\n\n"
 
+                if has_partial_stock_batch:
+                    formatted_messages.append({"role": "system", "content": (
+                        "This batch is incomplete. Analyze only stocks with verified data, explicitly list "
+                        "unavailable stocks, and do not invent values. Do not discard successful results."
+                    )})
                 valuation = _image_valuation(vision_data, turn_tool_payloads)
                 if valuation:
                     formatted_messages.append({"role": "system", "content":
@@ -3103,7 +3245,7 @@ async def _run_agentic_chat_stream_impl(
             if tools_executed_count > 0 and not accumulated_reply:
                 synthesis_payload: Dict[str, Any] = {
                     "model": "deepseek-chat",
-                    "messages": formatted_messages,
+                    "messages": [*formatted_messages, _exchange_clock_message(effective_market)],
                     "temperature": 0.3,
                     "max_tokens": 4096,
                 }
@@ -3211,6 +3353,7 @@ async def _run_agentic_chat_stream_impl(
                         if _claims_completed_portfolio_write(filtered_synth) and not portfolio_write_success:
                             answer_completed = False
                             filtered_synth = "لم أتمكن من تأكيد حفظ العملية في المحفظة. راجع مراكزك في البروفايل، ثم أعد الطلب إذا لم تظهر العملية."
+                        filtered_synth = _guard_closed_egx_claim(filtered_synth, effective_market, is_cross_market)
                         guard_res = verify_and_guard_reply(filtered_synth, turn_tool_payloads, market=effective_market)
                         if fair_value_contradiction_warnings(guard_res["warnings"]):
                             # Draft contradicted tool fair-value data: one
@@ -3271,15 +3414,11 @@ async def _run_agentic_chat_stream_impl(
                 else:
                     status_info = f"HTTP {synth_resp.status_code}" if synth_resp is not None else str(last_synth_err)
                     logger.error(f"[agentic_chat] Synthesis error: {status_info}")
-                    yield f"data: {json.dumps({'type': 'error', 'detail': 'تعذر الاتصال بمحرك التحليل الذكي حالياً، يرجى المحاولة مرة أخرى.'}, ensure_ascii=False)}\n\n"
-                    yield "data: [DONE]\n\n"
-                    return
+                    raise RuntimeError("Model synthesis unavailable after bounded retries")
 
                 if not accumulated_reply:
                     logger.error("[agentic_chat] Synthesis produced empty filtered reply")
-                    yield f"data: {json.dumps({'type': 'error', 'detail': 'لم يتمكن المساعد من صياغة الرد، يرجى إعادة المحاولة.'}, ensure_ascii=False)}\n\n"
-                    yield "data: [DONE]\n\n"
-                    return
+                    raise RuntimeError("Model synthesis returned no usable text")
 
                 t_turn2 = time.time() - t_turn2_start
                 logger.info(f"[agentic_chat] Synthesis finished: Turn2={t_turn2:.2f}s, Total={time.time()-start_time:.2f}s")
@@ -3288,7 +3427,7 @@ async def _run_agentic_chat_stream_impl(
         logger.exception(f"[agentic_chat] Unexpected exception in chat stream: {e}")
         # Never show the user a bare technical error: fall back to a verified summary
         # from the tool payloads (or a polite next-step message).
-        fallback_reply = _graceful_fallback_reply(turn_tool_payloads)
+        fallback_reply = filter_output(_graceful_fallback_reply(turn_tool_payloads))
         _local = locals()
         try:
             for _i in range(0, len(fallback_reply), 180):

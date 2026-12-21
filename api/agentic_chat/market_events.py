@@ -81,7 +81,9 @@ EGX_EVENTS: List[MarketEvent] = [
     ),
 ]
 
-# Background facts that stay true for weeks (dated, not a forecast).
+# This fixed index snapshot is historical. Do not inject it into current prompts after its brief validity window.
+_EGX_MACRO_INDEX_DATE = dt.date(2026, 12, 10)
+_EGX_MACRO_TTL_DAYS = 3
 _EGX_MACRO_CONTEXT = (
     "سياق EGX المؤرخ (حتى 11 ديسمبر 2026): EGX30 أغلق 50,725.2 في 10 ديسمبر مقابل 51,325.3 في 7 ديسمبر "
     "(−1.17% في ثلاث جلسات). لا تنسب الحركة لسبب غير موجود في البيانات، واذكر الفترة الزمنية بدقة."
@@ -141,7 +143,9 @@ def build_market_events_context(
         for fact in list(event.facts_ar)[:max_facts_per_event]:
             lines.append(f"  • {fact}")
 
-    lines.append("- " + _EGX_MACRO_CONTEXT)
+    index_age = (_as_cairo_date(now) - _EGX_MACRO_INDEX_DATE).days
+    if 0 <= index_age <= _EGX_MACRO_TTL_DAYS:
+        lines.append("- " + _EGX_MACRO_CONTEXT)
     lines.append(
         "قواعد الإلزام: لا تقل إن الشورت سيلينج متاح قبل 17 ديسمبر 2026؛ ولا تقدّم توقعات الفائدة كقرار؛ "
         "ولا تنسب حركة السوق لسبب غير مذكور هنا أو في الأدوات."

@@ -3049,7 +3049,7 @@ def _egx_quote_metadata(quote: Optional[Dict[str, Any]], session: Dict[str, Any]
     }
 
 
-def _egx_strategy_context(sb, symbols=None, sharia_only=False):
+def _egx_strategy_context(sb, symbols=None, sharia_only=False, only_timeframe=None):
     """Read only current signals, never infer open status from a Telegram receipt."""
     if not _ALLOW_RECOMMENDATIONS_CTX.get():
         return {}
@@ -3059,6 +3059,8 @@ def _egx_strategy_context(sb, symbols=None, sharia_only=False):
         ("لحظية", "bot_states", "bot_id", "scanner_alerts", "items:state->active_signals"),
         ("قصيرة", "short_swing_checkpoints", "checkpoint_key", "short_swings_latest", "items:payload->swings->active_trades"),
     ):
+        if only_timeframe and only_timeframe != label:
+            continue
         try:
             rows = sb.from_(table).select(projection).eq(column, key).limit(1).execute().data
             items = rows[0]["items"]
@@ -4810,10 +4812,36 @@ def _sync_get_recommendations(
     sharia_only: bool = False,
     limit: int = 20,
     market: Optional[str] = None,
+    strategy: str = "all",
 ) -> Dict[str, Any]:
     eff_mkt = _resolve_effective_market(market=market, symbols=symbols)
     currency = _currency_for_market(eff_mkt)
     ui_mkt = _ui_market_label(eff_mkt)
+
+    if strategy == "intraday":
+        if eff_mkt != "EGX" or status != "open":
+            return {"status": "unsupported", "recommendations": [], "strategy_signals": [],
+                    "message": "This strategy filter supports active EGX intraday signals only; do not substitute another type."}
+        ctx = _egx_strategy_context(_get_sb(), symbols, sharia_only, only_timeframe="لحظية")
+        rows = ctx.get("strategy_signals", [])
+        try:
+            limit_n = max(1, min(int(limit or 20), 30))
+        except (TypeError, ValueError):
+            limit_n = 20
+        unavailable = bool(ctx.get("unavailable_strategies"))
+        if not ctx:
+            return {"status": "disabled", "recommendations": [], "strategy_signals": []}
+        return {
+            **ctx, "status": "unavailable" if unavailable else "success",
+            "exchange": "EGX", "strategy_filter": "intraday", "filter_status": "open",
+            "recommendations": [], "strategy_signals": rows[:limit_n],
+            "count": min(len(rows), limit_n), "open_count": len(rows), "closed_count": 0,
+            "strategy_note_ar": (
+                "مصدر الإشارات اللحظية غير متاح؛ لا تستنتج عدم وجود إشارات."
+                if unavailable else "هذه إشارات لحظية منشورة وما زالت نشطة وليست مسحًا أو أسعارًا لحظية."
+                if rows else "لا توجد إشارات لحظية منشورة ونشطة تطابق الطلب في المصدر المتاح. لا تستبدلها بنتائج مسح."
+            ),
+        }
 
     if eff_mkt != "EGX":
         cfg = _reg_get_market_config(eff_mkt)
@@ -5042,7 +5070,10 @@ async def execute_get_recommendations(
     sharia_only: bool = False,
     limit: int = 20,
     market: Optional[str] = None,
+    strategy: str = "all",
 ) -> Dict[str, Any]:
+    if strategy == "intraday":
+        return await asyncio.to_thread(_sync_get_recommendations, status, timeframe, symbols, sharia_only, limit, market, strategy)
     return await asyncio.to_thread(_sync_get_recommendations, status, timeframe, symbols, sharia_only, limit, market)
 
 
@@ -11110,7 +11141,7 @@ def _validate_get_stock_symbols(
                 returned_symbols.add(sym)
 
     # If none of the returned symbols match any requested symbol, something went wrong.
-    if returned_symbols and not (returned_symbols & requested_set):
+    if returned_symbols - requested_set:
         return {
             "status": "error",
             "message": (
@@ -11129,6 +11160,41 @@ def _validate_get_stock_symbols(
 # ---------------------------------------------------------------------------
 # Master Tool Dispatcher
 # ---------------------------------------------------------------------------
+def _daily_swing_ote(bars: Dict[str, Tuple[float, float, Optional[float]]]) -> Optional[Dict[str, Any]]:
+    """Newest confirmed opposite local daily pivots (one observed bar on each side)."""
+    days = sorted(bars)
+    pivots: List[Tuple[str, str, float]] = []
+    for prev_day, day, next_day in zip(days, days[1:], days[2:]):
+        high, low, _ = bars[day]
+        peak = high > max(bars[prev_day][0], bars[next_day][0])
+        trough = low < min(bars[prev_day][1], bars[next_day][1])
+        if peak == trough:  # An outside bar cannot establish extreme ordering.
+            continue
+        kind, value = ("high", high) if peak else ("low", low)
+        if pivots and pivots[-1][0] == kind:
+            prev_value = pivots[-1][2]
+            if (peak and value > prev_value) or (trough and value < prev_value):
+                pivots[-1] = (kind, day, value)
+        else:
+            pivots.append((kind, day, value))
+    if len(pivots) < 2:
+        return None
+    first, last = pivots[-2:]
+    bullish = first[0] == "low"
+    lower_anchor, upper_anchor = (first, last) if bullish else (last, first)
+    width = upper_anchor[2] - lower_anchor[2]
+    if width <= 0:
+        return None
+    values = [last[2] + (-1 if bullish else 1) * r * width for r in (0.62, 0.705, 0.79)]
+    return {
+        "basis": "daily_local_pivots_one_bar_each_side",
+        "direction": "bullish" if bullish else "bearish",
+        "anchor_low": lower_anchor[2], "anchor_low_date": lower_anchor[1],
+        "anchor_high": upper_anchor[2], "anchor_high_date": upper_anchor[1],
+        "lower": round(min(values), 6), "mid_705": round(values[1], 6), "upper": round(max(values), 6),
+    }
+
+
 def _sync_get_price_history(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Bounded daily OHLC range, with explicit coverage and missing symbols."""
     from datetime import date
@@ -11162,7 +11228,7 @@ def _sync_get_price_history(arguments: Dict[str, Any]) -> Dict[str, Any]:
             day = _session_day(row)
             high, low = _safe_price(row.get("high")), _safe_price(row.get("low"))
             close = _safe_price(row.get("close"))
-            if day and high is not None and low is not None and high >= low > 0:
+            if day and start.isoformat() <= day <= end.isoformat() and high is not None and low is not None and high >= low > 0:
                 bars.setdefault(day, (high, low, close if close and low <= close <= high else None))
         if not bars:
             result.append({"symbol": symbol, "status": "missing", "sessions": 0})
@@ -11171,6 +11237,13 @@ def _sync_get_price_history(arguments: Dict[str, Any]) -> Dict[str, Any]:
         peak_day = max(days, key=lambda day: bars[day][0])
         trough_day = min(days, key=lambda day: bars[day][1])
         high, low = bars[peak_day][0], bars[trough_day][1]
+        from api.agentic_chat.intraday_volume import get_exchange_session_state
+        state = get_exchange_session_state(market)
+        # Today's OHLC can confirm neither pivot while the session is still open.
+        ote = _daily_swing_ote({
+            day: bar for day, bar in bars.items()
+            if day < state["today_str"] or (day == state["today_str"] and not state["is_live_session"])
+        })
         closing_peak = 0.0
         closing_drawdown = 0.0
         close_sessions = 0
@@ -11186,7 +11259,7 @@ def _sync_get_price_history(arguments: Dict[str, Any]) -> Dict[str, Any]:
                        "lowest_price": low, "lowest_date": trough_day,
                        "high_low_range_pct": round((high - low) / high * 100, 2),
                        "max_close_drawdown_pct": round(closing_drawdown * 100, 2) if close_sessions >= 2 else None,
-                       "close_sessions": close_sessions})
+                       "close_sessions": close_sessions, "ote": ote})
     complete = sum(row["status"] == "success" for row in result)
     status = "success" if complete == len(result) else "partial" if complete else "no_data"
     return {"status": status, "market": market, "start_date": start.isoformat(),
@@ -11228,18 +11301,12 @@ async def dispatch_tool(
 
         elif tool_name == "get_stock":
             symbols = arguments.get("symbols") or ([arguments["symbol"]] if "symbol" in arguments else [])
-            _prompt_err = _validate_requested_against_prompt(symbols, user_prompt)
-            if _prompt_err:
-                return {"status": "error", "symbol_mismatch": True, "message": _prompt_err}
             result = await execute_get_stock(symbols, market=arguments.get("market"))
             if isinstance(result, dict) and result.get("status") != "error":
                 result = _validate_get_stock_symbols(result, symbols)
 
         elif tool_name == "get_stock_levels":
             symbols = arguments.get("symbols") or ([arguments["symbol"]] if "symbol" in arguments else [])
-            _prompt_err = _validate_requested_against_prompt(symbols, user_prompt)
-            if _prompt_err:
-                return {"status": "error", "symbol_mismatch": True, "message": _prompt_err}
             result = await execute_get_stock_levels(symbols, market=arguments.get("market"))
             if isinstance(result, dict) and result.get("status") != "error":
                 result = _validate_get_stock_symbols(result, symbols)
@@ -11262,6 +11329,7 @@ async def dispatch_tool(
                     sharia_only=arguments.get("sharia_only", False),
                     limit=arguments.get("limit", 20),
                     market=arguments.get("market"),
+                    **({"strategy": "intraday"} if arguments.get("strategy") == "intraday" else {}),
                 )
 
         elif tool_name == "get_technical_scan":
