@@ -45,13 +45,24 @@ export default function NotificationBell({ inDrawer = false, onNavigate }: { inD
     try {
       const { data, error } = await supabase
         .from("user_notifications")
-        .select("id,type,title,body,href,is_read,created_at,metadata")
+        .select("id,kind,title,body,href,read_at,created_at")
         .eq("user_id", user.id)
         .order("created_at", { ascending: false })
         .limit(15);
 
       if (!error && Array.isArray(data) && data.length > 0) {
-        setItems(data as UserNotificationRow[]);
+        setItems(
+          data.map((row: any) => ({
+            id: row.id,
+            type: row.kind || "notification",
+            title: row.title,
+            body: row.body,
+            href: row.href,
+            is_read: Boolean(row.read_at),
+            created_at: row.created_at,
+            metadata: null,
+          })) as UserNotificationRow[]
+        );
         return;
       }
 
@@ -155,7 +166,7 @@ export default function NotificationBell({ inDrawer = false, onNavigate }: { inD
       try {
         await supabase
           .from("user_notifications")
-          .update({ is_read: true })
+          .update({ read_at: new Date().toISOString() })
           .eq("user_id", user.id)
           .in("id", dbIds);
       } catch {

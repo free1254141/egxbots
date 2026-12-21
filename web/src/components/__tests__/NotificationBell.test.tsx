@@ -5,7 +5,7 @@ import NotificationBell from "../NotificationBell";
 
 const mockUser = { id: "test-user" };
 const mockLimit = jest.fn().mockResolvedValue({
-    data: [{ id: "notice-1", type: "dividend_upcoming", title: "Test dividend", body: "Portfolio notice", is_read: false, created_at: "2026-12-14T12:00:00Z" }],
+    data: [{ id: "notice-1", kind: "dividend_upcoming", title: "Test dividend", body: "Portfolio notice", read_at: null, created_at: "2026-12-14T12:00:00Z" }],
     error: null,
 });
 const mockEq = jest.fn().mockReturnValue({ order: () => ({ limit: mockLimit }) });

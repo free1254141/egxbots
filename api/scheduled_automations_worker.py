@@ -1024,7 +1024,7 @@ def _build_automation_snapshot_context(
         ) or []
         if not pos_rows:
             pos_rows = _supabase_request(
-                f"positions?user_id=eq.{user_id}&status=eq.OPEN&select=symbol,quantity,entry_price&limit=30"
+                f"positions?user_id=eq.{user_id}&status=eq.open&select=symbol,quantity,entry_price&limit=30"
             ) or []
         if isinstance(pos_rows, list) and pos_rows:
             for p in pos_rows:

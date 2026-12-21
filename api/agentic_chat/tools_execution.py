@@ -9181,7 +9181,7 @@ def _sync_manage_portfolio(
                 ).astimezone(timezone.utc).isoformat())
                 closed = (sb.from_("positions")
                           .select("symbol,quantity,entry_price,status,status_at,status_price")
-                          .eq("user_id", user_id).in_("status", ["closed_manual", "closed"])
+                          .eq("user_id", user_id).in_("status", ["closed_manual"])
                           .gte("status_at", cairo_midnight_utc)
                           .order("status_at", desc=True).limit(30).execute()).data or []
                 view_payload["recent_closed_positions"] = closed

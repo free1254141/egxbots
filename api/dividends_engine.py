@@ -534,12 +534,6 @@ def sync_market_dividends(
                         "yield_pct": x.get("yield_pct"),
                         "status": x["status"],
                         "source": x.get("source", "tradingview"),
-                        "metadata": {
-                            "annual_yield_pct": x.get("annual_yield_pct"),
-                            "fy_dps": x.get("fy_dps"),
-                            "dates_estimated": x.get("dates_estimated", False),
-                            "history": x.get("history") or [],
-                        },
                         "updated_at": now_iso,
                     }
                     for x in items
@@ -760,22 +754,12 @@ def process_portfolio_dividends(dry_run: bool = False) -> Dict[str, Any]:
 
                 sb.table("user_notifications").upsert({
                     "user_id": uid,
-                    "type": "dividend_upcoming",
+                    "kind": "dividend_upcoming",
                     "title": title,
                     "body": body,
                     "href": f"/stocks/{sym}",
-                    "metadata": {
-                        "symbol": sym,
-                        "exchange": div["exchange"],
-                        "amount": amt,
-                        "gross_amount": gross,
-                        "net_amount": net,
-                        "currency": curr,
-                        "ex_date": div["ex_date"],
-                        "pay_date": div.get("pay_date"),
-                    },
-                    "dedupe_key": f"div_upcoming:{div['id']}",
-                }, on_conflict="user_id,dedupe_key").execute()
+                    "event_key": f"div_upcoming:{div['id']}",
+                }, on_conflict="user_id,event_key").execute()
 
                 if tg_chat:
                     _send_telegram_dm(tg_chat, f"🎁 *{title}*\n\n{body}\n\n🔗 egxbots.com/portfolio")
@@ -823,22 +807,12 @@ def process_portfolio_dividends(dry_run: bool = False) -> Dict[str, Any]:
                 )
                 sb.table("user_notifications").upsert({
                     "user_id": uid,
-                    "type": "dividend_credited",
+                    "kind": "dividend_credited",
                     "title": title,
                     "body": body,
                     "href": "/portfolio",
-                    "metadata": {
-                        "symbol": sym,
-                        "exchange": div["exchange"],
-                        "amount": amt,
-                        "gross_amount": gross,
-                        "net_amount": net,
-                        "currency": curr,
-                        "pay_date": div.get("pay_date"),
-                        "credited_to_cash": should_credit_cash,
-                    },
-                    "dedupe_key": f"div_paid:{div['id']}",
-                }, on_conflict="user_id,dedupe_key").execute()
+                    "event_key": f"div_paid:{div['id']}",
+                }, on_conflict="user_id,event_key").execute()
 
                 if tg_chat:
                     _send_telegram_dm(tg_chat, f"💸 *{title}*\n\n{body}\n\n🔗 egxbots.com/portfolio")

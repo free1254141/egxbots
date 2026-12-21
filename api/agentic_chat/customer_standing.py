@@ -207,7 +207,7 @@ def _fetch_portfolio_and_automations(sb: Any, user_id: str) -> Tuple[List[str], 
             sb.table("positions")
             .select("symbol")
             .eq("user_id", user_id)
-            .in_("status", ["open", "OPEN"])
+            .in_("status", ["open"])
             .limit(20)
             .execute()
         )
