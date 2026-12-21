@@ -149,6 +149,67 @@ def _claims_completed_portfolio_write(reply: str) -> bool:
         reply or "", re.IGNORECASE,
     ))
 
+def _portfolio_write_confirmation(tool_payloads: List[Dict[str, Any]]) -> str:
+    """Deterministic confirmation built from successful portfolio-write results.
+
+    The model may phrase (or omit) the outcome; the user must always see a
+    verified confirmation of what was actually saved, e.g. average-price
+    edits as old -> new. Built only from tool payloads, never from prose.
+    """
+    lines: List[str] = []
+    for payload in tool_payloads or []:
+        if not isinstance(payload, dict):
+            continue
+        op = str(payload.get("operation") or "")
+        if op in ("", "view", "get") or payload.get("status") != "success":
+            continue
+        confirmation = str(payload.get("confirmation_ar") or "").strip()
+        if confirmation:
+            lines.append(confirmation)
+            continue
+        ts = payload.get("trade_summary") if isinstance(payload.get("trade_summary"), dict) else {}
+        symbol = str(payload.get("symbol") or ts.get("symbol") or "").strip()
+        currency = str(payload.get("currency") or "ج.م")
+        if op == "update" and symbol:
+            lines.append(
+                f"✅ تم تعديل متوسط {symbol} من {ts.get('old_avg_price')} إلى "
+                f"{ts.get('new_avg_price')} {currency} (الكمية {ts.get('new_quantity')} سهم) وحُفظ في محفظتك."
+            )
+        elif op in ("add", "buy") and symbol:
+            lines.append(
+                f"✅ تم تسجيل شراء {ts.get('quantity')} سهم {symbol} بسعر "
+                f"{ts.get('execution_price')} {currency}؛ المركز الآن {ts.get('new_quantity')} سهم "
+                f"بمتوسط {ts.get('new_avg_price')} {currency}."
+            )
+        elif op == "sell" and symbol:
+            lines.append(
+                f"✅ تم تسجيل بيع {ts.get('sold_quantity')} سهم {symbol}؛ "
+                f"المتبقي {ts.get('remaining_quantity')} سهم."
+            )
+        elif op in ("remove", "delete") and symbol:
+            lines.append(f"✅ تم حذف {symbol} من محفظتك.")
+        elif op in ("set_cash", "add_cash", "deduct_cash"):
+            lines.append(
+                f"✅ تم تحديث الكاش: {payload.get('cash_before')} ← {payload.get('cash_after')} ج.م."
+            )
+        else:
+            message = str(payload.get("message") or "").strip()
+            if message:
+                lines.append(f"✅ {message}")
+    # Dedupe preserving order (same write may surface twice in payloads).
+    return "\n".join(dict.fromkeys(lines))
+
+
+def _prepend_portfolio_confirmation(reply: str, tool_payloads: List[Dict[str, Any]]) -> str:
+    confirmation = _portfolio_write_confirmation(tool_payloads)
+    if not confirmation:
+        return reply or ""
+    text = (reply or "").strip()
+    if confirmation in text:
+        return text
+    return f"{confirmation}\n\n{text}" if text else confirmation
+
+
 # Official DeepSeek-V3 (deepseek-chat) API pricing in USD per token
 DEEPSEEK_CACHE_HIT_USD_PER_TOKEN = 0.028 / 1_000_000
 DEEPSEEK_CACHE_MISS_USD_PER_TOKEN = 0.28 / 1_000_000
@@ -1169,6 +1230,9 @@ def _graceful_fallback_reply(tool_payloads: List[Dict[str, Any]]) -> str:
     verified data (portfolio view / rotation), summarise it deterministically;
     otherwise return a short apology with clear next steps.
     """
+    confirmation = _portfolio_write_confirmation(tool_payloads)
+    if confirmation:
+        return confirmation
     rotation_reply = render_verified_portfolio_rotation(tool_payloads)
     if rotation_reply is not None:
         return rotation_reply
@@ -2771,7 +2835,9 @@ async def _run_agentic_chat_stream_impl(
                     if accumulated_reply:
                         accumulated_reply = _guard_closed_egx_claim(accumulated_reply, effective_market, is_cross_market)
                         guard_res = verify_and_guard_reply(accumulated_reply, turn_tool_payloads, market=effective_market)
-                        accumulated_reply = guard_res["reply"]
+                        accumulated_reply = _prepend_portfolio_confirmation(
+                            guard_res["reply"], turn_tool_payloads
+                        )
                         if guard_res["warnings"]:
                             guard_warnings = list(dict.fromkeys(guard_warnings + guard_res["warnings"]))
                         if guard_res["block_cache"]:
@@ -3457,6 +3523,10 @@ async def _run_agentic_chat_stream_impl(
             logger.error(f"[agentic_chat] Graceful fallback failed: {fallback_err}")
         yield "data: [DONE]\n\n"
         return
+
+    # Deterministic confirmation of any successful portfolio write this turn,
+    # regardless of how the model phrased (or omitted) the outcome.
+    accumulated_reply = _prepend_portfolio_confirmation(accumulated_reply, turn_tool_payloads)
 
     # Apply compliance filter on final reply
     accumulated_reply = filter_output(accumulated_reply)

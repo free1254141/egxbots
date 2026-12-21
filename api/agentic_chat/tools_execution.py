@@ -9419,7 +9419,18 @@ def _sync_manage_portfolio(
                 "status": "success",
                 "operation": op,
                 "symbol": clean_sym,
-                "message": f"تم تعديل مركز سهم {clean_sym} بنجاح.",
+                "message": (
+                    f"تم تعديل مركز سهم {clean_sym} بنجاح: "
+                    f"الكمية {old_qty_u} ← {new_qty_u} سهم، "
+                    f"ومتوسط التكلفة {old_entry_u} ← {new_entry_u} {curr_lbl}."
+                ),
+                "confirmation_ar": (
+                    f"✅ تم تعديل متوسط {clean_sym} من {old_entry_u} إلى {new_entry_u} {curr_lbl} "
+                    f"(الكمية {new_qty_u} سهم) وحُفظ في محفظتك."
+                    if price is not None else
+                    f"✅ تم تعديل كمية {clean_sym} من {old_qty_u} إلى {new_qty_u} سهم "
+                    f"بمتوسط {new_entry_u} {curr_lbl} وحُفظ في محفظتك."
+                ),
                 "skip_followup_view": True,
                 "trade_summary": {
                     "action": "update",
