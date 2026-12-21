@@ -2109,6 +2109,16 @@ _FV_CLAUSE_DIR_RE = re.compile(
 )
 
 
+# A bare group statement applies the same direction to every listed stock.
+# Keep this narrow: a line that contains separate numbers/claims is not a group.
+_FV_GROUP_RELATION_RE = re.compile(
+    r"^(?P<lead>\s*(?:[-•]\s+)?)"
+    r"(?P<symbols>[A-Z][A-Z0-9]{1,11}(?:\s*(?:/|،|,|و|&)\s*[A-Z][A-Z0-9]{1,11})+)"
+    r"\s*(?::\s*|\s+)(?:القيمة\s+العادلة|السعر\s+العادل)\s+(?P<rel>أعلى|أقل)"
+    r"\s+من\s+السعر(?:\s+الحالي)?[.!؟]?\s*$",
+)
+
+
 def _collect_symbol_close_fv(tool_payloads: List[Dict[str, Any]]) -> Dict[str, Tuple[float, float]]:
     """Collect authoritative `(close, fair_value)` pairs across all stock payloads in a turn."""
     out: Dict[str, Tuple[float, float]] = {}
@@ -2171,6 +2181,22 @@ def _fix_fair_value_direction_inversion(
         mentioned = _valuation_line_symbols(ln, sym_map)
         if len(mentioned) > 1:
             active_symbol = None
+            group = _FV_GROUP_RELATION_RE.fullmatch(ln.replace("**", ""))
+            if group:
+                names = list(dict.fromkeys(re.findall(r"[A-Z][A-Z0-9]{1,11}", group["symbols"])))
+                if len(names) > 1 and all(sym in sym_map for sym in names):
+                    directions = {}
+                    for sym in names:
+                        close_v, fv_v = sym_map[sym]
+                        directions[sym] = (
+                            "أقل" if fv_v < close_v * 0.99 else
+                            "أعلى" if fv_v > close_v * 1.01 else "قريبة"
+                        )
+                    if any(rel != group["rel"] for rel in directions.values()):
+                        text = "، ".join(f"{sym}: {rel} من السعر" for sym, rel in directions.items())
+                        new_lines.append(f"{group['lead']}القيمة العادلة لكل سهم: {text}.")
+                        warnings_out.append("fair_value_direction_fixed:" + ",".join(names))
+                        continue
             new_lines.append(ln)
             continue
         if mentioned:
@@ -2423,6 +2449,44 @@ def _fix_profit_guarantee_claims(text: str) -> Tuple[str, bool]:
     return _PROFIT_GUARANTEE_RE.sub(_sub, text), changed
 
 
+# Validate public output, not the user's intent. Corporate-action offer and par
+# prices are not exchange quotes and must not match this narrow claim pattern.
+_NEWS_ONLY_QUOTE_CLAIM_RE = re.compile(
+    r"(?:سعر\s+السهم(?:\s+(?:الحالي|الآن|دلوقتي|حالي[ًا]*|في\s+السوق))?"
+    r"|(?:آخر\s+)?(?:سعر\s+)?إغلاق(?:\s+السهم)?"
+    r"|السعر\s+(?:الحالي|اللحظي)|(?:بيتداول|يتداول|أغلق)\s+(?:السهم\s+)?(?:عند|على|بسعر))"
+    r"\s*(?:[:=]\s*|هو\s+|عند\s+)?[+−-]?\d",
+)
+
+
+def _strip_unsupported_news_only_quotes(reply: str, payloads: List[Dict[str, Any]]) -> str:
+    if not payloads or not all(
+        isinstance(p, dict)
+        and (isinstance(p.get("news"), list) or isinstance(p.get("disclosures"), list))
+        for p in payloads
+    ):
+        return reply
+    removed = False
+    lines: List[str] = []
+    for line in reply.splitlines():
+        # Separate sentences without splitting decimal numbers or abbreviations
+        # like ج.م. Drop an affected Markdown row intact rather than shifting cells.
+        clauses = re.split(r"(?<=[.!؟؛])\s+", line) if "|" not in line else [line]
+        kept = []
+        for clause in clauses:
+            if _NEWS_ONLY_QUOTE_CLAIM_RE.search(clause.replace("**", "").replace("__", "")):
+                removed = True
+            else:
+                kept.append(clause)
+        if kept:
+            lines.append(" ".join(kept))
+    if not removed:
+        return reply
+    remaining = "\n".join(lines).strip()
+    notice = "بيانات الأخبار والإفصاحات اللي اتراجعت مش مصدر لسعر تداول موثّق."
+    return f"{remaining}\n\n{notice}" if remaining else notice
+
+
 def verify_and_guard_reply(
     reply: str,
     tool_payloads: List[Dict[str, Any]],
@@ -2519,6 +2583,12 @@ def verify_and_guard_reply(
     if cleaned != guarded:
         guarded = cleaned
         warnings.append("public_wording_fixed")
+        block_cache = True
+
+    news_grounded = _strip_unsupported_news_only_quotes(guarded, tool_payloads)
+    if news_grounded != guarded:
+        guarded = news_grounded
+        warnings.append("news_only_unsupported_quote_removed")
         block_cache = True
 
     # Check 0a: Broken blockquote markdown (`> **** - ...`) must render cleanly.

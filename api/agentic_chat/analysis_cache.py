@@ -1520,7 +1520,10 @@ def _versioned_analysis_storage_key(cache_key: str, **scope: Any) -> str:
 
 
 def _bypass_stock_answer_cache(cache_key: str, market: str) -> bool:
-    if normalize_exchange_code(market) == "EGX" and cache_key in ("vip_open_recommendations", "vip_accumulation"):
+    # EGX published signals and accumulation snapshots can change within a session.
+    if normalize_exchange_code(market) == "EGX" and cache_key in {
+        "vip_open_recommendations", "vip_open_recommendations_sharia", "vip_accumulation",
+    }:
         return True
     # Live prices must never be served from (or written to) the shared
     # answer cache during ANY market's session, not only EGX.

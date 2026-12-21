@@ -95,6 +95,36 @@ export function quoteForStock(tables: QuoteTable[], symbol: string, price: unkno
     return undefined;
 }
 
+// A historical chart may legitimately end at a different value. Do not
+// match an independent provider observation against a saved series endpoint.
+export function providerQuoteForChart(tables: QuoteTable[], symbol: string): StockQuoteEvidence | undefined {
+    const normalized = quoteSymbol(symbol);
+    if (!normalized) return undefined;
+    const entries = tables.flatMap((table) => [extractTableQuote(table), ...(table.stock_quotes ?? [])])
+        .filter((q): q is StockQuoteEvidence => q?.price_type === "provider_snapshot"
+            && quoteSymbol(q.symbol) === normalized && numericQuote(q.close) !== undefined);
+    const first = entries[0];
+    if (!first || entries.some((q) => !matchesPrice(q.close, first.close)
+        || q.source?.toLowerCase() !== first.source?.toLowerCase()
+        || q.observed_at !== first.observed_at)) return undefined;
+    return first;
+}
+
+export function providerChartReading(evidence: StockQuoteEvidence | undefined, symbol: string) {
+    if (!evidence || evidence.price_type !== "provider_snapshot"
+        || !quoteSymbol(symbol) || quoteSymbol(evidence.symbol) !== quoteSymbol(symbol)) return undefined;
+    const price = numericQuote(evidence.close);
+    if (price === undefined) return undefined;
+    const observedAt = evidence.observed_at;
+    const observedMs = typeof observedAt === "string" && /T.*(?:Z|[+-]\d{2}:\d{2})$/.test(observedAt)
+        ? Date.parse(observedAt) : NaN;
+    return {
+        price,
+        label: evidence.source?.toLowerCase() === "tradingview" ? "لقطة TradingView" : "لقطة مزوّد السعر",
+        observedAtUtc: Number.isFinite(observedMs) ? new Date(observedMs).toISOString().slice(0, 19).replace("T", " ") : undefined,
+    };
+}
+
 function isTechnicalPriceTable(table: QuoteTable): boolean {
     return Boolean(extractTableQuote(table) || table.stock_quotes?.length) || /^(التحليل الفني لسهم\s|مقارنة الأسهم الفنية والمالية)/.test(table.title);
 }
@@ -109,7 +139,9 @@ export function stockQuoteLabel(evidence?: StockQuoteEvidence): string {
         return "سعر من المزود · قد يتأخر";
     }
     const date = quoteSessionDate(evidence);
-    return date ? `إغلاق محفوظ · ${date}` : "تاريخ السعر غير موثّق";
+    if (!date) return "تاريخ السعر غير موثّق";
+    const label = evidence?.price_type === "daily_close" ? "إغلاق موثّق" : "لقطة سعر محفوظة";
+    return `${label} · ${date}`;
 }
 
 export function quoteTableTitle(table: QuoteTable): string {

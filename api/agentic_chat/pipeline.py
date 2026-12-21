@@ -86,7 +86,11 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
     """Let the primary model check task completion before a draft is published."""
     prompt = (
         "Review the actual requested deliverable in context. A portfolio inventory alone is not "
-        "stock analysis. OTE requires dated OHLC swing anchors from get_price_history, not "
+        "stock analysis, even for one holding. For a detailed assessment distinguish portfolio "
+        "concentration and unrealized P/L from each holding's dated technical and company evidence. "
+        "If the technical/company evidence is missing, request the necessary read tools rather than "
+        "approving a snapshot as detailed analysis; never request a portfolio write for that assessment. "
+        "OTE requires dated OHLC swing anchors from get_price_history, not "
         "support/resistance. For contextual requests for current actionable signals, distinguish "
         "get_recommendations open signals from watchlist scans and prior-turn entities. "
         "For EGX intraday use get_recommendations(strategy='intraday', status='open'); "

@@ -123,6 +123,7 @@ def build_market_events_context(
     *,
     include_facts: bool = True,
     max_facts_per_event: int = 6,
+    include_historical_index_snapshot: bool = True,
 ) -> str:
     """Return a compact Arabic prompt block for EGX events, or ``""`` for other markets.
 
@@ -144,7 +145,7 @@ def build_market_events_context(
             lines.append(f"  • {fact}")
 
     index_age = (_as_cairo_date(now) - _EGX_MACRO_INDEX_DATE).days
-    if 0 <= index_age <= _EGX_MACRO_TTL_DAYS:
+    if include_historical_index_snapshot and 0 <= index_age <= _EGX_MACRO_TTL_DAYS:
         lines.append("- " + _EGX_MACRO_CONTEXT)
     lines.append(
         "قواعد الإلزام: لا تقل إن الشورت سيلينج متاح قبل 17 ديسمبر 2026؛ ولا تقدّم توقعات الفائدة كقرار؛ "

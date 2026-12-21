@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Activity, AlertTriangle, Award, BarChart3, Briefcase, Clock, Compass, Eye, EyeOff, Flame, HelpCircle, Scale, ShieldCheck, Target, TrendingUp } from "lucide-react";
 import type { ChatTable } from "@/contexts/ChatContext";
 import StockLogo from "@/components/StockLogo";
+import { providerChartReading, type StockQuoteEvidence } from "@/lib/ai/stock-quote-presentation";
 
 export type ChatVisualsPayload = NonNullable<ChatTable["visuals"]>;
 
@@ -15,6 +16,7 @@ export interface StockChartPoint {
 
 export interface StockChartSeries {
     series: StockChartPoint[];
+    basis?: "stored_daily_series";
     ema50?: number | null;
     support1?: number | null;
     resistance1?: number | null;
@@ -322,6 +324,7 @@ export function PriceLadderSvg({
 
 interface MiniPriceChartProps {
     chartData: StockChartSeries;
+    providerQuote?: StockQuoteEvidence;
     currency?: string;
     symbol: string;
     support1?: number;
@@ -332,8 +335,15 @@ interface MiniPriceChartProps {
  * Pure client-side SVG 30-session price & volume mini-chart with interactive hover inspection
  * and optional EMA50 + Support/Resistance overlays. Zero server/Vercel overhead.
  */
+const chartPriceFormat = new Intl.NumberFormat("en", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6,
+    useGrouping: false,
+});
+
 export function MiniPriceChartSvg({
     chartData,
+    providerQuote,
     currency = "ج.م",
     symbol,
     support1,
@@ -396,6 +406,8 @@ export function MiniPriceChartSvg({
 
     const activeIdx = hoverIdx !== null && hoverIdx >= 0 && hoverIdx < pts.length ? hoverIdx : pts.length - 1;
     const activePt = pts[activeIdx];
+    const observation = providerChartReading(providerQuote, symbol);
+    const chartBasis = chartData.basis === "stored_daily_series" ? "سلسلة يومية محفوظة" : "بيانات الرسم";
     const periodPct = pts[0].c > 0 ? ((activePt.c - pts[0].c) / pts[0].c) * 100 : 0;
 
     return (
@@ -408,9 +420,9 @@ export function MiniPriceChartSvg({
                     {symbol && (
                         <StockLogo symbol={symbol} size="sm" className="h-5 w-5 rounded-md text-[9px]" />
                     )}
-                    <span className="text-zinc-600 dark:text-zinc-300">{pts.length} جلسة:</span>
+                    <span className="text-zinc-600 dark:text-zinc-300">{chartBasis} · {pts.length} جلسة:</span>
                     <span dir="ltr" className="font-mono text-zinc-900 dark:text-white">
-                        {activePt.d} — {fmtCoord(activePt.c)} {currency}
+                        {activePt.d} — {activePt.c >= 100 ? fmtCoord(activePt.c) : chartPriceFormat.format(activePt.c)} {currency}
                     </span>
                     <span
                         className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
@@ -449,6 +461,17 @@ export function MiniPriceChartSvg({
                     )}
                 </div>
             </div>
+
+            {observation && (
+                <div className="text-[10px] sm:text-xs text-zinc-600 dark:text-zinc-300" data-testid="chart-provider-observation">
+                    <span>{observation.label} · قد تتأخر: </span>
+                    <span dir="ltr" className="font-mono">{chartPriceFormat.format(observation.price)} {currency}</span>
+                    {observation.observedAtUtc && (
+                        <span> · وقت الجلب: <bdi>{observation.observedAtUtc} UTC</bdi></span>
+                    )}
+                    <span> · قراءة منفصلة عن نقاط الرسم</span>
+                </div>
+            )}
 
             <svg
                 viewBox={`0 0 ${W} 152`}

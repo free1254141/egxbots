@@ -2,8 +2,10 @@
 import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import StockCard from "../StockCard";
+import { MiniPriceChartSvg } from "../StockVisuals";
 import { FormattedChatMessage } from "../FormattedChatMessage";
 import {
+    providerQuoteForChart,
     quoteForStock,
     quoteTableTitle,
     stockQuoteLabel,
@@ -42,7 +44,8 @@ test("does not render generation date in a stock table or imply a saved close is
     expect(quoteTableTitle(table)).not.toContain("2026-12-19");
     const evidence = quoteForStock([table], "ABUK", 68.9);
     render(<StockCard stock={{ symbol: "ABUK", price: 68.9 }} quoteEvidence={evidence} />);
-    expect(screen.getByText("إغلاق محفوظ · 2026-12-17")).toBeTruthy();
+    expect(screen.getByText("لقطة سعر محفوظة · 2026-12-17")).toBeTruthy();
+    expect(stockQuoteLabel({ ...stored, price_type: "daily_close" })).toBe("إغلاق موثّق · 2026-12-17");
     expect(screen.queryByText(/^لحظي$/)).toBeNull();
 });
 
@@ -95,9 +98,45 @@ test("chat renderer shows the same proven date in the stock card, table, and cop
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: clipboard } });
     const { getByTitle } = render(<FormattedChatMessage role="assistant" content={content}
         tables={[{ ...legacy, id: "table_123", stock_quote: stored }]} />);
-    expect(screen.getByText("إغلاق محفوظ · 2026-12-17")).toBeTruthy();
+    expect(screen.getByText("لقطة سعر محفوظة · 2026-12-17")).toBeTruthy();
     expect(screen.getByText(`${legacy.title} (2026-12-17)`)).toBeTruthy();
     fireEvent.click(getByTitle("نسخ الرد"));
     expect(String(clipboard.mock.calls[0]?.[0])).toContain("(2026-12-17)");
     expect(String(clipboard.mock.calls[0]?.[0])).not.toContain("(2026-12-19)");
+});
+
+
+test("a provider observation and stored endpoint remain distinct in both chart paths", () => {
+    const quote = { ...provider, symbol: "ETRS", close: 11.48, observed_at: "2026-12-21T10:28:00+02:00" };
+    const chart = { basis: "stored_daily_series" as const, series: [
+        { d: "2026-12-17", c: 11.45 }, { d: "2026-12-20", c: 11.55 }, { d: "2026-12-21", c: 11.60 },
+    ] };
+    const { unmount } = render(<MiniPriceChartSvg symbol="ETRS" chartData={chart} providerQuote={quote} />);
+    expect(screen.getByText(/سلسلة يومية محفوظة/)).toBeTruthy();
+    expect(screen.getByText(/2026-12-21 — 11.60/)).toBeTruthy();
+    const observation = screen.getByTestId("chart-provider-observation");
+    expect(observation.textContent).toContain("لقطة TradingView");
+    expect(observation.textContent).toContain("11.48");
+    expect(observation.textContent).toContain("2026-12-21 08:28:00 UTC");
+    expect(observation.textContent).toContain("قراءة منفصلة");
+    expect(chart.series[2].c).toBe(11.60);
+    unmount();
+    // StockCard uses the same readout while still matching evidence to the card price.
+    const attached = render(<StockCard stock={{ symbol: "ETRS", price: 11.48, chartData: chart }}
+        quoteEvidence={quote} />);
+    expect(screen.getByTestId("chart-provider-observation").textContent).toContain("11.48");
+    attached.unmount();
+    render(<FormattedChatMessage role="assistant" content="لقطة متابعة."
+        tables={[{ id: "quote-chart", title: "لقطة", headers: [], rows: [],
+            charts: { ETRS: chart }, stock_quote: quote }]} />);
+    expect(screen.getByTestId("chart-provider-observation").textContent).toContain("11.48");
+    expect(screen.getByText(/2026-12-21 — 11.60/)).toBeTruthy();
+});
+
+test("never infers a provider observation from the chart, another symbol or conflicting evidence", () => {
+    const q = { ...provider, symbol: "ETRS", close: 11.48 };
+    expect(providerQuoteForChart([legacy], "ABUK")).toBeUndefined();
+    expect(providerQuoteForChart([{ ...legacy, stock_quote: q }], "FWRY")).toBeUndefined();
+    expect(providerQuoteForChart([{ ...legacy, stock_quotes: [q, { ...q, close: 11.60 }] }], "ETRS")).toBeUndefined();
+    expect(providerQuoteForChart([{ ...legacy, stock_quotes: [q, q] }], "ETRS.CA")).toEqual(q);
 });

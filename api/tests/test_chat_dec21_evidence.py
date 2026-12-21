@@ -58,10 +58,20 @@ def test_fair_value_direction_uses_stock_section_and_leaves_other_comparisons():
         "### NEXT\nالقيمة العادلة 125 أعلى من السعر.\n"
         "TEST وNEXT: القيمة العادلة أعلى من السعر.", payload,
     )
-    assert warnings == ["fair_value_direction_fixed:TEST"]
+    assert warnings == ["fair_value_direction_fixed:TEST", "fair_value_direction_fixed:TEST,NEXT"]
     assert "84 (-16%) أقل من السعر" in reply
     assert "125 أعلى من السعر" in reply
-    assert "TEST وNEXT: القيمة العادلة أعلى من السعر" in reply
+    assert "TEST: أقل من السعر، NEXT: أعلى من السعر" in reply
+
+    evidence = [{"stocks": [
+        {"symbol": "ETEL", "close": 50, "fair_value": 60},
+        {"symbol": "ETRS", "close": 100, "fair_value": 84},
+    ]}]
+    grouped = "- **ETEL/ETRS:** القيمة العادلة أعلى من السعر الحالي."
+    output, flags = _fix_fair_value_direction_inversion(grouped, evidence)
+    assert "ETEL: أعلى من السعر، ETRS: أقل من السعر" in output and flags
+    separate = "ETEL/ETRS: القيمة العادلة 60 و84؛ فرق السعر يحتاج شرحًا."
+    assert _fix_fair_value_direction_inversion(separate, evidence) == (separate, [])
 
 
 def test_intraday_source_distinguishes_empty_missing_and_other_strategies(monkeypatch):
@@ -105,7 +115,7 @@ def _reply(content="", calls=None):
     return {"choices": [{"finish_reason": "tool_calls" if calls else "stop", "message": msg}], "usage": {}}
 
 
-def _stream(monkeypatch, message, replies, results, history=None):
+def _stream(monkeypatch, message, replies, results, history=None, telegram_user_id=None):
     seen, tools, writes = [], [], []
     scripted = iter(replies)
 
@@ -137,7 +147,8 @@ def _stream(monkeypatch, message, replies, results, history=None):
 
     async def run():
         return [json.loads(line[6:]) async for line in pipeline.run_agentic_chat_stream(
-            message=message, market="EGX", history=history, user_id=None
+            message=message, market="EGX", history=history, user_id=None,
+            telegram_user_id=telegram_user_id,
         ) if line.startswith("data: ") and "[DONE]" not in line]
     events = asyncio.run(run())
     assert [e for e in events if e["type"] == "done"], events
@@ -218,3 +229,139 @@ def test_quote_provider_outage_uses_saved_label_instead_of_raising(monkeypatch):
     assert tools_execution._egx_session_quotes(["COMI", "FWRY"]) == {}
     metadata = tools_execution._egx_quote_metadata(None, {"is_live_session": True})
     assert metadata["price_type"] == "saved_snapshot" and not metadata["live_quote_available"]
+
+
+@pytest.mark.parametrize("news_tool", ["get_news", "get_disclosures"])
+def test_news_followup_never_publishes_unproven_price_from_history(monkeypatch, news_tool):
+    evidence_key = "news" if news_tool == "get_news" else "disclosures"
+    history = [{"role": "assistant", "content": "IEEC: سعر السهم 10.48 جنيه."}]
+    source_facts = "سعر الاكتتاب 0.50 جنيه ورأس المال 20 مليون جنيه."
+    done, seen, used, writes = _stream(
+        monkeypatch, "طب وزيادة راس مال IEEC؟",
+        [_reply(calls=[_call(1, news_tool, symbol="IEEC")]),
+         _reply(source_facts + " **سعر السهم الحالي:** 10.48 جنيه.")],
+        lambda *_: {"status": "success", evidence_key: [{"symbol": "IEEC", "title": source_facts}]},
+        history=history,
+    )
+    assert [name for name, _ in used] == [news_tool]
+    assert "10.48" not in done["reply"] and source_facts in done["reply"]
+    assert "news_only_unsupported_quote_removed" in done["guard_warnings"]
+    assert not writes and "answer_outcome" not in done
+
+
+def test_news_followup_preserves_quote_with_verified_price_evidence():
+    from api.agentic_chat.output_guard import verify_and_guard_reply
+    draft = "IEEC: آخر إغلاق 0.614 جنيه (2026-12-21)."
+    result = verify_and_guard_reply(draft, [
+        {"status": "success", "news": []},
+        {"status": "success", "stocks": [
+            {"symbol": "IEEC", "close": 0.614, "price_session_date": "2026-12-21"},
+        ]},
+    ])
+    assert "0.614" in result["reply"]
+    assert "news_only_unsupported_quote_removed" not in result["warnings"]
+
+
+@pytest.mark.parametrize("key", [
+    "vip_open_recommendations", "vip_open_recommendations_sharia", "vip_accumulation",
+])
+def test_egx_signal_snapshot_bypasses_shared_answer_reads_and_writes(monkeypatch, key):
+    from api.agentic_chat import analysis_cache as cache
+    storage_key = cache._versioned_analysis_storage_key(
+        key, is_b2b=False, allow_recommendations=True, market="EGX",
+    )
+    old = {"reply": "Synthetic old recommendation. " * 20, "computed_at": cache.time.time()}
+    ram = {storage_key: old.copy()}
+    monkeypatch.setattr(cache, "_memory_cache", ram)
+    monkeypatch.setattr(cache, "is_test_environment", lambda: False)
+    assert cache.get_vip_analysis_cache(key) is None
+    ram.clear()
+    queries = []
+    from api import stock_ai
+    monkeypatch.setattr(stock_ai, "_init_supabase", lambda: queries.append("db_init"))
+    assert cache.get_vip_analysis_cache(key) is None
+    cache.set_vip_analysis_cache(key, "Synthetic new recommendation. " * 20)
+    assert not ram and not queries
+    assert not cache._bypass_stock_answer_cache(key, "TADAWUL")
+
+
+def test_detailed_telegram_portfolio_with_one_position_is_not_a_snapshot(monkeypatch):
+    def results(name, args):
+        if name == "manage_portfolio":
+            assert args["operation"] == "view"
+            return {"status": "success", "operation": "view", "positions": [{"symbol": "EFID"}]}
+        assert name == "get_stock" and args["symbols"] == ["EFID"]
+        return {"status": "success", "stocks": [
+            {"symbol": "EFID", "close": 20.50, "price_session_date": "2026-12-21",
+             "currency": "EGP", "ema_50": 19.8, "ema_200": 22.0, "net_margin": 12.0},
+        ]}
+    shallow = "لقطة المحفظة: مركز واحد ووزنه 100%."
+    detailed = (
+        "EFID هو المركز الوحيد: أي هبوط فيه يؤثر على معظم قيمة المحفظة. "
+        "فنيًا: إغلاق 20.50 بتاريخ 2026-12-21 فوق متوسط 50 لكنه دون متوسط 200. "
+        "ماليًا: هامش صافي الربح 12% في البيانات المتاحة؛ رقم واحد لا يكفي للحكم على اتجاه الربحية."
+    )
+    done, seen, used, writes = _stream(
+        monkeypatch, "حلل محفظتي الاستثمارية بالتفصيل",
+        [_reply(calls=[_call(1, "manage_portfolio", operation="view")]),
+         _reply(shallow),
+         _reply(json.dumps({"requires_tools": True, "tool_names": ["get_stock"]})),
+         _reply(calls=[_call(2, "get_stock", symbols=["EFID"])]),
+         _reply(detailed)],
+        results,
+        history=[{"role": "assistant", "content": "نتكلم قبل كده عن COMI."}],
+        telegram_user_id=1000000001,
+    )
+    assert [name for name, _ in used] == ["manage_portfolio", "get_stock"]
+    review = next(r["messages"][0]["content"] for r in seen if r.get("response_format"))
+    assert "even for one holding" in review and "EFID" in review
+    assert {"EFID", "2026-12-21", "12%"} <= set(done["reply"].replace(". ", " ").split())
+    assert "COMI" not in done["reply"] and not writes
+
+
+def test_chart_payload_is_stored_daily_series_not_provider_close():
+    stored = tools_execution._build_ui_chart_payload(
+        [{"date": "2026-12-21", "close": 11.60}, {"date": "2026-12-20", "close": 11.55},
+         {"date": "2026-12-17", "close": 11.45}], currency="EGP",
+    )
+    provider = pipeline._stock_quote_display({
+        "symbol": "ETRS", "close": 11.48, "price_type": "provider_snapshot",
+        "live_quote_available": True, "quote_source": "tradingview",
+        "quote_fetched_at": "2026-12-21T10:28:00+02:00", "date": "2026-12-21",
+    })
+    assert stored["basis"] == "stored_daily_series"
+    assert stored["series"][-1]["c"] == 11.60
+    assert provider["close"] == 11.48 and provider["session_date"] is None
+    assert provider["observed_at"] == "2026-12-21T10:28:00+02:00"
+
+
+def test_scheduled_events_context_omits_static_index_even_during_its_ttl():
+    at = datetime(2026, 12, 11, 18, tzinfo=timezone.utc)
+    assert "50,725.2" in build_market_events_context(at, market="EGX")
+    scheduled = build_market_events_context(at, market="EGX", include_historical_index_snapshot=False)
+    assert "50,725.2" not in scheduled and "51,325.3" not in scheduled
+    assert "الشورت سيلينج" in scheduled
+
+
+def test_fwry_analysis_recovers_from_unrelated_accumulation_scan(monkeypatch):
+    def results(name, args):
+        if name == "get_accumulation_stocks":
+            return {"status": "success", "accumulation_stocks": [{"symbol": "ETRS", "close": 11.55}]}
+        assert name == "get_stock" and args["symbols"] == ["FWRY"]
+        return {"status": "success", "stocks": [
+            {"symbol": "FWRY", "close": 18.07, "currency": "EGP", "price_session_date": "2026-12-20"},
+        ]}
+    done, seen, used, writes = _stream(
+        monkeypatch, "حلل فوري FWRY مع السيولة والتجميع وأهداف مارس",
+        [_reply(calls=[_call(1, "get_accumulation_stocks")]),
+         _reply("فوري FWRY آخر سعر 11.55 جنيه."),
+         _reply(json.dumps({"requires_tools": True, "tool_names": ["get_stock"]})),
+         _reply(calls=[_call(2, "get_stock", symbols=["FWRY"])]),
+         _reply("FWRY: آخر سعر متاح 18.07 بتاريخ 2026-12-20. لا يوجد هدف زمني مثبت في البيانات المعروضة.")],
+        results,
+    )
+    assert [name for name, _ in used] == ["get_accumulation_stocks", "get_stock"]
+    review = next(r["messages"][0]["content"] for r in seen if r.get("response_format"))
+    assert "FWRY" in review and "get_accumulation_stocks" in review
+    assert "18.07" in done["reply"] and "11.55" not in done["reply"]
+    assert not writes

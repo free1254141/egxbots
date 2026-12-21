@@ -690,6 +690,7 @@ export function StockCard({
                         {activeVisualTab === "chart" && hasChartSeries && stockData.chartData && (
                             <MiniPriceChartSvg
                                 chartData={stockData.chartData}
+                                providerQuote={priceEvidence}
                                 currency={currency}
                                 symbol={symbol}
                                 support1={parseFirstNum(support1)}

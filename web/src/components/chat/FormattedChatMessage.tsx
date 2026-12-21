@@ -5,7 +5,7 @@ import { parseMarkdownTable, exportTableToExcel } from "@/lib/excelExport";
 import { FileSpreadsheet, Download, Check, Sparkles, Copy, Share2, Clock, Zap, Briefcase, Loader2, Crown, Lock, AlertCircle, Volume2, VolumeX, FileText, Star, Send } from "lucide-react";
 import { toast } from "sonner";
 import StockCard, { StockData } from "./StockCard";
-import { quoteForStock, quoteTableTitle } from "@/lib/ai/stock-quote-presentation";
+import { providerQuoteForChart, quoteForStock, quoteTableTitle } from "@/lib/ai/stock-quote-presentation";
 import StockLogo from "@/components/StockLogo";
 import { hfAuthFetch, resolveHfAssetUrl } from "@/lib/hf-browser-client";
 import {
@@ -2169,6 +2169,7 @@ function FormattedChatMessageInner({
                             symbol={sym}
                             currency={chartVal.currency || (/^\d{4}$/.test(sym) ? "ر.س" : "ج.م")}
                             chartData={chartVal}
+                            providerQuote={providerQuoteForChart(tables ?? [], sym)}
                         />
                     ))}
                 </div>

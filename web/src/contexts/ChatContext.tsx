@@ -241,6 +241,8 @@ export type ChatTable = {
 
     charts?: Record<string, {
         series: Array<{ d: string; c: number; v?: number | null }>;
+        basis?: "stored_daily_series";
+        currency?: string | null;
         ema50?: number | null;
         support1?: number | null;
         resistance1?: number | null;

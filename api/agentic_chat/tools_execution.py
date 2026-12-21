@@ -1558,6 +1558,7 @@ def _build_ui_chart_payload(
         return None
     payload: Dict[str, Any] = {
         "series": pts,
+        "basis": "stored_daily_series",
         "ema50": ema_50,
         "support1": support_1,
         "resistance1": resistance_1,
