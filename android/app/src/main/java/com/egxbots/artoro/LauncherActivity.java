@@ -45,7 +45,7 @@ public class LauncherActivity
                     && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
                     ? "permissionGranted" : "permissionDenied";
             try { nativeBridge.getClass().getMethod(method).invoke(nativeBridge); }
-            catch (ReflectiveOperationException ignored) {}
+            catch (Throwable ignored) {}
         }
     }
 
@@ -53,7 +53,7 @@ public class LauncherActivity
     protected void onDestroy() {
         if (nativeBridge != null) {
             try { nativeBridge.getClass().getMethod("destroy").invoke(nativeBridge); }
-            catch (ReflectiveOperationException ignored) {}
+            catch (Throwable ignored) {}
         }
         super.onDestroy();
     }
@@ -72,8 +72,8 @@ public class LauncherActivity
                 try { super.launchTwa(); } catch (Throwable ignored) { finish(); }
             }
         }
-        publishNativePushShortcut();
-        refreshNativePushLink();
+        try { publishNativePushShortcut(); } catch (Throwable ignored) {}
+        try { refreshNativePushLink(); } catch (Throwable ignored) {}
         // Setting an orientation crashes the app due to the transparent background on Android 8.0
         // Oreo and below. We only set the orientation on Oreo and above. This only affects the
         // splash screen and Chrome will still respect the orientation.
@@ -91,7 +91,7 @@ public class LauncherActivity
         // Returning to the app (e.g. after fixing notification settings or
         // regaining connectivity) retries token refresh / pending recovery.
         // onLaunch throttles itself; skip the resume that follows onCreate.
-        if (resumedOnce) refreshNativePushLink();
+        if (resumedOnce) { try { refreshNativePushLink(); } catch (Throwable ignored) {} }
         resumedOnce = true;
     }
 
@@ -100,7 +100,7 @@ public class LauncherActivity
         try {
             Class.forName("com.egxbots.artoro.push.NativePushLink")
                     .getMethod("onLaunch", android.content.Context.class).invoke(null, this);
-        } catch (ReflectiveOperationException | LinkageError ignored) {}
+        } catch (Throwable ignored) {}
     }
 
     private void publishNativePushShortcut() {

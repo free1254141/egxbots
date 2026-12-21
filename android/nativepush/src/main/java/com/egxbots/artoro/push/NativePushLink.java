@@ -225,7 +225,7 @@ public final class NativePushLink {
                     app.getSharedPreferences(JOURNEY_PREFS, Context.MODE_PRIVATE)
                             .edit().putLong("native_ready_at", System.currentTimeMillis()).apply();
                 }
-            } catch (Exception ignored) { /* diagnostics must never break enrollment */ }
+            } catch (Throwable ignored) { /* diagnostics must never break enrollment */ }
         });
     }
 
@@ -395,6 +395,11 @@ public final class NativePushLink {
 
     /** Event-driven, throttled to one refresh per day after a successful refresh. */
     public static synchronized void onLaunch(Context ctx) {
+        try { onLaunchInternal(ctx); } catch (Throwable ignored) {
+            // Push maintenance must never crash app launch.
+        }
+    }
+    private static synchronized void onLaunchInternal(Context ctx) {
         Context app = ctx.getApplicationContext();
         // Native-side journey: recorded even if the TWA message channel never
         // validates, which is exactly the blind spot the web-only counter had.
@@ -423,6 +428,7 @@ public final class NativePushLink {
                 "artoro_native_push_maintenance", Context.MODE_PRIVATE).getLong("seen", 0);
         if (age >= 0 && age < DAY) return;
         maintenanceQueued = true;
+        try {
         FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> IO.execute(() -> {
             try {
                 if (task.isSuccessful() && task.getResult() != null) rotate(app, task.getResult());
@@ -430,5 +436,9 @@ public final class NativePushLink {
                         playServicesAvailable(app) ? "TOKEN_FETCH_FAILED" : "PLAY_SERVICES_MISSING");
             } finally { synchronized (NativePushLink.class) { maintenanceQueued = false; } }
         }));
+        } catch (Throwable error) {
+            synchronized (NativePushLink.class) { maintenanceQueued = false; }
+            reportJourney(app, "token_failed", "TOKEN_FETCH_FAILED");
+        }
     }
 }

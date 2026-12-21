@@ -31,11 +31,17 @@ public final class NativePushBridge {
             throw new IllegalArgumentException("Untrusted launch origin");
         connection = new CustomTabsServiceConnection() {
             @Override public void onCustomTabsServiceConnected(ComponentName name, CustomTabsClient client) {
-                client.warmup(0);
-                session = client.newSession(callback);
-                if (session == null) { activity.finish(); return; }
-                session.validateRelationship(CustomTabsService.RELATION_USE_AS_ORIGIN, ORIGIN, null);
-                new TrustedWebActivityIntentBuilder(url).build(session).launchTrustedWebActivity(activity);
+                try {
+                    client.warmup(0);
+                    session = client.newSession(callback);
+                    if (session == null) { activity.finish(); return; }
+                    session.validateRelationship(CustomTabsService.RELATION_USE_AS_ORIGIN, ORIGIN, null);
+                    new TrustedWebActivityIntentBuilder(url).build(session).launchTrustedWebActivity(activity);
+                } catch (Throwable error) {
+                    // A Custom Tabs failure must not crash launch; close the
+                    // transparent launcher instead of dying with a dialog.
+                    try { activity.finish(); } catch (Throwable ignored) {}
+                }
             }
             @Override public void onServiceDisconnected(ComponentName name) { validated = false; session = null; }
         };
