@@ -16,6 +16,8 @@ export type DevicePushOutcome = {
   /** Stable cross-platform failure code (see native-push-diagnostics). */
   failure_code?: string;
   attempts: number;
+  /** FCM message name: provider acceptance only, not device delivery. */
+  message_id?: string;
 };
 
 export function pushFailureCode(result: PushSendResult): string | undefined {
@@ -34,7 +36,9 @@ export type PushEventLog = {
   href: string;
   audience: string;
   source: string;
+  /** completed = FCM accepted for every device; NOT delivered/displayed. */
   status: "completed" | "partial_failure" | "failed";
+  delivery_state: "fcm_accepted_only";
   devices: number;
   accepted: number;
   failed: number;
@@ -102,6 +106,7 @@ export async function dispatchToDevices(db: any, options: {
         ...(result.errorCode ? { error_code: result.errorCode } : {}),
         ...(pushFailureCode(result) ? { failure_code: pushFailureCode(result) } : {}),
         attempts: result.attempts,
+        ...(result.messageId ? { message_id: result.messageId } : {}),
       });
       if (result.status === "unregistered" && options.removeUnregistered) {
         try {
@@ -125,6 +130,7 @@ export async function dispatchToDevices(db: any, options: {
     audience: options.audience,
     source: options.source,
     status: devices.length === 0 ? "failed" : accepted === devices.length ? "completed" : accepted > 0 ? "partial_failure" : "failed",
+    delivery_state: "fcm_accepted_only",
     devices: devices.length,
     accepted,
     failed: devices.length - accepted,

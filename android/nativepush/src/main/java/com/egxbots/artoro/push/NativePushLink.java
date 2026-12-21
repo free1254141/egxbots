@@ -247,6 +247,10 @@ public final class NativePushLink {
         }
         reportJourney(ctx, "token_requested", null);
         try {
+            // Manifest keeps auto-init off until enrollment; once the user
+            // enrolls it must be turned on (persisted) or FCM neither
+            // refreshes the token nor reliably delivers to this install.
+            FirebaseMessaging.getInstance().setAutoInitEnabled(true);
             String token = com.google.android.gms.tasks.Tasks.await(
                     FirebaseMessaging.getInstance().getToken(), 15, TimeUnit.SECONDS);
             if (token == null || token.isEmpty()) {
@@ -407,6 +411,11 @@ public final class NativePushLink {
             return;
         }
         if (maintenanceQueued || !NativePushNotifications.isEnrolled(ctx)) return;
+        // Enrolled installs from builds that never enabled auto-init, and
+        // channels deleted/never created, silently drop tray notifications.
+        try { FirebaseMessaging.getInstance().setAutoInitEnabled(true); }
+        catch (Exception ignored) { /* token fetch below reports the failure */ }
+        NativePushNotifications.ensureChannel(app);
         if (!NativePushNotifications.canDisplay(ctx)) {
             reportJourney(app, "notifications_disabled", "NOTIFICATIONS_DISABLED");
         }

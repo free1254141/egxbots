@@ -363,7 +363,10 @@ def _log_event(db: Any, event_key: str, kind: str, subkind: str, copy: Dict[str,
             "event_key": event_key, "kind": kind, "subkind": subkind,
             "title": copy.get("title"), "body": copy.get("body"), "href": copy.get("href"),
             "audience": audience, "source": source,
+            # "completed" = every device was accepted by FCM (HTTP 200).
+            # It does NOT mean delivered/displayed on the device.
             "status": "failed" if devices == 0 else ("completed" if failed == 0 else ("partial_failure" if sent else "failed")),
+            "delivery_state": "fcm_accepted_only",
             "devices": devices, "accepted": sent, "failed": failed,
             "started_at": started_at, "finished_at": finished_at,
             "results": outcomes[:200],
@@ -461,6 +464,9 @@ def dispatch_event(db: Any, kind: str, event_key: str, *,
                         "device_id": device_id,
                         "status": status,
                         "attempts": result["attempts"],
+                        # FCM message name: proof of provider acceptance only,
+                        # never proof the device displayed the notification.
+                        **({"message_id": result["message_id"]} if result.get("message_id") else {}),
                         **({"error_code": result["error_code"]} if result["error_code"] else {}),
                     }
                     if device.get("user_id"):
