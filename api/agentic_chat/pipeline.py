@@ -182,10 +182,16 @@ def _portfolio_write_confirmation(tool_payloads: List[Dict[str, Any]]) -> str:
                 f"بمتوسط {ts.get('new_avg_price')} {currency}."
             )
         elif op == "sell" and symbol:
-            lines.append(
-                f"✅ تم تسجيل بيع {ts.get('sold_quantity')} سهم {symbol}؛ "
-                f"المتبقي {ts.get('remaining_quantity')} سهم."
-            )
+            sold = ts.get("sold_quantity", ts.get("quantity"))
+            remaining = ts.get("remaining_quantity", ts.get("new_quantity"))
+            if sold is not None and remaining is not None:
+                lines.append(
+                    f"✅ تم تسجيل بيع {sold} سهم {symbol}؛ المتبقي {remaining} سهم."
+                )
+            elif sold is not None:
+                lines.append(f"✅ تم تسجيل بيع {sold} سهم {symbol}.")
+            else:
+                lines.append(f"✅ تم تسجيل بيع {symbol} وحُفظ في محفظتك.")
         elif op in ("remove", "delete") and symbol:
             lines.append(f"✅ تم حذف {symbol} من محفظتك.")
         elif op in ("set_cash", "add_cash", "deduct_cash"):

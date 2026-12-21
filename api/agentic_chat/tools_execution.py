@@ -9062,8 +9062,21 @@ def _atomic_egx_portfolio_trade(
         event_payload = event_rows[0].get("payload") or {} if event_rows else {}
     except Exception:
         pass
+    _old_qty = _safe_float(existing.get("quantity"), 4) if existing else 0.0
+    _old_avg = _safe_float(existing.get("entry_price"), 4) if existing else None
+    if action == "sell":
+        _new_qty = round(max((_old_qty or 0.0) - quantity, 0.0), 4)
+        _new_avg = _old_avg
+    else:
+        _new_qty = round((_old_qty or 0.0) + quantity, 4)
+        _new_avg = (round(((_old_avg or price) * (_old_qty or 0.0) + price * quantity) / _new_qty, 4)
+                    if _new_qty > 0 else price)
     trade_summary = {
         "action": action, "symbol": symbol, "quantity": quantity,
+        "sold_quantity": quantity if action == "sell" else None,
+        "remaining_quantity": _new_qty if action == "sell" else None,
+        "old_quantity": _old_qty, "new_quantity": _new_qty,
+        "old_avg_price": _old_avg, "new_avg_price": _new_avg,
         "execution_price": price, "trade_value": round(quantity * price, 2),
         "cash_before": event_payload.get("previous_cash"),
         "cash_after": event_payload.get("updated_cash", summary.get("cash_balance")),
@@ -9203,7 +9216,8 @@ def _sync_manage_portfolio(
                 view_payload["activity_coverage_note_ar"] = "تعذر جلب سجل إغلاق المراكز؛ لا تجزم بشمول ملخص عمليات اليوم."
             return view_payload
         except Exception as e:
-            return {"status": "error", "message": f"تعذر استرجاع المحفظة: {str(e)}"}
+            logger.exception("manage_portfolio view failed")
+            return {"status": "error", "message": "تعذر استرجاع المحفظة الآن؛ حاول مرة أخرى بعد قليل."}
 
     if op in ("set_cash", "add_cash", "deduct_cash"):
         amount = _resolve_cash_operation_amount(op, cash_amount, price, quantity)
@@ -9218,8 +9232,7 @@ def _sync_manage_portfolio(
             current_cash = _safe_float(p_res.data[0].get("cash_balance")) or 0.0 if p_res.data else 0.0
             cash_before, new_cash, shortfall = _compute_cash_mutation(op, current_cash, amount)
             cash_write = (sb.from_("profiles").update({"cash_balance": new_cash})
-                          .eq("id", user_id).eq("cash_balance", current_cash)
-                          .select("cash_balance").execute())
+                          .eq("id", user_id).eq("cash_balance", current_cash).execute())
             if not (cash_write.data or []):
                 return {"status": "error", "message": "تغير رصيد الكاش أثناء الطلب؛ لم أؤكد التعديل. راجع الرصيد وأعد المحاولة."}
             msg = f"تم بنجاح تحديث رصيد الكاش (السيولة المتاحة) في محفظتك إلى {new_cash:,.2f} ج.م."
@@ -9240,7 +9253,8 @@ def _sync_manage_portfolio(
                 "message": msg,
             }
         except Exception as e:
-            return {"status": "error", "message": f"تعذر تحديث رصيد الكاش: {str(e)}"}
+            logger.exception("manage_portfolio cash update failed")
+            return {"status": "error", "message": "تعذر تحديث رصيد الكاش؛ لم يتأكد التعديل، راجع الرصيد ثم أعد المحاولة."}
 
     clean_sym, sym_mkt = _resolve_symbol_and_market(symbol)
     curr_lbl = _currency_for_symbol(clean_sym, sym_mkt)
@@ -9348,8 +9362,7 @@ def _sync_manage_portfolio(
                     raise RuntimeError("insufficient_cash_after_position_update")
                 if cash_deducted_b:
                     cash_write = (sb.from_("profiles").update({"cash_balance": cash_after_b})
-                                  .eq("id", user_id).eq("cash_balance", cur_cash_b)
-                                  .select("cash_balance").execute())
+                                  .eq("id", user_id).eq("cash_balance", cur_cash_b).execute())
                     if not (cash_write.data or []):
                         raise RuntimeError("cash_changed_during_purchase")
             except Exception as cash_exc:
@@ -9412,7 +9425,7 @@ def _sync_manage_portfolio(
             if not updates:
                 return {"status": "error", "message": "يلزم تحديد الكمية أو السعر لتعديل المركز."}
             updated = (sb.from_("positions").update(updates).eq("id", existing["id"])
-                       .eq("user_id", user_id).select("id").execute())
+                       .eq("user_id", user_id).execute())
             if not (updated.data or []):
                 return {"status": "error", "message": "لم تؤكد قاعدة البيانات تعديل المركز؛ راجع محفظتك."}
             upd_res: Dict[str, Any] = {
@@ -9453,8 +9466,7 @@ def _sync_manage_portfolio(
             if not existing:
                 return {"status": "error", "message": f"سهم {clean_sym} غير موجود في محفظتك."}
             removed = (sb.from_("positions").update({"status": "removed"})
-                       .eq("id", existing["id"]).eq("user_id", user_id)
-                       .select("id").execute())
+                       .eq("id", existing["id"]).eq("user_id", user_id).execute())
             if not (removed.data or []):
                 return {"status": "error", "message": "لم تؤكد قاعدة البيانات إزالة المركز؛ راجع محفظتك."}
             return {
@@ -9515,8 +9527,7 @@ def _sync_manage_portfolio(
                     if curr_lbl == "ج.م":
                         cash_after = round(current_cash + proceeds, 2)
                         cash_write = (sb.from_("profiles").update({"cash_balance": cash_after})
-                                      .eq("id", user_id).eq("cash_balance", current_cash)
-                                      .select("cash_balance").execute())
+                                      .eq("id", user_id).eq("cash_balance", current_cash).execute())
                         if not (cash_write.data or []):
                             raise RuntimeError("cash_changed_during_sale")
                         cash_added = True
@@ -9580,7 +9591,8 @@ def _sync_manage_portfolio(
         else:
             return {"status": "error", "message": f"العملية {op} غير مدعومة."}
     except Exception as e:
-        return {"status": "error", "message": f"تعذر تحديث المحفظة: {str(e)}"}
+        logger.exception("manage_portfolio update failed")
+        return {"status": "error", "message": "تعذر تحديث المحفظة؛ لم يتأكد التعديل، راجع مراكزك في البروفايل ثم أعد المحاولة."}
 
 
 async def execute_manage_portfolio(
