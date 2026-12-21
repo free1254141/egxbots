@@ -1284,6 +1284,11 @@ def _graceful_fallback_reply(tool_payloads: List[Dict[str, Any]]) -> str:
                 f"- الكاش بعد العمولة: **{opt.get('cashAfterFees') or 0:,.2f}**\n\n"
                 "لو تحب أعرض تفاصيل كل سهم أو أعيد الحساب بهدف مختلف (أقل مخاطرة / أقصى تنويع)، قول لي."
             )
+    for payload in reversed(tool_payloads or []):
+        if isinstance(payload, dict) and payload.get("status") == "error":
+            message = str(payload.get("message") or "").strip()
+            if message:
+                return f"⚠️ {message}"
     return (
         "عذراً، حصل تعارض مؤقت أثناء تجهيز الرد. جرّب تعيد السؤال مرة أخرى، "
         "أو اسألني بأحد الأشكال التالية: «إيه وضع محفظتي» أو «اعمل تدوير لمحفظتي» أو «حلل سهم ...»."
@@ -3193,7 +3198,13 @@ async def _run_agentic_chat_stream_impl(
                             "تم تسجيل بعض تعديلات المحفظة: " + ", ".join(successful_writes[:8])
                             + ". فشل باقي الطلب؛ راجع المحفظة قبل إعادة إرساله. " + _validation_error
                         )
-                    yield f"data: {json.dumps({'type': 'error', 'detail': _validation_error}, ensure_ascii=False)}\n\n"
+                    # Emit as a normal reply (not a bare error event) so the
+                    # web UI renders it and the exchange is persisted;
+                    # a bare error event showed the user only the disclaimer
+                    # footer and silently dropped the conversation turn.
+                    error_reply = filter_output(f"⚠️ {_validation_error}")
+                    yield f"data: {json.dumps({'type': 'token', 'token': error_reply}, ensure_ascii=False)}\n\n"
+                    yield f"data: {json.dumps({'type': 'done', 'reply': error_reply, 'session_id': session_id, 'suggested_buttons': ['💼 فحص محفظتي', '📈 وضع السوق'], 'tables': [], 'latency_ms': int((time.time() - start_time) * 1000), 'is_pro': is_pro, 'remaining_quota': remaining_quota, 'quota_limit': quota_limit, 'cached': False, 'cache_key': None, 'usage': _finalize_usage_cost(usage_acc, cached=False), 'guard_warnings': ['tool_validation_error']}, ensure_ascii=False)}\n\n"
                     yield "data: [DONE]\n\n"
                     return
 
@@ -3526,6 +3537,15 @@ async def _run_agentic_chat_stream_impl(
 
     # Deterministic confirmation of any successful portfolio write this turn,
     # regardless of how the model phrased (or omitted) the outcome.
+    if not (accumulated_reply or "").strip():
+        # Empty model content (no tool calls, or guard emptied the draft)
+        # previously produced a disclaimer-only bubble and the turn was
+        # never persisted. Always answer from verified tool results:
+        # portfolio-write confirmation, tool error, or a clear next step.
+        logger.warning("[agentic_chat] Empty accumulated reply; using deterministic fallback")
+        accumulated_reply = _graceful_fallback_reply(turn_tool_payloads)
+        guard_warnings = list(dict.fromkeys(guard_warnings + ["empty_reply_fallback"]))
+        yield f"data: {json.dumps({'type': 'token', 'token': accumulated_reply}, ensure_ascii=False)}\n\n"
     accumulated_reply = _prepend_portfolio_confirmation(accumulated_reply, turn_tool_payloads)
 
     # Apply compliance filter on final reply

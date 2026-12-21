@@ -50,3 +50,26 @@ def test_all_write_ops_confirm_and_view_does_not():
     confirmation = _portfolio_write_confirmation(payloads)
     assert confirmation.count("✅") == 4
     assert "175" in confirmation and "1500" in confirmation
+
+
+def test_empty_reply_fallback_surfaces_tool_error():
+    # «خاليه ١٠» regression: tool errored, model returned empty content,
+    # user saw only the disclaimer footer and the turn was not persisted.
+    payload = {"status": "error", "operation": "update", "symbol": "AALR",
+               "message": "سهم AALR غير موجود في محفظتك المفتوحة."}
+    reply = _graceful_fallback_reply([payload])
+    assert reply.strip() and "AALR" in reply
+
+
+def test_empty_reply_fallback_never_empty():
+    assert _graceful_fallback_reply([]).strip()
+    assert _graceful_fallback_reply(
+        [{"status": "success", "operation": "view", "positions": []}]
+    ).strip()
+
+
+def test_prompt_short_followup_number_executes_update():
+    import inspect
+    text = inspect.getsource(prompts)
+    assert "متابعة مختصرة برقم فقط" in text
+    assert "لا تترك الرد فارغاً" in text
