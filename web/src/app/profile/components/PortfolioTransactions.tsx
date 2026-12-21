@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PortfolioSnapshot } from "@/contexts/PortfolioContext";
 import type { PortfolioSaleEvent } from "@/lib/portfolio-performance";
 import { hfAuthFetch } from "@/lib/hf-browser-client";
@@ -20,6 +20,7 @@ export default function PortfolioTransactions({
   initialSale?: { symbol: string; quantity: number | null; key: number } | null;
   onSaved: () => Promise<void>;
 }) {
+  const sectionRef = useRef<HTMLElement>(null);
   const [open, setOpen] = useState(false),
     [showAll, setShowAll] = useState(false),
     [busy, setBusy] = useState(false),
@@ -51,6 +52,11 @@ export default function PortfolioTransactions({
   useEffect(() => {
     if (initialSale) start(initialSale);
   }, [initialSale?.key]);
+  useEffect(() => {
+    if (open && initialSale) {
+      sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [open, initialSale?.key]);
   const trade = action === "buy" || action === "sell";
   const change = (set: (value: string) => void, value: string) => {
     set(value);
@@ -114,7 +120,7 @@ export default function PortfolioTransactions({
   const input =
     "mt-1 min-h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm text-black dark:border-zinc-700 dark:bg-zinc-950 dark:text-white";
   return (
-    <section className="space-y-3 rounded-2xl border border-zinc-200 dark:border-zinc-700 p-4">
+    <section ref={sectionRef} className="scroll-mt-24 space-y-3 rounded-2xl border border-zinc-200 dark:border-zinc-700 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <h3 className="font-bold">
