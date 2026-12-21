@@ -17,8 +17,26 @@ function preference(id: string) {
   try { return localStorage.getItem(preferenceKey(id)); }
   catch { return "off"; }
 }
+/** Last time the native bridge announced readiness on this install. Lets
+ * the notifications page tell "inside the app but bridge state was lost"
+ * (offer a retry) apart from an ordinary browser (offer the download),
+ * and gates bridge_not_ready diagnostics to installs that have actually
+ * run the app instead of every signed-in web visitor. */
+const NATIVE_SEEN_KEY = "artoro_native_ready_at";
+const NATIVE_SEEN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export function nativeSeenRecently(now = Date.now()) {
+  try {
+    const at = Number(localStorage.getItem(NATIVE_SEEN_KEY));
+    return Number.isFinite(at) && at > 0 && now - at < NATIVE_SEEN_WINDOW_MS;
+  } catch { return false; }
+}
 export function nativeLinkState(userId: string) {
-  return { disabled: nativeReady && preference(userId) === "off", native: nativeReady, confirmed: !!userId && linkedUser === userId };
+  return {
+    disabled: nativeReady && preference(userId) === "off",
+    native: nativeReady,
+    seenRecently: nativeReady || nativeSeenRecently(),
+    confirmed: !!userId && linkedUser === userId,
+  };
 }
 
 /** Stable failure codes shared with the APK and server (see
@@ -93,6 +111,7 @@ export default function ArtoroNativeBridge() {
     let retry: ReturnType<typeof setTimeout> | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
     let signingOut = false;
+    let signingOutAt = 0;
     let previousUser: string | undefined;
     let paused = false;
     let pausedCode: string | null = null;
@@ -107,7 +126,7 @@ export default function ArtoroNativeBridge() {
       pending = null; linked = undefined; linkedUser = null;
       port.current?.postMessage(JSON.stringify({ type: "artoro.signout" }));
     };
-    const logout = () => { signingOut = true; disconnect(); };
+    const logout = () => { signingOut = true; signingOutAt = Date.now(); disconnect(); };
     const resume = () => { signingOut = false; void sync.current(); };
     const disable = (event: Event) => {
       const id = identity.current.id;
@@ -132,25 +151,50 @@ export default function ArtoroNativeBridge() {
       if (current.loading) return;
       if (previousUser !== current.id) {
         // Sign-in (or account switch) is a recovery trigger: a previous
-        // AUTH_REQUIRED / transient pause must not block the new session.
+        // AUTH_REQUIRED / transient pause must not block the new session,
+        // and a sign-out flag left over from the previous session must
+        // not block the new identity forever.
         paused = false; pausedCode = null; retries = 0;
+        if (current.id) signingOut = false;
         previousUser = current.id;
         if (current.id && nativeReady) reportJourney("signed_in");
       }
+      if (signingOut && current.id && Date.now() - signingOutAt > 30000) {
+        // Stuck sign-out: identity never passed through "no user" (same
+        // account signed back in, or the sign-out silently failed), so
+        // nothing would ever clear the flag and enrollment stayed off
+        // for a signed-in user. A real sign-out settles in seconds.
+        signingOut = false;
+        reportJourney("signout_stuck_recovered");
+      }
       if (!current.id) {
         if (!signingOut) disconnect();
+        if (nativeReady) reportJourney("signed_out");
         signingOut = false; paused = false; pausedCode = null; retries = 0; return;
       }
-      if (!channel || signingOut) return;
+      if (!channel) {
+        // Signed in but no bridge port: either an ordinary browser (no
+        // diagnostic — that is not an app install) or the app lost its
+        // one-shot ready message across navigation/sign-in. Only the
+        // latter is recorded, gated on a recent native announcement.
+        if (nativeSeenRecently()) reportJourney("bridge_not_ready");
+        return;
+      }
+      if (signingOut) { reportJourney("signing_out"); return; }
       recordPushStage("signed_in");
       if ((linked && linked !== current.id) || (pending && pending.user !== current.id)) disconnect();
       const choice = preference(current.id);
       if (choice === "off") {
         recordPushStage("local_opt_out");
+        reportJourney("local_opt_out", "ACCOUNT_OPT_OUT");
         if (linked || pending) disconnect();
         return;
       }
-      if (paused || busy || linked === current.id || pending?.user === current.id) return;
+      if (paused || busy || linked === current.id || pending?.user === current.id) {
+        if (paused) reportJourney("sync_paused", pausedCode || undefined);
+        else if (linked === current.id) reportJourney("already_linked");
+        return;
+      }
       busy = true;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 12000);
@@ -225,7 +269,24 @@ export default function ArtoroNativeBridge() {
         } catch { /* Unrecognized native message. */ }
         return;
       }
-      if (event.data !== "artoro.native.ready.v1" || !event.ports?.[0]) return;
+      if (event.data !== "artoro.native.ready.v1") return;
+      try { localStorage.setItem(NATIVE_SEEN_KEY, String(Date.now())); } catch { /* storage optional */ }
+      if (!event.ports?.[0]) {
+        // Re-announcement on the existing channel (APK 1.0.7+ on resume):
+        // no new port crosses, the current one stays valid. Restore the
+        // native state a navigation/sign-in may have dropped and retry
+        // enrollment for a signed-in, unlinked user.
+        if (!port.current) { reportJourney("bridge_not_ready"); return; }
+        nativeReady = true;
+        if (pausedCode !== "PERMISSION_DENIED" && pausedCode !== "ACCOUNT_OPT_OUT") {
+          paused = false; pausedCode = null; retries = 0;
+        }
+        reportJourney("native_ready");
+        if (identity.current.id) reportJourney("signed_in");
+        window.dispatchEvent(new Event("artoro-native-change"));
+        void sync.current();
+        return;
+      }
       clearTimeout(deadline); clearTimeout(retry); retry = undefined; retries = 0;
       paused = false; pausedCode = null; nativeReady = true; linkedUser = null; recordOpen(); recordPushStage("native_ready");
       reportedStages.clear(); // a fresh app launch may re-report its stages
@@ -292,10 +353,18 @@ export default function ArtoroNativeBridge() {
       if (paused && pausedCode && (TRANSIENT_CODES.has(pausedCode) || RECOVERABLE_ON_RETURN.has(pausedCode))) {
         paused = false; pausedCode = null; retries = 0;
       }
+      // Signed in inside the app but not linked: focus/identity return is
+      // itself a retry trigger, even if an earlier pause had no code.
+      if (nativeReady && identity.current.id && linked !== identity.current.id && !pending
+          && pausedCode !== "PERMISSION_DENIED" && pausedCode !== "ACCOUNT_OPT_OUT") {
+        paused = false; pausedCode = null; retries = 0;
+      }
       void sync.current();
     };
+    const retryLink = () => { recover(); };
     window.addEventListener("focus", recover);
     window.addEventListener("online", recover);
+    window.addEventListener("artoro-retry-link", retryLink);
     const visibility = () => { if (document.visibilityState === "visible") recover(); };
     document.addEventListener("visibilitychange", visibility);
     return () => {
@@ -304,6 +373,7 @@ export default function ArtoroNativeBridge() {
       window.removeEventListener("artoro-signout-failed", resume);
       window.removeEventListener("artoro-enable-current", activate);
       window.removeEventListener("artoro-disable-current", disable);
+      window.removeEventListener("artoro-retry-link", retryLink);
       stopped = true; window.removeEventListener("message", receive);
       window.removeEventListener("focus", recover); window.removeEventListener("online", recover);
       document.removeEventListener("visibilitychange", visibility);

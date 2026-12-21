@@ -115,6 +115,15 @@ export default function NativePushAccount() {
     };
   }, [loadStatus, user?.id]);
 
+  function retryLink() {
+    // Inside the app but bridge state was lost across navigation/sign-in:
+    // ask the bridge to retry enrollment, then reload so Android gets a
+    // NAVIGATION_FINISHED and re-announces readiness with a fresh port.
+    window.dispatchEvent(new Event("artoro-retry-link"));
+    setNotice("جاري إعادة ربط الجهاز…");
+    window.setTimeout(() => window.location.reload(), 600);
+  }
+
   function activateOnPhone() {
     const handled = !window.dispatchEvent(new Event("artoro-enable-current", { cancelable: true }));
     setNotice(handled ? "جاري ربط الجهاز. وافق على إذن الإشعارات لو ظهر لك." : "افتح التطبيق وانتظر اكتمال الاتصال، ثم جرّب تاني.");
@@ -224,23 +233,34 @@ export default function NativePushAccount() {
 
       {status?.enabled && !linked && (
         <div className="space-y-3 rounded-xl border border-zinc-500/60 p-3">
-          <p className="font-semibold">{phone.disabled ? "الإشعارات متوقفة على الجهاز ده" : phone.native ? "ربط الجهاز الحالي لسه مش متأكد" : "افتح تطبيق ARTORO على الموبايل لإدارة إشعاراته"}</p>
-          <ol className="list-decimal space-y-1 pr-5 text-sm leading-6">
-            <li>حمّل تطبيق ARTORO وافتحه على موبايلك.</li>
-            <li>سجّل الدخول بنفس الحساب.</li>
-            <li>وافق على الإشعارات لو ظهرلك طلب الإذن — التفعيل هيكمل لوحده.</li>
-          </ol>
+          <p className="font-semibold">{phone.disabled ? "الإشعارات متوقفة على الجهاز ده" : phone.native ? "ربط الجهاز الحالي لسه مش متأكد" : phone.seenRecently ? "الاتصال بالتطبيق اتقطع مؤقتًا" : "افتح تطبيق ARTORO على الموبايل لإدارة إشعاراته"}</p>
+          {phone.seenRecently && !phone.native && !phone.disabled ? (
+            <p className="text-sm leading-6">انت جوه التطبيق فعلًا، بس حالة الربط ضاعت أثناء التنقّل أو تسجيل الدخول. دوس إعادة المحاولة والربط هيكمل لوحده من غير خروج ودخول.</p>
+          ) : (
+            <ol className="list-decimal space-y-1 pr-5 text-sm leading-6">
+              <li>حمّل تطبيق ARTORO وافتحه على موبايلك.</li>
+              <li>سجّل الدخول بنفس الحساب.</li>
+              <li>وافق على الإشعارات لو ظهرلك طلب الإذن — التفعيل هيكمل لوحده.</li>
+            </ol>
+          )}
           <div className="flex flex-wrap gap-2">
             {phone.native && <button type="button" className={buttonClass} onClick={activateOnPhone}>
               تفعيل الإشعارات على الجهاز ده
             </button>}
-            <a
-              href={ANDROID_APK_URL}
-              onClick={() => trackApkDownload("profile_notifications")}
-              className="inline-flex min-h-11 items-center rounded-xl border border-zinc-500 px-4 py-2 text-sm font-semibold"
-            >
-              تحميل تطبيق ARTORO
-            </a>
+            {phone.seenRecently && !phone.native && !phone.disabled && (
+              <button type="button" className={buttonClass} onClick={retryLink}>
+                إعادة محاولة ربط الجهاز
+              </button>
+            )}
+            {!phone.seenRecently && (
+              <a
+                href={ANDROID_APK_URL}
+                onClick={() => trackApkDownload("profile_notifications")}
+                className="inline-flex min-h-11 items-center rounded-xl border border-zinc-500 px-4 py-2 text-sm font-semibold"
+              >
+                تحميل تطبيق ARTORO
+              </a>
+            )}
           </div>
         </div>
       )}

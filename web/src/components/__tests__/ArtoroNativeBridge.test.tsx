@@ -227,3 +227,70 @@ test("account opt-out from the server pauses without retrying", async () => {
     expect(diagnosticEvents()).toContain("grant_failed:ACCOUNT_OPT_OUT");
   } finally { jest.useRealTimers(); }
 });
+
+test("re-announced ready without a new port restores native state and retries enrollment", async () => {
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: "A".repeat(43) }) });
+  render(<ArtoroNativeBridge />);
+  const channel = connectPhone();
+  await act(async () => {});
+  expect(enrollFetches()).toHaveLength(1);
+  // Transient failure pauses into the bounded retry schedule.
+  channel.onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+    type: "artoro.enrolled", requestId: "request-1", ok: false, errorCode: "BRIDGE_TIMEOUT",
+  }) }));
+  // APK 1.0.7+ re-announces on resume over the existing channel: the
+  // ready string arrives with no port and must re-drive enrollment.
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", {
+      origin: "https://egxbots.com", data: "artoro.native.ready.v1", ports: [],
+    }));
+  });
+  await waitFor(() => expect(enrollFetches()).toHaveLength(2));
+  expect(nativeLinkState("owner").native).toBe(true);
+  expect(nativeLinkState("owner").seenRecently).toBe(true);
+});
+
+test("stuck signingOut clears for a signed-in identity and enrollment resumes", async () => {
+  jest.useFakeTimers();
+  try {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: "A".repeat(43) }) });
+    render(<ArtoroNativeBridge />);
+    connectPhone();
+    await act(async () => {});
+    expect(enrollFetches()).toHaveLength(1);
+    // Sign-out starts but identity never passes through "no user"
+    // (same account signs straight back in): the flag used to stick.
+    window.dispatchEvent(new Event("artoro-local-signout"));
+    await act(async () => { await jest.advanceTimersByTimeAsync(31000); });
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => {});
+    expect(enrollFetches()).toHaveLength(2);
+    expect(diagnosticEvents()).toContain("signout_stuck_recovered");
+  } finally { jest.useRealTimers(); }
+});
+
+test("local opt-out and lost bridge leave journey diagnostics", async () => {
+  localStorage.setItem("artoro:push:phone:owner", "off");
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: "A".repeat(43) }) });
+  render(<ArtoroNativeBridge />);
+  connectPhone();
+  await act(async () => {});
+  expect(enrollFetches()).toHaveLength(0);
+  expect(diagnosticEvents()).toContain("local_opt_out:ACCOUNT_OPT_OUT");
+});
+
+test("bridge_not_ready is recorded only for installs seen natively recently", async () => {
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: "A".repeat(43) }) });
+  const view = render(<ArtoroNativeBridge />);
+  await act(async () => {});
+  // Ordinary browser: signed in, never native — no diagnostic, no enroll.
+  expect(diagnosticEvents()).not.toContain("bridge_not_ready");
+  expect(enrollFetches()).toHaveLength(0);
+  view.unmount();
+  // Same install after a native announcement, bridge state lost on
+  // remount: the silent exit is now recorded.
+  localStorage.setItem("artoro_native_ready_at", String(Date.now()));
+  render(<ArtoroNativeBridge />);
+  await act(async () => {});
+  expect(diagnosticEvents()).toContain("bridge_not_ready");
+});

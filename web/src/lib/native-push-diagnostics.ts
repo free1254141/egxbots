@@ -71,6 +71,16 @@ export const JOURNEY_EVENTS = [
   "native_timeout",
   "network_error",
   "device_unregistered",
+  // Silent-exit reasons from the web bridge sync: every path that used to
+  // return without requesting enrollment now leaves a recorded reason, so
+  // an unlinked device is diagnosable from the attempt history alone.
+  "local_opt_out",
+  "bridge_not_ready",
+  "signing_out",
+  "signout_stuck_recovered",
+  "sync_paused",
+  "already_linked",
+  "signed_out",
 ] as const;
 export type JourneyEvent = (typeof JOURNEY_EVENTS)[number];
 
