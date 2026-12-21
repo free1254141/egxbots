@@ -66,7 +66,9 @@ public class LauncherActivity
                 nativeBridge = Class.forName("com.egxbots.artoro.push.NativePushBridge")
                         .getConstructor(android.app.Activity.class, Uri.class)
                         .newInstance(this, getLaunchingUrl());
-            } catch (ReflectiveOperationException error) {
+            } catch (Throwable error) {
+                // LinkageError (missing/mismatched library class) must not
+                // crash launch; fall back to the plain TWA.
                 try { super.launchTwa(); } catch (Throwable ignored) { finish(); }
             }
         }
