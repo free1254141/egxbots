@@ -254,6 +254,41 @@ def _extract_message_answer_stages(role: Optional[str], meta: Dict[str, Any]) ->
     ]
 
 
+def _merge_history_with_persisted(session_id, user_id, client_history):
+    """Restore conversation context from ai_chat_messages and merge with the
+    client-supplied history. The client cache can lose a turn (e.g. an
+    unpersisted exchange erased by a history sync), which breaks short
+    follow-ups like «خليه ١٠». Persisted turns are authoritative order;
+    client-only turns (newest, not yet persisted) are appended."""
+    client = [m for m in (client_history or []) if isinstance(m, dict) and m.get("content")]
+    if not session_id or not user_id or user_id == "00000000-0000-0000-0000-000000000000":
+        return client
+    try:
+        _init_supabase()
+        from api import stock_ai as _sa
+        sb = _sa.supabase
+        if sb is None:
+            return client
+        rows = (sb.from_("ai_chat_messages").select("role,content,created_at")
+                .eq("session_id", session_id).eq("user_id", user_id)
+                .order("created_at", desc=True).limit(24).execute()).data or []
+        persisted = [{"role": r.get("role"), "content": r.get("content")}
+                     for r in reversed(rows) if r.get("content") and r.get("role") in ("user", "assistant")]
+    except Exception as e:
+        logger.warning(f"[agentic_chat] history merge skipped: {e}")
+        return client
+    if not persisted:
+        return client
+    seen = {(m["role"], str(m["content"]).strip()) for m in persisted}
+    merged = list(persisted)
+    for m in client:
+        key = (m.get("role"), str(m.get("content") or "").strip())
+        if key not in seen:
+            merged.append({"role": m.get("role"), "content": m.get("content")})
+            seen.add(key)
+    return merged[-24:]
+
+
 def _persist_message_background(
     session_id: str,
     user_id: Optional[str],
@@ -781,7 +816,7 @@ async def chat_stream_endpoint(
                 yield f"data: {json.dumps({'type': 'image_urls', 'image_urls': prepared_images}, ensure_ascii=False)}\n\n"
             async for sse_chunk in run_agentic_chat_stream(
                 message=user_msg,
-                history=body.history,
+                history=_merge_history_with_persisted(session_id, verified_user_id, body.history),
                 images=pipeline_images,
                 session_id=session_id,
                 user_id=verified_user_id,
@@ -833,7 +868,9 @@ async def chat_stream_endpoint(
             )
 
             # Persist after stream completes (skip for benchmark load tests)
-            if final_reply and session_id and verified_user_id != "00000000-0000-0000-0000-000000000000":
+            if session_id and verified_user_id != "00000000-0000-0000-0000-000000000000":
+                if not final_reply:
+                    final_reply = "تعذّر إكمال الرد السابق؛ أعد صياغة الطلب وسأنفّذه."
                 asyncio.create_task(
                     asyncio.to_thread(
                         _persist_message_background,
@@ -878,7 +915,7 @@ async def chat_stream_endpoint(
         t_req_start = time.time()
         async for sse_chunk in run_agentic_chat_stream(
             message=user_msg,
-            history=body.history,
+            history=_merge_history_with_persisted(session_id, verified_user_id, body.history),
             images=pipeline_images,
             session_id=session_id,
             user_id=verified_user_id,

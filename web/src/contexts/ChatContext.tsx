@@ -1343,6 +1343,20 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                 }
 
                 let mergedHistory: ChatMessage[] = mergedLatest;
+                // Preserve local-only turns newer than the newest server message:
+                // an exchange the server failed to persist must not be erased by
+                // this sync, or the next short follow-up loses its context.
+                {
+                    const serverKeys = new Set(mergedLatest.map(m => `${m.role}:${(m.content || "").trim()}`));
+                    const newestServerTs = mergedLatest.reduce((mx, m) => Math.max(mx, m.timestamp || 0), 0);
+                    const localOnly = latestExisting.filter(m =>
+                        !m.isStreaming && (m.content || "").trim() &&
+                        (m.timestamp || 0) > newestServerTs &&
+                        !serverKeys.has(`${m.role}:${(m.content || "").trim()}`));
+                    if (localOnly.length > 0) {
+                        mergedHistory = orderChatMessages([...mergedHistory, ...localOnly]);
+                    }
+                }
                 if (sessionLoadedOlderRef.current[sessionId] && latestExisting.length > 0) {
                     const latestKeys = new Set(mergedLatest.map(_msgStableKey));
                     const oldestLatestTs = mergedLatest[0]?.timestamp ?? Infinity;
