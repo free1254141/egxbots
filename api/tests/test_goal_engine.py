@@ -38,6 +38,7 @@ class GoalEngineTests(unittest.TestCase):
 
             def select(self, *args): return self
             def eq(self, key, value): self.filters.append((key, value)); return self
+            def lte(self, key, value): return self
             def limit(self, limit): return self
             def order(self, *args, **kwargs): return self
             def insert(self, payload): self.payload = payload; self.action = "insert"; return self

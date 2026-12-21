@@ -75,7 +75,12 @@ export async function POST(req: NextRequest) {
     const db = getSupabaseServiceClient();
     const journey = async (event: string, code?: PushFailureCode) => {
       // Best-effort funnel diagnostics; never fail enrollment for a log row.
-      try { await recordJourneyEvent(db, { visitorId: body.visitor_id, event, code }); } catch { /* ignore */ }
+      // `device` is the optional allowlisted app/Android/model facts the
+      // native bridge handed the web layer (absent on old APKs); it is
+      // sanitized in recordJourneyEvent and never carries ids or tokens.
+      try {
+        await recordJourneyEvent(db, { visitorId: body.visitor_id, event, code, device: body.device });
+      } catch { /* ignore */ }
     };
 
     if (body.action === "diagnostic") {
@@ -85,7 +90,7 @@ export async function POST(req: NextRequest) {
       const origin = req.headers.get("origin");
       if (origin && origin !== req.nextUrl.origin) return reply({ error: "bad_origin" }, 403);
       const recorded = await recordJourneyEvent(db, {
-        visitorId: body.visitor_id, event: body.event, code: body.code,
+        visitorId: body.visitor_id, event: body.event, code: body.code, device: body.device,
       }).catch(() => false);
       return recorded ? reply({ ok: true }) : reply({ error: "bad_request" }, 400);
     }

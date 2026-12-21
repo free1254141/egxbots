@@ -116,24 +116,16 @@ def manage_goal(sb: Any, user_id: Optional[str], operation: str, *, goal_id: Opt
             # Compare against the latest observation at least 7 days old, not
             # merely the previous one: with daily measurements the previous
             # row is ~1 day old, so a latest-row comparison could never
-            # detect a week without improvement.
+            # detect a week without improvement. Fetch that reference row
+            # directly: scanning only the newest N rows would miss it when
+            # measurements are denser than N per week.
             now_utc = datetime.now(timezone.utc)
             cutoff = now_utc - timedelta(days=7)
-            history = (sb.from_("goal_observations").select("measured_at,progress_pct")
-                       .eq("goal_id", goal_id).eq("user_id", user_id)
-                       .order("measured_at", desc=True).limit(60).execute()).data or []
-            week_ago = None
-            for obs in history:
-                try:
-                    measured = datetime.fromisoformat(
-                        str(obs["measured_at"]).replace("Z", "+00:00"))
-                except (TypeError, ValueError):
-                    continue
-                if measured.tzinfo is None:
-                    measured = measured.replace(tzinfo=timezone.utc)
-                if measured <= cutoff:
-                    week_ago = obs
-                    break
+            reference = (sb.from_("goal_observations").select("measured_at,progress_pct")
+                         .eq("goal_id", goal_id).eq("user_id", user_id)
+                         .lte("measured_at", cutoff.isoformat())
+                         .order("measured_at", desc=True).limit(1).execute()).data or []
+            week_ago = reference[0] if reference else None
             progress_7d_ago = float(week_ago["progress_pct"]) if week_ago else None
             if progress_7d_ago is None:
                 # No observation that old: fall back to goal creation when

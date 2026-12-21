@@ -9,8 +9,14 @@ from api import scheduled_automations_worker as worker
 
 # ---------------------------------------------------------------- goals
 class _Query:
+    """Fake query honoring lte/order/limit so dense-history tests exercise
+    the same row selection the database would perform."""
+
     def __init__(self, sb, table):
         self.sb, self.table = sb, table
+        self._lte = []
+        self._order = None
+        self._limit = None
 
     def select(self, *a, **k):
         return self
@@ -18,10 +24,16 @@ class _Query:
     def eq(self, *a, **k):
         return self
 
-    def order(self, *a, **k):
+    def lte(self, column, value):
+        self._lte.append((column, value))
         return self
 
-    def limit(self, *a, **k):
+    def order(self, column, desc=False):
+        self._order = (column, desc)
+        return self
+
+    def limit(self, count):
+        self._limit = count
         return self
 
     def insert(self, row):
@@ -36,7 +48,20 @@ class _Query:
         class R:
             pass
         r = R()
-        r.data = self.sb.data.get(self.table, [])
+        rows = list(self.sb.data.get(self.table, []))
+
+        def _ts(value):
+            parsed = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
+
+        for column, value in self._lte:
+            rows = [row for row in rows if _ts(row[column]) <= _ts(value)]
+        if self._order:
+            column, desc = self._order
+            rows.sort(key=lambda row: _ts(row[column]), reverse=desc)
+        if self._limit is not None:
+            rows = rows[: self._limit]
+        r.data = rows
         return r
 
 
@@ -75,6 +100,21 @@ def test_goal_stalled_detected_with_daily_measurements():
     # Daily measurements: latest is yesterday, but a week ago progress was
     # already 50% and it has not improved since.
     obs = [_obs(d, 50.0) for d in range(1, 10)]
+    sb, gid = _goal_sb(obs, cash=1000.0)  # progress = 50%
+    res = goals.manage_goal(sb, "u1", "evaluate", goal_id=gid)
+    assert res["status"] == "success"
+    assert res["progress_7d_ago_pct"] == 50.0
+    assert res["progress_delta_7d_pct"] == 0.0
+    assert res["review_needed"] is True
+
+
+def test_goal_reference_found_beyond_60_recent_measurements():
+    # More than 60 measurements inside the last week must not hide the
+    # >=7-day-old reference row: the newest row at/before the cutoff is
+    # the 8-day-old 50% one (not the 14-day-old 10%, and not the 0%
+    # creation fallback), so a stalled goal is still flagged.
+    obs = [_obs(hours / 24, 50.0) for hours in range(1, 71)]  # 70 rows, <3 days old
+    obs += [_obs(8, 50.0), _obs(14, 10.0)]
     sb, gid = _goal_sb(obs, cash=1000.0)  # progress = 50%
     res = goals.manage_goal(sb, "u1", "evaluate", goal_id=gid)
     assert res["status"] == "success"

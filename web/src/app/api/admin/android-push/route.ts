@@ -3,7 +3,7 @@ import { requireAdmin } from "@/lib/admin-auth";
 import { firebasePushStatus } from "@/lib/firebase-push";
 import { dispatchToDevices, pushEventExists, type PushDevice, type PushEventLog } from "@/lib/native-push-events";
 import { listNativeDevices } from "@/lib/native-push-store";
-import { JOURNEY_COUNTRY, summarizeJourney } from "@/lib/native-push-diagnostics";
+import { JOURNEY_COUNTRY, listRecentAttempts, summarizeJourney } from "@/lib/native-push-diagnostics";
 import { getSupabaseServiceClient } from "@/lib/supabase/route-data";
 
 export const runtime = "nodejs";
@@ -33,7 +33,7 @@ export async function GET(req: NextRequest) {
     if (auth instanceof Response) return auth;
     const db = getSupabaseServiceClient();
     const cutoff = new Date(Date.now() - ACTIVE_DAYS * 86_400_000).toISOString();
-    const [allDevices, eventsRes, apkRes, opens, stages, journeyRes] = await Promise.all([
+    const [allDevices, eventsRes, apkRes, opens, stages, journeyRes, attempts] = await Promise.all([
       listNativeDevices(db),
       db.from("market_cache").select("payload,computed_at").eq("country", "ARTORO_PUSH")
         .like("cache_key", "artoro_push_event_%").order("computed_at", { ascending: false }).limit(100),
@@ -45,6 +45,8 @@ export async function GET(req: NextRequest) {
         .order("computed_at", { ascending: false }).limit(2000),
       db.from("market_cache").select("payload").eq("country", JOURNEY_COUNTRY)
         .order("computed_at", { ascending: false }).limit(2000),
+      // Attempt history; `available: false` until its migration is applied.
+      listRecentAttempts(db, 100),
     ]);
     const devices = allDevices
       .sort((a, b) => String(b.seen_at).localeCompare(String(a.seen_at)))
@@ -123,6 +125,7 @@ export async function GET(req: NextRequest) {
         limited: (stages.data || []).length === 2000,
       },
       journey: journeyRes.error ? null : summarizeJourney(journeyRes.data || []),
+      attempts,
       devices,
       events: events.slice(0, 60),
     });

@@ -2,7 +2,9 @@ package com.egxbots.artoro.push;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.util.AtomicFile;
 import android.util.Base64;
 import com.google.firebase.messaging.FirebaseMessaging;
@@ -30,8 +32,10 @@ import java.util.concurrent.TimeoutException;
  * TOKEN_TIMEOUT, NETWORK_ERROR, GRANT_EXPIRED, ...) instead of a bare 0, so
  * the web bridge can retry transient failures, respect permission denial,
  * and report which stage of the device journey actually broke. Journey
- * reports contain only a random install id, the stage and the failure code:
- * never the FCM token, the enrollment grant or the device secret.
+ * reports contain only a random install id, the stage, the failure code and
+ * non-sensitive device facts (app version, Android version, phone
+ * make/model): never the FCM token, the enrollment grant, the device
+ * secret, or any hardware/user identifier.
  */
 public final class NativePushLink {
     private static final String ENDPOINT = "https://egxbots.com/api/android-push/native";
@@ -151,7 +155,46 @@ public final class NativePushLink {
         return "NETWORK_ERROR";
     }
 
-    // --- Journey diagnostics (stage + failure code only, no secrets) ---
+    // --- Journey diagnostics (stage + failure code + device facts, no secrets) ---
+
+    private static String truncate(String value, int maxLength) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null
+                : trimmed.length() > maxLength ? trimmed.substring(0, maxLength) : trimmed;
+    }
+
+    /**
+     * App version, Android version and phone make/model for diagnostics, so
+     * a failure can be tied to e.g. "1.0.4 on Android 13, samsung SM-A145F".
+     * Field names and length caps mirror web/src/lib/native-push-device.ts,
+     * which re-sanitizes everything server-side; older web builds ignore
+     * the extra object entirely. No serial, Android ID, IMEI or user id.
+     */
+    static JSONObject deviceInfo(Context ctx) {
+        JSONObject device = new JSONObject();
+        try {
+            String appVersion = null;
+            long appVersionCode = 0;
+            try {
+                PackageInfo info = ctx.getPackageManager()
+                        .getPackageInfo(ctx.getPackageName(), 0);
+                appVersion = info.versionName;
+                appVersionCode = Build.VERSION.SDK_INT >= 28
+                        ? info.getLongVersionCode() : info.versionCode;
+            } catch (Exception ignored) { /* version facts are best-effort */ }
+            if (truncate(appVersion, 32) != null) device.put("app_version", truncate(appVersion, 32));
+            if (appVersionCode > 0 && appVersionCode <= Integer.MAX_VALUE)
+                device.put("app_version_code", appVersionCode);
+            if (truncate(Build.VERSION.RELEASE, 16) != null)
+                device.put("android_version", truncate(Build.VERSION.RELEASE, 16));
+            device.put("android_sdk", Build.VERSION.SDK_INT);
+            if (truncate(Build.MANUFACTURER, 48) != null)
+                device.put("manufacturer", truncate(Build.MANUFACTURER, 48));
+            if (truncate(Build.MODEL, 64) != null) device.put("model", truncate(Build.MODEL, 64));
+        } catch (Exception ignored) { /* diagnostics must never break enrollment */ }
+        return device;
+    }
 
     private static String installId(Context ctx) {
         SharedPreferences prefs = ctx.getSharedPreferences(JOURNEY_PREFS, Context.MODE_PRIVATE);
@@ -170,7 +213,8 @@ public final class NativePushLink {
             try {
                 JSONObject body = new JSONObject()
                         .put("visitor_id", installId(app))
-                        .put("event", event);
+                        .put("event", event)
+                        .put("device", deviceInfo(app));
                 if (code != null) body.put("code", code);
                 Response response = post(body, "diagnostic", null, null, null);
                 if (response.status == 200 && "app_first_open".equals(event)) {

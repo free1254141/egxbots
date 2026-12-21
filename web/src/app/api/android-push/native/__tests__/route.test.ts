@@ -161,6 +161,67 @@ test("diagnostic action stores allowlisted journey stages only", async () => {
   expect(foreign.status).toBe(403);
 });
 
+test("diagnostic action stores sanitized device facts and appends attempt history", async () => {
+  const upsert = jest.fn().mockResolvedValue({ error: null });
+  const rpc = jest.fn().mockResolvedValue({ error: null });
+  mockDb.mockReturnValue({ from: () => ({ upsert }), rpc });
+  const device = {
+    app_version: "1.0.5", app_version_code: 5, android_version: "14",
+    android_sdk: 34, manufacturer: "samsung", model: "SM-A145F",
+    token: "fcm-secret", user_id: "owner",
+  };
+  const ok = await post({
+    action: "diagnostic", visitor_id: "install-12345678",
+    event: "registration_failed", code: "TOKEN_TIMEOUT", device,
+  }, "");
+  expect(ok.status).toBe(200);
+  const row = upsert.mock.calls[0][0];
+  expect(row.payload.device).toEqual({
+    app_version: "1.0.5", app_version_code: 5, android_version: "14",
+    android_sdk: 34, manufacturer: "samsung", model: "SM-A145F",
+  });
+  expect(JSON.stringify(row)).not.toContain("fcm-secret");
+  expect(rpc).toHaveBeenCalledWith("artoro_push_record_attempt", expect.objectContaining({
+    p_event: "registration_failed", p_code: "TOKEN_TIMEOUT",
+    p_app_version: "1.0.5", p_model: "SM-A145F",
+  }));
+
+  // History table not installed yet: diagnostic still succeeds on the
+  // funnel counter alone.
+  rpc.mockResolvedValue({ error: { code: "PGRST202", message: "function not found" } });
+  const fallback = await post({
+    action: "diagnostic", visitor_id: "install-12345678", event: "native_ready", device,
+  }, "");
+  expect(fallback.status).toBe(200);
+
+  // Old APK without device facts keeps working unchanged.
+  const legacy = await post({
+    action: "diagnostic", visitor_id: "install-12345678", event: "native_ready",
+  }, "");
+  expect(legacy.status).toBe(200);
+  expect(upsert.mock.calls.at(-1)[0].payload).not.toHaveProperty("device");
+});
+
+test("pair journey records the device facts the web bridge forwarded", async () => {
+  const upsert = jest.fn().mockResolvedValue({ error: null });
+  const rpc = jest.fn().mockResolvedValue({ error: null });
+  mockDb.mockReturnValue({ from: () => ({ upsert }), rpc });
+  const response = await post({
+    action: "pair", visitor_id: "install-12345678",
+    device: { app_version: "1.0.5", android_version: "13", manufacturer: "Xiaomi", model: "Redmi Note 13" },
+  });
+  expect(response.status).toBe(200);
+  const journeyRow = upsert.mock.calls.map(([row]) => row)
+    .find((row) => row.country === "ARTORO_PUSH_JOURNEY");
+  expect(journeyRow.payload).toMatchObject({
+    event: "grant_issued",
+    device: { app_version: "1.0.5", android_version: "13", manufacturer: "Xiaomi", model: "Redmi Note 13" },
+  });
+  expect(rpc).toHaveBeenCalledWith("artoro_push_record_attempt", expect.objectContaining({
+    p_event: "grant_issued", p_app_version: "1.0.5", p_model: "Redmi Note 13",
+  }));
+});
+
 test("failures carry stable error_code alongside legacy error", async () => {
   const select = jest.fn().mockResolvedValue({ data: [], error: null });
   const gt = jest.fn().mockReturnValue({ select });

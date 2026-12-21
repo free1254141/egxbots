@@ -156,6 +156,64 @@ test("transient native failure retries with a fresh grant; permission denial doe
   } finally { jest.useRealTimers(); }
 });
 
+test("native device facts ride along diagnostics and pairing, sanitized", async () => {
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: "A".repeat(43) }) });
+  render(<ArtoroNativeBridge />);
+  // New APKs send device facts just before the ready string; extra fields
+  // a hostile/buggy bridge might add must never be forwarded.
+  window.dispatchEvent(new MessageEvent("message", {
+    origin: "https://egxbots.com",
+    data: JSON.stringify({
+      type: "artoro.native.device.v1",
+      device: {
+        app_version: "1.0.5", app_version_code: 5, android_version: "14",
+        android_sdk: 34, manufacturer: "samsung", model: "SM-A145F",
+        token: "fcm-secret", user_id: "owner", serial: "R5CX123",
+      },
+    }),
+    ports: [],
+  }));
+  const channel = connectPhone();
+  await waitFor(() => expect(enrollFetches()).toHaveLength(1));
+  const bodies = (global.fetch as jest.Mock).mock.calls
+    .map(([, init]) => { try { return JSON.parse(init?.body || "{}"); } catch { return {}; } });
+  const expectedDevice = {
+    app_version: "1.0.5", app_version_code: 5, android_version: "14",
+    android_sdk: 34, manufacturer: "samsung", model: "SM-A145F",
+  };
+  expect(bodies.find((body) => body.action === "diagnostic" && body.event === "native_ready")?.device)
+    .toEqual(expectedDevice);
+  expect(bodies.find((body) => body.action === "pair")?.device).toEqual(expectedDevice);
+  expect(JSON.stringify(bodies)).not.toContain("fcm-secret");
+  expect(JSON.stringify(bodies)).not.toContain("R5CX123");
+
+  channel.onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+    type: "artoro.enrolled", requestId: "request-1", ok: true, tokenOk: true,
+  }) }));
+  const after = (global.fetch as jest.Mock).mock.calls
+    .map(([, init]) => { try { return JSON.parse(init?.body || "{}"); } catch { return {}; } });
+  expect(after.find((body) => body.action === "diagnostic" && body.event === "linked")?.device)
+    .toEqual(expectedDevice);
+});
+
+test("enrollment reply device facts are the fallback when the device message is missed", async () => {
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: "A".repeat(43) }) });
+  render(<ArtoroNativeBridge />);
+  const channel = connectPhone();
+  await waitFor(() => expect(enrollFetches()).toHaveLength(1));
+  channel.onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+    type: "artoro.enrolled", requestId: "request-1", ok: true, tokenOk: true,
+    device: { app_version: "1.0.5", android_version: "13", manufacturer: "Xiaomi", model: "Redmi Note 13" },
+  }) }));
+  const bodies = (global.fetch as jest.Mock).mock.calls
+    .map(([, init]) => { try { return JSON.parse(init?.body || "{}"); } catch { return {}; } });
+  expect(bodies.find((body) => body.action === "diagnostic" && body.event === "linked")?.device)
+    .toEqual({ app_version: "1.0.5", android_version: "13", manufacturer: "Xiaomi", model: "Redmi Note 13" });
+  // Reports sent before the reply (old-APK style ready) carried no device.
+  expect(bodies.find((body) => body.action === "diagnostic" && body.event === "native_ready"))
+    .not.toHaveProperty("device");
+});
+
 test("account opt-out from the server pauses without retrying", async () => {
   jest.useFakeTimers();
   try {

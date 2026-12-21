@@ -57,7 +57,18 @@ public final class NativePushBridge {
             if (event == NAVIGATION_FINISHED) { loaded = true; channel(); }
         }
         @Override public void onMessageChannelReady(Bundle extras) {
-            if (validated && session != null) session.postMessage("artoro.native.ready.v1", null);
+            if (!validated || session == null) return;
+            // Device facts (app/Android version, make/model) go first so the
+            // web layer can attach them to its first journey reports. Older
+            // web builds ignore this message and still act on the ready
+            // string, so a new APK never breaks against an old deployment.
+            try {
+                session.postMessage(new JSONObject()
+                        .put("type", "artoro.native.device.v1")
+                        .put("device", NativePushLink.deviceInfo(activity.getApplicationContext()))
+                        .toString(), null);
+            } catch (Exception ignored) { /* diagnostics only */ }
+            session.postMessage("artoro.native.ready.v1", null);
         }
         @Override public void onPostMessage(String message, Bundle extras) {
             if (!validated || message.length() > 512) return;
@@ -98,7 +109,8 @@ public final class NativePushBridge {
                     try {
                         JSONObject reply = new JSONObject().put("type", "artoro.enrolled")
                                 .put("requestId", id).put("ok", status == 200)
-                                .put("tokenOk", tokenOk);
+                                .put("tokenOk", tokenOk)
+                                .put("device", NativePushLink.deviceInfo(activity.getApplicationContext()));
                         if (errorCode != null) reply.put("errorCode", errorCode);
                         session.postMessage(reply.toString(), null);
                     } catch (Exception ignored) {}
@@ -132,7 +144,9 @@ public final class NativePushBridge {
         if (pending != null && session != null) {
             try { session.postMessage(new JSONObject().put("type", "artoro.enrolled")
                     .put("requestId", requestId).put("ok", false)
-                    .put("errorCode", errorCode).toString(), null); }
+                    .put("errorCode", errorCode)
+                    .put("device", NativePushLink.deviceInfo(activity.getApplicationContext()))
+                    .toString(), null); }
             catch (Exception ignored) {}
         }
         pending = null;

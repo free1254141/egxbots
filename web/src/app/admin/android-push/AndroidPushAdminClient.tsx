@@ -30,10 +30,59 @@ type AdminData = {
     recent: Array<{ at: string | null; source: string; day: string }>;
   };
   enrollment_diagnostics?: { available: boolean; limited: boolean; recent: Array<{ stage: string; day: string; at: string }> };
-  journey?: { stages: Record<string, number>; failures: Record<string, number>; installs: number } | null;
+  journey?: {
+    stages: Record<string, number>;
+    failures: Record<string, number>;
+    installs: number;
+    devices?: {
+      installs_with_device: number;
+      app_versions: Record<string, number>;
+      android_versions: Record<string, number>;
+      manufacturers: Record<string, number>;
+      models: Record<string, number>;
+    };
+  } | null;
+  attempts?: {
+    available: boolean;
+    recent: Array<{
+      visitor: string;
+      event: string;
+      code?: string;
+      device?: {
+        app_version?: string;
+        app_version_code?: number;
+        android_version?: string;
+        android_sdk?: number;
+        manufacturer?: string;
+        model?: string;
+      };
+      attempt_count: number;
+      first_at: string;
+      last_at: string;
+    }>;
+  };
   devices: AdminDevice[];
   events: AdminEvent[];
 };
+
+function deviceLabel(device?: {
+  app_version?: string;
+  android_version?: string;
+  manufacturer?: string;
+  model?: string;
+}) {
+  if (!device) return "—";
+  const phone = [device.manufacturer, device.model].filter(Boolean).join(" ");
+  const versions = [
+    device.app_version ? `تطبيق ${device.app_version}` : "",
+    device.android_version ? `Android ${device.android_version}` : "",
+  ].filter(Boolean).join(" · ");
+  return [phone, versions].filter(Boolean).join(" — ") || "—";
+}
+
+function topEntries(map?: Record<string, number>, limit = 12) {
+  return Object.entries(map || {}).sort((a, b) => b[1] - a[1]).slice(0, limit);
+}
 
 function fmt(value?: string | null) {
   if (!value) return "—";
@@ -235,8 +284,67 @@ export default function AndroidPushAdminClient() {
                       ))}
                     </div>
                   )}
+                  {data.journey.devices && (
+                    <div className="space-y-2">
+                      <p className="text-xs opacity-70">
+                        أجهزة بلّغت عن نسختها وموديلها: {data.journey.devices.installs_with_device} من {data.journey.installs} تثبيت
+                        (النسخ القديمة قبل APK 1.0.5 ما بتبعتش البيانات دي).
+                      </p>
+                      {([
+                        ["نسخة التطبيق", data.journey.devices.app_versions],
+                        ["نسخة Android", data.journey.devices.android_versions],
+                        ["الموديل", data.journey.devices.models],
+                      ] as Array<[string, Record<string, number>]>).map(([label, map]) => (
+                        topEntries(map).length > 0 && (
+                          <div key={label} className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-black">{label}:</span>
+                            {topEntries(map).map(([value, count]) => (
+                              <span key={value} className="rounded-full border px-2 py-1" dir="ltr">{value}: {count}</span>
+                            ))}
+                          </div>
+                        )
+                      ))}
+                    </div>
+                  )}
                 </>
               ) : <p className="text-xs">بيانات الرحلة غير متاحة.</p>}
+            </section>
+
+            <section className="space-y-3 rounded-2xl border-2 border-black p-4 dark:border-white">
+              <h2 className="font-black">تاريخ محاولات الربط</h2>
+              <p className="text-xs opacity-70">
+                كل محاولة بسجلها، والتكرار لنفس الجهاز والسبب خلال 15 دقيقة بيتحسب عدّاد في نفس السجل.
+                السجل بيحتفظ بآخر 200 محاولة لكل جهاز ولمدة 90 يوم.
+              </p>
+              {!data.attempts?.available ? (
+                <p className="text-xs">سجل المحاولات لسه مش مفعّل (جدول التشخيص ما اتطبقش على قاعدة البيانات بعد) — عدّاد الرحلة اللي فوق شغال عادي.</p>
+              ) : data.attempts.recent.length === 0 ? (
+                <p className="text-xs">مفيش محاولات مسجلة لسه.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-right text-xs">
+                    <thead className="opacity-70">
+                      <tr>
+                        <th className="p-2">آخر محاولة</th><th className="p-2">المرحلة</th>
+                        <th className="p-2">السبب</th><th className="p-2">مرات</th>
+                        <th className="p-2">الجهاز</th><th className="p-2">التثبيت</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.attempts.recent.map((attempt, index) => (
+                        <tr key={`${attempt.visitor}-${attempt.last_at}-${index}`} className="border-t border-black/20 dark:border-white/20">
+                          <td className="p-2 whitespace-nowrap">{fmt(attempt.last_at)}</td>
+                          <td className="p-2 font-mono" dir="ltr">{attempt.event}</td>
+                          <td className="p-2 font-mono" dir="ltr">{attempt.code || "—"}</td>
+                          <td className="p-2 font-mono" dir="ltr">{attempt.attempt_count}</td>
+                          <td className="p-2">{deviceLabel(attempt.device)}</td>
+                          <td className="p-2 font-mono" dir="ltr">{attempt.visitor.slice(0, 8)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </section>
 
             {Object.keys(data.summary.errors).length > 0 && (

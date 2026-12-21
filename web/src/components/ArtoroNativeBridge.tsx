@@ -2,10 +2,16 @@
 
 import { useEffect, useRef } from "react";
 import { recordPushStage } from "@/lib/native-push-telemetry";
+import { sanitizeDeviceInfo, type PushDeviceInfo } from "@/lib/native-push-device";
 import { useAuth } from "@/contexts/AuthContext";
 
 let linkedUser: string | null = null;
 let nativeReady = false;
+/** App/Android/model facts from the native bridge (APK 1.0.5+), attached to
+ * journey diagnostics so failures can be grouped by device. Old APKs never
+ * send them and every report simply omits the field. Never an identifier:
+ * no token, secret, user id or hardware id crosses this boundary. */
+let nativeDevice: PushDeviceInfo | null = null;
 const preferenceKey = (id: string) => "artoro:push:phone:" + id;
 function preference(id: string) {
   try { return localStorage.getItem(preferenceKey(id)); }
@@ -38,9 +44,9 @@ function visitorId(): string | null {
 }
 
 const reportedStages = new Set<string>();
-/** Best-effort journey diagnostics: stage + failure code only, never a
- * token, grant or user id. Deduped per page session; the server dedupes
- * per install. */
+/** Best-effort journey diagnostics: stage + failure code + sanitized device
+ * facts only, never a token, grant or user id. Deduped per page session;
+ * the server folds repeats per install into its attempt history. */
 function reportJourney(event: string, code?: string) {
   const key = event + ":" + (code || "");
   if (reportedStages.has(key)) return;
@@ -50,7 +56,11 @@ function reportJourney(event: string, code?: string) {
   void fetch("/api/android-push/native", {
     method: "POST", credentials: "omit", keepalive: true,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "diagnostic", visitor_id: visitor, event, ...(code ? { code } : {}) }),
+    body: JSON.stringify({
+      action: "diagnostic", visitor_id: visitor, event,
+      ...(code ? { code } : {}),
+      ...(nativeDevice ? { device: nativeDevice } : {}),
+    }),
   }).then(r => { if (!r.ok) reportedStages.delete(key); })
     .catch(() => { reportedStages.delete(key); });
 }
@@ -149,7 +159,10 @@ export default function ArtoroNativeBridge() {
         const response = await fetch("/api/android-push/native", {
           method: "POST", credentials: "same-origin", cache: "no-store",
           headers: { "Content-Type": "application/json" }, signal: controller.signal,
-          body: JSON.stringify({ action, visitor_id: visitorId() || undefined }),
+          body: JSON.stringify({
+            action, visitor_id: visitorId() || undefined,
+            ...(nativeDevice ? { device: nativeDevice } : {}),
+          }),
         });
         const result = await response.json?.().catch(() => ({})) ?? {};
         if (!response.ok) {
@@ -197,8 +210,22 @@ export default function ArtoroNativeBridge() {
       }
     };
     const receive = (event: MessageEvent) => {
-      if (event.origin !== "https://egxbots.com" || event.data !== "artoro.native.ready.v1" ||
-          !event.ports?.[0]) return;
+      if (event.origin !== "https://egxbots.com") return;
+      // Device facts arrive just before the ready string on new APKs, so
+      // the first journey reports already carry them. Old web builds ignore
+      // this message; old APKs never send it. Either way enrollment is
+      // driven only by the ready string below.
+      if (typeof event.data === "string" && event.data.length <= 1024
+          && event.data.includes("artoro.native.device.v1")) {
+        try {
+          const message = JSON.parse(event.data);
+          if (message?.type === "artoro.native.device.v1") {
+            nativeDevice = sanitizeDeviceInfo(message.device) ?? nativeDevice;
+          }
+        } catch { /* Unrecognized native message. */ }
+        return;
+      }
+      if (event.data !== "artoro.native.ready.v1" || !event.ports?.[0]) return;
       clearTimeout(deadline); clearTimeout(retry); retry = undefined; retries = 0;
       paused = false; pausedCode = null; nativeReady = true; linkedUser = null; recordOpen(); recordPushStage("native_ready");
       reportedStages.clear(); // a fresh app launch may re-report its stages
@@ -214,6 +241,9 @@ export default function ArtoroNativeBridge() {
           if (result.type !== "artoro.enrolled" || !pending || result.requestId !== pending.requestId ||
               pending.channel !== port.current || pending.user !== identity.current.id) return;
           clearTimeout(deadline);
+          // The enrollment reply repeats the device facts as a fallback if
+          // the pre-ready device message was missed.
+          nativeDevice = sanitizeDeviceInfo(result.device) ?? nativeDevice;
           const code = typeof result.errorCode === "string" ? result.errorCode : null;
           if (result.tokenOk === true) reportJourney("token_received");
           linked = result.ok === true ? pending.user : null;
@@ -269,7 +299,7 @@ export default function ArtoroNativeBridge() {
     const visibility = () => { if (document.visibilityState === "visible") recover(); };
     document.addEventListener("visibilitychange", visibility);
     return () => {
-      clearTimeout(deadline); clearTimeout(retry); nativeReady = false; linkedUser = null;
+      clearTimeout(deadline); clearTimeout(retry); nativeReady = false; linkedUser = null; nativeDevice = null;
       window.removeEventListener("artoro-local-signout", logout);
       window.removeEventListener("artoro-signout-failed", resume);
       window.removeEventListener("artoro-enable-current", activate);
