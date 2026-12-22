@@ -143,10 +143,16 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
 
 def _claims_completed_portfolio_write(reply: str) -> bool:
     """Output-side safety check; it does not classify the user's intent."""
+    text = reply or ""
+    # "تم تعديل متوسط X ... وحُفظ في محفظتك" slipped past the first
+    # pattern (تعديل/المتوسط were missing), letting a tool-free draft claim
+    # a saved average edit that never ran (live test 2026-12-22).
+    if re.search(r"(?:حُفظ|اتحفظ|محفوظ)\s+في\s+محفظتك", text):
+        return True
     return bool(re.search(
-        r"(?:تم|اتسجل|سجلت|أضفت|اضفت|خصمت|حذفت|بعت|اشتريت)\s+"
-        r"(?:تسجيل|إضافة|اضافة|تحديث|حذف|بيع|شراء|خصم|المركز|الصفقة|الكاش|الرصيد)",
-        reply or "", re.IGNORECASE,
+        r"(?:تم|اتسجل|سجلت|أضفت|اضفت|خصمت|حذفت|بعت|اشتريت|عدّلت|عدلت|غيّرت|غيرت|حدّثت|حدثت)\s+"
+        r"(?:تسجيل|إضافة|اضافة|تحديث|تعديل|حذف|بيع|شراء|خصم|المركز|الصفقة|الكاش|الرصيد|المتوسط|متوسط|الكمية|كمية|المحفظة|محفظتك)",
+        text, re.IGNORECASE,
     ))
 
 def _portfolio_write_confirmation(tool_payloads: List[Dict[str, Any]]) -> str:

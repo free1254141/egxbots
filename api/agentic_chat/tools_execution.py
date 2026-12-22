@@ -9348,10 +9348,15 @@ def _sync_manage_portfolio(
             }
         try:
             p_res = sb.from_("profiles").select("cash_balance").eq("id", user_id).limit(1).execute()
-            current_cash = _safe_float(p_res.data[0].get("cash_balance")) or 0.0 if p_res.data else 0.0
+            # Optimistic lock must compare the RAW stored value: cash can
+            # carry sub-cent fractions (e.g. 23097.385 from a compound
+            # trade), and rounding to cents before .eq() made every cash
+            # op fail with "تغير رصيد الكاش أثناء الطلب" (live 2026-12-22).
+            raw_cash = p_res.data[0].get("cash_balance") if p_res.data else 0.0
+            current_cash = _safe_float(raw_cash, 6) or 0.0
             cash_before, new_cash, shortfall = _compute_cash_mutation(op, current_cash, amount)
             cash_write = (sb.from_("profiles").update({"cash_balance": new_cash})
-                          .eq("id", user_id).eq("cash_balance", current_cash).execute())
+                          .eq("id", user_id).eq("cash_balance", raw_cash).execute())
             if not (cash_write.data or []):
                 return {"status": "error", "message": "تغير رصيد الكاش أثناء الطلب؛ لم أؤكد التعديل. راجع الرصيد وأعد المحاولة."}
             msg = f"تم بنجاح تحديث رصيد الكاش (السيولة المتاحة) في محفظتك إلى {new_cash:,.2f} ج.م."
@@ -9561,7 +9566,8 @@ def _sync_manage_portfolio(
             buy_cash_note_b = ""
             try:
                 p_res = sb.from_("profiles").select("cash_balance").eq("id", user_id).limit(1).execute()
-                cur_cash_b = _safe_float(p_res.data[0].get("cash_balance")) or 0.0 if p_res.data else 0.0
+                raw_cash_b = p_res.data[0].get("cash_balance") if p_res.data else 0.0
+                cur_cash_b = _safe_float(raw_cash_b, 6) or 0.0
                 cash_before_b, cash_after_b, cash_deducted_b, shortfall_b, buy_cash_note_b = _apply_buy_cash_accounting(
                     curr_lbl, cur_cash_b, trade_val, bool(deduct_from_cash)
                 )
@@ -9569,7 +9575,7 @@ def _sync_manage_portfolio(
                     raise RuntimeError("insufficient_cash_after_position_update")
                 if cash_deducted_b:
                     cash_write = (sb.from_("profiles").update({"cash_balance": cash_after_b})
-                                  .eq("id", user_id).eq("cash_balance", cur_cash_b).execute())
+                                  .eq("id", user_id).eq("cash_balance", raw_cash_b).execute())
                     if not (cash_write.data or []):
                         raise RuntimeError("cash_changed_during_purchase")
             except Exception as cash_exc:
@@ -9732,12 +9738,13 @@ def _sync_manage_portfolio(
                     p_res = sb.from_("profiles").select("cash_balance").eq("id", user_id).limit(1).execute()
                     if not p_res.data:
                         raise RuntimeError("profile_unavailable_after_sale")
-                    current_cash = _safe_float(p_res.data[0].get("cash_balance")) or 0.0
+                    raw_cash = p_res.data[0].get("cash_balance")
+                    current_cash = _safe_float(raw_cash, 6) or 0.0
                     cash_before = round(current_cash, 2)
                     if curr_lbl == "ج.م":
                         cash_after = round(current_cash + proceeds, 2)
                         cash_write = (sb.from_("profiles").update({"cash_balance": cash_after})
-                                      .eq("id", user_id).eq("cash_balance", current_cash).execute())
+                                      .eq("id", user_id).eq("cash_balance", raw_cash).execute())
                         if not (cash_write.data or []):
                             raise RuntimeError("cash_changed_during_sale")
                         cash_added = True
