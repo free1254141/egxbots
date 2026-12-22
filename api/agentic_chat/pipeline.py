@@ -289,28 +289,63 @@ _SNAPSHOT_TOTALS_RE = re.compile(
 )
 
 
-def _parse_portfolio_snapshot_totals(text: Any) -> Optional[Dict[str, float]]:
-    """Extract totals from our own earlier deterministic snapshot rendering.
-
-    Output-side parsing of a fixed rendering format (like the output guard),
-    never classification of the user's message.
-    """
-    match = _SNAPSHOT_TOTALS_RE.search(str(text or ""))
-    if not match:
+def _snapshot_num(raw: Optional[str]) -> Optional[float]:
+    try:
+        return float(str(raw).replace(",", "")) if raw is not None else None
+    except ValueError:
         return None
-    def _num(raw: Optional[str]) -> Optional[float]:
-        try:
-            return float(str(raw).replace(",", "")) if raw is not None else None
-        except ValueError:
+
+
+# Model-written snapshot prose (when the deterministic rendering did not
+# apply, e.g. a multi-tool turn): totals appear in looser phrasings such as
+# «إجمالي حقوق الملكية 192,904.43 ج.م (مراكز 168,760.65 + كاش 24,143.78)»
+# or «الكاش 24,203.78 ج.م، قيمة المراكز 168,760.65 ج.م، إجمالي حقوق
+# الملكية 192,964.43 ج.م». Output-side parsing of our own earlier reply,
+# never classification of the user's message. The equity = market value +
+# cash identity guards against picking up unrelated numbers.
+_SNAPSHOT_PROSE_RES = {
+    "equity": re.compile(
+        r"(?:إجمالي حقوق الملكية|إجمالي المحفظة|والإجمالي|الإجمالي)\s*\*{0,2}([\d,]+\.\d{2})"
+    ),
+    "market_value": re.compile(
+        r"(?:قيمة المراكز|مراكز)\s*\*{0,2}([\d,]+\.\d{2})"
+    ),
+    "cash": re.compile(r"(?:الكاش|كاش)\s*\*{0,2}([\d,]+\.\d{2})"),
+    "profit_value": re.compile(
+        r"غير المحققة\s*\*{0,2}([+-]?[\d,]+\.\d{2})"
+    ),
+}
+
+
+def _parse_portfolio_snapshot_totals(text: Any) -> Optional[Dict[str, float]]:
+    """Extract totals from an earlier portfolio-snapshot reply.
+
+    Covers our deterministic rendering and model-written snapshot prose.
+    Output-side parsing (like the output guard), never classification of
+    the user's message.
+    """
+    body = str(text or "")
+    match = _SNAPSHOT_TOTALS_RE.search(body)
+    if match:
+        parsed = {
+            "positions_count": _snapshot_num(match.group(1)),
+            "market_value": _snapshot_num(match.group(2)),
+            "cash": _snapshot_num(match.group(3)),
+            "equity": _snapshot_num(match.group(4)),
+            "profit_value": _snapshot_num(match.group(5)),
+        }
+        if parsed["market_value"] is None or parsed["cash"] is None or parsed["equity"] is None:
             return None
-    parsed = {
-        "positions_count": _num(match.group(1)),
-        "market_value": _num(match.group(2)),
-        "cash": _num(match.group(3)),
-        "equity": _num(match.group(4)),
-        "profit_value": _num(match.group(5)),
-    }
+        return {k: v for k, v in parsed.items() if v is not None}
+    if not any(marker in body for marker in ("لقطة", "محفظتك", "توزيع أوزان المحفظة")):
+        return None
+    parsed = {}
+    for key, pattern in _SNAPSHOT_PROSE_RES.items():
+        found = pattern.search(body)
+        parsed[key] = _snapshot_num(found.group(1)) if found else None
     if parsed["market_value"] is None or parsed["cash"] is None or parsed["equity"] is None:
+        return None
+    if abs(parsed["equity"] - (parsed["market_value"] + parsed["cash"])) > 1.0:
         return None
     return {k: v for k, v in parsed.items() if v is not None}
 
@@ -324,6 +359,41 @@ def _earliest_snapshot_totals(history: Optional[List[Dict[str, Any]]]) -> Option
     return None
 
 
+_SNAPSHOT_DENIAL_MARKERS = (
+    "مفيش لقطة محفظة سابقة",
+    "لا توجد لقطة محفظة سابقة",
+    "مفيش لقطة سابقة",
+    "لا توجد لقطة سابقة",
+    "مش هقدر أقول الفرق",
+    "ابعت أول لقطة",
+    "ابعت لقطة",
+)
+
+
+def _snapshot_denial_present(text: str) -> bool:
+    return any(marker in (text or "") for marker in _SNAPSHOT_DENIAL_MARKERS)
+
+
+def _strip_snapshot_denial(reply: str) -> str:
+    """Drop denial/stale-context sentences when a first snapshot exists.
+
+    Only called when the deterministic comparison line is being appended,
+    so the reply never claims there is no earlier snapshot (or asks for a
+    screenshot, or recites stale operation-log numbers) next to the real
+    comparison. Output-side cleanup of our own draft, not intent routing.
+    """
+    kept = []
+    for line in (reply or "").split("\n"):
+        if _snapshot_denial_present(line):
+            continue
+        if "سكرين شوت" in line and "لقطة" in line:
+            continue
+        if "من سجل العمليات" in line:
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
+
+
 def _portfolio_snapshot_comparison(
     anchor: Optional[Dict[str, float]],
     tool_payloads: List[Dict[str, Any]],
@@ -334,12 +404,29 @@ def _portfolio_snapshot_comparison(
     Only fires when this turn fetched a portfolio view, an earlier snapshot
     exists in the conversation, the draft is snapshot-style, and the model
     did not already write the comparison. Numbers come from the earlier
-    rendering and the current tool payload, never from prose invention.
+    snapshot and the current tool payload, never from prose invention.
+
+    Live failure (2026-12-22): the model wrote «مقارنة بأول لقطة في
+    المحادثة: مفيش لقطة محفظة سابقة ظاهرة في السياق» — the denial itself
+    contained the comparison phrase, which suppressed this deterministic
+    line, and the reply had no «لقطة المحفظة» heading either. A denial is
+    not a comparison: it must not suppress the line, and the caller strips
+    the denial sentences when the line is appended.
     """
-    if not anchor or "لقطة المحفظة" not in (reply or ""):
+    body = reply or ""
+    if not anchor:
         return ""
-    if "مقارنة بأول لقطة" in reply or "مقارنة بأول مرة" in reply:
+    snapshot_style = any(marker in body for marker in (
+        "لقطة المحفظة", "توزيع أوزان المحفظة", "إجمالي حقوق الملكية",
+        "مقارنة بأول", "لقطة سابقة",
+    ))
+    if not snapshot_style:
         return ""
+    denied = _snapshot_denial_present(body)
+    if not denied and ("مقارنة بأول لقطة" in body or "مقارنة بأول مرة" in body):
+        # Model already compared numerically; avoid a duplicate line.
+        if "←" in body or re.search(r"ارتفع|زاد|نقص|انخفض|اتسعت|تحرك|[\d,]+\.\d{2}", body):
+            return ""
     view = next(
         (p for p in reversed(tool_payloads or [])
          if isinstance(p, dict) and p.get("operation") == "view" and isinstance(p.get("totals"), dict)),
@@ -2343,6 +2430,23 @@ async def _run_agentic_chat_stream_impl(
                     })
                 else:
                     formatted_messages.append({"role": role, "content": compact_text})
+    if earliest_snapshot:
+        # Pin the first snapshot's totals as verified context: history
+        # compaction/windowing can drop the original rendering, which made
+        # the model claim no earlier snapshot exists and recite stale
+        # operation-log numbers instead of comparing (live, 2026-12-22).
+        _anchor_parts = []
+        for _key, _label in (("cash", "الكاش"), ("market_value", "قيمة المراكز"),
+                             ("equity", "الإجمالي"),
+                             ("profit_value", "الربح/الخسارة غير المحققة")):
+            if earliest_snapshot.get(_key) is not None:
+                _anchor_parts.append(f"{_label} {float(earliest_snapshot[_key]):,.2f} ج.م")
+        if _anchor_parts:
+            formatted_messages.append({"role": "system", "content":
+                "أول لقطة محفظة في هذه المحادثة (مرجع المقارنة الموثق): "
+                + "، ".join(_anchor_parts)
+                + ". عند طلب المقارنة بأول مرة/أول لقطة قارن رقميًا بهذه الأرقام تحديدًا، "
+                "ولا تدّعِ غياب لقطة سابقة ولا تطلب سكرين شوت ولا تستبدلها بأرقام من سجل العمليات أو سياق أقدم."})
     history_end_idx = len(formatted_messages)
 
     # 1. Vision Analysis Pipeline (Ported 1:1 from legacy Vercel system)
@@ -3774,6 +3878,7 @@ async def _run_agentic_chat_stream_impl(
         earliest_snapshot, turn_tool_payloads, accumulated_reply
     )
     if comparison_line:
+        accumulated_reply = _strip_snapshot_denial(accumulated_reply)
         accumulated_reply = f"{accumulated_reply.rstrip()}\n\n{comparison_line}"
 
     # Apply compliance filter on final reply

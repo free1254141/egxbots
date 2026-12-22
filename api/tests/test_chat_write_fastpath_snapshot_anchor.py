@@ -12,6 +12,7 @@ from api.agentic_chat.pipeline import (
     _parse_portfolio_snapshot_totals,
     _portfolio_snapshot_comparison,
     _select_history_with_image_anchor,
+    _strip_snapshot_denial,
 )
 
 SNAPSHOT_1 = (
@@ -125,3 +126,48 @@ def test_snapshot_comparison_appended_only_for_snapshot_replies():
     same = {"operation": "view", "totals": {"market_value": 172724.43, "cash": 20060.0,
                                             "equity": 192784.43, "profit_value": -54502.53}}
     assert _portfolio_snapshot_comparison(anchor, [same], "لقطة المحفظة") == ""
+
+
+# Live failure 2026-12-22 (msg 10): first snapshot was model prose (no
+# deterministic rendering), and the comparison reply denied any earlier
+# snapshot while reciting stale operation-log numbers. The denial phrase
+# itself suppressed the deterministic comparison line.
+PROSE_SNAPSHOT_1 = (
+    "توزيع أوزان المحفظة والأرباح (EGX) — أسعار جلسة 2026-12-21\n"
+    "1. لقطة محفظتك: 11 مركزاً، إجمالي حقوق الملكية 192,904.43 ج.م "
+    "(مراكز 168,760.65 + كاش 24,143.78)، والخسارة غير المحققة -55,523.89 ج.م."
+)
+DENIAL_REPLY = (
+    "توزيع أوزان المحفظة والأرباح (EGX)\n"
+    "• محفظتك الآن: 11 مركزاً، الكاش 24,203.78 ج.م، قيمة المراكز 168,760.65 ج.م، "
+    "إجمالي حقوق الملكية 192,964.43 ج.م.\n"
+    "• مقارنة بأول لقطة في المحادثة: مفيش لقطة محفظة سابقة ظاهرة في السياق "
+    "أقدر أقارن بيها، فمش هقدر أقول الفرق الرقمي الحقيقي.\n"
+    "• اللي أقدر أأكده من سجل العمليات: الكاش تحرك من 20,120 لـ24,203.78 ج.م. "
+    "لو عايز مقارنة دقيقة، ابعت أول لقطة محفظة (أو سكرين شوت) وأعملها فوراً."
+)
+
+
+def test_parse_model_prose_snapshot_totals():
+    parsed = _parse_portfolio_snapshot_totals(PROSE_SNAPSHOT_1)
+    assert parsed == {"market_value": 168760.65, "cash": 24143.78,
+                      "equity": 192904.43, "profit_value": -55523.89}
+    # Identity guard: unrelated numbers that do not reconcile are rejected.
+    assert _parse_portfolio_snapshot_totals(
+        "لقطة محفظتك: إجمالي حقوق الملكية 100,000.00 (مراكز 10,000.00 + كاش 5,000.00)"
+    ) is None
+
+
+def test_denial_does_not_suppress_deterministic_comparison():
+    anchor = _parse_portfolio_snapshot_totals(PROSE_SNAPSHOT_1)
+    view = {"operation": "view", "cash_balance": 24203.78,
+            "totals": {"market_value": 168760.65, "cash": 24203.78,
+                       "equity": 192964.43, "profit_value": -55523.89}}
+    line = _portfolio_snapshot_comparison(anchor, [view], DENIAL_REPLY)
+    assert "مقارنة بأول لقطة في المحادثة" in line
+    assert "24,143.78 ← 24,203.78 (+60.00)" in line
+    cleaned = _strip_snapshot_denial(DENIAL_REPLY)
+    assert "مفيش لقطة" not in cleaned
+    assert "سكرين شوت" not in cleaned
+    assert "20,120" not in cleaned
+    assert "إجمالي حقوق الملكية 192,964.43" in cleaned
