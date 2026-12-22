@@ -91,7 +91,17 @@ public class LauncherActivity
         // Returning to the app (e.g. after fixing notification settings or
         // regaining connectivity) retries token refresh / pending recovery.
         // onLaunch throttles itself; skip the resume that follows onCreate.
-        if (resumedOnce) { try { refreshNativePushLink(); } catch (Throwable ignored) {} }
+        if (resumedOnce) {
+            try { refreshNativePushLink(); } catch (Throwable ignored) {}
+            // Re-announce bridge readiness on return to the app: the web
+            // layer may have lost the one-shot ready message across an SPA
+            // navigation or sign-in reload and would otherwise never
+            // request enrollment.
+            if (nativeBridge != null) {
+                try { nativeBridge.getClass().getMethod("reannounce").invoke(nativeBridge); }
+                catch (Throwable ignored) {}
+            }
+        }
         resumedOnce = true;
     }
 
@@ -161,6 +171,17 @@ public class LauncherActivity
                 path = pathFor(getIntent().getStringExtra("kind"), getIntent().getStringExtra("subkind"));
             }
             return Uri.parse(ORIGIN + path);
+        }
+        // Native device-code registration: when not enrolled, launch the
+        // server approval URL directly. The signed-in session binds the
+        // device server-side; no web bridge or client JS is involved.
+        if (getResources().getBoolean(R.bool.artoroNativePushPilot)) {
+            try {
+                Object url = Class.forName("com.egxbots.artoro.push.NativePushLink")
+                        .getMethod("nativeRegistrationUrl", android.content.Context.class)
+                        .invoke(null, this);
+                if (url instanceof String) return Uri.parse((String) url);
+            } catch (Throwable ignored) {}
         }
         return super.getLaunchingUrl();
     }

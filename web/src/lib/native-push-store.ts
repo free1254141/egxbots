@@ -158,3 +158,30 @@ export async function setNativePushDisabledForUser(db: any, userId: string, disa
   }, { onConflict: "cache_key,country" });
   if (error) throw new Error("push_preference_save_failed");
 }
+
+// --- Native device-code registration (no web bridge) ---
+// The APK generates an unguessable device code + device secret, starts a
+// pending registration, and opens the approval URL in the TWA. The server
+// approval route binds the signed-in account; the APK polls with its secret
+// and registers its FCM token directly. Only hashes are stored.
+export const PAIRING_COUNTRY = "ARTORO_PUSH_PAIRING";
+export type PendingRegistration = { status: "pending" | "approved"; user_id?: string; secret_hash: string; expires_at: string };
+export async function startPendingRegistration(db:any, input:{codeHash:string;secretHash:string;expiresAt:string}) {
+  const { error } = await db.from("market_cache").upsert({cache_key:`artoro_push_pairing_${input.codeHash}`,country:PAIRING_COUNTRY,payload:{status:"pending",secret_hash:input.secretHash,expires_at:input.expiresAt},computed_at:new Date().toISOString()},{onConflict:"cache_key,country"});
+  if (error) throw new Error("pairing_start_failed");
+}
+export async function getPendingRegistration(db:any, codeHash:string): Promise<PendingRegistration|null> {
+  const { data, error } = await db.from("market_cache").select("payload").eq("country",PAIRING_COUNTRY).eq("cache_key",`artoro_push_pairing_${codeHash}`).maybeSingle();
+  if (error) throw new Error("pairing_read_failed");
+  const payload=data?.payload; if(!payload||typeof payload!=="object") return null;
+  if (new Date(payload.expires_at).getTime() < Date.now()) return null;
+  return payload as PendingRegistration;
+}
+export async function approvePendingRegistration(db:any, input:{codeHash:string;userId:string}) {
+  const pending=await getPendingRegistration(db,input.codeHash); if(!pending) return false;
+  const { error } = await db.from("market_cache").upsert({cache_key:`artoro_push_pairing_${input.codeHash}`,country:PAIRING_COUNTRY,payload:{...pending,status:"approved",user_id:input.userId},computed_at:new Date().toISOString()},{onConflict:"cache_key,country"});
+  if (error) throw new Error("pairing_approve_failed"); return true;
+}
+export async function consumePendingRegistration(db:any, codeHash:string) {
+  await db.from("market_cache").delete().eq("country",PAIRING_COUNTRY).eq("cache_key",`artoro_push_pairing_${codeHash}`);
+}

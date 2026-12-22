@@ -4,7 +4,10 @@ import { firebasePushStatus } from "@/lib/firebase-push";
 import { dispatchToDevices } from "@/lib/native-push-events";
 import { recordJourneyEvent, type PushFailureCode } from "@/lib/native-push-diagnostics";
 import {
+  consumePendingRegistration,
   deleteNativeDeviceBySecret,
+  getPendingRegistration,
+  startPendingRegistration,
   devicesForUser,
   nativePushDisabledForUser,
   refreshNativeDevice,
@@ -202,6 +205,28 @@ export async function POST(req: NextRequest) {
       if (update.error) { await journey("grant_failed", "DATABASE_WRITE_FAILED"); return fail("not_ready", "DATABASE_WRITE_FAILED", 503); }
       await journey("grant_issued");
       return reply({ code });
+    }
+
+    if (body.action === "device_start" || body.action === "device_poll") {
+      if (enrollmentMode() === "disabled") return fail("not_ready", "ENROLLMENT_DISABLED", 503);
+      if (!valid(body.code, opaque) || !valid(body.secret, opaque)) return reply({ error: "bad_request" }, 400);
+      try {
+        if (body.action === "device_start") {
+          await startPendingRegistration(db, { codeHash: sha(body.code), secretHash: sha(body.secret), expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() });
+          return reply({ ok: true, status: "pending" });
+        }
+        if (!valid(body.token, fcmToken)) return reply({ error: "bad_request" }, 400);
+        const pending = await getPendingRegistration(db, sha(body.code));
+        if (!pending || pending.secret_hash !== sha(body.secret)) return fail("invalid_or_expired", "GRANT_EXPIRED", 401);
+        if (pending.status !== "approved" || !pending.user_id) return reply({ ok: true, status: "pending" });
+        if (await nativePushDisabledForUser(db, pending.user_id)) return fail("push_disabled", "ACCOUNT_OPT_OUT", 409);
+        await upsertNativeDevice(db, { userId: pending.user_id, token: body.token, secretHash: sha(body.secret) });
+        await consumePendingRegistration(db, sha(body.code));
+        return reply({ ok: true, status: "linked" });
+      } catch (error) {
+        console.error("[android-push] device registration failed", error instanceof Error ? error.message : "unknown");
+        return fail("not_ready", "DATABASE_WRITE_FAILED", 503);
+      }
     }
 
     if (!valid(body.secret, opaque)) return reply({ error: "bad_request" }, 400);

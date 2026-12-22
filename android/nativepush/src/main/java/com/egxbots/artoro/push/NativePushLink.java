@@ -43,6 +43,7 @@ public final class NativePushLink {
     private static final long DAY = 86_400_000L;
     private static final String JOURNEY_PREFS = "artoro_native_push_journey";
     private static boolean maintenanceQueued;
+    private static boolean nativePollQueued;
     private static long generation;
 
     private NativePushLink() {}
@@ -95,7 +96,11 @@ public final class NativePushLink {
     private static final class Response {
         final int status;
         final String errorCode;
-        Response(int status, String errorCode) { this.status = status; this.errorCode = errorCode; }
+        final boolean linked;
+        Response(int status, String errorCode) { this(status, errorCode, false); }
+        Response(int status, String errorCode, boolean linked) {
+            this.status = status; this.errorCode = errorCode; this.linked = linked;
+        }
     }
 
     private static String readBody(HttpURLConnection request, int status) {
@@ -131,7 +136,12 @@ public final class NativePushLink {
             request.setFixedLengthStreamingMode(bytes.length);
             try (java.io.OutputStream out = request.getOutputStream()) { out.write(bytes); }
             int status = request.getResponseCode();
-            if (status == 200) return new Response(status, null);
+            if (status == 200) {
+                boolean linked = false;
+                try { linked = "linked".equals(new JSONObject(readBody(request, status)).optString("status")); }
+                catch (Exception ignored) { /* plain ok */ }
+                return new Response(status, null, linked);
+            }
             String serverCode = null;
             try { serverCode = new JSONObject(readBody(request, status)).optString("error_code", null); }
             catch (Exception ignored) { /* fall through to status mapping */ }
@@ -393,6 +403,81 @@ public final class NativePushLink {
                 .edit().putLong("seen", System.currentTimeMillis()).apply();
     }
 
+
+    // --- Native device-code registration (no web bridge) ---
+    // The app generates an unguessable code + device secret, starts a
+    // pending registration on the server, and opens the approval URL in
+    // the TWA. The server binds the already-signed-in account; this app
+    // polls with its secret and registers the FCM token directly. No
+    // PostMessage bridge, no web JS, no Chrome cache in the path.
+    private static String randomOpaque() {
+        byte[] entropy = new byte[32];
+        new SecureRandom().nextBytes(entropy);
+        return Base64.encodeToString(entropy, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+    }
+    private static SharedPreferences pendingPrefs(Context ctx) {
+        return ctx.getSharedPreferences("artoro_native_registration", Context.MODE_PRIVATE);
+    }
+    /** Returns the approval URL to launch, or null when already enrolled. */
+    public static String nativeRegistrationUrl(Context ctx) {
+        if (NativePushNotifications.isEnrolled(ctx)) return null;
+        SharedPreferences prefs = pendingPrefs(ctx);
+        String code = prefs.getString("code", null);
+        long expires = prefs.getLong("expires", 0);
+        if (code == null || System.currentTimeMillis() > expires) {
+            code = randomOpaque();
+            prefs.edit().putString("code", code).putString("secret", randomOpaque())
+                    .putLong("expires", System.currentTimeMillis() + 10 * 60_000L).apply();
+        }
+        return "https://egxbots.com/api/android-push/approve?code=" + code;
+    }
+    public static synchronized void startNativeRegistration(Context ctx) {
+        if (NativePushNotifications.isEnrolled(ctx) || nativePollQueued) return;
+        nativePollQueued = true;
+        final Context app = ctx.getApplicationContext();
+        IO.execute(() -> {
+            try {
+                SharedPreferences prefs = pendingPrefs(app);
+                String code = prefs.getString("code", null);
+                String secret = prefs.getString("secret", null);
+                if (code == null || secret == null) return;
+                reportJourney(app, "registration_started", null);
+                Response started = request("device_start", secret, null, code);
+                if (started.status != 200) {
+                    reportJourney(app, "registration_failed", started.errorCode);
+                    return;
+                }
+                String[] failureCode = new String[1];
+                String token = fetchToken(app, failureCode);
+                if (token == null) return;
+                long deadline = prefs.getLong("expires", 0);
+                while (System.currentTimeMillis() < deadline) {
+                    Response poll = request("device_poll", secret, token, code);
+                    if (poll.status == 200 && poll.linked) {
+                        save(app, secret);
+                        NativePushNotifications.setEnrollment(app, true, false);
+                        NativePushNotifications.ensureChannel(app);
+                        touch(app);
+                        prefs.edit().clear().apply();
+                        reportJourney(app, "registration_succeeded", null);
+                        reportJourney(app, "linked", null);
+                        return;
+                    }
+                    if (poll.status == 401 || poll.status == 409) {
+                        reportJourney(app, "registration_failed", poll.errorCode);
+                        return;
+                    }
+                    Thread.sleep(5_000L);
+                }
+                reportJourney(app, "registration_failed", "GRANT_EXPIRED");
+            } catch (Throwable ignored) {
+                // Registration retries on the next launch.
+            } finally {
+                synchronized (NativePushLink.class) { nativePollQueued = false; }
+            }
+        });
+    }
+
     /** Event-driven, throttled to one refresh per day after a successful refresh. */
     public static synchronized void onLaunch(Context ctx) {
         try { onLaunchInternal(ctx); } catch (Throwable ignored) {
@@ -407,10 +492,28 @@ public final class NativePushLink {
         if (!journey.getBoolean("first_open_reported", false)) {
             reportJourney(app, "app_first_open", null);
         }
-        if (System.currentTimeMillis() - journey.getLong("native_ready_at", 0) >= DAY) {
+        // A version change must always leave a record: the 24h throttle
+        // otherwise makes a freshly updated install invisible, so a
+        // broken bridge in the new build looks like "no one opened it".
+        long versionCode = 0;
+        try {
+            PackageInfo info = app.getPackageManager().getPackageInfo(app.getPackageName(), 0);
+            versionCode = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+        } catch (Exception ignored) { /* diagnostics only */ }
+        boolean versionChanged = versionCode > 0
+                && journey.getLong("last_reported_version_code", 0) != versionCode;
+        if (versionChanged) {
+            journey.edit().putLong("last_reported_version_code", versionCode).apply();
+        }
+        if (versionChanged
+                || System.currentTimeMillis() - journey.getLong("native_ready_at", 0) >= DAY) {
             reportJourney(app, "native_ready", null);
         }
         IO.execute(() -> recover(app));
+        if (!NativePushNotifications.isEnrolled(app)
+                && !NativePushNotifications.revocationPending(app)) {
+            startNativeRegistration(app);
+        }
         if (NativePushNotifications.revocationPending(ctx)) {
             disable(app, (status, code, tokenOk) -> {});
             return;

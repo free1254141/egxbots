@@ -1,24 +1,120 @@
 # ARTORO Android notifications (Firebase Cloud Messaging)
 
 This replaces the manual browser/Web Push enrollment path for the Android app.
-The APK (`com.egxbots.artoro`, version 1.0.3, versionCode 4) uses native
+The APK (`com.egxbots.artoro`; 1.0.8/versionCode 9 published 2026-12-22,
+1.0.9/versionCode 10 published with full bridge diagnostics,
+1.1.0/versionCode 11 published with native device-code registration) uses native
 Firebase Cloud Messaging and the existing Firebase project `saas-stocks`.
+Linking is automatic for an already-signed-in user: no logout/login and no
+manual code entry (first-time OS notification permission on Android 13+ is
+the only prompt).
 
-## Linking flow
+## Architecture
 
-1. Sign in inside the ARTORO Android app (or sign in on the website first).
-2. The TWA runs a single origin-bound Custom Tabs session (`NativePushBridge`).
-   Once the authenticated page receives `artoro.native.ready.v1`, it asks the
-   server for a one-time 5-minute pairing grant and posts it to the app over the
-   validated `https://egxbots.com` message port.
-3. The app requests Android 13+ notification permission if needed, obtains the
-   FCM token, and redeems the grant with a device-held secret. Only hashes are
-   stored in Supabase (`artoro_push_pairings` / `artoro_push_devices`).
-4. Fallback: `/profile/android-push` has a one-tap button that creates a grant
+- **Android app (TWA):** a Trusted Web Activity wrapping `https://egxbots.com`
+  plus a native push module (`android/nativepush`, `NativePushBridge` /
+  `NativePushLink`). The TWA relationship is proven by Digital Asset Links
+  (`/.well-known/assetlinks.json`, relations `handle_all_urls` and
+  `use_as_origin`, release certificate SHA-256 starting `04510bd4`). The APK
+  is served from the Hugging Face CDN (`artoro.apk` in Space
+  `weeasdwee/AI_BOT`) because Vercel protection blocks mobile downloads; the
+  site download link carries a `v=NNN` cache-buster (currently `v=108`).
+- **Web bridge:** `web/src/components/ArtoroNativeBridge.tsx`, mounted
+  globally in `providers.tsx`. It receives the native ready announcement,
+  acknowledges it (`artoro.ready.ack`), and drives enrollment for the
+  signed-in account.
+- **Server (web):** Next.js routes under `web/src/app/api/android-push/`
+  issue one-time pairing grants, redeem them, and record journey diagnostics
+  (`web/src/lib/native-push-diagnostics.ts`, `native-push-events.ts`).
+- **Server (Python):** `api/artoro_native_push.py` on Hugging Face sends FCM
+  messages (FCM HTTP v1, project `saas-stocks`) and mirrors Telegram
+  deliveries to linked devices.
+- **Supabase (main project `ai scanner`):** device records live in
+  `public.market_cache` under `country = 'ARTORO_PUSH_DEVICE'` (the
+  `artoro_push_devices` table exists but is unused because of a broken regex
+  CHECK constraint); delivery events under `country = 'ARTORO_PUSH'`
+  (`cache_key` prefix `artoro_push_event_`, dedupe via
+  `artoro_push_delivery`); journey diagnostics in
+  `public.artoro_push_diagnostic_attempts` (append-only attempts) and the
+  `ARTORO_PUSH_JOURNEY` market_cache funnel. Only hashes of grants/device
+  secrets are stored; diagnostics never contain an FCM token, grant, device
+  secret or user id.
+
+## Native device-code registration (1.1.0, replaces bridge dependence)
+
+The web bridge proved unreliable in production (discarded MessagePort,
+stale Chrome cache inside the TWA), so registration no longer depends on
+web JS at all:
+
+1. On launch, if not enrolled, the native app generates a 256-bit device
+   code + device secret (only hashes leave the device), calls
+   `device_start` on `/api/android-push/native`, and launches the TWA at
+   `/api/android-push/approve?code=...`.
+2. The approval route is server-only: it checks the Supabase session
+   cookie, binds the pending device to the signed-in account, and
+   redirects back into the app. No client JS, no bridge, no cache. A
+   signed-out user is sent to login with a redirect back to approval.
+3. The native app polls `device_poll` with its secret + FCM token every
+   5s (10-minute expiry); once approved, the server registers the device
+   directly and the app stores its secret as enrolled. Wrong secret,
+   expired code, or account opt-out never link.
+4. Already-enrolled installs skip all of this and keep the daily token
+   refresh. The old bridge remains as a fallback only.
+
+Security: codes/secrets are 256-bit random, stored only as SHA-256
+hashes, single-use, 10-minute expiry; approval requires the account
+session; registration requires the device secret.
+
+## The PostMessage port (root cause of the 2026-12-21/22 linking failure)
+
+Chromium's Custom Tabs `PostMessageHandler` does **not** deliver native
+messages as window `message` events. When the message channel opens, the
+browser posts an **empty-string message `""` carrying the sole
+`MessagePort`**; every native message after that (`artoro.native.device.v1`,
+then `artoro.native.ready.v1`) arrives via `port.onmessage`. The original web
+bridge ignored the empty message — discarding the only port — and waited for
+ready on `window`, so it never arrived: the notifications page always
+believed it was outside the app (0 linked devices, download instructions) in
+every APK version, and the re-announce retries added in 1.0.7/1.0.8 could not
+help because they were sent on the same discarded channel. The old unit tests
+simulated the transport wrongly (ready on window with a port) and passed
+while production was broken.
+
+Fix (web-only, repairs the already-installed 1.0.8 without a new APK):
+capture the port from **any** window message (empty, device or ready), listen
+on it for ready/device/enrollment-result, ack with `artoro.ready.ack`, and
+sync enrollment when ready arrives over the port. Regression tests simulate
+the real Chromium transport (empty message with port, then device and ready
+over the port). Native side additionally re-announces on a bounded schedule
+(1.5–60s, new channel/port per attempt) until ack/enroll/signout, sends ready
+before the device message, and reports each stage to the server (below).
+
+## Linking flow (automatic)
+
+1. User opens the app already signed in (or signs in inside it).
+2. Native validates the TWA relationship, opens the message channel, and
+   announces `artoro.native.ready.v1` over the port (repeating on the bounded
+   schedule until acknowledged).
+3. The web bridge captures the port, acks, records `signed_in`, asks the
+   server for a one-time 5-minute pairing grant (`grant_issued`) and posts
+   `artoro.enroll` with it over the port.
+4. The app requests Android 13+ notification permission if needed (not
+   applicable on Android ≤12), obtains the FCM token
+   (`registration_started`), and redeems the grant with a device-held secret.
+   The device record's `seen_at` refreshes and the account shows ≥1 linked
+   device. `firebase_messaging_auto_init_enabled` is re-enabled after
+   registration and the notification channel is created on app open, so
+   delivery does not silently stop for registered users.
+5. Fallback: `/profile/android-push` has a one-tap button that creates a grant
    and opens `artoro://egxbots/pair/<grant>`; the same exported activity handles
    the deep link and finishes automatically after linking.
-5. Signing out on the website calls `disable_all`, and the native bridge also
+6. Signing out on the website calls `disable_all`, and the native bridge also
    sends `artoro.signout` to the app so the linked device is revoked.
+7. Silent exits are diagnosed, not swallowed: `local_opt_out`,
+   `bridge_not_ready`, `signing_out` (with a stuck-flag recovery),
+   `sync_paused`, `already_linked`, `signed_out`, plus a retry button
+   («إعادة محاولة ربط الجهاز») instead of download instructions when the
+   bridge was seen recently but linking did not complete.
 
 ## Diagnostics and admin monitoring
 
@@ -62,6 +158,52 @@ Firebase Cloud Messaging and the existing Firebase project `saas-stocks`.
   on HF (requires `x-admin-key`). It sends generic notification copy only;
   tapping opens the relevant authenticated page.
 
+## Bridge diagnostics (server-visible stages)
+
+So a linking failure is never blind again, native and web report each bridge
+stage to the server allowlist: `bridge_validation_ok` /
+`bridge_validation_failed`, `bridge_channel_ready` / `bridge_channel_refused`,
+`bridge_port_captured` (web), `bridge_ready_acked`,
+`bridge_announce_exhausted`, with failure codes `VALIDATION_FAILED` /
+`CHANNEL_REFUSED`. A version change forces an immediate `native_ready`
+report (the usual 24-hour suppression must not hide a new APK). Reading the
+funnel: `native_ready` alone only proves the native side announced; linking
+progress requires `bridge_port_captured` → `signed_in` → `grant_issued` →
+`registration_started` → device `seen_at` refresh. SPA navigation does not
+re-announce; a full app reopen does.
+
+## Delivery states — `completed` is not delivered
+
+A push event status of `completed` means **only that FCM accepted the
+message (HTTP 200)**. It is never proof of delivery or display. Senders
+persist the FCM `message_id` and record
+`delivery_state: "fcm_accepted_only"` (`api/artoro_native_push.py`).
+Firebase Messaging Reports also under-report here because the app sets
+`firebase_analytics_collection_enabled=false`. Real delivery evidence is:
+journey/diagnostic records, a refreshed device token/`seen_at`, and the user
+seeing the notification on the device. Never report a notification as
+delivered from `completed` alone.
+
+## Verification checklist
+
+1. Install the signed APK over the previous version (same package, same
+   certificate, higher versionCode — no uninstall, account/data preserved).
+2. Open it already signed in; do **not** log out/in.
+3. Server-side: expect journey records for the new versionCode,
+   `bridge_port_captured`, `signed_in`, `grant_issued`,
+   `registration_started`, linked devices ≥1 and a fresh `seen_at`.
+4. Send one bounded admin test push; confirm display on the device
+   (foreground, background, locked screen) — FCM acceptance is not enough.
+5. Unit/regression: bridge tests must simulate the real Chromium transport
+   (empty message carrying the port, then device/ready over the port), never
+   ready-on-window. Emulator note: the local API 29 emulator cannot resolve
+   `egxbots.com`, so bridge/linking cannot be proven there; the owner's
+   device is the proof.
+6. Manual APK builds must include `-jvm` jars, `libs` jars and variant
+   artifacts and resolve the highest dependency versions numerically
+   (missing `androidx.collection` classes crashed 1.0.3–1.0.5 on open);
+   verify open + logcat on the emulator before publishing any APK.
+
 ## Unified Telegram/Firebase events
 
 Successful VIP/free Telegram deliveries in `api/daily_bot_run.py` are mirrored
@@ -83,7 +225,7 @@ never paid details; full content remains gated behind website auth.
 
 ## APK signing and delivery
 
-The 1.0.3 APK is signed with the same release certificate as 1.0.1
+Release APKs are signed with the same release certificate as 1.0.1
 (`SHA-256 04:51:0B:D4:55:C6:0E:CD:63:C9:85:7B:2A:F0:99:3C:0D:19:1A:17:89:16:E9:43:BF:7C:3C:8F:31:22:32:D7`)
 so it installs as an in-place update. The file is served from the Hugging Face
 CDN because `egxbots.com` WAF returns 429 to Android DownloadManager.
@@ -94,7 +236,7 @@ not proof of display.
 ## Firebase Console checklist (manual, needs project owner)
 
 The client config `android/app/google-services.json` is **not in this repo**;
-the Gradle build fails without it. Before building the 1.0.3 APK verify in
+the Gradle build fails without it. Before building a release APK verify in
 the Firebase Console for project `saas-stocks`:
 
 1. An Android app with package `com.egxbots.artoro` exists (and

@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { NextRequest } from "next/server";
 import { POST } from "../route";
-import { deleteAllDevicesForUser, devicesForUser, nativePushDisabledForUser, setNativePushDisabledForUser, upsertNativeDevice } from "@/lib/native-push-store";
+import { deleteAllDevicesForUser, devicesForUser, getPendingRegistration, nativePushDisabledForUser, setNativePushDisabledForUser, startPendingRegistration, upsertNativeDevice } from "@/lib/native-push-store";
 
 const mockGetUser = jest.fn();
 const mockDb = jest.fn();
@@ -10,6 +10,9 @@ jest.mock("@/lib/supabase/server", () => ({
 }));
 jest.mock("@/lib/supabase/route-data", () => ({ getSupabaseServiceClient: () => mockDb() }));
 jest.mock("@/lib/native-push-store", () => ({
+  startPendingRegistration: jest.fn(),
+  getPendingRegistration: jest.fn(),
+  consumePendingRegistration: jest.fn(),
   devicesForUser: jest.fn(),
   nativePushDisabledForUser: jest.fn(),
   setNativePushDisabledForUser: jest.fn(),
@@ -242,4 +245,25 @@ test("failures carry stable error_code alongside legacy error", async () => {
   const anon = await post({ action: "pair", visitor_id: "install-12345678" });
   expect(anon.status).toBe(401);
   expect((await anon.json()).error_code).toBe("AUTH_REQUIRED");
+});
+
+test("native device-code registration: start, pending poll, linked poll", async () => {
+  mockDb.mockReturnValue({});
+  const code = "a".repeat(43), secret = "b".repeat(43), token = "c".repeat(64);
+  let response = await post({ action: "device_start", code, secret });
+  expect(response.status).toBe(200);
+  expect(startPendingRegistration).toHaveBeenCalled();
+  const started = (startPendingRegistration as jest.Mock).mock.calls[0][1];
+  expect(started.codeHash).toHaveLength(64); expect(started.codeHash).not.toBe(code);
+  (getPendingRegistration as jest.Mock).mockResolvedValue({ status: "pending", secret_hash: started.secretHash, expires_at: new Date(Date.now()+60000).toISOString() });
+  response = await post({ action: "device_poll", code, secret, token });
+  expect(await response.json()).toEqual({ ok: true, status: "pending" });
+  expect(upsertNativeDevice).not.toHaveBeenCalled();
+  (getPendingRegistration as jest.Mock).mockResolvedValue({ status: "approved", user_id: "owner", secret_hash: started.secretHash, expires_at: new Date(Date.now()+60000).toISOString() });
+  response = await post({ action: "device_poll", code, secret, token });
+  expect(await response.json()).toEqual({ ok: true, status: "linked" });
+  expect(upsertNativeDevice).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ userId: "owner", token }));
+  // wrong secret never links
+  response = await post({ action: "device_poll", code, secret: "d".repeat(43), token });
+  expect(response.status).toBe(401);
 });
