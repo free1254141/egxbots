@@ -3,7 +3,8 @@
 This replaces the manual browser/Web Push enrollment path for the Android app.
 The APK (`com.egxbots.artoro`; 1.0.8/versionCode 9 published 2026-12-22,
 1.0.9/versionCode 10 published with full bridge diagnostics,
-1.1.0/versionCode 11 published with native device-code registration) uses native
+1.1.0/versionCode 11 published with native device-code registration,
+1.1.1/versionCode 12 published 2026-12-23 with FCM token retry) uses native
 Firebase Cloud Messaging and the existing Firebase project `saas-stocks`.
 Linking is automatic for an already-signed-in user: no logout/login and no
 manual code entry (first-time OS notification permission on Android 13+ is
@@ -18,7 +19,7 @@ the only prompt).
   `use_as_origin`, release certificate SHA-256 starting `04510bd4`). The APK
   is served from the Hugging Face CDN (`artoro.apk` in Space
   `weeasdwee/AI_BOT`) because Vercel protection blocks mobile downloads; the
-  site download link carries a `v=NNN` cache-buster (currently `v=108`).
+  site download link carries a `v=NNN` cache-buster (currently `v=111`).
 - **Web bridge:** `web/src/components/ArtoroNativeBridge.tsx`, mounted
   globally in `providers.tsx`. It receives the native ready announcement,
   acknowledges it (`artoro.ready.ack`), and drives enrollment for the
@@ -60,6 +61,13 @@ web JS at all:
    expired code, or account opt-out never link.
 4. Already-enrolled installs skip all of this and keep the daily token
    refresh. The old bridge remains as a fallback only.
+5. FCM token fetch (1.1.1): the first token generation after auto-init is
+   enabled can exceed a single short wait on older Android/Play Services
+   (observed `TOKEN_TIMEOUT` on Android 10 in 1.1.0, which killed linking).
+   Token fetch now retries with escalating waits (20/30/45/60s, backoff
+   2/5/10s) for transient `TOKEN_TIMEOUT`/`TOKEN_FETCH_FAILED`, polling
+   keeps re-requesting the token every 15s until the 10-minute approval
+   code expires, and `onNewToken` resumes a pending registration.
 
 Security: codes/secrets are 256-bit random, stored only as SHA-256
 hashes, single-use, 10-minute expiry; approval requires the account
