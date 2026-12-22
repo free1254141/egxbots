@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { NextRequest } from "next/server";
 import { POST } from "../route";
-import { deleteAllDevicesForUser, devicesForUser, getPendingRegistration, nativePushDisabledForUser, setNativePushDisabledForUser, startPendingRegistration, upsertNativeDevice } from "@/lib/native-push-store";
+import { approvePendingRegistration, deleteAllDevicesForUser, devicesForUser, getPendingRegistration, nativePushDisabledForUser, recordApproveOutcome, setNativePushDisabledForUser, startPendingRegistration, upsertNativeDevice } from "@/lib/native-push-store";
 
 const mockGetUser = jest.fn();
 const mockDb = jest.fn();
@@ -10,6 +10,8 @@ jest.mock("@/lib/supabase/server", () => ({
 }));
 jest.mock("@/lib/supabase/route-data", () => ({ getSupabaseServiceClient: () => mockDb() }));
 jest.mock("@/lib/native-push-store", () => ({
+  approvePendingRegistration: jest.fn(),
+  recordApproveOutcome: jest.fn(),
   startPendingRegistration: jest.fn(),
   getPendingRegistration: jest.fn(),
   consumePendingRegistration: jest.fn(),
@@ -38,6 +40,7 @@ beforeEach(() => {
   process.env = { ...oldEnv, ARTORO_NATIVE_PUSH_ENROLLMENT: "true", ARTORO_PUSH_PILOT_USER_ID: "owner" };
   mockGetUser.mockResolvedValue({ data: { user: { id: "owner" } } });
   (nativePushDisabledForUser as jest.Mock).mockResolvedValue(false);
+  (recordApproveOutcome as jest.Mock).mockResolvedValue(undefined);
 });
 afterEach(() => { process.env = oldEnv; });
 
@@ -277,4 +280,36 @@ test("approved poll without a token reports approved instead of linking", async 
   const response = await post({ action: "device_poll", code, secret });
   expect(await response.json()).toEqual({ ok: true, status: "approved" });
   expect(upsertNativeDevice).not.toHaveBeenCalled();
+});
+
+test("device_approve binds the verified user to the pending code", async () => {
+  mockDb.mockReturnValue({});
+  (approvePendingRegistration as jest.Mock).mockResolvedValue(true);
+  const code = "a".repeat(43);
+  const response = await post({ action: "device_approve", code, user_id: "ignored" });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ ok: true, status: "approved" });
+  const call = (approvePendingRegistration as jest.Mock).mock.calls[0][1];
+  expect(call.userId).toBe("owner");
+  expect(call.codeHash).toHaveLength(64);
+  expect(call.codeHash).not.toBe(code);
+});
+
+test("device_approve records opt-out instead of silently dropping approval", async () => {
+  mockDb.mockReturnValue({});
+  (nativePushDisabledForUser as jest.Mock).mockResolvedValue(true);
+  const response = await post({ action: "device_approve", code: "a".repeat(43) });
+  expect(response.status).toBe(409);
+  expect((await response.json()).error_code).toBe("ACCOUNT_OPT_OUT");
+  expect(approvePendingRegistration).not.toHaveBeenCalled();
+  expect(recordApproveOutcome).toHaveBeenCalledWith(expect.anything(),
+    expect.objectContaining({ outcome: "account_opt_out" }));
+});
+
+test("device_approve without a session is rejected", async () => {
+  mockDb.mockReturnValue({});
+  mockGetUser.mockResolvedValue({ data: { user: null }, error: new Error("no session") });
+  const response = await post({ action: "device_approve", code: "a".repeat(43) });
+  expect(response.status).toBe(401);
+  expect(approvePendingRegistration).not.toHaveBeenCalled();
 });

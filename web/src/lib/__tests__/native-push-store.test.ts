@@ -2,6 +2,7 @@
 import {
   approvePendingRegistration,
   getPendingRegistration,
+  recordApproveOutcome,
   startPendingRegistration,
 } from "@/lib/native-push-store";
 
@@ -76,4 +77,19 @@ test("approval after start binds the user and keeps the secret", async () => {
   // A different account cannot steal an approved code.
   expect(await approvePendingRegistration(db, { codeHash: "code3", userId: "other" })).toBe(false);
   expect((await getPendingRegistration(db, "code3"))?.user_id).toBe("owner");
+});
+
+test("approve outcome marker survives device_start and never unapproves", async () => {
+  const db = fakeDb();
+  // Approval visit with no readable session, before device_start.
+  await recordApproveOutcome(db, { codeHash: "code4", outcome: "no_session" });
+  await startPendingRegistration(db, { codeHash: "code4", secretHash: "secret4", expiresAt: future() });
+  let pending = await getPendingRegistration(db, "code4");
+  expect(pending).toMatchObject({ status: "pending", secret_hash: "secret4", approve_outcome: "no_session" });
+  expect(pending?.user_id).toBeUndefined();
+  // A later successful approval binds; a stray marker cannot undo it.
+  await approvePendingRegistration(db, { codeHash: "code4", userId: "owner" });
+  await recordApproveOutcome(db, { codeHash: "code4", outcome: "error" });
+  pending = await getPendingRegistration(db, "code4");
+  expect(pending).toMatchObject({ status: "approved", user_id: "owner" });
 });

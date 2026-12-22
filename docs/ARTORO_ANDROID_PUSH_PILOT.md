@@ -273,3 +273,23 @@ the Firebase Console for project `saas-stocks`:
 4. No sender-id / project-number mismatch: a mismatch surfaces as
    `SENDER_ID_MISMATCH`, which the senders record as `TOKEN_UNREGISTERED`
    and delete the device row.
+
+## Approval session failure (1.1.0–1.1.2, fixed server-side)
+
+Native registration requests stayed `pending` with no user bound across
+1.1.0/1.1.1/1.1.2 while `token_requested` fired. The approval GET only
+reads the access token from cookies and never refreshes it (the browser
+owns refresh-token rotation), so a signed-in user whose access token had
+expired read as "no session", bounced to `/login`, and the login page's
+client-side return navigation to the API route silently dropped the
+approval. Account opt-out was also silently dropped. Neither branch left
+any trace, so a pending row was indistinguishable from "approval URL
+never loaded" (Vercel runtime logs carry no access log for the route).
+
+Fix (server only, no new APK): every approval branch records
+`approve_outcome` (`no_session` / `account_opt_out` /
+`enrollment_disabled` / `error`) on the pairing payload, preserved across
+`device_start` merges; the no-session and opt-out branches land on
+`/profile/android-push?approve_code=…`, which refreshes the session in
+the browser and posts `device_approve` with a Bearer token. Opt-out is
+shown to the user, never overridden silently.

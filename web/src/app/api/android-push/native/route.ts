@@ -4,12 +4,14 @@ import { firebasePushStatus } from "@/lib/firebase-push";
 import { dispatchToDevices } from "@/lib/native-push-events";
 import { recordJourneyEvent, type PushFailureCode } from "@/lib/native-push-diagnostics";
 import {
+  approvePendingRegistration,
   consumePendingRegistration,
   deleteNativeDeviceBySecret,
   getPendingRegistration,
   startPendingRegistration,
   devicesForUser,
   nativePushDisabledForUser,
+  recordApproveOutcome,
   refreshNativeDevice,
   upsertNativeDevice,
 } from "@/lib/native-push-store";
@@ -98,7 +100,7 @@ export async function POST(req: NextRequest) {
       return recorded ? reply({ ok: true }) : reply({ error: "bad_request" }, 400);
     }
 
-    if (body.action === "pair" || body.action === "enable" || body.action === "disconnect_all" || body.action === "disable_all" || body.action === "status" || body.action === "test") {
+    if (body.action === "pair" || body.action === "device_approve" || body.action === "enable" || body.action === "disconnect_all" || body.action === "disable_all" || body.action === "status" || body.action === "test") {
       if (req.headers.get("origin") !== req.nextUrl.origin) {
         return reply({ error: "bad_origin" }, 403);
       }
@@ -108,6 +110,26 @@ export async function POST(req: NextRequest) {
       const mode = enrollmentMode();
       const isPilot = isPilotAccount(data.user);
       const allowed = mode === "enabled" || (mode === "owner" && isPilot);
+
+      // Browser-side completion of native device-code approval: the
+      // approval GET could not read a session (expired access token;
+      // the browser owns refresh), so the notifications page posts the
+      // code here after refreshing, with a Bearer token or fresh cookie.
+      if (body.action === "device_approve") {
+        if (!valid(body.code, opaque)) return reply({ error: "bad_request" }, 400);
+        const codeHash = sha(body.code);
+        if (!allowed) {
+          await recordApproveOutcome(db, { codeHash, outcome: "enrollment_disabled" }).catch(() => {});
+          return fail("not_ready", "ENROLLMENT_DISABLED", 503);
+        }
+        if (await nativePushDisabledForUser(db, data.user.id)) {
+          await recordApproveOutcome(db, { codeHash, outcome: "account_opt_out" }).catch(() => {});
+          return fail("push_disabled", "ACCOUNT_OPT_OUT", 409);
+        }
+        const approved = await approvePendingRegistration(db, { codeHash, userId: data.user.id });
+        return approved ? reply({ ok: true, status: "approved" })
+          : fail("invalid_or_expired", "GRANT_EXPIRED", 409);
+      }
 
       if (body.action === "status") {
         if (!allowed) {

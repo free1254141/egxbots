@@ -3,10 +3,11 @@
 import { nativeLinkState } from "@/components/ArtoroNativeBridge";
 import Link from "next/link";
 import { Bell, CheckCheck, Trash2, ArrowUpLeft, Smartphone } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { ANDROID_APK_URL } from "@/lib/android-download";
 import { trackApkDownload } from "@/lib/apk-download-track";
+import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 
 const API = "/api/android-push/native";
 
@@ -99,6 +100,50 @@ export default function NativePushAccount() {
     void loadStatus();
   }, [loadStatus]);
 
+  // Native device-code approval completion: the app opened the approval
+  // URL, but the server could not read a session (expired access token),
+  // so it landed here with the code. The browser owns session refresh;
+  // once signed in, post the approval with a fresh Bearer token and the
+  // app polling in the background links itself. No user action needed.
+  const approveTried = useRef(false);
+  useEffect(() => {
+    if (authLoading || !user?.id || approveTried.current) return;
+    const code = new URLSearchParams(window.location.search).get("approve_code") || "";
+    if (!/^[A-Za-z0-9_-]{43}$/.test(code)) return;
+    approveTried.current = true;
+    void (async () => {
+      try {
+        const { data } = await createSupabaseBrowserClient().auth.getSession();
+        const response = await fetch(API, {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: {
+            "Content-Type": "application/json",
+            ...(data.session?.access_token
+              ? { Authorization: `Bearer ${data.session.access_token}` }
+              : {}),
+          },
+          body: JSON.stringify({ action: "device_approve", code }),
+        });
+        const result = await response.json().catch(() => ({}));
+        if (response.ok) {
+          setNotice("تم اعتماد ربط الجهاز ✅ الربط هيكمل لوحده خلال ثواني.");
+          window.history.replaceState(null, "", window.location.pathname);
+          window.setTimeout(() => void loadStatus(), 6000);
+        } else if (result?.error_code === "ACCOUNT_OPT_OUT") {
+          setNotice("الإشعارات موقوفة على حسابك، فالجهاز ما اتربطش. فعّلها من إعدادات إشعارات الموبايل تحت لو عايز ترجعها.");
+          setShowSettings(true);
+        } else {
+          setNotice("تعذر اعتماد ربط الجهاز. افتح التطبيق تاني وهيعيد المحاولة لوحده.");
+        }
+      } catch {
+        setNotice("تعذر اعتماد ربط الجهاز. افتح التطبيق تاني وهيعيد المحاولة لوحده.");
+      }
+    })();
+  }, [authLoading, user?.id, loadStatus]);
+
+
   useEffect(() => {
     if (!user?.id) return;
     const refresh = () => {
@@ -149,7 +194,7 @@ export default function NativePushAccount() {
       <section dir="rtl" className="mx-auto my-8 max-w-lg space-y-3 rounded-2xl border border-zinc-500 p-5">
         <h1 className="text-xl font-bold">الإشعارات</h1>
         <p>سجّل الدخول الأول عشان تفعّل الإشعارات على موبايلك.</p>
-        <Link href="/login" prefetch={false} className="inline-flex min-h-11 items-center rounded-xl border border-zinc-500 px-4 py-2 text-sm font-semibold">
+        <Link href={typeof window !== "undefined" && new URLSearchParams(window.location.search).get("approve_code") ? `/login?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}` : "/login"} prefetch={false} className="inline-flex min-h-11 items-center rounded-xl border border-zinc-500 px-4 py-2 text-sm font-semibold">
           تسجيل الدخول
         </Link>
       </section>
@@ -265,8 +310,8 @@ export default function NativePushAccount() {
         </div>
       )}
 
-      {notice && <p role="status" className="rounded-xl border border-zinc-500/50 p-3 text-sm leading-6">{notice}</p>}
       </div>}
+      {notice && <p role="status" className="rounded-xl border border-zinc-500/50 p-3 text-sm leading-6">{notice}</p>}
     </section>
   );
 }
