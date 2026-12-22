@@ -322,3 +322,19 @@ test("real Custom Tabs transport: empty message carries the port, ready arrives 
   ]));
   expect(nativeLinkState("owner").native).toBe(true);
 });
+
+test("port queued by inline head script before hydration is drained on mount", async () => {
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: "A".repeat(43) }) });
+  const channel = { start: jest.fn(), close: jest.fn(), postMessage: jest.fn() } as unknown as MessagePort;
+  // Channel opened (empty message + port) before React mounted; the
+  // inline script queued it and native messages wait on the unstarted port.
+  (window as any).__artoroBridgeQueue = [{ origin: "https://www.egxbots.com", data: "", port: channel }];
+  render(<ArtoroNativeBridge />);
+  channel.onmessage?.(new MessageEvent("message", { data: "artoro.native.ready.v1" }));
+  await waitFor(() => expect(enrollFetches()).toHaveLength(1));
+  expect(channel.postMessage).toHaveBeenCalledWith(JSON.stringify({ type: "artoro.ready.ack" }));
+  expect(diagnosticEvents()).toEqual(expect.arrayContaining([
+    "bridge_port_captured", "native_ready", "signed_in", "grant_issued",
+  ]));
+  delete (window as any).__artoroBridgeQueue;
+});

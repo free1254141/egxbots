@@ -352,7 +352,12 @@ export default function ArtoroNativeBridge() {
       reportJourney("bridge_port_captured");
     };
     const receive = (event: MessageEvent) => {
-      if (event.origin !== "https://egxbots.com") return;
+      // Apex is the validated source origin; www is accepted too because a
+      // redirect or cached document can land the TWA on the www host, and
+      // rejecting it silently discards the only port. Foreign origins are
+      // still ignored: any window can postMessage us a port + ready string.
+      if (event.origin !== "https://egxbots.com"
+          && event.origin !== "https://www.egxbots.com") return;
       const incoming = event.ports?.[0];
       if (incoming) {
         // The port may ride the empty channel-open message, the device
@@ -367,6 +372,19 @@ export default function ArtoroNativeBridge() {
       handleNativeData(event.data, false);
     };
     window.addEventListener("message", receive);
+    // Drain ports captured by the inline head script before hydration:
+    // the channel-open empty message can arrive before this listener
+    // exists, and the port queues native messages until we start it.
+    try {
+      const queued = (window as unknown as {
+        __artoroBridgeQueue?: { origin: string; data: unknown; port: MessagePort }[];
+      }).__artoroBridgeQueue;
+      if (Array.isArray(queued)) {
+        for (const item of queued.splice(0)) {
+          receive({ origin: item.origin, data: item.data, ports: [item.port] } as unknown as MessageEvent);
+        }
+      }
+    } catch { /* queue is best-effort */ }
     window.addEventListener("artoro-local-signout", logout);
     window.addEventListener("artoro-signout-failed", resume);
     window.addEventListener("artoro-enable-current", activate);

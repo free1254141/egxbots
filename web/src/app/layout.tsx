@@ -140,6 +140,29 @@ export default function RootLayout({
   return (
     <html lang="ar" dir="ltr" suppressHydrationWarning>
       <head>
+        {/* ARTORO bridge port capture, before hydration: Chrome Custom Tabs
+            posts the only MessagePort in an empty window message as soon as
+            the channel opens, which can precede React mounting its listener
+            (slow phones, cached HTML). Queue every port-carrying message;
+            ArtoroNativeBridge drains this on mount and validates origin. */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
+              (function() {
+                try {
+                  window.__artoroBridgeQueue = window.__artoroBridgeQueue || [];
+                  window.addEventListener('message', function(e) {
+                    try {
+                      if (e.ports && e.ports[0]) {
+                        window.__artoroBridgeQueue.push({ origin: e.origin, data: e.data, port: e.ports[0] });
+                      }
+                    } catch (err) {}
+                  });
+                } catch (e) {}
+              })();
+            `,
+          }}
+        />
         {/* Google Tag (GTM / Google Ads) */}
         <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-532ZRZ68" />
         <script
