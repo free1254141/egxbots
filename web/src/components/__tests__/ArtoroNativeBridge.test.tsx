@@ -73,7 +73,9 @@ test("local logout cancels a delayed enrollment and never unlinks other devices"
   const channel = connectPhone();
   window.dispatchEvent(new Event("artoro-local-signout"));
   await act(async () => {});
-  expect(channel.postMessage).toHaveBeenCalledTimes(1);
+  // Ready ack on connect, then the sign-out command.
+  expect(channel.postMessage).toHaveBeenCalledTimes(2);
+  expect(channel.postMessage).toHaveBeenCalledWith(JSON.stringify({type:"artoro.ready.ack"}));
   expect(channel.postMessage).toHaveBeenCalledWith(JSON.stringify({type:"artoro.signout"}));
   expect(enrollFetches()).toHaveLength(1);
 });
@@ -293,4 +295,30 @@ test("bridge_not_ready is recorded only for installs seen natively recently", as
   render(<ArtoroNativeBridge />);
   await act(async () => {});
   expect(diagnosticEvents()).toContain("bridge_not_ready");
+});
+
+test("real Custom Tabs transport: empty message carries the port, ready arrives on it", async () => {
+  global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: "A".repeat(43) }) });
+  render(<ArtoroNativeBridge />);
+  const channel = { start: jest.fn(), close: jest.fn(), postMessage: jest.fn() } as unknown as MessagePort;
+  // Chromium PostMessageHandler posts "" + port when the channel opens;
+  // native postMessages then arrive via port.onmessage, never window.
+  window.dispatchEvent(new MessageEvent("message", {
+    origin: "https://egxbots.com", data: "", ports: [channel],
+  }));
+  expect(enrollFetches()).toHaveLength(0);
+  channel.onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+    type: "artoro.native.device.v1",
+    device: { app_version: "1.0.8", app_version_code: 9, android_version: "10", android_sdk: 29, manufacturer: "TECNO", model: "KE5j" },
+  }) }));
+  channel.onmessage?.(new MessageEvent("message", { data: "artoro.native.ready.v1" }));
+  await waitFor(() => expect(enrollFetches()).toHaveLength(1));
+  expect(channel.postMessage).toHaveBeenCalledWith(JSON.stringify({ type: "artoro.ready.ack" }));
+  expect(channel.postMessage).toHaveBeenCalledWith(JSON.stringify({
+    type: "artoro.enroll", grant: "A".repeat(43), requestId: "request-1",
+  }));
+  expect(diagnosticEvents()).toEqual(expect.arrayContaining([
+    "bridge_port_captured", "native_ready", "signed_in", "grant_issued",
+  ]));
+  expect(nativeLinkState("owner").native).toBe(true);
 });

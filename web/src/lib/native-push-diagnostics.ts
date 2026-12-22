@@ -47,6 +47,11 @@ export const PUSH_FAILURE_CODES = [
   "NETWORK_ERROR",
   "ENROLLMENT_DISABLED",
   "SUPERSEDED",
+  // Bridge transport failures (native side): relationship validation or
+  // the postMessage channel itself never came up, so no ready message
+  // could reach the web layer.
+  "VALIDATION_FAILED",
+  "CHANNEL_REFUSED",
 ] as const;
 export type PushFailureCode = (typeof PUSH_FAILURE_CODES)[number];
 
@@ -81,6 +86,17 @@ export const JOURNEY_EVENTS = [
   "sync_paused",
   "already_linked",
   "signed_out",
+  // Bridge transport stages, reported by the APK (validation/channel/ack)
+  // and by the web layer when it captures the MessagePort. Without these
+  // a ready message that never reaches React is invisible server-side:
+  // native_ready fires from onLaunch regardless of the channel.
+  "bridge_validation_ok",
+  "bridge_validation_failed",
+  "bridge_channel_ready",
+  "bridge_channel_refused",
+  "bridge_port_captured",
+  "bridge_ready_acked",
+  "bridge_announce_exhausted",
 ] as const;
 export type JourneyEvent = (typeof JOURNEY_EVENTS)[number];
 

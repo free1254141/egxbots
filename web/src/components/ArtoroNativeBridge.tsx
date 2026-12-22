@@ -253,98 +253,118 @@ export default function ArtoroNativeBridge() {
         if (!stopped && (identity.current.id !== current.id || channel !== port.current)) void sync.current();
       }
     };
-    const receive = (event: MessageEvent) => {
-      if (event.origin !== "https://egxbots.com") return;
-      // Device facts arrive just before the ready string on new APKs, so
-      // the first journey reports already carry them. Old web builds ignore
-      // this message; old APKs never send it. Either way enrollment is
-      // driven only by the ready string below.
-      if (typeof event.data === "string" && event.data.length <= 1024
-          && event.data.includes("artoro.native.device.v1")) {
+    // Custom Tabs transport reality (Chromium PostMessageHandler): when
+    // the channel is created the browser posts an EMPTY message carrying
+    // the MessagePort to the page, and every later native postMessage is
+    // delivered through that port's onmessage — not as a window message.
+    // The old code ignored the empty message (discarding the only port)
+    // and waited for the ready string on window, so it never arrived:
+    // the page believed it ran outside the app and enrollment never
+    // started, on every version. Capture the port from ANY window
+    // message (empty, device facts, or ready) and listen on it.
+    const handleEnrolled = (message: MessageEvent) => {
+      try {
+        const result = JSON.parse(message.data);
+        if (result.type !== "artoro.enrolled" || !pending || result.requestId !== pending.requestId ||
+            pending.channel !== port.current || pending.user !== identity.current.id) return;
+        clearTimeout(deadline);
+        nativeDevice = sanitizeDeviceInfo(result.device) ?? nativeDevice;
+        const code = typeof result.errorCode === "string" ? result.errorCode : null;
+        if (result.tokenOk === true) reportJourney("token_received");
+        linked = result.ok === true ? pending.user : null;
+        linkedUser = linked;
+        recordPushStage(linked ? "linked" : code ? "native_failed_" + code.toLowerCase() : "native_failed_unknown");
+        if (linked) {
+          retries = 0; paused = false; pausedCode = null;
+          reportJourney("registration_succeeded");
+          reportJourney("linked");
+        } else if (code && TRANSIENT_CODES.has(code)) {
+          reportJourney("registration_failed", code);
+          if (code === "NETWORK_ERROR") reportJourney("network_error", code);
+          if (code === "TOKEN_TIMEOUT" || code === "TOKEN_FETCH_FAILED") reportJourney("token_failed", code);
+          pending = null;
+          retryLater();
+          try { window.dispatchEvent(new Event("artoro-native-change")); } catch { /* non-browser test */ }
+          return;
+        } else {
+          paused = true; pausedCode = code;
+          if (code === "PERMISSION_DENIED") reportJourney("permission_denied", code);
+          else if (code === "NOTIFICATIONS_DISABLED") reportJourney("notifications_disabled", code);
+          else if (code) reportJourney("registration_failed", code);
+        }
+        pending = null;
+        try { window.dispatchEvent(new Event("artoro-native-change")); } catch { /* non-browser test */ }
+      } catch { /* Unrecognized native message. */ }
+    };
+    const onReady = (freshChannel: boolean) => {
+      try { localStorage.setItem(NATIVE_SEEN_KEY, String(Date.now())); } catch { /* storage optional */ }
+      if (!port.current) { reportJourney("bridge_not_ready"); return; }
+      // Acknowledge so the APK stops repeating the ready announcement.
+      try { port.current.postMessage(JSON.stringify({ type: "artoro.ready.ack" })); } catch { /* old APK */ }
+      if (freshChannel) {
+        clearTimeout(deadline); clearTimeout(retry); retry = undefined; retries = 0;
+        paused = false; pausedCode = null; linkedUser = null; linked = null; pending = null;
+        recordOpen(); recordPushStage("native_ready");
+        reportedStages.clear(); // a fresh app launch may re-report its stages
+        reportJourney("app_first_open");
+      } else if (pausedCode !== "PERMISSION_DENIED" && pausedCode !== "ACCOUNT_OPT_OUT") {
+        paused = false; pausedCode = null; retries = 0;
+      }
+      nativeReady = true;
+      reportJourney("native_ready");
+      if (identity.current.id) reportJourney("signed_in");
+      window.dispatchEvent(new Event("artoro-native-change"));
+      void sync.current();
+    };
+    const handleNativeData = (data: unknown, freshChannel: boolean) => {
+      if (typeof data === "string" && data.length <= 1024
+          && data.includes("artoro.native.device.v1")) {
         try {
-          const message = JSON.parse(event.data);
+          const message = JSON.parse(data);
           if (message?.type === "artoro.native.device.v1") {
             nativeDevice = sanitizeDeviceInfo(message.device) ?? nativeDevice;
           }
         } catch { /* Unrecognized native message. */ }
         return;
       }
-      if (event.data !== "artoro.native.ready.v1") return;
-      try { localStorage.setItem(NATIVE_SEEN_KEY, String(Date.now())); } catch { /* storage optional */ }
-      if (!event.ports?.[0]) {
-        // Re-announcement on the existing channel (APK 1.0.7+ on resume):
-        // no new port crosses, the current one stays valid. Restore the
-        // native state a navigation/sign-in may have dropped and retry
-        // enrollment for a signed-in, unlinked user.
-        if (!port.current) { reportJourney("bridge_not_ready"); return; }
-        // Acknowledge so the APK stops repeating the ready announcement.
-        try { port.current.postMessage(JSON.stringify({ type: "artoro.ready.ack" })); } catch { /* old APK */ }
-        nativeReady = true;
-        if (pausedCode !== "PERMISSION_DENIED" && pausedCode !== "ACCOUNT_OPT_OUT") {
-          paused = false; pausedCode = null; retries = 0;
+      if (data === "artoro.native.ready.v1") onReady(freshChannel);
+    };
+    let freshChannelPending = false;
+    const adoptPort = (incoming: MessagePort) => {
+      if (port.current === incoming) return;
+      port.current?.close();
+      port.current = incoming;
+      pending = null;
+      freshChannelPending = true;
+      incoming.onmessage = (message) => {
+        if (port.current !== incoming) return;
+        if (typeof message.data === "string"
+            && (message.data === "artoro.native.ready.v1"
+              || message.data.includes("artoro.native.device.v1"))) {
+          const fresh = freshChannelPending && message.data === "artoro.native.ready.v1";
+          if (fresh) freshChannelPending = false;
+          handleNativeData(message.data, fresh);
+          return;
         }
-        reportJourney("native_ready");
-        if (identity.current.id) reportJourney("signed_in");
-        window.dispatchEvent(new Event("artoro-native-change"));
-        void sync.current();
+        handleEnrolled(message);
+      };
+      incoming.start();
+      reportJourney("bridge_port_captured");
+    };
+    const receive = (event: MessageEvent) => {
+      if (event.origin !== "https://egxbots.com") return;
+      const incoming = event.ports?.[0];
+      if (incoming) {
+        // The port may ride the empty channel-open message, the device
+        // facts, or the ready string depending on Chrome version; in
+        // every case it is the only way back to the APK. Never drop it.
+        adoptPort(incoming);
+        const fresh = event.data === "artoro.native.ready.v1";
+        if (fresh) freshChannelPending = false;
+        handleNativeData(event.data, fresh);
         return;
       }
-      clearTimeout(deadline); clearTimeout(retry); retry = undefined; retries = 0;
-      paused = false; pausedCode = null; nativeReady = true; linkedUser = null; recordOpen(); recordPushStage("native_ready");
-      reportedStages.clear(); // a fresh app launch may re-report its stages
-      reportJourney("app_first_open");
-      reportJourney("native_ready");
-      if (identity.current.id) reportJourney("signed_in");
-      port.current?.close();
-      port.current = event.ports[0];
-      pending = null;
-      port.current.onmessage = (message) => {
-        try {
-          const result = JSON.parse(message.data);
-          if (result.type !== "artoro.enrolled" || !pending || result.requestId !== pending.requestId ||
-              pending.channel !== port.current || pending.user !== identity.current.id) return;
-          clearTimeout(deadline);
-          // The enrollment reply repeats the device facts as a fallback if
-          // the pre-ready device message was missed.
-          nativeDevice = sanitizeDeviceInfo(result.device) ?? nativeDevice;
-          const code = typeof result.errorCode === "string" ? result.errorCode : null;
-          if (result.tokenOk === true) reportJourney("token_received");
-          linked = result.ok === true ? pending.user : null;
-          linkedUser = linked;
-          recordPushStage(linked ? "linked" : code ? "native_failed_" + code.toLowerCase() : "native_failed_unknown");
-          if (linked) {
-            retries = 0; paused = false; pausedCode = null;
-            reportJourney("registration_succeeded");
-            reportJourney("linked");
-          } else if (code && TRANSIENT_CODES.has(code)) {
-            // Network/token/grant hiccup: keep trying with a fresh grant
-            // instead of pausing enrollment for the whole session.
-            reportJourney("registration_failed", code);
-            if (code === "NETWORK_ERROR") reportJourney("network_error", code);
-            if (code === "TOKEN_TIMEOUT" || code === "TOKEN_FETCH_FAILED") reportJourney("token_failed", code);
-            pending = null;
-            retryLater();
-            try { window.dispatchEvent(new Event("artoro-native-change")); } catch { /* non-browser test */ }
-            return;
-          } else {
-            // Permission denial / opt-out / old APK without a code: pause
-            // until explicit activation, sign-in change or app relaunch.
-            paused = true; pausedCode = code;
-            if (code === "PERMISSION_DENIED") reportJourney("permission_denied", code);
-            else if (code === "NOTIFICATIONS_DISABLED") reportJourney("notifications_disabled", code);
-            else if (code) reportJourney("registration_failed", code);
-          }
-          pending = null;
-          try { window.dispatchEvent(new Event("artoro-native-change")); } catch { /* non-browser test */ }
-        } catch { /* Unrecognized native message. */ }
-      };
-      port.current.start();
-      // Acknowledge so the APK stops repeating the ready announcement;
-      // repeats exist because the first announcement can race hydration.
-      try { port.current.postMessage(JSON.stringify({ type: "artoro.ready.ack" })); } catch { /* old APK */ }
-      window.dispatchEvent(new Event("artoro-native-change"));
-      linked = null;
-      void sync.current();
+      handleNativeData(event.data, false);
     };
     window.addEventListener("message", receive);
     window.addEventListener("artoro-local-signout", logout);
