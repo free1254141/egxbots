@@ -281,50 +281,80 @@ def _deterministic_portfolio_write_reply(
     return "\n".join(lines)
 
 
+# Snapshot totals may be exact («192,964.43») or rounded to whole pounds
+# («192,964»), in Western or Arabic-Indic digits. Output-side parsing of
+# our own earlier reply, never classification of the user's message.
+_SNAPSHOT_NUMBER = r"[+-]?\d[\d,]*(?:\.\d+)?"
+_SNAPSHOT_SEP = r"\s*(?:[:：=]\s*)?(?:بقيمة\s*)?\*{0,2}\s*"
+
 _SNAPSHOT_TOTALS_RE = re.compile(
-    r"قيمة\s+\*{0,2}(\d+)\*{0,2}\s+مراكز:\s+\*{0,2}([\d,]+\.\d{2})\*{0,2}،\s+"
-    r"الكاش\s+\*{0,2}([\d,]+\.\d{2})\*{0,2}،\s+"
-    r"والإجمالي\s+\*{0,2}([\d,]+\.\d{2})\*{0,2}"
-    r"(?:.*?غير المحققة\s+\*{0,2}([+-]?[\d,]+\.\d{2})\*{0,2})?"
+    r"قيمة\s+\*{0,2}(\d+)\*{0,2}\s+مراكز:\s+\*{0,2}(" + _SNAPSHOT_NUMBER + r")\*{0,2}،\s+"
+    r"الكاش\s+\*{0,2}(" + _SNAPSHOT_NUMBER + r")\*{0,2}،\s+"
+    r"والاجمالي\s+\*{0,2}(" + _SNAPSHOT_NUMBER + r")"
+    r"(?:.*?غير\s+(?:ال)?محققة\s*\*{0,2}(" + _SNAPSHOT_NUMBER + r"))?"
 )
+
+
+def _normalize_snapshot_text(text: Any) -> str:
+    body = str(text or "")
+    # Arabic-Indic / Eastern digits and separators -> Western forms.
+    body = body.translate(str.maketrans(
+        "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٬٫−–",
+        "01234567890123456789,.--",
+    ))
+    # Hamza/alef variants so «اجمالي» and «إجمالي» share one pattern.
+    body = body.translate(str.maketrans("إأآ", "ااا"))
+    return body
 
 
 def _snapshot_num(raw: Optional[str]) -> Optional[float]:
     try:
-        return float(str(raw).replace(",", "")) if raw is not None else None
+        return float(str(raw).replace(",", "").rstrip(".")) if raw is not None else None
     except ValueError:
         return None
 
 
 # Model-written snapshot prose (when the deterministic rendering did not
 # apply, e.g. a multi-tool turn): totals appear in looser phrasings such as
-# «إجمالي حقوق الملكية 192,904.43 ج.م (مراكز 168,760.65 + كاش 24,143.78)»
-# or «الكاش 24,203.78 ج.م، قيمة المراكز 168,760.65 ج.م، إجمالي حقوق
-# الملكية 192,964.43 ج.م». Output-side parsing of our own earlier reply,
-# never classification of the user's message. The equity = market value +
-# cash identity guards against picking up unrelated numbers.
+# «إجمالي حقوق الملكية 192,904.43 ج.م (مراكز 168,760.65 + كاش 24,143.78)»,
+# «الكاش 24,203.78 ج.م، قيمة المراكز 168,760.65 ج.م، إجمالي حقوق
+# الملكية 192,964.43 ج.م», or rounded whole pounds (live 2026-12-22):
+# «إجمالي حقوق الملكية 192,964 ج.م، منها أسهم 167,714 ج.م وكاش 25,250 ج.م».
+# Every labelled number is a candidate; the equity = market value + cash
+# identity (with rounding tolerance) selects the consistent triple and
+# guards against picking up unrelated numbers (weights, percentages,
+# cost basis) that share a label earlier in the reply.
 _SNAPSHOT_PROSE_RES = {
     "equity": re.compile(
-        r"(?:إجمالي حقوق الملكية|إجمالي المحفظة|والإجمالي|الإجمالي)\s*\*{0,2}([\d,]+\.\d{2})"
+        r"(?:اجمالي حقوق الملكية|حقوق الملكية|اجمالي المحفظة|قيمة المحفظة|"
+        r"والاجمالي|الاجمالي)" + _SNAPSHOT_SEP + r"(" + _SNAPSHOT_NUMBER + r")"
     ),
     "market_value": re.compile(
-        r"(?:قيمة المراكز|مراكز)\s*\*{0,2}([\d,]+\.\d{2})"
+        r"(?:قيمة المراكز|قيمة الاسهم|منها اسهم|الاسهم|اسهم|مراكز)"
+        + _SNAPSHOT_SEP + r"(" + _SNAPSHOT_NUMBER + r")"
     ),
-    "cash": re.compile(r"(?:الكاش|كاش)\s*\*{0,2}([\d,]+\.\d{2})"),
+    "cash": re.compile(
+        r"(?:رصيد الكاش|الكاش|كاش|السيولة|سيولة)" + _SNAPSHOT_SEP
+        + r"(" + _SNAPSHOT_NUMBER + r")"
+    ),
     "profit_value": re.compile(
-        r"غير المحققة\s*\*{0,2}([+-]?[\d,]+\.\d{2})"
+        r"غير\s+(?:ال)?محققة" + _SNAPSHOT_SEP + r"(" + _SNAPSHOT_NUMBER + r")"
     ),
 }
+
+# Three totals each rounded to the nearest pound can drift up to 1.5 in
+# the identity; 2.0 covers that without admitting unrelated triples.
+_SNAPSHOT_IDENTITY_TOLERANCE = 2.0
 
 
 def _parse_portfolio_snapshot_totals(text: Any) -> Optional[Dict[str, float]]:
     """Extract totals from an earlier portfolio-snapshot reply.
 
-    Covers our deterministic rendering and model-written snapshot prose.
-    Output-side parsing (like the output guard), never classification of
-    the user's message.
+    Covers our deterministic rendering and model-written snapshot prose,
+    exact or rounded. Output-side parsing (like the output guard), never
+    classification of the user's message.
     """
-    body = str(text or "")
+    body = _normalize_snapshot_text(text)
     match = _SNAPSHOT_TOTALS_RE.search(body)
     if match:
         parsed = {
@@ -337,17 +367,35 @@ def _parse_portfolio_snapshot_totals(text: Any) -> Optional[Dict[str, float]]:
         if parsed["market_value"] is None or parsed["cash"] is None or parsed["equity"] is None:
             return None
         return {k: v for k, v in parsed.items() if v is not None}
-    if not any(marker in body for marker in ("لقطة", "محفظتك", "توزيع أوزان المحفظة")):
+    if not any(marker in body for marker in (
+        "لقطة", "محفظتك", "محفظة", "توزيع اوزان المحفظة", "حقوق الملكية",
+    )):
         return None
-    parsed = {}
+    candidates: Dict[str, List[float]] = {}
     for key, pattern in _SNAPSHOT_PROSE_RES.items():
-        found = pattern.search(body)
-        parsed[key] = _snapshot_num(found.group(1)) if found else None
-    if parsed["market_value"] is None or parsed["cash"] is None or parsed["equity"] is None:
+        values = []
+        for found in pattern.finditer(body):
+            value = _snapshot_num(found.group(1))
+            if value is not None and value not in values:
+                values.append(value)
+        candidates[key] = values
+    best: Optional[Dict[str, float]] = None
+    best_drift: Optional[float] = None
+    for equity in candidates["equity"]:
+        for market_value in candidates["market_value"]:
+            for cash in candidates["cash"]:
+                drift = abs(equity - (market_value + cash))
+                if drift <= _SNAPSHOT_IDENTITY_TOLERANCE and (
+                    best_drift is None or drift < best_drift
+                ):
+                    best = {"market_value": market_value, "cash": cash,
+                            "equity": equity}
+                    best_drift = drift
+    if best is None:
         return None
-    if abs(parsed["equity"] - (parsed["market_value"] + parsed["cash"])) > 1.0:
-        return None
-    return {k: v for k, v in parsed.items() if v is not None}
+    if candidates["profit_value"]:
+        best["profit_value"] = candidates["profit_value"][0]
+    return best
 
 
 def _earliest_snapshot_totals(history: Optional[List[Dict[str, Any]]]) -> Optional[Dict[str, float]]:
@@ -364,9 +412,14 @@ _SNAPSHOT_DENIAL_MARKERS = (
     "لا توجد لقطة محفظة سابقة",
     "مفيش لقطة سابقة",
     "لا توجد لقطة سابقة",
+    "لا توجد لقطة",
+    "مفيش لقطة",
     "مش هقدر أقول الفرق",
     "ابعت أول لقطة",
     "ابعت لقطة",
+    "أرقام اللقطة الأولى",
+    "ارقام اللقطة الاولى",
+    "حفظ لقطة اليوم كمرجع",
 )
 
 
@@ -388,7 +441,7 @@ def _strip_snapshot_denial(reply: str) -> str:
             continue
         if "سكرين شوت" in line and "لقطة" in line:
             continue
-        if "من سجل العمليات" in line:
+        if "سجل العمليات" in line:
             continue
         kept.append(line)
     return "\n".join(kept).strip()
@@ -418,6 +471,7 @@ def _portfolio_snapshot_comparison(
         return ""
     snapshot_style = any(marker in body for marker in (
         "لقطة المحفظة", "توزيع أوزان المحفظة", "إجمالي حقوق الملكية",
+        "حقوق الملكية", "محفظتك الآن", "قيمة المراكز",
         "مقارنة بأول", "لقطة سابقة",
     ))
     if not snapshot_style:

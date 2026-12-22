@@ -158,6 +158,73 @@ def test_parse_model_prose_snapshot_totals():
     ) is None
 
 
+# Live failure 2026-12-22, second round (msg 10 again): the first snapshot
+# was rounded whole pounds with «منها أسهم» instead of «مراكز», so the
+# prose parser returned None, nothing was anchored, and the denial stood.
+LIVE_ROUNDED_SNAPSHOT_1 = (
+    "توزيع أوزان المحفظة والأرباح (EGX) — تركز مرتفع في ABUK (67%) — أسعار جلسة 2026-12-21\n"
+    "القيمة (ج.م) 192,964 — ABUK 67%، AALR 10%، AFMC 6%، CCAP 1%، ETRS 1%، أخرى 1%، كاش 13%\n"
+    "1. محفظتك الآن (أسعار 21 ديسمبر 2026): إجمالي حقوق الملكية 192,964 ج.م، "
+    "منها أسهم 167,714 ج.م وكاش 25,250 ج.م (13.1%)، بتكلفة إجمالية 224,236 ج.م "
+    "وخسارة غير محققة -56,522 ج.م (-25.2%)."
+)
+LIVE_DENIAL_REPLY = (
+    "توزيع أوزان المحفظة والأرباح (EGX) — أسعار جلسة 2026-12-21\n"
+    "محفظتك الآن (لقطة إغلاق 2026-12-21):\n"
+    "1. 11 مركزاً + كاش 25,310.17 ج.م — قيمة المراكز 167,714.25 ج.م، "
+    "إجمالي حقوق الملكية 193,024.42 ج.م، وخسارة غير محققة -56,522.23 ج.م.\n"
+    "2. لا توجد لقطة محفظة سابقة في هذه المحادثة لأقارن بها رقمياً؛ أقدم ما لديّ "
+    "هو سجل العمليات (بيع ALCN كاملاً، تعديلات AALR، شراء MOED) وليس لقطة تقييم.\n"
+    "3. لو عندك أرقام اللقطة الأولى (الكاش/القيمة/الإجمالي) ابعتها وأعمل مقارنة "
+    "فروق دقيقة، أو اطلب مني حفظ لقطة اليوم كمرجع للمقارنة القادمة."
+)
+
+
+def test_parse_live_rounded_snapshot_with_shares_label():
+    parsed = _parse_portfolio_snapshot_totals(LIVE_ROUNDED_SNAPSHOT_1)
+    assert parsed == {"market_value": 167714.0, "cash": 25250.0,
+                      "equity": 192964.0, "profit_value": -56522.0}
+    # Same phrasing in Arabic-Indic digits parses identically.
+    arabic_digits = LIVE_ROUNDED_SNAPSHOT_1.translate(
+        str.maketrans("0123456789,", "٠١٢٣٤٥٦٧٨٩٬"))
+    assert _parse_portfolio_snapshot_totals(arabic_digits) == parsed
+    # Rounding drift within tolerance is accepted; unrelated triples are not.
+    assert _parse_portfolio_snapshot_totals(
+        "إجمالي حقوق الملكية 192,965 ج.م، منها أسهم 167,714 ج.م وكاش 25,250 ج.م"
+    )["equity"] == 192965.0
+    assert _parse_portfolio_snapshot_totals(
+        "إجمالي حقوق الملكية 192,964 ج.م، منها أسهم 100,000 ج.م وكاش 25,250 ج.م"
+    ) is None
+
+
+def test_live_new_conversation_comparison_end_to_end():
+    # New conversation: rounded first snapshot, several write turns, then
+    # «قارنها بأول مرة» answered with a denial. Anchor + deterministic
+    # comparison must fire and the denial must be stripped.
+    history = [
+        {"role": "user", "content": "اعرض محفظتي"},
+        {"role": "assistant", "content": LIVE_ROUNDED_SNAPSHOT_1},
+    ]
+    for i in range(4):
+        history.append({"role": "user", "content": f"عملية {i}"})
+        history.append({"role": "assistant", "content": f"✅ تم تنفيذ عملية {i}"})
+    anchor = _earliest_snapshot_totals(history)
+    assert anchor["cash"] == 25250.0 and anchor["equity"] == 192964.0
+    selected = _select_history_with_image_anchor(history)
+    assert any(m.get("_snapshot_anchor") for m in selected)
+    view = {"operation": "view", "cash_balance": 25310.17,
+            "totals": {"market_value": 167714.25, "cash": 25310.17,
+                       "equity": 193024.42, "profit_value": -56522.23}}
+    line = _portfolio_snapshot_comparison(anchor, [view], LIVE_DENIAL_REPLY)
+    assert "مقارنة بأول لقطة في المحادثة" in line
+    assert "25,250.00 ← 25,310.17 (+60.17)" in line
+    cleaned = _strip_snapshot_denial(LIVE_DENIAL_REPLY)
+    assert "لا توجد لقطة" not in cleaned
+    assert "سجل العمليات" not in cleaned
+    assert "أرقام اللقطة الأولى" not in cleaned
+    assert "إجمالي حقوق الملكية 193,024.42" in cleaned
+
+
 def test_denial_does_not_suppress_deterministic_comparison():
     anchor = _parse_portfolio_snapshot_totals(PROSE_SNAPSHOT_1)
     view = {"operation": "view", "cash_balance": 24203.78,
