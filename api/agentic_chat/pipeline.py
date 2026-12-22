@@ -216,6 +216,163 @@ def _prepend_portfolio_confirmation(reply: str, tool_payloads: List[Dict[str, An
     return f"{confirmation}\n\n{text}" if text else confirmation
 
 
+def _deterministic_portfolio_write_reply(
+    prepared_calls: List[Tuple[int, str, Dict[str, Any]]],
+    tool_results: List[Any],
+) -> Optional[str]:
+    """Render a completed portfolio-write turn without a synthesis LLM round.
+
+    The model already chose the tool and arguments in round 1; when every
+    call this round is manage_portfolio and every write succeeded, the reply
+    is a verified restatement of tool payloads (confirmation + totals), so a
+    second ~40k-token synthesis round only adds latency and cost. Compound
+    requests (any other tool, or any failed write) return None and keep the
+    normal model synthesis. This never classifies user intent.
+    """
+    if not prepared_calls or len(prepared_calls) != len(tool_results):
+        return None
+    write_payloads: List[Dict[str, Any]] = []
+    for (_, name, args), result in zip(prepared_calls, tool_results):
+        if name != "manage_portfolio" or not isinstance(result, dict):
+            return None
+        op = str((args or {}).get("operation") or "view").strip().lower()
+        if op in ("view", "get"):
+            if result.get("status") == "error":
+                return None
+            continue
+        if result.get("status") != "success":
+            return None
+        write_payloads.append(result)
+    if not write_payloads:
+        return None
+    confirmation = _portfolio_write_confirmation(write_payloads)
+    if not confirmation:
+        return None
+    lines = [confirmation]
+    for payload in write_payloads:
+        ts = payload.get("trade_summary") if isinstance(payload.get("trade_summary"), dict) else {}
+        cash_note = str(ts.get("cash_note_ar") or "").strip()
+        if cash_note and cash_note not in confirmation:
+            lines.append(cash_note)
+        if payload.get("cash_shortfall"):
+            lines.append(
+                f"تنبيه: المطلوب خصمه فاق رصيد الكاش بمقدار {float(payload['cash_shortfall']):,.2f} ج.م."
+            )
+    totals = write_payloads[-1].get("updated_portfolio_totals")
+    if isinstance(totals, dict) and totals:
+        count = totals.get("open_positions_count")
+        cash = totals.get("cash_balance")
+        cost = totals.get("total_cost_basis")
+        parts = []
+        if count is not None:
+            parts.append(f"{count} مركز مفتوح")
+        if cash is not None:
+            parts.append(f"الكاش {float(cash):,.2f} ج.م")
+        if cost is not None:
+            parts.append(f"إجمالي تكلفة المراكز {float(cost):,.2f} ج.م")
+        if parts:
+            lines.append("محفظتك دلوقتي: " + "، ".join(parts) + ".")
+    return "\n".join(lines)
+
+
+_SNAPSHOT_TOTALS_RE = re.compile(
+    r"قيمة\s+\*{0,2}(\d+)\*{0,2}\s+مراكز:\s+\*{0,2}([\d,]+\.\d{2})\*{0,2}،\s+"
+    r"الكاش\s+\*{0,2}([\d,]+\.\d{2})\*{0,2}،\s+"
+    r"والإجمالي\s+\*{0,2}([\d,]+\.\d{2})\*{0,2}"
+    r"(?:.*?غير المحققة\s+\*{0,2}([+-]?[\d,]+\.\d{2})\*{0,2})?"
+)
+
+
+def _parse_portfolio_snapshot_totals(text: Any) -> Optional[Dict[str, float]]:
+    """Extract totals from our own earlier deterministic snapshot rendering.
+
+    Output-side parsing of a fixed rendering format (like the output guard),
+    never classification of the user's message.
+    """
+    match = _SNAPSHOT_TOTALS_RE.search(str(text or ""))
+    if not match:
+        return None
+    def _num(raw: Optional[str]) -> Optional[float]:
+        try:
+            return float(str(raw).replace(",", "")) if raw is not None else None
+        except ValueError:
+            return None
+    parsed = {
+        "positions_count": _num(match.group(1)),
+        "market_value": _num(match.group(2)),
+        "cash": _num(match.group(3)),
+        "equity": _num(match.group(4)),
+        "profit_value": _num(match.group(5)),
+    }
+    if parsed["market_value"] is None or parsed["cash"] is None or parsed["equity"] is None:
+        return None
+    return {k: v for k, v in parsed.items() if v is not None}
+
+
+def _earliest_snapshot_totals(history: Optional[List[Dict[str, Any]]]) -> Optional[Dict[str, float]]:
+    for msg in history or []:
+        if isinstance(msg, dict) and msg.get("role") == "assistant":
+            parsed = _parse_portfolio_snapshot_totals(msg.get("content"))
+            if parsed:
+                return parsed
+    return None
+
+
+def _portfolio_snapshot_comparison(
+    anchor: Optional[Dict[str, float]],
+    tool_payloads: List[Dict[str, Any]],
+    reply: str,
+) -> str:
+    """Deterministic first-snapshot comparison appended to snapshot replies.
+
+    Only fires when this turn fetched a portfolio view, an earlier snapshot
+    exists in the conversation, the draft is snapshot-style, and the model
+    did not already write the comparison. Numbers come from the earlier
+    rendering and the current tool payload, never from prose invention.
+    """
+    if not anchor or "لقطة المحفظة" not in (reply or ""):
+        return ""
+    if "مقارنة بأول لقطة" in reply or "مقارنة بأول مرة" in reply:
+        return ""
+    view = next(
+        (p for p in reversed(tool_payloads or [])
+         if isinstance(p, dict) and p.get("operation") == "view" and isinstance(p.get("totals"), dict)),
+        None,
+    )
+    if view is None:
+        return ""
+    totals = view["totals"]
+    current = {
+        "market_value": totals.get("market_value"),
+        "cash": totals.get("cash", view.get("cash_balance")),
+        "equity": totals.get("equity"),
+        "profit_value": totals.get("profit_value"),
+    }
+    labels = (
+        ("cash", "الكاش"),
+        ("market_value", "قيمة المراكز"),
+        ("equity", "الإجمالي"),
+        ("profit_value", "الربح/الخسارة غير المحققة"),
+    )
+    parts = []
+    changed = False
+    for key, label in labels:
+        before, after = anchor.get(key), current.get(key)
+        if before is None or after is None:
+            continue
+        try:
+            before_f, after_f = float(before), float(after)
+        except (TypeError, ValueError):
+            continue
+        delta = round(after_f - before_f, 2)
+        if abs(delta) > 0.005:
+            changed = True
+        parts.append(f"{label} {before_f:,.2f} ← {after_f:,.2f} ({delta:+,.2f})")
+    if not parts or not changed:
+        return ""
+    return "مقارنة بأول لقطة في المحادثة: " + "؛ ".join(parts) + " ج.م."
+
+
 # Official DeepSeek-V3 (deepseek-chat) API pricing in USD per token
 DEEPSEEK_CACHE_HIT_USD_PER_TOKEN = 0.028 / 1_000_000
 DEEPSEEK_CACHE_MISS_USD_PER_TOKEN = 0.28 / 1_000_000
@@ -1888,7 +2045,14 @@ def _image_valuation(vision, payloads):
 
 
 def _select_history_with_image_anchor(history: List[Dict[str, Any]], *, has_new_images: bool = False) -> List[Dict[str, Any]]:
-    """Keep recent dialogue plus the latest older image exchange as historical context."""
+    """Keep recent dialogue plus the latest older image exchange as historical context.
+
+    Also anchors the earliest portfolio-snapshot exchange when it falls
+    outside the recent window: «قارنها بأول مرة» is unanswerable once the
+    first snapshot leaves the last-6 window, which made comparisons
+    silently disappear in long conversations. Anchoring our own snapshot
+    rendering is context retention, not intent classification.
+    """
     bounded = history[-24:]
     recent = bounded[-6:]
     if has_new_images or len(bounded) <= 6:
@@ -1905,6 +2069,12 @@ def _select_history_with_image_anchor(history: List[Dict[str, Any]], *, has_new_
             if len(bounded) - index <= 16:
                 return bounded[index:]
             return recent
+    for index, msg in enumerate(older):
+        if msg.get("role") == "assistant" and _parse_portfolio_snapshot_totals(msg.get("content")):
+            anchor = [dict(msg, _snapshot_anchor=True)]
+            if index > 0 and older[index - 1].get("role") == "user":
+                anchor.insert(0, older[index - 1])
+            return anchor + recent
     return recent
 
 
@@ -2134,6 +2304,7 @@ async def _run_agentic_chat_stream_impl(
     # Keep the latest six turns and one older image exchange when present. Its
     # analysis is historical context, never proof of currently registered lots.
     has_conversation_history = False
+    earliest_snapshot = _earliest_snapshot_totals(history if isinstance(history, list) else None)
     history_start_idx = len(formatted_messages)
     if history and isinstance(history, list):
         trimmed_history = _select_history_with_image_anchor(history, has_new_images=bool(images))
@@ -2147,7 +2318,7 @@ async def _run_agentic_chat_stream_impl(
             role = msg.get("role", "user")
             content = msg.get("content", "")
             img_url = msg.get("image_url") or msg.get("imageUrl")
-            is_recent_turn = h_idx >= n_hist - 2
+            is_recent_turn = h_idx >= n_hist - 2 or bool(msg.get("_snapshot_anchor"))
             is_latest_turn = h_idx == n_hist - 1
             if role in ("user", "assistant") and (content or img_url):
                 has_conversation_history = True
@@ -2770,6 +2941,9 @@ async def _run_agentic_chat_stream_impl(
 
                 # If DeepSeek has NO more tool calls to make:
                 if not tool_calls:
+                    # Final synthesis round time was previously uncounted in
+                    # llm_ms, hiding where write-turn latency actually went.
+                    usage_acc["llm_ms"] = int(usage_acc.get("llm_ms") or 0) + int(t_turn1 * 1000)
                     content = assistant_msg.get("content", "")
                     answer_completed = bool(content) and choice.get("finish_reason") == "stop"
                     if not content and vision_data:
@@ -3155,6 +3329,7 @@ async def _run_agentic_chat_stream_impl(
                 # return an error to the user instead of proceeding to synthesis.
                 # ═══════════════════════════════════════════════════════════════
                 active_args_by_idx = {c_idx: c_args for c_idx, _, c_args in active_prepared_calls}
+                goal_review_needed = False
                 if user_id and any(
                     name == "manage_portfolio" and args.get("operation") not in ("view", "get")
                     and isinstance(result, dict) and result.get("status") == "success"
@@ -3167,6 +3342,10 @@ async def _run_agentic_chat_stream_impl(
                             evaluate_user_goals, _get_sb(), user_id
                         )
                         if goal_evaluations:
+                            goal_review_needed = any(
+                                isinstance(g, dict) and g.get("review_needed") is True
+                                for g in goal_evaluations
+                            )
                             # Hand evaluation results to Artoro so a stalled
                             # goal triggers a plan review in this reply,
                             # instead of being computed and discarded.
@@ -3264,6 +3443,38 @@ async def _run_agentic_chat_stream_impl(
                         has_degraded_scan_data = True
                     if isinstance(r, dict) and r.get("_is_benchmark_fixture"):
                         used_benchmark_fixture = True
+
+                # Completed portfolio-write turn: render the verified result
+                # deterministically instead of paying a full synthesis round
+                # (~40k prompt tokens) to restate the confirmation. A stalled
+                # goal still needs model phrasing, so it keeps synthesis.
+                if round_count == 1 and not goal_review_needed and not vision_data:
+                    write_reply = _deterministic_portfolio_write_reply(
+                        prepared_calls, list(tool_results)
+                    )
+                    if write_reply:
+                        guard_res = verify_and_guard_reply(
+                            write_reply, turn_tool_payloads, market=effective_market
+                        )
+                        accumulated_reply = _prepend_portfolio_confirmation(
+                            guard_res["reply"], turn_tool_payloads
+                        )
+                        if guard_res["warnings"]:
+                            guard_warnings = list(dict.fromkeys(
+                                guard_warnings + guard_res["warnings"]
+                            ))
+                        if guard_res["block_cache"]:
+                            guard_block_cache = True
+                        answer_completed = True
+                        logger.info(
+                            "[agentic_chat] Portfolio write rendered deterministically "
+                            "(synthesis round skipped)"
+                        )
+                        words = accumulated_reply.split(" ")
+                        for i in range(0, len(words), 12):
+                            chunk = " ".join(words[i:i + 12]) + " "
+                            yield f"data: {json.dumps({'type': 'token', 'token': chunk}, ensure_ascii=False)}\n\n"
+                        break
 
                 _append_tool_results(
                     tool_calls,
@@ -3553,6 +3764,11 @@ async def _run_agentic_chat_stream_impl(
         guard_warnings = list(dict.fromkeys(guard_warnings + ["empty_reply_fallback"]))
         yield f"data: {json.dumps({'type': 'token', 'token': accumulated_reply}, ensure_ascii=False)}\n\n"
     accumulated_reply = _prepend_portfolio_confirmation(accumulated_reply, turn_tool_payloads)
+    comparison_line = _portfolio_snapshot_comparison(
+        earliest_snapshot, turn_tool_payloads, accumulated_reply
+    )
+    if comparison_line:
+        accumulated_reply = f"{accumulated_reply.rstrip()}\n\n{comparison_line}"
 
     # Apply compliance filter on final reply
     accumulated_reply = filter_output(accumulated_reply)

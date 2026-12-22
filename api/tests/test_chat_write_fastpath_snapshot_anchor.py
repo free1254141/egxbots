@@ -1,0 +1,127 @@
+"""Regression tests: deterministic portfolio-write reply (no synthesis round)
+and first-snapshot anchoring/comparison in long conversations.
+
+Live evidence (2026-12-22): average-price edits took 12-32s because a full
+synthesis LLM round restated the deterministic confirmation, and
+«قارنها بأول مرة» showed only the current snapshot because the first
+snapshot had left the last-6 history window.
+"""
+from api.agentic_chat.pipeline import (
+    _deterministic_portfolio_write_reply,
+    _earliest_snapshot_totals,
+    _parse_portfolio_snapshot_totals,
+    _portfolio_snapshot_comparison,
+    _select_history_with_image_anchor,
+)
+
+SNAPSHOT_1 = (
+    "### لقطة المحفظة • أسعار جلسة 2026-12-21\n"
+    "قيمة **12** مراكز: **172,724.43**، الكاش **20,060.00**، "
+    "والإجمالي **192,784.43** ج.م وصافي الربح/الخسارة غير المحققة **-54,502.53** ج.م.\n"
+    "دي لقطة تقييم، مش خطة تدوير. لم تُحسب أوامر بيع أو شراء."
+)
+SNAPSHOT_PLAIN = (
+    "لقطة المحفظة • أسعار جلسة 2026-12-21: قيمة 12 مراكز: 172,724.43، "
+    "الكاش 20,000.00، والإجمالي 192,724.43 ج.م وصافي الربح/الخسارة "
+    "غير المحققة -54,497.53 ج.م."
+)
+
+
+def _update_payload():
+    return {
+        "status": "success",
+        "operation": "update",
+        "symbol": "AALR",
+        "confirmation_ar": "✅ تم تعديل متوسط AALR من 12.0 إلى 15.0 ج.م (الكمية 100.0 سهم) وحُفظ في محفظتك.",
+        "trade_summary": {"action": "update", "symbol": "AALR",
+                          "old_avg_price": 12.0, "new_avg_price": 15.0,
+                          "old_quantity": 100.0, "new_quantity": 100.0},
+        "updated_portfolio_totals": {"open_positions_count": 12,
+                                     "total_cost_basis": 227721.99,
+                                     "cash_balance": 20060.0},
+    }
+
+
+def test_write_reply_renders_update_without_synthesis():
+    reply = _deterministic_portfolio_write_reply(
+        [(0, "manage_portfolio", {"operation": "update", "symbol": "AALR", "price": 15})],
+        [_update_payload()],
+    )
+    assert reply is not None
+    assert "من 12.0 إلى 15.0" in reply
+    assert "12 مركز مفتوح" in reply
+    assert "20,060.00" in reply
+
+
+def test_write_reply_allows_view_plus_write():
+    reply = _deterministic_portfolio_write_reply(
+        [(0, "manage_portfolio", {"operation": "view"}),
+         (1, "manage_portfolio", {"operation": "update", "symbol": "AALR", "price": 15})],
+        [{"status": "success", "operation": "view", "positions": []}, _update_payload()],
+    )
+    assert reply is not None and "15.0" in reply
+
+
+def test_write_reply_rejects_compound_or_failed_turns():
+    # Compound request with another tool keeps model synthesis.
+    assert _deterministic_portfolio_write_reply(
+        [(0, "manage_portfolio", {"operation": "update"}),
+         (1, "get_stock", {"symbols": ["AALR"]})],
+        [_update_payload(), {"status": "success"}],
+    ) is None
+    # Failed write keeps model synthesis for explanation.
+    assert _deterministic_portfolio_write_reply(
+        [(0, "manage_portfolio", {"operation": "update"})],
+        [{"status": "error", "message": "تعذر"}],
+    ) is None
+    # View-only is not a write turn.
+    assert _deterministic_portfolio_write_reply(
+        [(0, "manage_portfolio", {"operation": "view"})],
+        [{"status": "success", "operation": "view", "positions": []}],
+    ) is None
+
+
+def test_parse_snapshot_totals_bold_and_plain():
+    bold = _parse_portfolio_snapshot_totals(SNAPSHOT_1)
+    assert bold == {"positions_count": 12.0, "market_value": 172724.43,
+                    "cash": 20060.0, "equity": 192784.43, "profit_value": -54502.53}
+    plain = _parse_portfolio_snapshot_totals(SNAPSHOT_PLAIN)
+    assert plain["cash"] == 20000.0 and plain["equity"] == 192724.43
+    assert _parse_portfolio_snapshot_totals("رد عادي بلا لقطة") is None
+
+
+def test_history_anchors_first_snapshot_outside_recent_window():
+    history = [
+        {"role": "user", "content": "اعرض محفظتي"},
+        {"role": "assistant", "content": SNAPSHOT_1},
+    ]
+    for i in range(5):
+        history.append({"role": "user", "content": f"سؤال {i}"})
+        history.append({"role": "assistant", "content": f"رد {i}"})
+    selected = _select_history_with_image_anchor(history)
+    contents = [m["content"] for m in selected]
+    assert SNAPSHOT_1 in contents
+    assert contents[-1] == "رد 4"
+    anchor = next(m for m in selected if m["content"] == SNAPSHOT_1)
+    assert anchor.get("_snapshot_anchor") is True
+    assert _earliest_snapshot_totals(history)["cash"] == 20060.0
+
+
+def test_snapshot_comparison_appended_only_for_snapshot_replies():
+    anchor = _parse_portfolio_snapshot_totals(SNAPSHOT_1)
+    view = {"operation": "view", "cash_balance": 20120.0,
+            "totals": {"market_value": 172724.43, "cash": 20120.0,
+                       "equity": 192844.43, "profit_value": -54502.53}}
+    line = _portfolio_snapshot_comparison(anchor, [view], "### لقطة المحفظة • أسعار جلسة 2026-12-21")
+    assert "مقارنة بأول لقطة" in line
+    assert "20,060.00 ← 20,120.00 (+60.00)" in line
+    # Quantity-fact answer (no snapshot rendering) gets no comparison noise.
+    assert _portfolio_snapshot_comparison(anchor, [view], "كمية AALR 100 سهم") == ""
+    # Model already compared: no duplicate.
+    assert _portfolio_snapshot_comparison(
+        anchor, [view], "لقطة المحفظة\nمقارنة بأول لقطة في المحادثة: الكاش زاد"
+    ) == ""
+    # No change since first snapshot: nothing to append.
+    same = {"operation": "view", "totals": {"market_value": 172724.43, "cash": 20060.0,
+                                            "equity": 192784.43, "profit_value": -54502.53}}
+    assert _portfolio_snapshot_comparison(anchor, [same], "لقطة المحفظة") == ""
