@@ -277,6 +277,8 @@ export default function ArtoroNativeBridge() {
         // native state a navigation/sign-in may have dropped and retry
         // enrollment for a signed-in, unlinked user.
         if (!port.current) { reportJourney("bridge_not_ready"); return; }
+        // Acknowledge so the APK stops repeating the ready announcement.
+        try { port.current.postMessage(JSON.stringify({ type: "artoro.ready.ack" })); } catch { /* old APK */ }
         nativeReady = true;
         if (pausedCode !== "PERMISSION_DENIED" && pausedCode !== "ACCOUNT_OPT_OUT") {
           paused = false; pausedCode = null; retries = 0;
@@ -337,6 +339,9 @@ export default function ArtoroNativeBridge() {
         } catch { /* Unrecognized native message. */ }
       };
       port.current.start();
+      // Acknowledge so the APK stops repeating the ready announcement;
+      // repeats exist because the first announcement can race hydration.
+      try { port.current.postMessage(JSON.stringify({ type: "artoro.ready.ack" })); } catch { /* old APK */ }
       window.dispatchEvent(new Event("artoro-native-change"));
       linked = null;
       void sync.current();
