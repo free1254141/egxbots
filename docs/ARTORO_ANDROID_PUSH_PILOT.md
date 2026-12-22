@@ -4,7 +4,8 @@ This replaces the manual browser/Web Push enrollment path for the Android app.
 The APK (`com.egxbots.artoro`; 1.0.8/versionCode 9 published 2026-12-22,
 1.0.9/versionCode 10 published with full bridge diagnostics,
 1.1.0/versionCode 11 published with native device-code registration,
-1.1.1/versionCode 12 published 2026-12-23 with FCM token retry) uses native
+1.1.1/versionCode 12 published 2026-12-23 with FCM token retry,
+1.1.2/versionCode 13 published 2026-12-23 with approval-race fix) uses native
 Firebase Cloud Messaging and the existing Firebase project `saas-stocks`.
 Linking is automatic for an already-signed-in user: no logout/login and no
 manual code entry (first-time OS notification permission on Android 13+ is
@@ -19,7 +20,7 @@ the only prompt).
   `use_as_origin`, release certificate SHA-256 starting `04510bd4`). The APK
   is served from the Hugging Face CDN (`artoro.apk` in Space
   `weeasdwee/AI_BOT`) because Vercel protection blocks mobile downloads; the
-  site download link carries a `v=NNN` cache-buster (currently `v=111`).
+  site download link carries a `v=NNN` cache-buster (currently `v=112`).
 - **Web bridge:** `web/src/components/ArtoroNativeBridge.tsx`, mounted
   globally in `providers.tsx`. It receives the native ready announcement,
   acknowledges it (`artoro.ready.ack`), and drives enrollment for the
@@ -68,6 +69,18 @@ web JS at all:
    2/5/10s) for transient `TOKEN_TIMEOUT`/`TOKEN_FETCH_FAILED`, polling
    keeps re-requesting the token every 15s until the 10-minute approval
    code expires, and `onNewToken` resumes a pending registration.
+
+Race fixed in 1.1.2 (2026-12-23): the TWA approval visit can reach the
+server before `device_start` (launch work queues ahead of it), and the
+approval used to be discarded when no pending row existed yet; a later
+`device_start` restart also reset approved rows back to pending. Both
+1.1.0 and 1.1.1 requests therefore sat pending until expiry with no user
+bound. Now approval-before-start is recorded and `device_start` merges
+into it without resetting approval. The FCM token is fetched in parallel
+with approval polling (token-less polls report `approved` and extend the
+window), and journey diagnostics run on their own thread so
+`registration_started`/`token_requested` are no longer stuck behind the
+minutes-long registration task on the single IO thread.
 
 Security: codes/secrets are 256-bit random, stored only as SHA-256
 hashes, single-use, 10-minute expiry; approval requires the account

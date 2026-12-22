@@ -267,3 +267,14 @@ test("native device-code registration: start, pending poll, linked poll", async 
   response = await post({ action: "device_poll", code, secret: "d".repeat(43), token });
   expect(response.status).toBe(401);
 });
+
+test("approved poll without a token reports approved instead of linking", async () => {
+  mockDb.mockReturnValue({});
+  const code = "a".repeat(43), secret = "b".repeat(43);
+  const { createHash } = await import("node:crypto");
+  const secretHash = createHash("sha256").update(secret).digest("hex");
+  (getPendingRegistration as jest.Mock).mockResolvedValue({ status: "approved", user_id: "owner", secret_hash: secretHash, expires_at: new Date(Date.now()+60000).toISOString() });
+  const response = await post({ action: "device_poll", code, secret });
+  expect(await response.json()).toEqual({ ok: true, status: "approved" });
+  expect(upsertNativeDevice).not.toHaveBeenCalled();
+});

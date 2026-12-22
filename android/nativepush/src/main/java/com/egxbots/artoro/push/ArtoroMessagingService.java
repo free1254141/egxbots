@@ -8,7 +8,14 @@ import java.util.Map;
 public final class ArtoroMessagingService extends FirebaseMessagingService {
     @Override
     public void onNewToken(String token) {
-        if (token != null && !token.isEmpty()) NativePushLink.rotate(this, token);
+        if (token == null || token.isEmpty()) return;
+        if (NativePushNotifications.isEnrolled(this)) {
+            NativePushLink.rotate(this, token);
+        } else {
+            // Token arrived late (after a fetch timeout): resume the
+            // pending native registration instead of waiting for relaunch.
+            NativePushLink.startNativeRegistration(this);
+        }
     }
 
     @Override

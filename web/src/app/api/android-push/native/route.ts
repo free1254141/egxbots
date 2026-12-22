@@ -215,10 +215,15 @@ export async function POST(req: NextRequest) {
           await startPendingRegistration(db, { codeHash: sha(body.code), secretHash: sha(body.secret), expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() });
           return reply({ ok: true, status: "pending" });
         }
-        if (!valid(body.token, fcmToken)) return reply({ error: "bad_request" }, 400);
+        // Token is optional while polling: approval state must be visible
+        // (and extendable) before the FCM token arrives, otherwise a slow
+        // token hides an approved registration until it expires.
+        if (body.token !== undefined && !valid(body.token, fcmToken)) return reply({ error: "bad_request" }, 400);
         const pending = await getPendingRegistration(db, sha(body.code));
-        if (!pending || pending.secret_hash !== sha(body.secret)) return fail("invalid_or_expired", "GRANT_EXPIRED", 401);
+        if (!pending || (pending.secret_hash && pending.secret_hash !== sha(body.secret))) return fail("invalid_or_expired", "GRANT_EXPIRED", 401);
+        if (!pending.secret_hash) return reply({ ok: true, status: "pending" });
         if (pending.status !== "approved" || !pending.user_id) return reply({ ok: true, status: "pending" });
+        if (!valid(body.token, fcmToken)) return reply({ ok: true, status: "approved" });
         if (await nativePushDisabledForUser(db, pending.user_id)) return fail("push_disabled", "ACCOUNT_OPT_OUT", 409);
         await upsertNativeDevice(db, { userId: pending.user_id, token: body.token, secretHash: sha(body.secret) });
         await consumePendingRegistration(db, sha(body.code));

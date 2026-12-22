@@ -24,6 +24,8 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Enrollment link between this device and the signed-in account.
@@ -40,6 +42,12 @@ import java.util.concurrent.TimeoutException;
 public final class NativePushLink {
     private static final String ENDPOINT = "https://egxbots.com/api/android-push/native";
     private static final Executor IO = Executors.newSingleThreadExecutor();
+    // Diagnostics get their own thread: registration/pairing occupy IO for
+    // minutes (token retries + polling), and journey reports queued behind
+    // them never arrived — registration_started/token_requested were
+    // invisible exactly while registration was stuck.
+    private static final Executor DIAGNOSTICS = Executors.newSingleThreadExecutor();
+    private static final Executor TOKEN_IO = Executors.newSingleThreadExecutor();
     private static final long DAY = 86_400_000L;
     private static final String JOURNEY_PREFS = "artoro_native_push_journey";
     private static boolean maintenanceQueued;
@@ -97,9 +105,14 @@ public final class NativePushLink {
         final int status;
         final String errorCode;
         final boolean linked;
-        Response(int status, String errorCode) { this(status, errorCode, false); }
+        final String serverStatus;
+        Response(int status, String errorCode) { this(status, errorCode, false, null); }
         Response(int status, String errorCode, boolean linked) {
+            this(status, errorCode, linked, null);
+        }
+        Response(int status, String errorCode, boolean linked, String serverStatus) {
             this.status = status; this.errorCode = errorCode; this.linked = linked;
+            this.serverStatus = serverStatus;
         }
     }
 
@@ -137,10 +150,10 @@ public final class NativePushLink {
             try (java.io.OutputStream out = request.getOutputStream()) { out.write(bytes); }
             int status = request.getResponseCode();
             if (status == 200) {
-                boolean linked = false;
-                try { linked = "linked".equals(new JSONObject(readBody(request, status)).optString("status")); }
+                String serverStatus = null;
+                try { serverStatus = new JSONObject(readBody(request, status)).optString("status", null); }
                 catch (Exception ignored) { /* plain ok */ }
-                return new Response(status, null, linked);
+                return new Response(status, null, "linked".equals(serverStatus), serverStatus);
             }
             String serverCode = null;
             try { serverCode = new JSONObject(readBody(request, status)).optString("error_code", null); }
@@ -219,7 +232,7 @@ public final class NativePushLink {
     /** Fire-and-forget; a failed report is retried by the next journey event. */
     static void reportJourney(Context ctx, String event, String code) {
         final Context app = ctx.getApplicationContext();
-        IO.execute(() -> {
+        DIAGNOSTICS.execute(() -> {
             try {
                 JSONObject body = new JSONObject()
                         .put("visitor_id", installId(app))
@@ -256,31 +269,50 @@ public final class NativePushLink {
             return null;
         }
         reportJourney(ctx, "token_requested", null);
-        try {
-            // Manifest keeps auto-init off until enrollment; once the user
-            // enrolls it must be turned on (persisted) or FCM neither
-            // refreshes the token nor reliably delivers to this install.
-            FirebaseMessaging.getInstance().setAutoInitEnabled(true);
-            String token = com.google.android.gms.tasks.Tasks.await(
-                    FirebaseMessaging.getInstance().getToken(), 15, TimeUnit.SECONDS);
-            if (token == null || token.isEmpty()) {
+        // Manifest keeps auto-init off until enrollment; once the user
+        // enrolls it must be turned on (persisted) or FCM neither
+        // refreshes the token nor reliably delivers to this install.
+        try { FirebaseMessaging.getInstance().setAutoInitEnabled(true); }
+        catch (Exception ignored) { /* getToken below classifies the failure */ }
+        // First token generation on slow devices / old Play services
+        // (Android 10) routinely exceeds a single short wait, and a
+        // TOKEN_TIMEOUT here used to kill registration outright. Retry
+        // with growing waits and backoff; the underlying FCM task keeps
+        // running across attempts, so a late token is picked up by the
+        // next await instead of being abandoned.
+        long[] waitsSeconds = {20, 30, 45, 60};
+        long[] backoffMillis = {2_000, 5_000, 10_000};
+        for (int attempt = 0; attempt < waitsSeconds.length; attempt++) {
+            try {
+                String token = com.google.android.gms.tasks.Tasks.await(
+                        FirebaseMessaging.getInstance().getToken(),
+                        waitsSeconds[attempt], TimeUnit.SECONDS);
+                if (token != null && !token.isEmpty()) {
+                    reportJourney(ctx, "token_received", null);
+                    return token;
+                }
                 failureCode[0] = "TOKEN_FETCH_FAILED";
-                reportJourney(ctx, "token_failed", failureCode[0]);
-                return null;
+            } catch (TimeoutException timeout) {
+                failureCode[0] = "TOKEN_TIMEOUT";
+            } catch (ExecutionException failed) {
+                failureCode[0] = classifyTokenFailure(failed.getCause());
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                failureCode[0] = "TOKEN_FETCH_FAILED";
+                break;
+            } catch (Exception unexpected) {
+                // Includes IllegalStateException when the Firebase client
+                // config (google-services.json / default FirebaseApp) is missing.
+                failureCode[0] = classifyTokenFailure(unexpected);
             }
-            reportJourney(ctx, "token_received", null);
-            return token;
-        } catch (TimeoutException timeout) {
-            failureCode[0] = "TOKEN_TIMEOUT";
-        } catch (ExecutionException failed) {
-            failureCode[0] = classifyTokenFailure(failed.getCause());
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            failureCode[0] = "TOKEN_FETCH_FAILED";
-        } catch (Exception unexpected) {
-            // Includes IllegalStateException when the Firebase client config
-            // (google-services.json / default FirebaseApp) is missing.
-            failureCode[0] = classifyTokenFailure(unexpected);
+            boolean transientFailure = "TOKEN_TIMEOUT".equals(failureCode[0])
+                    || "TOKEN_FETCH_FAILED".equals(failureCode[0]);
+            if (!transientFailure || attempt == waitsSeconds.length - 1) break;
+            try { Thread.sleep(backoffMillis[attempt]); }
+            catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
         }
         reportJourney(ctx, "token_failed", failureCode[0]);
         return null;
@@ -447,12 +479,31 @@ public final class NativePushLink {
                     reportJourney(app, "registration_failed", started.errorCode);
                     return;
                 }
-                String[] failureCode = new String[1];
-                String token = fetchToken(app, failureCode);
-                if (token == null) return;
-                long deadline = prefs.getLong("expires", 0);
-                while (System.currentTimeMillis() < deadline) {
-                    Response poll = request("device_poll", secret, token, code);
+                // Server expiry runs 10 minutes from device_start; mirror
+                // it locally instead of the earlier URL-creation deadline.
+                AtomicLong deadline = new AtomicLong(System.currentTimeMillis() + 10 * 60_000L);
+                prefs.edit().putLong("expires", deadline.get()).apply();
+                // Fetch the token in parallel with approval polling: a slow
+                // first token (minutes on old Play services) must not hide
+                // or outlive the approval. Polls go out token-less until
+                // the token lands; an approved-but-tokenless poll extends
+                // the server window via a merging device_start.
+                AtomicReference<String> tokenRef = new AtomicReference<>();
+                TOKEN_IO.execute(() -> {
+                    String[] failureCode = new String[1];
+                    while (tokenRef.get() == null
+                            && System.currentTimeMillis() < deadline.get()) {
+                        String token = fetchToken(app, failureCode);
+                        if (token != null) { tokenRef.set(token); return; }
+                        try { Thread.sleep(15_000L); }
+                        catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt(); return;
+                        }
+                    }
+                });
+                long lastExtend = System.currentTimeMillis();
+                while (System.currentTimeMillis() < deadline.get()) {
+                    Response poll = request("device_poll", secret, tokenRef.get(), code);
                     if (poll.status == 200 && poll.linked) {
                         save(app, secret);
                         NativePushNotifications.setEnrollment(app, true, false);
@@ -466,6 +517,16 @@ public final class NativePushLink {
                     if (poll.status == 401 || poll.status == 409) {
                         reportJourney(app, "registration_failed", poll.errorCode);
                         return;
+                    }
+                    if (poll.status == 200 && "approved".equals(poll.serverStatus)
+                            && tokenRef.get() == null
+                            && System.currentTimeMillis() - lastExtend > 120_000L) {
+                        Response extended = request("device_start", secret, null, code);
+                        if (extended.status == 200) {
+                            lastExtend = System.currentTimeMillis();
+                            deadline.set(lastExtend + 10 * 60_000L);
+                            prefs.edit().putLong("expires", deadline.get()).apply();
+                        }
                     }
                     Thread.sleep(5_000L);
                 }
