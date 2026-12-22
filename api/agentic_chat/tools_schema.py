@@ -451,11 +451,12 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "properties": {
                     "operation": {
                         "type": "string",
-                        "enum": ["view", "add", "buy", "update", "remove", "sell", "set_cash", "add_cash", "deduct_cash"],
+                        "enum": ["view", "add", "buy", "update", "remove", "sell", "compound", "set_cash", "add_cash", "deduct_cash"],
                         "description": (
                             "نوع العملية: 'view' لعرض/تحديث تقييم المحفظة بالأسعار الحالية؛ "
                             "'buy' أو 'add' لتسجيل شراء أو إضافة مركز (مرّر deduct_from_cash=true إذا تم الشراء من الكاش المتاح)؛ "
                             "'sell' لتسجيل بيع كلي أو جزئي (يُضاف عائده للكاش تلقائياً بعملة السوق المطابقة)؛ "
+                            "'compound' لتنفيذ طلب مركب واحد فيه بيع وشراء معاً ذرياً عبر legs (الكل أو لا شيء، ولا تقسّمه لاستدعاءات منفصلة)؛ "
                             "'update' لتعديل كمية أو متوسط سعر مركز قائم (مرّر quantity وprice معاً عند التراجع عن شراء خاطئ)؛ "
                             "'remove' لحذف مركز؛ 'set_cash' لضبط إجمالي رصيد الكاش؛ 'add_cash' لإيداع سيولة؛ "
                             "'deduct_cash' لخصم/سحب مبلغ موجب مباشر من رصيد الكاش."
@@ -476,6 +477,26 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                     "cash_amount": {
                         "type": "number",
                         "description": "مبلغ السيولة النقدية (الكاش) الموجب بعملة المحفظة عند استخدام set_cash أو add_cash أو deduct_cash",
+                    },
+                    "legs": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 10,
+                        "description": (
+                            "مع operation='compound' فقط: كل أطراف الطلب المركب بالترتيب المطلوب. "
+                            "في طرف البيع احذف quantity إذا كان المقصود بيع المركز المسجل كله، "
+                            "واحذف price إذا لم يحدد المستخدم سعراً ليستخدم آخر إغلاق مسجل ويُذكر في التأكيد."
+                        ),
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "action": {"type": "string", "enum": ["buy", "sell"]},
+                                "symbol": {"type": "string"},
+                                "quantity": {"type": "number"},
+                                "price": {"type": "number"},
+                            },
+                            "required": ["action", "symbol"],
+                        },
                     },
                     "deduct_from_cash": {
                         "type": "boolean",

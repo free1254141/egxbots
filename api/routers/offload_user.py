@@ -1181,7 +1181,7 @@ def _portfolio_remove(sb: Any, user_id: str, symbol: str) -> Dict[str, Any]:
         tail = f"الأسهم الحالية: {'، '.join(p['symbol'] for p in positions)}." if positions else "محفظتك فاضية."
         return {"ok": False, "message": f"مفيش سهم {sym} في محفظتك. {tail}"}
     try:
-        sb.table("positions").update({"status": "removed", "status_at": datetime.now(timezone.utc).isoformat()}).eq("id", existing["id"]).eq("user_id", user_id).execute()
+        sb.table("positions").update({"status": "closed_manual", "quantity": 0, "status_at": datetime.now(timezone.utc).isoformat()}).eq("id", existing["id"]).eq("user_id", user_id).execute()
     except Exception:
         try:
             sb.table("positions").delete().eq("id", existing["id"]).eq("user_id", user_id).execute()

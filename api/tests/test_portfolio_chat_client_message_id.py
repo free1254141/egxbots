@@ -197,6 +197,6 @@ def test_all_portfolio_operations(monkeypatch):
             rem = te._sync_manage_portfolio("u1", "remove", symbol="COMI")
             assert rem["status"] == "success", rem
             comi = next(r for r in store["positions"] if r["symbol"] == "COMI")
-            assert comi["status"] == "removed"
+            assert comi["status"] == "closed_manual"
     finally:
         te.reset_portfolio_transaction_context(token)

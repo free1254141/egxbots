@@ -9031,16 +9031,7 @@ def _atomic_egx_portfolio_trade(
             reason = str(json.loads(raw_error).get("message") or "")
         except (ValueError, TypeError):
             pass
-        if "insufficient_cash" in reason:
-            message = "الكاش المسجل لا يكفي قيمة الشراء؛ لم أسجل العملية."
-        elif "holding_limit" in reason:
-            message = "وصلت للحد المسموح من المراكز؛ لم أسجل العملية."
-        elif "quantity_exceeds_holding" in reason:
-            message = "كمية البيع أكبر من المركز المفتوح؛ لم أسجل العملية."
-        elif "unknown_symbol" in reason:
-            message = "لم أجد الرمز في سجل الأسهم المتاح؛ لم أسجل العملية."
-        else:
-            message = "تعذر تسجيل العملية في المحفظة. راجع قسم محفظتي في البروفايل قبل إعادة الطلب."
+        message = _portfolio_rpc_error_message(reason)
         return {"status": "error", "operation": operation, "symbol": symbol, "message": message}
     except (OSError, ValueError):
         # A timeout may happen AFTER the DB committed. The stable request id makes
@@ -9096,6 +9087,133 @@ def _atomic_egx_portfolio_trade(
     }
 
 
+def _portfolio_rpc_error_message(reason: str, *, compound: bool = False) -> str:
+    if "insufficient_cash" in reason:
+        message = "الكاش المسجل لا يكفي قيمة الشراء؛ لم أسجل العملية."
+    elif "holding_limit" in reason:
+        message = "وصلت للحد المسموح من المراكز؛ لم أسجل العملية."
+    elif "quantity_exceeds_holding" in reason:
+        message = "كمية البيع أكبر من المركز المفتوح؛ لم أسجل العملية."
+    elif "unknown_symbol" in reason:
+        message = "لم أجد الرمز في سجل الأسهم المتاح؛ لم أسجل العملية."
+    elif "duplicate_holdings" in reason:
+        message = "يوجد أكثر من مركز مفتوح لنفس السهم؛ راجع محفظتي قبل إعادة الطلب."
+    elif "request_conflict" in reason:
+        message = "تعارضت إعادة الطلب مع عملية مسجلة بنفس المعرف؛ راجع محفظتي قبل إعادة الطلب."
+    elif "date_before_last_transaction" in reason:
+        message = "توقيت الطلب أقدم من آخر عملية مسجلة؛ أعد إرسال الطلب من جديد."
+    else:
+        message = "تعذر تسجيل العملية في المحفظة. راجع قسم محفظتي في البروفايل قبل إعادة الطلب."
+    if compound:
+        message += " لم تُنفذ أي عملية من الطلب المركب."
+    return message
+
+
+def _atomic_egx_portfolio_compound(
+    sb: Any, user_id: str, legs: List[Dict[str, Any]], request_context: Dict[str, str],
+) -> Dict[str, Any]:
+    """Record every buy/sell leg in one DB transaction (all or nothing)."""
+    token = request_context.get("access_token") or ""
+    message_id = request_context.get("client_message_id") or ""
+    if request_context.get("user_id") != user_id or not token or not message_id:
+        return {"status": "error", "operation": "compound",
+                "message": "تعذر تأكيد هوية العملية المركبة؛ لم تُنفذ أي عملية منها."}
+    try:
+        jwt_part = token.split(".")[1]
+        jwt_data = json.loads(base64.urlsafe_b64decode(jwt_part + "=" * (-len(jwt_part) % 4)))
+        if str(jwt_data.get("sub") or "") != user_id:
+            raise ValueError("token_user_mismatch")
+        match = re.search(r":(\d{13})$", message_id)
+        if not match:
+            raise ValueError("missing_stable_message_time")
+        occurred_at = datetime.fromtimestamp(int(match.group(1)) / 1000, timezone.utc).isoformat()
+        if datetime.fromisoformat(occurred_at) > datetime.now(timezone.utc):
+            raise ValueError("message_time_in_future")
+    except (IndexError, ValueError, TypeError, json.JSONDecodeError):
+        return {"status": "error", "operation": "compound",
+                "message": "تعذر التحقق من طلب المحفظة المركب؛ لم تُنفذ أي عملية منه."}
+
+    supabase_url = (os.getenv("SUPABASE_URL") or os.getenv("NEXT_PUBLIC_SUPABASE_URL") or "").rstrip("/")
+    api_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or ""
+    if not supabase_url or not api_key:
+        return {"status": "error", "operation": "compound",
+                "message": "خدمة تسجيل عمليات المحفظة غير متاحة الآن؛ لم تُنفذ أي عملية من الطلب المركب."}
+
+    rpc_legs = []
+    for index, leg in enumerate(legs):
+        request_id = str(uuid5(
+            NAMESPACE_URL,
+            f"artoro:{user_id}:{message_id}:compound:{index}:{leg['action']}:"
+            f"{leg['symbol']}:{leg['quantity']}:{leg['price']}",
+        ))
+        rpc_legs.append({
+            "action": leg["action"], "symbol": leg["symbol"],
+            "quantity": leg["quantity"], "price": leg["price"],
+            "request_id": request_id,
+        })
+    compound_request_id = str(uuid5(
+        NAMESPACE_URL, f"artoro:{user_id}:{message_id}:compound:{json.dumps(rpc_legs, sort_keys=True)}"
+    ))
+    payload = {
+        "p_legs": rpc_legs, "p_occurred_at": occurred_at,
+        "p_request_id": compound_request_id,
+    }
+    request = urllib.request.Request(
+        f"{supabase_url}/rest/v1/rpc/record_portfolio_compound_transaction",
+        data=json.dumps(payload).encode("utf-8"), method="POST",
+        headers={"apikey": api_key, "Authorization": f"Bearer {token}",
+                 "Content-Type": "application/json", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            rpc_result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raw_error = exc.read(1024).decode("utf-8", errors="ignore")
+        reason = ""
+        try:
+            reason = str(json.loads(raw_error).get("message") or "")
+        except (ValueError, TypeError):
+            pass
+        return {"status": "error", "operation": "compound",
+                "message": _portfolio_rpc_error_message(reason, compound=True)}
+    except (OSError, ValueError):
+        return {"status": "uncertain", "operation": "compound",
+                "message": "لم يصلني تأكيد العملية المركبة. راجع محفظتي قبل تكرار الطلب؛ إن أعدته بنفس الرسالة فلن تتكرر الصفقات."}
+
+    if not isinstance(rpc_result, dict) or rpc_result.get("ok") is not True:
+        return {"status": "error", "operation": "compound",
+                "message": "لم تؤكد قاعدة البيانات تسجيل العملية المركبة؛ راجع محفظتي في البروفايل."}
+
+    summary = _fetch_compact_portfolio_summary(sb, user_id)
+    confirmation_lines = []
+    trade_summaries = []
+    for leg in legs:
+        action_ar = "بيع" if leg["action"] == "sell" else "شراء"
+        price_note = " (آخر إغلاق مسجل)" if leg.get("price_source") == "last_close" else ""
+        confirmation_lines.append(
+            f"✅ تم تسجيل {action_ar} {leg['quantity']:g} سهم {leg['symbol']} "
+            f"بسعر {leg['price']:g} ج.م{price_note}."
+        )
+        trade_summaries.append({
+            "action": leg["action"], "symbol": leg["symbol"],
+            "quantity": leg["quantity"], "execution_price": leg["price"],
+            "trade_value": round(leg["quantity"] * leg["price"], 2),
+            "price_source": leg.get("price_source") or "user",
+            "price_date": leg.get("price_date"),
+        })
+    cash_balance = summary.get("cash_balance")
+    if cash_balance is not None:
+        confirmation_lines.append(f"الكاش بعد العملية المركبة {float(cash_balance):,.2f} ج.م.")
+    return {
+        "status": "success", "operation": "compound", "skip_followup_view": True,
+        "message": "تم تسجيل كل عمليات الطلب المركب معاً وتحديث الكاش وسجل العمليات.",
+        "confirmation_ar": "\n".join(confirmation_lines),
+        "trade_summaries": trade_summaries,
+        "updated_portfolio_totals": summary,
+        "atomic_ledger_recorded": True,
+    }
+
+
 def _sync_manage_portfolio(
     user_id: Optional[str],
     operation: str,
@@ -9106,6 +9224,7 @@ def _sync_manage_portfolio(
     cash_amount: Optional[float] = None,
     telegram_user_id: Optional[int] = None,
     deduct_from_cash: bool = False,
+    legs: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Secure portfolio management backed by Supabase `positions` + `profiles.cash_balance`
@@ -9255,6 +9374,94 @@ def _sync_manage_portfolio(
         except Exception as e:
             logger.exception("manage_portfolio cash update failed")
             return {"status": "error", "message": "تعذر تحديث رصيد الكاش؛ لم يتأكد التعديل، راجع الرصيد ثم أعد المحاولة."}
+
+    if op == "compound":
+        if not isinstance(legs, list) or not 2 <= len(legs) <= 10:
+            return {"status": "needs_clarification", "operation": op,
+                    "message": "الطلب المركب يحتاج عمليتين على الأقل (بيع وشراء) في استدعاء واحد؛ لم تُنفذ أي عملية."}
+        normalized: List[Dict[str, Any]] = []
+        symbols: List[str] = []
+        for raw_leg in legs:
+            if not isinstance(raw_leg, dict):
+                return {"status": "needs_clarification", "operation": op,
+                        "message": "أحد أطراف الطلب المركب غير واضح؛ لم تُنفذ أي عملية."}
+            action = str(raw_leg.get("action") or "").strip().lower()
+            if action == "add":
+                action = "buy"
+            leg_symbol, leg_market = _resolve_symbol_and_market(raw_leg.get("symbol"))
+            if action not in ("buy", "sell") or not leg_symbol or leg_market != "EGX":
+                return {"status": "needs_clarification", "operation": op,
+                        "message": "العملية المركبة الذرية متاحة حالياً لعمليات بيع وشراء أسهم EGX فقط؛ لم تُنفذ أي عملية."}
+            leg_quantity = _safe_float(raw_leg.get("quantity"), 4)
+            leg_price = _safe_float(raw_leg.get("price"), 4)
+            if raw_leg.get("quantity") is not None and (leg_quantity is None or leg_quantity <= 0):
+                return {"status": "needs_clarification", "operation": op,
+                        "message": f"كمية {leg_symbol} في الطلب المركب غير صالحة؛ لم تُنفذ أي عملية."}
+            if raw_leg.get("price") is not None and (leg_price is None or leg_price <= 0):
+                return {"status": "needs_clarification", "operation": op,
+                        "message": f"سعر {leg_symbol} في الطلب المركب غير صالح؛ لم تُنفذ أي عملية."}
+            if action == "buy" and leg_quantity is None:
+                return {"status": "needs_clarification", "operation": op,
+                        "message": f"يلزم تحديد عدد أسهم شراء {leg_symbol}؛ لم تُنفذ أي عملية."}
+            normalized.append({
+                "action": action, "symbol": leg_symbol,
+                "quantity": leg_quantity, "price": leg_price,
+                "price_source": "user" if leg_price is not None else None,
+                "price_date": None,
+            })
+            if leg_symbol not in symbols:
+                symbols.append(leg_symbol)
+        try:
+            position_rows = (sb.from_("positions")
+                             .select("id,symbol,quantity,entry_price,status")
+                             .eq("user_id", user_id).eq("status", "open")
+                             .in_("symbol", symbols).limit(50).execute()).data or []
+            open_by_symbol: Dict[str, List[Dict[str, Any]]] = {}
+            for row in position_rows:
+                open_by_symbol.setdefault(str(row.get("symbol") or "").upper(), []).append(row)
+            missing_price_symbols = [leg["symbol"] for leg in normalized if leg["price"] is None]
+            latest_prices: Dict[str, Dict[str, Any]] = {}
+            if missing_price_symbols:
+                price_rows = (sb.from_("stock_prices").select("symbol,date,close")
+                              .eq("exchange", "EGX").in_("symbol", list(dict.fromkeys(missing_price_symbols)))
+                              .order("date", desc=True).limit(100).execute()).data or []
+                for row in price_rows:
+                    row_symbol = str(row.get("symbol") or "").upper()
+                    close = _safe_float(row.get("close"), 4)
+                    if row_symbol not in latest_prices and close and close > 0:
+                        latest_prices[row_symbol] = {"price": close, "date": row.get("date")}
+            for leg in normalized:
+                if leg["action"] == "sell":
+                    held_rows = open_by_symbol.get(leg["symbol"]) or []
+                    if len(held_rows) != 1:
+                        return {"status": "error", "operation": op,
+                                "message": f"لا يوجد مركز مفتوح واحد واضح لبيع {leg['symbol']}؛ لم تُنفذ أي عملية من الطلب المركب."}
+                    held_quantity = _safe_float(held_rows[0].get("quantity"), 4)
+                    if not held_quantity or held_quantity <= 0:
+                        return {"status": "error", "operation": op,
+                                "message": f"مركز {leg['symbol']} المسجل بلا كمية صالحة؛ لم تُنفذ أي عملية من الطلب المركب."}
+                    if leg["quantity"] is None:
+                        leg["quantity"] = held_quantity
+                    elif leg["quantity"] > held_quantity:
+                        return {"status": "error", "operation": op,
+                                "message": f"كمية بيع {leg['symbol']} أكبر من المركز المفتوح؛ لم تُنفذ أي عملية من الطلب المركب."}
+                if leg["price"] is None:
+                    latest = latest_prices.get(leg["symbol"])
+                    if not latest:
+                        return {"status": "needs_clarification", "operation": op,
+                                "message": f"لا يوجد آخر إغلاق مسجل لـ {leg['symbol']}؛ حدد السعر صراحةً. لم تُنفذ أي عملية."}
+                    leg["price"] = latest["price"]
+                    leg["price_source"] = "last_close"
+                    leg["price_date"] = latest["date"]
+        except Exception:
+            logger.exception("manage_portfolio compound preparation failed")
+            return {"status": "error", "operation": op,
+                    "message": "تعذر تجهيز العملية المركبة من بيانات المحفظة؛ لم تُنفذ أي عملية منها."}
+        transaction_ctx = _PORTFOLIO_TRANSACTION_CTX.get()
+        if transaction_ctx is None:
+            return {"status": "error", "operation": op,
+                    "message": "تعذر تأكيد هوية العملية المركبة؛ لم تُنفذ أي عملية منها."}
+        return _atomic_egx_portfolio_compound(sb, user_id, normalized, transaction_ctx)
 
     clean_sym, sym_mkt = _resolve_symbol_and_market(symbol)
     curr_lbl = _currency_for_symbol(clean_sym, sym_mkt)
@@ -9465,7 +9672,10 @@ def _sync_manage_portfolio(
         elif op in ("remove", "delete"):
             if not existing:
                 return {"status": "error", "message": f"سهم {clean_sym} غير موجود في محفظتك."}
-            removed = (sb.from_("positions").update({"status": "removed"})
+            removed = (sb.from_("positions").update({
+                "status": "closed_manual", "quantity": 0,
+                "status_at": datetime.now(timezone.utc).isoformat(),
+            })
                        .eq("id", existing["id"]).eq("user_id", user_id).execute())
             if not (removed.data or []):
                 return {"status": "error", "message": "لم تؤكد قاعدة البيانات إزالة المركز؛ راجع محفظتك."}
@@ -9605,6 +9815,7 @@ async def execute_manage_portfolio(
     cash_amount: Optional[float] = None,
     telegram_user_id: Optional[int] = None,
     deduct_from_cash: bool = False,
+    legs: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     effective_tg_id = telegram_user_id if telegram_user_id is not None else _TG_PORTFOLIO_CTX.get()
     return await asyncio.to_thread(
@@ -9618,6 +9829,7 @@ async def execute_manage_portfolio(
         cash_amount,
         effective_tg_id,
         bool(deduct_from_cash),
+        legs,
     )
 
 
@@ -11437,6 +11649,7 @@ async def dispatch_tool(
                 user_prompt=user_prompt,
                 cash_amount=arguments.get("cash_amount"),
                 deduct_from_cash=bool(arguments.get("deduct_from_cash", False)),
+                legs=arguments.get("legs"),
             )
 
         elif tool_name == "calculate_position":
