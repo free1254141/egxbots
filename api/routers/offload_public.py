@@ -1171,7 +1171,8 @@ def _load_reports_archive() -> List[Dict[str, Any]]:
     res = (
         sb.table("daily_social_reports")
         .select("session_date,kind,content,created_at,updated_at,evidence,job_run_id")
-        .in_("kind", ["market", "accumulation"])
+        .in_("kind", ["market", "accumulation", "stock", "follow_up",
+                      "outlook", "weekly", "no_buy"])
         .eq("status", "ready")
         .eq("validation->>ok", "true")
         .gte("session_date", "2026-10-04")
@@ -1183,18 +1184,32 @@ def _load_reports_archive() -> List[Dict[str, Any]]:
     if not rows:
         return []
     job_ids = list({r.get("job_run_id") for r in rows if r.get("job_run_id")})
-    if not job_ids:
-        return []
-    jobs_res = (
-        sb.table("daily_job_runs")
-        .select("id,status,job_type,started_at,steps")
-        .in_("id", job_ids[:2000])
-        .limit(2000)
-        .execute()
-    )
-    jobs_by_id = {j.get("id"): j for j in (getattr(jobs_res, "data", None) or []) if j.get("id")}
+    jobs_by_id: Dict[str, Any] = {}
+    if job_ids:
+        jobs_res = (
+            sb.table("daily_job_runs")
+            .select("id,status,job_type,started_at,steps")
+            .in_("id", job_ids[:2000])
+            .limit(2000)
+            .execute()
+        )
+        jobs_by_id = {j.get("id"): j for j in (getattr(jobs_res, "data", None) or []) if j.get("id")}
     out: List[Dict[str, Any]] = []
     for r in rows:
+        if not str(r.get("content") or "").strip():
+            continue
+        # Telegram-mirrored and stock/follow-up reports carry no daily-job
+        # step evidence; ready+validated rows are publishable as stored.
+        if r.get("kind") not in ("market", "accumulation"):
+            out.append({
+                "session_date": r.get("session_date"),
+                "kind": r.get("kind"),
+                "content": r.get("content"),
+                "created_at": r.get("created_at"),
+                "updated_at": r.get("updated_at"),
+                "evidence": r.get("evidence") if isinstance(r.get("evidence"), list) else [],
+            })
+            continue
         job = jobs_by_id.get(r.get("job_run_id"))
         if not job or job.get("status") != "completed" or job.get("job_type") != "daily_bot":
             continue
@@ -1237,7 +1252,7 @@ async def api_public_reports_archive():
     if found:
         return JSONResponse({"reports": cached}, headers=_daily_headers("daily-public-reports"))
     reports = _REPORTS_ARCHIVE_SF.do("all", _load_reports_archive)
-    _REPORTS_ARCHIVE_CACHE.set("all", reports, ttl=_RUN_TO_RUN_TTL)
+    _REPORTS_ARCHIVE_CACHE.set("all", reports, ttl=3600.0)
     return JSONResponse({"reports": reports}, headers=_daily_headers("daily-public-reports"))
 
 

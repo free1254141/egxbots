@@ -1258,6 +1258,14 @@ def generate_weekly_performance_report(trigger: str = "manual", chat_id: Optiona
             f"👉 رابط المنصة: {web_origin}/scanner/backtests?tab=bots\n"
         )
         
+        # Same text as a website report so the app notification opens it.
+        if not chat_id:
+            try:
+                from api.telegram_reports import save_telegram_report
+                save_telegram_report(supabase, "weekly", end_date_str, msg)
+            except Exception as save_exc:
+                print(f"[WEEKLY_REPORT] Website report save failed ({type(save_exc).__name__})")
+
         # Delivery
         if chat_id:
             from api.telegram_bot import get_telegram_bot
@@ -1555,6 +1563,11 @@ def _send_market_buy_hold(gate: Dict[str, Any], market_date: str) -> bool:
         + "\n\nلم تُنشأ توصيات شراء جديدة لنظام سوينغ كونسل (المتوسطة) اليوم حفاظًا على ضوابط المخاطر. هذا قرار آلي مبني على بيانات السوق، وليس توصية بيع للمراكز القائمة."
         + "\n💡 ملاحظة: صفقات الزخم والمضاربة القصيرة (⚡ PRO) تخضع لقاطع اتساع وفلاتر سيولة مستقلة تمامًا."
     )
+    try:
+        from api.telegram_reports import save_telegram_report
+        save_telegram_report(supabase, "no_buy", market_date, message)
+    except Exception as save_exc:
+        print(f"[MARKET_GATE] Website report save failed ({type(save_exc).__name__})")
     if not day_delivery.get("vip"):
         day_delivery["vip"] = bool(_notify_vip_telegram(message, "market_buy_hold"))
         _mark_daily_cache_payload(cache_key, payload)
@@ -1631,6 +1644,11 @@ def _send_daily_market_outlook(market_date: str, gate: Dict[str, Any], recommend
     message = _generate_daily_market_outlook(market_date, gate, recommendations_created)
     if not message:
         return False
+    try:
+        from api.telegram_reports import save_telegram_report
+        save_telegram_report(supabase, "outlook", market_date, message)
+    except Exception as save_exc:
+        print(f"[DAILY_OUTLOOK] Website report save failed ({type(save_exc).__name__})")
     if not day_delivery.get("vip"):
         day_delivery["vip"] = bool(_notify_central_telegram(message, "daily_market_outlook_vip"))
         _mark_daily_cache_payload(cache_key, payload)

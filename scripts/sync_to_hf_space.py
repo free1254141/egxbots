@@ -68,6 +68,7 @@ FILES_TO_SYNC = [
     "api/artoro_native_push.py",
     "api/dividends_engine.py",
     "api/daily_social_reports.py",
+    "api/telegram_reports.py",
     "api/daily_stage_recovery.py",
     "api/egx30_fetcher.py",
     "api/egx_inventory.py",

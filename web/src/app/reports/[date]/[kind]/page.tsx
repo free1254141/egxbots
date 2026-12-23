@@ -1,11 +1,11 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import BrandedPageHeader from '@/components/BrandedPageHeader';
-import { getPublicReports, reportNames, reportUrl, type PublicReport } from '@/lib/social/public-reports';
+import { getPublicReport, getPublicReports, REPORT_KINDS, reportNames, reportUrl, type PublicReport } from '@/lib/social/public-reports';
 import { EgxOnlyGuard } from '@/contexts/MarketContext';
 
 export const preferredRegion = 'fra1';
-export const revalidate = 604800;
+export const revalidate = 3600;
 export const dynamicParams = true;
 // Pre-build existing reports at deploy time (0 runtime Vercel CPU on historical crawls);
 // newly generated daily reports after the 2nd run build on first request & stay cached 1w.
@@ -20,8 +20,8 @@ export async function generateStaticParams() {
 type Props = { params: Promise<{ date: string; kind: string }> };
 async function load(params: Props['params']) {
   const { date, kind } = await params;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !['market', 'accumulation'].includes(kind)) notFound();
-  const report = (await getPublicReports()).find(r => r.session_date === date && r.kind === kind);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !REPORT_KINDS.includes(kind)) notFound();
+  const report = await getPublicReport(date, kind);
   if (!report) notFound();
   return report;
 }
@@ -31,7 +31,13 @@ export async function generateMetadata({ params }: Props) {
     alternates: { canonical: `https://egxbots.com${reportUrl(r)}` } };
 }
 const value = (n: unknown) => typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-US', { maximumFractionDigits: 4 }) : 'غير متاح';
+function ReportText({ report: r }: { report: PublicReport }) {
+  const text = r.content.replace(/<[^>]+>/g, '').replace(/\*\*?/g, '').replace(/^#+\s*/gm, '').trim();
+  return <div className="space-y-4">{text.split(/\n{2,}/).map((para, i) =>
+    <p key={i} className="whitespace-pre-line leading-8">{para}</p>)}</div>;
+}
 function VerifiedSummary({ report: r }: { report: PublicReport }) {
+  if (r.kind !== 'market' && r.kind !== 'accumulation') return <ReportText report={r} />;
   const d = r.evidence.find(e => e.tool === (r.kind === 'market' ? 'get_market' : 'get_accumulation_stocks'))?.data;
   if (!d) return <p>تفاصيل الملخص غير متاحة.</p>;
   if (r.kind === 'market') return <p className="leading-8">يسجل التقرير بيانات مؤشري EGX30 وEGX100 كما كانت محفوظة عند إعداد تقرير جلسة {r.session_date}. يعرض الجدول أدناه قيمة كل مؤشر وتاريخ مصدره، مع فصل تاريخ سعر الصرف عن تاريخ جلسة الأسهم. هذه إغلاقات مسجلة وليست أسعارًا لحظية، ولا تكفي حركة المؤشرات وحدها لاستنتاج اتجاه كل أسهم السوق.</p>;
@@ -39,6 +45,8 @@ function VerifiedSummary({ report: r }: { report: PublicReport }) {
   return <p className="leading-8">تضم عينة التقرير {stocks.length} أسهم من مسح التجميع للأسهم مرتفعة السيولة لجلسة {r.session_date}. يوضح الجدول درجة التجميع والحجم النسبي وعدد جلسات استمرار الإشارة لكل سهم، مع رابط لصفحة بياناته. العدد يصف العينة المنشورة فقط ولا يمثل إجمالي أسهم التجميع في البورصة. ارتفاع الحجم أو درجة التجميع لا يثبت دخول سيولة مؤسسية.</p>;
 }
 function Evidence({ report: r }: { report: PublicReport }) {
+  if (r.kind !== 'market' && r.kind !== 'accumulation')
+    return <p className="text-sm leading-7">نفس نص التقرير المنشور في قناة EGX BOTS على تيليجرام لجلسة {r.session_date}، محفوظ كما أُرسل.</p>;
   const e = r.evidence.find(e => e.tool === (r.kind === 'market' ? 'get_market' : 'get_accumulation_stocks'));
   const d = e?.data;
   if (!d) return <p>تفاصيل الأرقام غير متاحة لهذا التقرير.</p>;
@@ -66,7 +74,7 @@ export default async function ReportPage({ params }: Props) {
         <p>أُعدّ التقرير بعد اكتمال مزامنة الأسعار وحساب المؤشرات اليومية. الأرقام أعلاه مأخوذة من الأدلة المحفوظة مع التقرير، وقد تختلف عن بيانات جلسات لاحقة.</p>
         <p>الحجم النسبي يقارن حجم التداول بمتوسطه المرجعي في السكانر. درجة التجميع تقييم خوارزمي وليست إثباتًا لهوية المشترين أو احتمال ربح. الاستمرار هو عدد جلسات الإشارة المسجل في المصدر.</p>
         <p>لا نستنتج نسبة تغطية السوق أو تغيّرها من عينة محدودة، ولا ننشئ مقارنة بجلسة سابقة دون بيانات متجانسة محفوظة.</p>
-        <Link prefetch={false} className="underline" href={r.kind === 'market' ? '/scanner/market' : '/scanner/technical'}>فتح أداة التحليل</Link>
+        <Link prefetch={false} className="underline" href={r.kind === 'market' || r.kind === 'outlook' || r.kind === 'no_buy' ? '/scanner/market' : r.kind === 'weekly' ? '/scanner/backtests?tab=bots' : '/scanner/technical'}>فتح أداة التحليل</Link>
       </section>
     </article>
   </main></EgxOnlyGuard>;

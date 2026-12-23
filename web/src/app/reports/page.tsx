@@ -4,7 +4,7 @@ import BrandedPageHeader from '@/components/BrandedPageHeader';
 import { getPublicReports, reportNames, reportUrl } from '@/lib/social/public-reports';
 import { EgxOnlyGuard } from '@/contexts/MarketContext';
 
-export const revalidate = 604800;
+export const revalidate = 3600;
 export const metadata: Metadata = {
   title: 'تقارير البورصة المصرية اليومية ورادار التجميع والسيولة | EGX BOTS',
   description: 'أرشيف تقارير EGX BOTS اليومية المؤرخة: وضع السوق (EGX30 & EGX100)، إشارات التجميع المؤسسي والسيولة، مع مصادر الأرقام ومنهجية التحليل.',

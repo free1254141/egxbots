@@ -625,14 +625,21 @@ def notify_from_telegram_delivery(db: Any, message: str, service_type: str,
             title, body = _scanner_alert_copy(message)
         else:
             title, body = _signal_copy(subkind, title, body, message)
-        if subkind in {"market_outlook", "daily_report"}:
+        report_kind = {"market_outlook": "outlook", "daily_report": "market",
+                       "no_buy": "no_buy", "weekly_report": "weekly"}.get(subkind)
+        if report_kind:
             day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             try:
                 from zoneinfo import ZoneInfo
                 day = datetime.now(ZoneInfo("Africa/Cairo")).strftime("%Y-%m-%d")
             except Exception:
                 pass
-            href = f"/reports/{day}/market"
+            # Prefer the date written in our own Telegram text (weekly period
+            # end, buy-hold session) over the send day.
+            dates = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", message or "")
+            if dates and subkind in {"no_buy", "weekly_report"}:
+                day = dates[-1]
+            href = f"/reports/{day}/{report_kind}"
             if subkind == "daily_report":
                 title = f"التقرير اليومي — {day}"
                 body = f"تقرير إغلاق السوق لجلسة {day} جاهز — افتح ARTORO لقراءته."
