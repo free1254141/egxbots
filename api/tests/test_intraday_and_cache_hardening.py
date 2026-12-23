@@ -368,7 +368,7 @@ def test_automation_snapshot_cache_and_strict_per_user_isolation() -> None:
                 status_code=200,
                 text="",
                 json=lambda: {
-                    "choices": [{"message": {"content": reply}}],
+                    "choices": [{"message": {"content": reply + "\n[[ARTORO_COVERAGE_COMPLETE]]"}}],
                     "usage": {"prompt_tokens": 500, "completion_tokens": 200, "prompt_cache_hit_tokens": 384},
                 },
             )
@@ -561,7 +561,7 @@ def test_qa_regressions_dialect_privacy_zero_prev_vol_and_optimizer_parity() -> 
                 status_code=200,
                 text="",
                 json=lambda: {
-                    "choices": [{"message": {"content": "رد تحليلي"}}],
+                    "choices": [{"message": {"content": "رد تحليلي\n[[ARTORO_COVERAGE_COMPLETE]]"}}],
                     "usage": {"prompt_tokens": 400, "completion_tokens": 100, "prompt_cache_hit_tokens": 300},
                 },
             )
@@ -748,7 +748,7 @@ def test_scheduled_automations_multi_market_detection_routing_and_fallback() -> 
             status_code=200,
             text="",
             json=lambda: {
-                "choices": [{"message": {"content": "تقرير أرامكو السعودية (#2222) عند 28.45 ر.س."}}],
+                "choices": [{"message": {"content": "تقرير أرامكو السعودية (#2222) عند 28.45 ر.س.\n[[ARTORO_COVERAGE_COMPLETE]]"}}],
                 "usage": {"prompt_tokens": 500, "completion_tokens": 120, "prompt_cache_hit_tokens": 384},
             },
         )

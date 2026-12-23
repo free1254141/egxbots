@@ -19,6 +19,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -101,6 +102,11 @@ AUTOMATION_STATIC_SYSTEM_PROMPT = (
     "12. لا تقل «البديل الشرعي الوحيد» إلا إذا تحققت أن كل أسهم المسح غير متوافقة شرعياً؛ وإلا اذكر عدد البدائل المتوافقة وأسماءها. وعند ذكر خسارة الوصول إلى وقف الخسارة احسبها حتمياً = (متوسط التكلفة − سعر الوقف) × الكمية، ولا تنقل رقم خسارة من سهم آخر أو من رد سابق.\n"
     "13. إذا لم يكن للمستخدم أي مركز مفتوح مسجّل أو وردت رسالة تعذّر تحميل المحفظة، فلا تسرد أي أسهم كمراكز مملوكة ولا تنقل أرقام محفظة من ردود أو صور سابقة؛ اذكر أن الحساب بلا مراكز مسجلة واطلب إضافتها. وإذا اختلف مستوى (دعم/مقاومة/وقف) عن رقم في رد سابق فاذكر توقيت اللقطة أو سبب التحديث بدل تقديم رقمين متضاربين. ولا تقل إن المحفظة فاضية أو تذكر عدد مراكزها إلا إذا رجعت ذلك أداة في نفس الرد.\n"
     "15. سعر المؤشر وحركته يحتاجان قراءة مؤرخة من بيانات هذا التشغيل. لا تخلط إغلاق مؤشر قديم مع أسعار أسهم من جلسة أخرى لاستنتاج سبب الحركة أو وصف المؤشر حالياً. إذا لا توجد قراءة مناسبة اذكر ذلك ولا تخمّن أرقاماً.\n"
+    "16. أجب عن كل جزء مطلوب بشكل مستقل؛ لا تستبدل جدول مستويات الأسهم القيادية بملخص عام للسوق. لا تستنتج السيولة الشرائية من عدد الأسهم الصاعدة وحده. لا تصف مرشحي المسح كأسهم قيادية دون دليل، وإذا لم تتوفر بيانات جزء محدد فبيّن بالضبط ما تعذر ولا تخمّن. اذكر تاريخ البيانات وروابط المصادر للإفصاحات عند توفرها.\n"
+    "17. بعد الإجابة أضف سطراً أخيراً منفصلاً للحالة الداخلية: [[ARTORO_COVERAGE_COMPLETE]] فقط إذا أجبت كل أجزاء طلب المشترك بدليل موجود في هذه اللقطة، وإلا [[ARTORO_COVERAGE_PARTIAL]]. لا تذكر الحالة داخل متن الإجابة.\n"
+    "18. فرّق بين حالة البورصة الآن وتوقيت كل لقطة: عند عرض بيانات جلسة سابقة أثناء الجلسة المفتوحة اكتب تاريخها بجوار السعر والسيولة، ولا تصف حجم الجلسة الحالية أو عدم التداول اعتماداً عليها. عند غياب قراءة من الجلسة الجارية اذكر أنها غير متاحة (لا تدّع أنها قيد التحديث إلا إذا ثبت ذلك).\n"
+    "19. قبل الخلاصة راجع كل حكم جماعي أمام جدول الأسهم: لا تكتب أن جميع الأسهم تحت المتوسطات الثلاثة إذا كان سهم واحد فوق أي منها، ولا تساوِ بين التوصيات المنشورة فعلاً ومرشحي المسح. إن طلب المشترك مستويات قيادية أو عدداً معيناً أو أخباراً، أكمل كل بند من البيانات المتاحة أو اذكر عدم توفره تحديداً ولا تسقطه.\n"
+    "20. لا تستنتج عدم صدور إفصاح رسمي من غياب سجلات المنصة؛ قل لم أجد في سجلات المنصة حتى تاريخ أحدث إفصاح متاح. لحساب أثر منحة بنسبة n سهم جديد لكل سهم قديم استخدم السعر المرجعي النظري = سعر ما قبل التعديل ÷ (1+n)، وليس طرح نسبة المنحة من السعر؛ لا تفترض صدور قرار.\n"
     "14. مستجدات مؤرخة (EGX): الشورت سيلينج لم يبدأ قبل 17 ديسمبر 2026 ولا يُقدَّم كتوصية، وأرقام الفائدة المؤرخة فقط (20% إيداع / 21% إقراض / 20.5% رئيسية منذ 29 أكتوبر 2026) دون تقديم توقعات الاجتماع كقرار. وعند وصف حركة السوق اذكر الفترة الزمنية والأرقام ولا تنسبها لسبب غير موجود في البيانات.\n"
 )
 
@@ -977,6 +983,74 @@ class AutomationSnapshotContext:
     symbol_count: int = 0
 
 
+def _fetch_egx_public_market_brief(indicator_date: Any) -> Tuple[str, List[str]]:
+    """Bounded observations: index and stock breadth must retain their own dates."""
+    from api.agentic_chat.market_registry import currency_for_market, currency_for_symbol
+
+    sections: List[str] = []
+    leaders: List[str] = []
+    try:
+        index_rows = _supabase_request(
+            "stock_prices?exchange=eq.INDX&symbol=eq.EGX30&select=date,close&order=date.desc&limit=2"
+        ) or []
+        if index_rows and isinstance(index_rows[0], dict) and index_rows[0].get("date"):
+            close = float(index_rows[0].get("close") or 0)
+            if math.isfinite(close) and close > 0:
+                idx_line = f"EGX30: آخر سعر مؤشر مسجل {close:,.2f} نقطة [{index_rows[0]['date']}]"
+                if len(index_rows) >= 2:
+                    previous = float(index_rows[1].get("close") or 0)
+                    if math.isfinite(previous) and previous > 0:
+                        idx_line += f" | التغير عن القراءة السابقة: {(close / previous - 1) * 100:+.2f}%"
+                sections.append(idx_line + " — لا تقدمها كسعر لحظي أو إغلاق مؤكد.")
+    except (ValueError, TypeError, AttributeError, KeyError):
+        pass
+    if indicator_date:
+        try:
+            dated_rows = _supabase_request(
+                f"stock_technical_indicators?exchange=eq.EGX&date=eq.{indicator_date}&select=symbol,close,volume,change_pct&limit=350"
+            ) or []
+            changes: List[float] = []
+            traded = []
+            for row in dated_rows:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    if row.get("change_pct") is not None:
+                        change = float(row["change_pct"])
+                        if math.isfinite(change):
+                            changes.append(change)
+                    symbol = str(row.get("symbol") or "").strip().upper()
+                    close = float(row.get("close") or 0)
+                    volume = float(row.get("volume") or 0)
+                    # Validate DB symbol before embedding it in bounded filters.
+                    if (
+                        symbol and symbol.isascii() and symbol.isalnum()
+                        and currency_for_symbol(symbol, "EGX") == currency_for_market("EGX")
+                        and close > 0 and volume > 0 and math.isfinite(close * volume)
+                    ):
+                        traded.append((close * volume, symbol))
+                except (TypeError, ValueError):
+                    continue
+            if changes:
+                pos = sum(v > 0 for v in changes)
+                neg = sum(v < 0 for v in changes)
+                flat = len(changes) - pos - neg
+                sections.append(
+                    f"اتساع عينة المؤشرات [{indicator_date}]: {pos} صاعدة، {neg} هابطة، {flat} مستقرة من {len(changes)}. "
+                    "لا يقيس هذا المؤشر السيولة الشرائية أو إجمالي قيمة التداول."
+                )
+            leaders = list(dict.fromkeys(sym for _, sym in sorted(traded, reverse=True)))[:5]
+            if leaders:
+                sections.append(
+                    f"أسهم بالجنيه المصري متصدرة النشاط في العينة [{indicator_date}] بحسب قيمة تقريبية (الإغلاق × الحجم): "
+                    + ", ".join(leaders)
+                    + ". هذه ليست قائمة العضوية الرسمية لمؤشر EGX30؛ اعرض مستوياتها فقط عند وجودها في البيانات التالية."
+                )
+        except (ValueError, TypeError, AttributeError, KeyError):
+            pass
+    return "\n".join(sections), leaders
+
+
 def _build_automation_snapshot_context(
     symbols: List[str],
     prompt: str = "",
@@ -1059,6 +1133,9 @@ def _build_automation_snapshot_context(
             )
 
     # 2. Specific Symbols (all up to 30, deduplicated to latest row per symbol) or Top Bullish Market Indicators.
+    # General market snapshots also include bounded, dated benchmark evidence
+    # and explicitly labeled market-activity leaders. No prompt matching is used
+    # for deciding whether a generic summary can replace a more detailed task.
     # CRITICAL: If this is a personal portfolio check for an account with 0 open positions and no explicit symbols,
     # NEVER inject 10 random market stocks into `rows` (causes false "portfolio/candidate holdings" analysis).
     is_empty_personal_portfolio_check = bool(
@@ -1098,6 +1175,25 @@ def _build_automation_snapshot_context(
                 rows = _supabase_request(
                     f"stock_technical_indicators?exchange=eq.EGX{ti_date_filter}&select=symbol,date,close,change_pct,volume,r_vol,rsi_14,ema_20,ema_50,ema_200,bb_upper,bb_lower,atr_14,vwap_20,egx_ai_score,king_ai_score&order=volume.desc&limit={ti_limit}"
                 ) or []
+            market_brief, activity_leaders = _fetch_egx_public_market_brief(latest_ti_date)
+            if market_brief:
+                sections.append(market_brief)
+            # Fetch only missing leaders' technical indicators; preserve ranked
+            # scanner candidates and attach an explicit selection criterion.
+            rows = rows if isinstance(rows, list) else []
+            existing = {str(r.get("symbol") or "").upper() for r in rows if isinstance(r, dict)}
+            missing_leaders = [sym for sym in activity_leaders if sym not in existing]
+            if missing_leaders and latest_ti_date:
+                leader_filter = ",".join(missing_leaders)
+                extra_leaders = _supabase_request(
+                    f"stock_technical_indicators?exchange=eq.EGX{ti_date_filter}&symbol=in.({leader_filter})&select=symbol,date,close,change_pct,volume,r_vol,rsi_14,ema_20,ema_50,ema_200,macd,macd_signal,bb_upper,bb_lower,atr_14,vwap_20,cmf_20,egx_ai_score,king_ai_score,divergence_summary&limit={len(missing_leaders)}"
+                ) or []
+                rows.extend(
+                    r for r in extra_leaders
+                    if isinstance(r, dict)
+                    and str(r.get("symbol") or "").upper() in missing_leaders
+                    and str(r.get("date") or "")[:10] == str(latest_ti_date)[:10]
+                )
     else:
         gcc_rich_cols = (
             "symbol,date,updated_at,close,change_pct,volume,r_vol,volume_sma_20,"
@@ -1452,6 +1548,9 @@ def _build_automation_snapshot_context(
                     "currency": row_curr,
                     "date": r_date,
                     "above_all_emas": above_all_flag,
+                    "ema_20": ema20,
+                    "ema_50": ema50,
+                    "ema_200": ema200,
                 }
                 if computed_fv is not None:
                     snap_entry["fair_value"] = computed_fv
@@ -1574,11 +1673,15 @@ def _build_automation_snapshot_context(
         )
 
     # 2b. Official Disclosures (SAUDI_SUPABASE also stores Tadawul disclosures in egx_disclosures; isolate non-EGX/non-TADAWUL markets)
-    if all_symbols and eff_mkt in ("EGX", "TADAWUL") and any(k in combined_text for k in ("أخبار", "اخبار", "إفصاح", "افصاح", "توزيع", "مجاني", "مجانى", "رأس المال", "استحقاق")):
-        disc_filter = ",".join(all_symbols[:30])
-        disc_limit = min(max(len(all_symbols) * 2, 6), 24)
+    broad_disclosures = eff_mkt == "EGX" and not all_symbols and not is_empty_personal_portfolio_check
+    if broad_disclosures or (
+        all_symbols and eff_mkt in ("EGX", "TADAWUL")
+        and any(k in combined_text for k in ("أخبار", "اخبار", "إفصاح", "افصاح", "توزيع", "مجاني", "مجانى", "رأس المال", "استحقاق"))
+    ):
+        disc_filter = f"symbol=in.({','.join(all_symbols[:30])})&" if all_symbols else ""
+        disc_limit = min(max(len(all_symbols) * 2, 6), 24) if all_symbols else 12
         disc_rows = _market_supabase_request(
-            f"egx_disclosures?symbol=in.({disc_filter})&select=symbol,disclosure_date,title,sentiment&order=disclosure_date.desc&limit={disc_limit}",
+            f"egx_disclosures?{disc_filter}select=symbol,disclosure_date,title,sentiment,source_url&order=disclosure_date.desc&limit={disc_limit}",
             exchange=eff_mkt,
         ) or []
         if isinstance(disc_rows, list) and disc_rows:
@@ -1588,12 +1691,15 @@ def _build_automation_snapshot_context(
                 dsym = _strip_market_symbol_suffix(str(d.get("symbol") or ""))
                 ddate = str(d.get("disclosure_date") or "")[:10]
                 dtitle = str(d.get("title") or "").strip()[:160]
-                if not dtitle:
+                if not dtitle or not ddate:
                     continue
+                source_url = str(d.get("source_url") or "").strip()
+                if not source_url.startswith(("https://", "http://")):
+                    source_url = ""
                 if per_sym_disc_count.get(dsym, 0) >= 2:
                     continue
                 per_sym_disc_count[dsym] = per_sym_disc_count.get(dsym, 0) + 1
-                disc_lines.append(f"• #{dsym} [{ddate}]: {dtitle}")
+                disc_lines.append(f"• #{dsym} [{ddate}]: {dtitle}" + (f" | المصدر: {source_url}" if source_url else " | رابط المصدر غير متاح"))
                 if len(disc_lines) >= 13:
                     break
             if len(disc_lines) > 1:
@@ -1871,6 +1977,24 @@ def _format_trading_days_ar(weekdays: tuple[int, ...]) -> str:
     return "أيام التداول الرسمية"
 
 
+_AUTOMATION_COVERAGE_COMPLETE = "[[ARTORO_COVERAGE_COMPLETE]]"
+_AUTOMATION_COVERAGE_PARTIAL = "[[ARTORO_COVERAGE_PARTIAL]]"
+
+
+def _split_automation_coverage(reply: str) -> Tuple[str, bool]:
+    """Only an explicit final model coverage declaration permits persistence."""
+    clean = str(reply or "").rstrip()
+    body, sep, final_line = clean.rpartition("\n")
+    complete = bool(
+        sep and body.strip() and final_line.strip() == _AUTOMATION_COVERAGE_COMPLETE
+        and clean.count(_AUTOMATION_COVERAGE_COMPLETE) == 1
+        and _AUTOMATION_COVERAGE_PARTIAL not in clean
+    )
+    # Never show the internal labels, including when the model misplaces them.
+    clean = clean.replace(_AUTOMATION_COVERAGE_COMPLETE, "").replace(_AUTOMATION_COVERAGE_PARTIAL, "").rstrip()
+    return clean, complete
+
+
 def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") -> str:
     """Generates a professional multi-market stock consultation using DeepSeek with snapshot & prefix caching."""
     _AUTO_METRICS_TLS.last_usage = None
@@ -1888,19 +2012,10 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
         mkt_now_fn = None
 
     is_public_prompt = _is_cacheable_automation_prompt(prompt) and not _contains_personal_portfolio_intent(user_name)
-    if is_public_prompt:
-        try:
-            from api.agentic_chat.analysis_cache import build_analysis_cache_key, get_vip_analysis_cache
-            auto_cache_key = build_analysis_cache_key(prompt, market=target_exchange)
-            if auto_cache_key:
-                cached_hit = get_vip_analysis_cache(auto_cache_key, user_id=user_id, market=target_exchange)
-                if cached_hit and cached_hit.get("reply"):
-                    _AUTO_METRICS_TLS.last_cached = True
-                    _AUTO_METRICS_TLS.last_cache_key = auto_cache_key
-                    _record_cached_automation_usage()
-                    return str(cached_hit["reply"])
-        except Exception as cache_err:
-            logger.debug(f"[AUTOMATIONS_WORKER] Cache lookup skipped: {cache_err}")
+    # Generic VIP buckets do not attest the exact task or evidence coverage.
+    # Never return one before fetching this run's own evidence; a market summary
+    # plus requested stock levels is NOT equivalent to a plain market summary.
+    # Exact-task snapshot caching below remains available to identical requests.
 
     deepseek_key = os.getenv("DEEPSEEK_OFFICIAL_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or ""
     if not deepseek_key:
@@ -1987,7 +2102,8 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
 
         # A fixed index close is never evidence for today's scheduled market assessment.
         events_ctx = build_market_events_context(
-            now=now_cairo, market=target_exchange, include_historical_index_snapshot=False,
+            now=now_cairo if target_exchange == "EGX" else mkt_now,
+            market=target_exchange, include_historical_index_snapshot=False,
         )
     except Exception:
         events_ctx = ""
@@ -2005,13 +2121,19 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
             else (f"u_{hashlib.sha256(str(user_id).encode('utf-8')).hexdigest()[:12]}" if user_id else None)
         )
         if scope_tag:
-            norm_prompt = re.sub(r"\s+", " ", _normalize_ar(prompt)).strip()
-            live_hour_bucket = (
-                (now_cairo.strftime("%Y-%m-%d-%H") if target_exchange == "EGX" else mkt_now.strftime("%Y-%m-%d-%H"))
-                if in_trading_hours
-                else "closed"
-            )
-            fp_raw = f"v3|{target_exchange}|{scope_tag}|{norm_prompt}|{int(in_trading_hours)}|{live_hour_bucket}|{events_ctx}|{indicators_brief}"
+            market_now = now_cairo if target_exchange == "EGX" else mkt_now
+            # Exact prompt, evidence, exchange/date/session and system instructions;
+            # never silently equate a paraphrase, additional clause or next day.
+            live_hour_bucket = market_now.strftime("%Y-%m-%d-%H") if in_trading_hours else market_now.date().isoformat()
+            # Keep the event-context delimiter as an explicit fingerprint field
+            # (within unambiguous JSON framing of the full snapshot).
+            event_fingerprint = f"|{events_ctx}|"
+            fp_raw = json.dumps([
+                "v4", target_exchange, scope_tag, prompt,
+                "" if is_public_snapshot else user_name,
+                in_trading_hours, live_hour_bucket, next_session_str,
+                AUTOMATION_STATIC_SYSTEM_PROMPT, event_fingerprint, indicators_brief, snap_payloads,
+            ], ensure_ascii=False, sort_keys=True, default=str)
             snap_key = f"auto_snap_{scope_tag}_{hashlib.sha256(fp_raw.encode('utf-8')).hexdigest()[:20]}"
 
             ram_hit = _snap_cache_get(snap_key)
@@ -2108,8 +2230,11 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
 
     def _finalize_and_cache_reply(raw_reply: str, *, allow_cache: bool = True) -> str:
         _AUTO_METRICS_TLS.last_snapshot_payloads = snap_payloads
-        guarded = _guard_automation_reply(raw_reply, market=target_exchange)
-        if allow_cache and snap_key and indicators_brief and guarded and "تعذر" not in guarded[:120]:
+        answer, complete = _split_automation_coverage(raw_reply)
+        guarded = _guard_automation_reply(answer, market=target_exchange)
+        # If the numeric guard replaced/rewrote the answer, coverage has not
+        # been re-certified. Fail closed for persistence, not for user delivery.
+        if allow_cache and complete and snap_key and indicators_brief and guarded and guarded == answer:
             _snap_cache_set(snap_key, guarded, snap_ttl)
             _AUTO_METRICS_TLS.last_cache_key = snap_key
             if is_public_snapshot and not _is_test_runtime():
@@ -2213,7 +2338,8 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
                             if nv_choice0.get("finish_reason") == "length":
                                 content = _clean_truncated_reply(content)
                             logger.info("[AUTOMATIONS_WORKER] Generated consultation via Nvidia Llama-3.3-70B fallback.")
-                            return _guard_automation_reply(content, market=target_exchange)
+                            answer, _ = _split_automation_coverage(content)
+                            return _guard_automation_reply(answer, market=target_exchange)
                     logger.warning(f"[AUTOMATIONS_WORKER] Nvidia API returned HTTP {nv_resp.status_code}: {nv_resp.text[:200]}")
             except Exception as e:
                 logger.warning(f"[AUTOMATIONS_WORKER] Nvidia fallback error: {e}")
@@ -2256,12 +2382,17 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
             return _singleflight_public_runner()
 
         shared_txt, shared_usage, shared_cached = _AUTO_PUBLIC_SINGLEFLIGHT.do(snap_key, _leader_wrapper)
-        _AUTO_METRICS_TLS.last_cache_key = snap_key
         if not leader_flag["executed_here"]:
-            # Coalesced follower reuses the leader's generated output at 0 LLM tokens.
+            # Only a leader that actually persisted a complete vetted answer
+            # can satisfy the follower; partial/fallback text is not a cache hit.
+            if not _snap_cache_get(snap_key):
+                _AUTO_METRICS_TLS.last_cache_key = None
+                return _run_llm_or_fallback()
+            _AUTO_METRICS_TLS.last_cache_key = snap_key
             _AUTO_METRICS_TLS.last_cached = True
             _record_cached_automation_usage()
         elif shared_cached:
+            _AUTO_METRICS_TLS.last_cache_key = snap_key
             _AUTO_METRICS_TLS.last_cached = True
             _record_cached_automation_usage()
         else:
@@ -2284,15 +2415,15 @@ def _log_automation_to_chat_history(
     usage: Optional[Dict[str, Any]] = None,
     cached: bool = False,
     cache_key: Optional[str] = None,
-) -> None:
-    """Persists the scheduled consultation into ai_chat_sessions and ai_chat_messages using valid UUID auto_id."""
+) -> Optional[str]:
+    """Persist the consultation and return only a confirmed assistant message id."""
     try:
         try:
             asst_iso = (dt.datetime.fromisoformat(str(now_iso).replace("Z", "+00:00")) + dt.timedelta(seconds=1)).isoformat()
         except Exception:
             asst_iso = now_iso
         # 1. Upsert session in ai_chat_sessions so foreign key on ai_chat_messages(session_id) is satisfied
-        _supabase_request(
+        session_saved = _supabase_request(
             "ai_chat_sessions?on_conflict=id",
             method="POST",
             payload={
@@ -2303,6 +2434,8 @@ def _log_automation_to_chat_history(
             },
             extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
         )
+        if session_saved is None:
+            return None
         # 2. Insert user prompt and assistant response with scheduled_automation source & usage metadata
         _supabase_request(
             "ai_chat_messages",
@@ -2337,14 +2470,28 @@ def _log_automation_to_chat_history(
         }
         if latency_ms is not None:
             asst_payload["latency_ms"] = int(latency_ms)
-        _supabase_request(
+        saved = _supabase_request(
             "ai_chat_messages",
             method="POST",
             payload=asst_payload,
-            extra_headers={"Prefer": "return=minimal"},
+            extra_headers={"Prefer": "return=representation"},
         )
+        if not isinstance(saved, list) or len(saved) != 1 or not isinstance(saved[0], dict):
+            return None
+        row = saved[0]
+        if (str(row.get("session_id")) != str(auto_id)
+                or str(row.get("user_id")) != str(user_id)
+                or row.get("role") != "assistant"
+                or row.get("content") != reply_text
+                or (row.get("metadata") or {}).get("chat_source") != "scheduled_automation"):
+            return None
+        message_id = row.get("id")
+        if not isinstance(message_id, (str, int)) or isinstance(message_id, bool):
+            return None
+        return str(message_id)
     except Exception as e:
         logger.warning(f"[AUTOMATIONS_WORKER] Chat history log skipped for {auto_id}: {e}")
+        return None
 
 
 def execute_single_automation(automation: Dict[str, Any], is_test: bool = False) -> Dict[str, Any]:
@@ -2487,7 +2634,7 @@ def execute_single_automation(automation: Dict[str, Any], is_test: bool = False)
     )
 
     # 8. Log to chat history with valid UUID session
-    _log_automation_to_chat_history(
+    saved_message_id = _log_automation_to_chat_history(
         auto_id,
         user_id,
         name,
@@ -2499,7 +2646,10 @@ def execute_single_automation(automation: Dict[str, Any], is_test: bool = False)
         cached=auto_cached,
         cache_key=auto_cache_key,
     )
-    if native_device and automation_finished(user_id, f"automation:{auto_id}:{today_cairo}"):
+    if native_device and saved_message_id and automation_finished(
+        user_id, f"automation:{auto_id}:{today_cairo}",
+        session_id=auto_id, message_id=saved_message_id,
+    ):
         if not telegram_sent:
             sent, status, err = True, "success", None
             _supabase_request(

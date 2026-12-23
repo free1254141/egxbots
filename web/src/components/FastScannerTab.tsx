@@ -36,6 +36,7 @@ import {
   ChevronRight
 } from "lucide-react";
 import StockLogo from "./StockLogo";
+import type { TradeView } from "./TradeStrategyTabs";
 import { isShariaCompliant } from "@/lib/shariaStocks";
 import { TrackedScannerSignal, ScannerSignalsKPIs, ScannerType } from "@/lib/scannerTradePlan";
 import ScannerDefinitionsGuide from "@/app/profile/components/ScannerDefinitionsGuide";
@@ -45,14 +46,16 @@ import { useMarket } from "@/contexts/MarketContext";
 interface FastScannerTabProps {
   isAr?: boolean;
   isPro?: boolean;
+  initialView?: TradeView;
 }
 
 const SCANNER_ALERTS_CACHE_KEY = "egx_scanner_alerts_cache_v2";
 
-export default function FastScannerTab({ isAr = true, isPro = false }: FastScannerTabProps) {
+export default function FastScannerTab({ isAr = true, isPro = false, initialView = "active" }: FastScannerTabProps) {
   const { market, currencyLabel } = useMarket();
   const cacheKey = `${SCANNER_ALERTS_CACHE_KEY}_${market}`;
-  const [viewMode, setViewMode] = useState<"active" | "closed" | "all" | "calendar">("active");
+  const [viewMode, setViewMode] = useState<TradeView>(initialView);
+  useEffect(() => { setViewMode(initialView); }, [initialView]);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
 
   const [loading, setLoading] = useState(true);

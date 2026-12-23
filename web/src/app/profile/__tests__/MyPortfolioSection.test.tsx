@@ -5,6 +5,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import MyPortfolioSection from "../components/MyPortfolioSection";
 
 let mockAuthLoading = true;
+let mockPortfolioLoading = false;
 
 jest.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ user: { id: "user-123" }, loading: mockAuthLoading }),
@@ -28,7 +29,7 @@ const makePos = (sym: string, val: number, pct: number) => ({
   price_updated_at: "2026-11-25",
 });
 
-const mockSnapshot = {
+let mockSnapshot = {
   ok: true,
   cash_balance: 5000,
   positions: [
@@ -50,7 +51,7 @@ const mockSnapshot = {
 };
 
 jest.mock("@/contexts/PortfolioContext", () => ({
-  usePortfolio: () => ({ snapshot: mockSnapshot, loading: false, refresh: jest.fn(async () => {}) }),
+  usePortfolio: () => ({ snapshot: mockSnapshot, loading: mockPortfolioLoading, refresh: jest.fn(async () => {}) }),
 }));
 
 jest.mock("../components/usePortfolioReport", () => ({
@@ -89,6 +90,44 @@ jest.mock("sonner", () => ({
 describe("MyPortfolioSection Hook Safety & Bento Filtering", () => {
   beforeEach(() => {
     mockAuthLoading = true;
+    mockPortfolioLoading = false;
+    mockSnapshot = {
+      ok: true,
+      cash_balance: 5000,
+      positions: [
+        makePos("COMI", 5000, 10), makePos("FWRY", 2000, 5), makePos("TMGH", 9000, 25),
+        makePos("SWDY", 3000, -4), makePos("ABUK", 7000, 15), makePos("HRHO", 1500, -12),
+      ],
+      totals: { positions_count: 6, cost_basis: 6000, market_value: 27500, profit_value: 21500, profit_pct: 8.5, equity: 32500 },
+    };
+  });
+
+  it("keeps a confirmed empty portfolio compact, preserves cash/add actions and opens advanced metrics only on demand", () => {
+    mockAuthLoading = false;
+    mockSnapshot = { ok: true, cash_balance: 1200, positions: [], totals: { positions_count: 0, cost_basis: 0, market_value: 0, profit_value: 0, profit_pct: 0, equity: 1200 } };
+    render(<MyPortfolioSection hideCollapseToggle />);
+    expect(screen.getByText("ابدأ بإضافة أسهمك لمتابعة محفظتك")).toBeTruthy();
+    expect(screen.getByText("السيولة")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /اسأل ARTORO عن محفظتي/ }).getAttribute("href")).toBe("/chat");
+    expect(screen.getByRole("button", { name: /إضافة حيازة/ })).toBeTruthy();
+    expect(screen.queryByText("إجمالي قيمة المحفظة")).toBeNull();
+    expect(screen.queryByTestId("perf-stub")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /عرض تفاصيل المحفظة المتقدمة/ }));
+    expect(screen.getByTestId("perf-stub")).toBeTruthy();
+  });
+
+  it("does not show the confirmed-empty prompt while snapshot loading or failed", () => {
+    mockAuthLoading = false;
+    mockPortfolioLoading = true;
+    mockSnapshot = { ok: true, cash_balance: 0, positions: [], totals: { positions_count: 0, cost_basis: 0, market_value: 0, profit_value: 0, profit_pct: 0, equity: 0 } };
+    const loadingView = render(<MyPortfolioSection hideCollapseToggle />);
+    expect(screen.queryByText("ابدأ بإضافة أسهمك لمتابعة محفظتك")).toBeNull();
+    loadingView.unmount();
+    mockPortfolioLoading = false;
+    mockSnapshot = { ok: false, cash_balance: 0, positions: [], totals: { positions_count: 0, cost_basis: 0, market_value: 0, profit_value: 0, profit_pct: 0, equity: 0 } };
+    render(<MyPortfolioSection hideCollapseToggle />);
+    expect(screen.queryByText("ابدأ بإضافة أسهمك لمتابعة محفظتك")).toBeNull();
+    expect(screen.queryByRole("button", { name: /عرض تفاصيل المحفظة المتقدمة/ })).toBeNull();
   });
 
   it("shows mobile equity and performance from the real snapshot while keeping portfolio actions", () => {

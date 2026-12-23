@@ -193,6 +193,91 @@ class TestScheduledAutomationsWorker(unittest.TestCase):
         self.assertNotIn(5, trading_days_allowed)
         self.assertIn(6, trading_days_allowed)
 
+    def test_composite_consultation_never_reuses_generic_market_reply(self):
+        worker._clear_automation_snapshot_cache()
+        broad = "ملخص وضع السوق اليوم"
+        composite = "ما هو ملخص وضع السوق اليوم وأهم الأخبار ومستويات الدعم والمقاومة للأسهم القيادية؟"
+        complete = worker._AUTOMATION_COVERAGE_COMPLETE
+        partial = worker._AUTOMATION_COVERAGE_PARTIAL
+        self.addCleanup(worker._clear_automation_snapshot_cache)
+
+        def fake_response(reply):
+            res = MagicMock(status_code=200)
+            res.json.return_value = {
+                "choices": [{"message": {"content": reply}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            }
+            return res
+
+        replies = [
+            fake_response("ملخص السوق\n" + complete),
+            fake_response("ملخص السوق؛ بيانات مستويات الأسهم غير متاحة\n" + partial),
+            fake_response("ملخص السوق؛ COMI دعم 122.1 ومقاومة 128.51\n" + complete),
+            fake_response("ملخص السوق؛ COMI دعم 123 ومقاومة 129\n" + complete),
+        ]
+        with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "test-key"}), \
+             patch.object(worker, "_detect_automation_market", return_value="EGX"), \
+             patch("api.agentic_chat.market_events.build_market_events_context", return_value=""), \
+             patch.object(worker, "_guard_automation_reply", side_effect=lambda text, **_: text), \
+             patch.object(worker, "_is_test_runtime", return_value=True), \
+             patch.object(worker, "_fetch_market_indicators_brief", return_value="COMI دعم 122.1؛ مقاومة 128.51") as evidence, \
+             patch("api.agentic_chat.analysis_cache.get_vip_analysis_cache", return_value={"reply": "ملخص سوق ناقص من الكاش"}) as vip, \
+             patch.object(worker.requests, "post", side_effect=replies) as llm:
+            self.assertEqual(worker._generate_ai_consultation(broad, "User", "u1"), "ملخص السوق")
+            self.assertIn("غير متاحة", worker._generate_ai_consultation(composite, "User", "u1"))
+            self.assertFalse(worker._AUTO_METRICS_TLS.last_cached)
+            self.assertIsNone(worker._AUTO_METRICS_TLS.last_cache_key)
+            full = worker._generate_ai_consultation(composite, "User", "u1")
+            self.assertIn("دعم 122.1", full)
+            self.assertNotIn("ARTORO_COVERAGE", full)
+            self.assertEqual(worker._generate_ai_consultation(composite, "Other", "u2"), full)
+            self.assertTrue(worker._AUTO_METRICS_TLS.last_cached)
+            self.assertEqual(llm.call_count, 3)
+            # Identical request with changed evidence must miss.
+            evidence.return_value = "COMI دعم 123؛ مقاومة 129"
+            self.assertIn("دعم 123", worker._generate_ai_consultation(composite, "User", "u1"))
+            self.assertFalse(worker._AUTO_METRICS_TLS.last_cached)
+            self.assertEqual(llm.call_count, 4)
+            # Even a valid identical cache hit uses this run's evidence.
+            self.assertEqual(evidence.call_count, 5)
+            vip.assert_not_called()
+
+    def test_egx_public_market_snapshot_keeps_index_and_activity_dates_separate(self):
+        def fake_request(endpoint, **_):
+            if endpoint.startswith("stock_prices?exchange=eq.INDX"):
+                return [{"date": "2026-12-21", "close": 50000}, {"date": "2026-12-20", "close": 49000}]
+            self.assertIn("date=eq.2026-12-22", endpoint)
+            self.assertIn("limit=350", endpoint)
+            return [
+                {"symbol": "COMI", "close": 100, "volume": 100, "change_pct": 1.0},
+                {"symbol": "FWRY", "close": 20, "volume": 200, "change_pct": -1.0},
+                {"symbol": "MOIL", "close": 10, "volume": 100000, "change_pct": 0.0},
+            ]
+        with patch.object(worker, "_supabase_request", side_effect=fake_request):
+            brief, leaders = worker._fetch_egx_public_market_brief("2026-12-22")
+        self.assertEqual(leaders, ["COMI", "FWRY"])
+        self.assertIn("2026-12-21", brief)
+        self.assertIn("2026-12-22", brief)
+        self.assertIn("1 صاعدة، 1 هابطة، 1 مستقرة", brief)
+        self.assertIn("لا يقيس هذا المؤشر السيولة الشرائية", brief)
+        self.assertIn("ليست قائمة العضوية الرسمية", brief)
+
+    def test_automation_cache_coverage_marker_must_be_final_and_unambiguous(self):
+        complete = worker._AUTOMATION_COVERAGE_COMPLETE
+        partial = worker._AUTOMATION_COVERAGE_PARTIAL
+        self.assertEqual(worker._split_automation_coverage("رد كامل\n" + complete), ("رد كامل", True))
+        cases = [
+            "رد بلا إفادة",
+            "رد جزئي\n" + partial,
+            complete + "\nرد آخر",
+            "رد\n" + partial + "\n" + complete,
+            "رد\n" + complete + "\n" + complete,
+        ]
+        for text in cases:
+            cleaned, cacheable = worker._split_automation_coverage(text)
+            self.assertFalse(cacheable)
+            self.assertNotIn("ARTORO_COVERAGE", cleaned)
+
     def test_split_telegram_message_no_cutoff(self):
         short_msg = "تقرير مختصر للسوق"
         chunks = worker._split_telegram_message(short_msg, max_length=100)

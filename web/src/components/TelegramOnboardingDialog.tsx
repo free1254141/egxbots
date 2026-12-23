@@ -42,6 +42,7 @@ import {
 
 const DISMISS_KEY_PREFIX = "egxbots_tg_onboard_dismissed_v1:";
 export const OPEN_TELEGRAM_SETUP_EVENT = "egxbots:open-telegram-setup";
+export const OPEN_TRIAL_SETUP_EVENT = "egxbots:open-trial-setup";
 const DISMISS_TTL_MS = 24 * 3600 * 1000;
 
 export default function TelegramOnboardingDialog() {
@@ -52,10 +53,13 @@ export default function TelegramOnboardingDialog() {
 
   const [mounted, setMounted] = useState(false);
   const [open, setOpen] = useState(false);
+  const [trialEntry, setTrialEntry] = useState(false);
   const [telegramLinked, setTelegramLinked] = useState(false);
   const [waitingForLink, setWaitingForLink] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [activatingTrial, setActivatingTrial] = useState(false);
+  const [trialEligible, setTrialEligible] = useState(false);
+  const [quotaChecked, setQuotaChecked] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const waitingRef = useRef(false);
@@ -84,17 +88,28 @@ export default function TelegramOnboardingDialog() {
 
   // Open only after an explicit setup action; entering the app never spends a trial.
   useEffect(() => {
-    const show = () => { if (user?.id) setOpen(true); };
-    window.addEventListener(OPEN_TELEGRAM_SETUP_EVENT, show);
-    return () => window.removeEventListener(OPEN_TELEGRAM_SETUP_EVENT, show);
+    const showTelegram = () => { if (user?.id) { setTrialEntry(false); setTrialEligible(false); setQuotaChecked(false); setOpen(true); } };
+    const showTrial = () => { if (user?.id) { setTrialEntry(true); setTrialEligible(false); setQuotaChecked(false); setOpen(true); } };
+    window.addEventListener(OPEN_TELEGRAM_SETUP_EVENT, showTelegram);
+    window.addEventListener(OPEN_TRIAL_SETUP_EVENT, showTrial);
+    return () => {
+      window.removeEventListener(OPEN_TELEGRAM_SETUP_EVENT, showTelegram);
+      window.removeEventListener(OPEN_TRIAL_SETUP_EVENT, showTrial);
+    };
   }, [user?.id]);
 
   useEffect(() => {
     if (!open || !user?.id) return;
     let active = true;
     void fetchUserQuotaCached(user.id).then(quota => {
-      if (active && quota?.ok) setTelegramLinked(Boolean(quota.plan?.telegram_linked));
-    }).catch(() => {});
+      if (active && quota?.ok) {
+        setTelegramLinked(Boolean(quota.plan?.telegram_linked));
+        setTrialEligible(Boolean(quota.plan?.trial_eligible === true && !quota.plan?.is_pro && !quota.plan?.is_trial));
+      } else if (active) {
+        setTrialEligible(false);
+      }
+      if (active) setQuotaChecked(true);
+    }).catch(() => { if (active) { setTrialEligible(false); setQuotaChecked(true); } });
     return () => { active = false; };
   }, [open, user?.id]);
 
@@ -192,7 +207,7 @@ export default function TelegramOnboardingDialog() {
   }, [effectiveUserId, isAr]);
 
   const handleActivateTrial = useCallback(async () => {
-    if (!user?.id) return;
+    if (!user?.id || !quotaChecked || !trialEligible || activatingTrial) return;
     setActivatingTrial(true);
     try {
       const variant = prepareTrialAutostart();
@@ -230,7 +245,7 @@ export default function TelegramOnboardingDialog() {
     } finally {
       setActivatingTrial(false);
     }
-  }, [user?.id, isAr, markDismissed]);
+  }, [user?.id, isAr, markDismissed, trialEligible, quotaChecked, activatingTrial]);
 
   const handleTryFreeChat = useCallback(() => {
     markDismissed();
@@ -287,10 +302,18 @@ export default function TelegramOnboardingDialog() {
             </h2>
 
             <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-              {telegramLinked
+              {!quotaChecked
+                ? isAr ? "بنتحقق من إتاحة التجربة لحسابك…" : "Checking trial availability for your account…"
+                : !trialEligible
+                  ? isAr ? "التجربة المجانية غير متاحة حالياً لهذا الحساب. تقدر تستخدم الشات أو تربط تليجرام بشكل منفصل." : "A free trial is not currently available for this account. You can use chat or link Telegram separately."
+                  : trialEntry
                 ? isAr
-                  ? "حسابك مربوط بتليجرام وجاهز — اضغط الزر بالأسفل لبدء فترتك التجريبية فوراً."
-                  : "Your Telegram is linked and ready — click below to start your free trial immediately."
+                  ? "تجربة Pro اختيارية لمدة 3 أيام، بدون بطاقة أو خصم تلقائي. تقدر تكمّل مجاناً من غير تفعيلها."
+                  : "Optional 3-day Pro trial, with no card or automatic charge. You can continue for free without activating it."
+                : telegramLinked
+                ? isAr
+                  ? "حسابك مربوط بتليجرام وجاهز — وتقدر تفعّل تجربة Pro الاختيارية إذا رغبت."
+                  : "Your Telegram is linked and ready — you can activate the optional Pro trial if you want."
                 : isAr
                   ? "فترتك التجريبية جاهزة للتفعيل بضغطة زر بدون بطاقة بنكية — ويمكنك ربط تليجرام اختيارياً لاستقبال تنبيهات VIP والتقارير اليومية."
                   : "Your free trial is ready with 1 click and zero card — you can also link Telegram optionally for VIP alerts & daily reports."}
@@ -319,9 +342,9 @@ export default function TelegramOnboardingDialog() {
             </div>
           </div>
 
-          {/* Direct 1-click trial activation is always primary (Telegram optional) */}
+          {/* Trial activation is only entered by an explicit eligible-user action. */}
           <div className="space-y-2.5 pt-1">
-            <button
+            {quotaChecked && trialEligible && <button
               type="button"
               onClick={handleActivateTrial}
               disabled={activatingTrial}
@@ -335,7 +358,12 @@ export default function TelegramOnboardingDialog() {
               <span>
                 {isAr ? "تفعيل 3 أيام Pro مجاناً الآن ⚡" : "Activate 3-Day Pro Trial Now ⚡"}
               </span>
-            </button>
+            </button>}
+            {quotaChecked && !trialEligible && trialEntry && (
+              <p role="status" className="text-center text-xs text-zinc-600 dark:text-zinc-400">
+                {isAr ? "التجربة غير متاحة حالياً لهذا الحساب. تقدر تستخدم الشات المجاني أو تربط تليجرام بشكل منفصل." : "A trial is not currently available for this account. You can use free chat or link Telegram separately."}
+              </p>
+            )}
 
             {!telegramLinked && (
               <>

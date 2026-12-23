@@ -9,14 +9,15 @@ import {
   BriefcaseBusiness,
   BookOpen,
   Send,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import QuickProfitGuideModal from "@/components/QuickProfitGuideModal";
-import { OPEN_TELEGRAM_SETUP_EVENT } from "@/components/TelegramOnboardingDialog";
+import { OPEN_TELEGRAM_SETUP_EVENT, OPEN_TRIAL_SETUP_EVENT } from "@/components/TelegramOnboardingDialog";
 
-export default function GettingStartedCard() {
+export default function GettingStartedCard({ trialEligible = false }: { trialEligible?: boolean }) {
   const { user } = useAuth();
   const { language } = useLanguage();
   const isAr = language === "ar";
@@ -127,6 +128,16 @@ export default function GettingStartedCard() {
           </a>
         </div>
         <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1">
+          {trialEligible && (
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event(OPEN_TRIAL_SETUP_EVENT))}
+              className="inline-flex min-h-11 items-center gap-2 rounded-md bg-[#FFE600] px-3 text-xs font-black text-black"
+            >
+              <Sparkles className="h-4 w-4" />
+              {isAr ? "جرّب Pro مجاناً 3 أيام (اختياري)" : "Try Pro free for 3 days (optional)"}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setGuideOpen(true)}
@@ -143,9 +154,7 @@ export default function GettingStartedCard() {
             className="inline-flex min-h-11 items-center gap-2 text-xs font-bold text-zinc-600 dark:text-zinc-400"
           >
             <Send className="h-4 w-4" />
-            {isAr
-              ? "تليجرام وتجربة Pro (اختياري)"
-              : "Telegram & Pro trial (optional)"}
+            {isAr ? "ربط تليجرام للتنبيهات (اختياري)" : "Link Telegram for alerts (optional)"}
           </button>
         </div>
       </section>

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getSupabaseServiceClient } from "@/lib/supabase/route-data";
+import { trialActivationPath } from "@/lib/trial-funnel";
 import { invalidateViewerPlanCache } from "@/lib/supabase/viewer-context";
 import {
   extractClientIp,
@@ -64,6 +65,7 @@ async function checkTrialAbuse(client: any, input: AbuseCheckInput): Promise<Abu
 }
 
 async function logTrialEvent(
+  request: Request,
   client: any,
   userId: string,
   eventName: string,
@@ -73,7 +75,7 @@ async function logTrialEvent(
     await client.from("user_activity_events").insert({
       user_id: userId,
       event_name: eventName,
-      path: "/pricing",
+      path: trialActivationPath(request.headers.get("referer"), request.url),
       metadata,
     });
   } catch (err) {
@@ -195,7 +197,7 @@ export async function GET(request: Request) {
     });
 
     if (abuse.blocked) {
-      await logTrialEvent(client, user.id, "trial_activation_failed", {
+      await logTrialEvent(request, client, user.id, "trial_activation_failed", {
         reason: abuse.error,
         message: abuse.message,
         stage: "eligibility",
@@ -289,7 +291,7 @@ export async function POST(request: Request) {
     const telegramChatId = profileRow?.telegram_chat_id ? String(profileRow.telegram_chat_id).trim() : null;
 
     if ((approvedOrders && approvedOrders.length > 0) || (founderMember && founderMember.length > 0)) {
-      await logTrialEvent(client, user.id, "trial_activation_failed", {
+      await logTrialEvent(request, client, user.id, "trial_activation_failed", {
         reason: "PREVIOUS_SUBSCRIBER",
         telegram_linked: Boolean(telegramChatId),
         ip_hash: ipHash,
@@ -310,7 +312,7 @@ export async function POST(request: Request) {
     });
 
     if (abuse.blocked) {
-      await logTrialEvent(client, user.id, "trial_activation_failed", {
+      await logTrialEvent(request, client, user.id, "trial_activation_failed", {
         reason: abuse.error,
         message: abuse.message,
         telegram_linked: Boolean(telegramChatId),
@@ -339,7 +341,7 @@ export async function POST(request: Request) {
 
     if (error) {
       console.error("[api/subscription/trial] RPC error:", error);
-      await logTrialEvent(client, user.id, "trial_activation_failed", {
+      await logTrialEvent(request, client, user.id, "trial_activation_failed", {
         reason: "RPC_UNAVAILABLE",
         error: String(error.message || error).slice(0, 300),
         telegram_linked: Boolean(telegramChatId),
@@ -353,7 +355,7 @@ export async function POST(request: Request) {
     }
 
     if (!rpcData?.success) {
-      await logTrialEvent(client, user.id, "trial_activation_failed", {
+      await logTrialEvent(request, client, user.id, "trial_activation_failed", {
         reason: rpcData?.error || "RPC_REJECTED",
         message: rpcData?.message,
         telegram_linked: Boolean(telegramChatId),
@@ -384,7 +386,7 @@ export async function POST(request: Request) {
     }
 
     // Activation telemetry powers the trial funnel and the IP-only guard.
-    await logTrialEvent(client, user.id, "trial_started", {
+    await logTrialEvent(request, client, user.id, "trial_started", {
       variant,
       source: "trial_activation",
       canonical_email: abuse.canonicalEmail,

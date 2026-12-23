@@ -236,7 +236,13 @@ def test_pipeline_telegram_and_stockcard_structural_contracts():
     pipeline_src = (ROOT / "api" / "agentic_chat" / "pipeline.py").read_text(encoding="utf-8")
     assert '"vip_top_stocks"' in pipeline_src
     assert '"max_tokens": 3000' not in pipeline_src
-    assert pipeline_src.count('"max_tokens": 4096') >= 2
+    from api.agentic_chat.pipeline import _response_output_token_limit
+    assert _response_output_token_limit(None) == 4096
+    assert _response_output_token_limit({"symbols": list(range(20))}) == 4096
+    assert _response_output_token_limit({"symbols": list(range(21))}) == 6144
+    assert _response_output_token_limit({"symbols": list(range(200))}) == 6144
+    assert pipeline_src.count('"max_tokens": output_token_limit') >= 3
+    assert "response_truncated" in pipeline_src
     assert "يوم الأحد القادم" in pipeline_src
     assert "أداة get_stock فقط (ولا تستدعِ get_stock_levels المكررة)" in pipeline_src
 

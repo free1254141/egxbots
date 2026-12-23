@@ -30,6 +30,7 @@ CRITICAL_MODULES = [
     "api/fair_value_engine.py",
     "api/portfolio_or_optimizer.py",
     "api/scheduled_automations_worker.py",
+    "api/artoro_native_push.py",
     "api/saudi_stock_aliases.py",
     "api/gcc_stock_aliases.py",
     "api/stock_aliases.py",
@@ -39,6 +40,7 @@ CRITICAL_MODULES = [
 CRITICAL_MODULES = [m for m in CRITICAL_MODULES if m]
 
 OFFLINE_TEST_SUITES = [
+    "api/tests/test_image_portfolio_evidence.py",
     "api/tests/test_chat_dec21_evidence.py",
     "api/tests/test_chat_entity_evidence_dec21.py",
     "api/tests/test_chat_audit_2026_12_13_fixes.py",
@@ -63,6 +65,9 @@ OFFLINE_TEST_SUITES = [
     "api/tests/test_portfolio_fuzz_and_contracts.py",
     "api/tests/test_bcd522ec_audit_fixes.py",
     "api/tests/test_scheduled_automations.py",
+    "api/tests/test_automation_notification_result.py",
+    "tests/test_push_notification_routes.py",
+    "tests/test_artoro_native_push.py",
     "api/tests/test_chat_audit_2026_11_22_fixes.py",
     "api/tests/test_quota_and_bonus.py",
     "api/tests/test_telegram_command_isolation.py",

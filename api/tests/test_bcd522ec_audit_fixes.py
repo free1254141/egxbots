@@ -224,7 +224,10 @@ def test_sync_get_fair_value_filters_symbol_before_order_limit() -> None:
         def from_(self, name: str):
             return _MockQuery(name)
 
-    with patch("api.agentic_chat.tools_execution._get_sb", return_value=_MockSB()):
+    # This contract is about the stored fixture, not today's live provider quote.
+    with patch("api.agentic_chat.tools_execution._get_sb", return_value=_MockSB()), \
+         patch("api.agentic_chat.tools_execution.get_exchange_session_state", return_value={"is_live_session": False}), \
+         patch("api.agentic_chat.tools_execution._egx_session_quotes", side_effect=AssertionError("offline fixture must not fetch live quotes")):
         res = _sync_get_fair_value(symbols=["COSG"], market="EGX")
 
     assert res["status"] == "success"

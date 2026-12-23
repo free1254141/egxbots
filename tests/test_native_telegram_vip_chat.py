@@ -133,12 +133,13 @@ def test_telegram_bot_unlink_conflicting_profiles_on_link():
     mock_eq.neq.assert_called_with("id", "user_active")
 
 
-def test_native_vip_chat_b2b_bypass_quota_and_fast_cache():
+def test_native_vip_chat_b2b_bypass_quota_and_fast_cache(monkeypatch):
     """Verify B2B group requests bypass personal quota resolution and serve from fast-path RAM cache without NameError."""
     from unittest.mock import patch, MagicMock
     from api.native_telegram_vip_chat import handle_native_vip_chat
     from api.agentic_chat.analysis_cache import clear_analysis_cache, set_vip_analysis_cache
 
+    monkeypatch.setattr("api.agentic_chat.analysis_cache.is_market_live_session", lambda *_args, **_kwargs: False)
     clear_analysis_cache()
     cached_text = "📊 **تحليل سهم فوري (FWRY):** السعر الحالي 8.50 ج.م، الدعم 8.20 ج.م والمقاومة 8.90 ج.م مع سيولة مؤسسية قوية."
     set_vip_analysis_cache(

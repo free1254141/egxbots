@@ -670,3 +670,12 @@ node .\node_modules\jest\bin\jest.js --config jest.offline.config.js --runInBand
 - `Documents/EGXBOTS-Grounded-PHGC-Reextraction-2026-12-18.json`
 - `Documents/EGXBOTS-HF-OCR-Selftest-2026-12-18.json`
 - `Documents/EGXBOTS-Telegram-Corrections-2026-12-14-to-17.md`
+
+
+## 20) 2026-12-22 — ingestion availability and truthful daily status (local repair)
+
+Incident: latest stored filing date was 2026-12-13; three daily steps reported success with zero additions. The scheduler had been treating every returned sync status as success. Public source probes on Windows found 48 single-symbol notices in a one-day lookback (43 single PDF, 2 without attachment, 3 multiple attachments); two newest official attachment endpoints returned HTTP 500 and their FoudaLens pages did not yet contain matching PDFs. The exact archived ACGC 299758 (Dec 21) and CIRA 299714 (Dec 20) PDFs returned HTTP 200 with PDF signatures. The full read pipeline reached PDF text extraction but needed OCR; Tesseract is not installed on this Windows host. The existing HF Dockerfile provides Poppler and Arabic/English Tesseract. These findings do not establish successful production ingestion or the actual HF failure reason.
+
+Changes: daily steps now expose status, queue counts, reason counts and sanitized source failure categories; errors/partial ingestion are not marked successful, and an already claimed or empty run is skipped. The live SQLite queue interleaves prior-session, same-day and older filings within the existing 20-item bound; no multi-attachment/title-only inference is introduced. Known pre-model budget/context deferrals are queued, not lost. A completed all-pre-model failure with measured zero calls releases the paid reservation; up to three bounded source passes per Cairo day are allowed, while paid, crashed and ambiguous requests retain the day lock. No same-day retries of already-unavailable PDFs. Existing verified provenance and deterministic publish keys are preserved. No Supabase migration, no DeepSeek calls and no production writes occurred during verification.
+
+Verification: 133 targeted offline tests passed, one OCR integration test skipped on Windows; public source probes downloaded two matching PDFs, but did not complete OCR/model validation or publish. Deploy only the four changed runtime files to HF after authorization; do not overwrite unrelated local changes. After deployment, inspect the next normal scheduled job outcome and verify actual new verified rows and source dates, rather than running the full production daily bot as a smoke test.

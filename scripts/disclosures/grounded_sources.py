@@ -569,10 +569,30 @@ def preview_manifest(entries, complete=deepseek_complete, *, read=read_official_
                 outcome = publish_verified(entry, outcome)
             result.append(outcome)
         except BudgetExhausted:
-            result.append({"source_url": url, "status": "needs_review", "reason": "budget_deferred"})
-        except (OSError, ValueError, KeyError, PyPdfError, requests.RequestException, httpx.HTTPError):
             result.append({"source_url": url, "status": "needs_review",
-                           "reason": "preview_failed_after_model" if prepared else "source_read_failed"})
+                           "reason": "budget_deferred" if prepared else "budget_not_started"})
+        except (OSError, ValueError, KeyError, PyPdfError, requests.RequestException, httpx.HTTPError) as exc:
+            outcome = {"source_url": url, "status": "needs_review",
+                       "reason": "preview_failed_after_model" if prepared else "source_read_failed"}
+            if not prepared:
+                # Only expose fixed diagnostic labels, never provider messages or document content.
+                cause = exc.__cause__ or exc
+                message = str(cause)
+                if message == "unreadable page or OCR unavailable":
+                    outcome["source_failure"] = "ocr_or_unreadable"
+                elif message == "mirror document unavailable":
+                    outcome["source_failure"] = "mirror_not_indexed"
+                elif message == "official PDF unavailable from declared sources":
+                    outcome["source_failure"] = "official_pdf_unavailable"
+                elif message == "mirror source did not return a PDF":
+                    outcome["source_failure"] = "mirror_pdf_unavailable"
+                elif message in {"too many pages need OCR for this run", "unsupported PDF page count", "oversized PDF"}:
+                    outcome["source_failure"] = "document_limit"
+                elif isinstance(cause, (httpx.HTTPError, requests.RequestException)):
+                    outcome["source_failure"] = "transport_error"
+                else:
+                    outcome["source_failure"] = "document_read_error"
+            result.append(outcome)
     return result
 
 
@@ -704,7 +724,7 @@ def _publish_verified(client, entry, outcome):
     rows = getattr(existing, "data", None) or []
     if rows:
         if len(rows) == 1 and _matches_verified_source(rows[0], row_id, source_hash, source_url):
-            return {**outcome, "publish_status": "already_published", "row_id": row_id}
+            return {**outcome, "publish_status": "already_published", "row_id": row_id, "_ledger_state": "published"}
         return {**outcome, "publish_status": "exists_skipped", "row_id": row_id, "_ledger_state": "needs_review"}
     if outcome.get("op") == "transition":
         grounding = (record.get("metadata") or {}).get("grounded_disclosure") or {}
@@ -852,7 +872,7 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
                                     publish_verified=publish)
         return outcomes, budget.usage()
 
-    kwargs = {"read_feed": read_feed or discover}
+    kwargs = {"read_feed": read_feed or discover, "prioritize_recent": True}
     if utc_now is not None:
         kwargs["utc_now"] = utc_now
     state = run_discovery_shadow(ledger, process, **kwargs)
@@ -869,6 +889,13 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
         state["published"] = published
         state["deferred"] = sum(outcome.get("reason") in {"budget_deferred", "budget_not_started"} for outcome in outcomes)
         state["source_unavailable"] = sum(outcome.get("reason") == "source_read_failed" for outcome in outcomes)
+        from collections import Counter
+        state["outcome_reasons"] = dict(Counter(outcome.get("reason") or outcome.get("publish_status")
+                                               or outcome.get("status", "unknown") for outcome in outcomes))
+        state["source_failures"] = dict(Counter(outcome["source_failure"] for outcome in outcomes if outcome.get("source_failure")))
+        state["publish_failed"] = state["outcome_reasons"].get("publish_failed", 0)
+        state["already_published"] = state["outcome_reasons"].get("already_published", 0)
+        state["needs_review"] = sum(outcome.get("status") == "needs_review" for outcome in outcomes)
     elif isinstance(state.get("status"), str) and state["status"].startswith("shadow_"):
         state["status"] = "live_" + state["status"][len("shadow_"):]
         state.setdefault("added", 0)

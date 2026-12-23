@@ -1,3 +1,4 @@
+import { trialActivationPath } from "../trial-funnel";
 import { summarizeTrialFunnel, type MessageRow, type SubscriptionRow, type TrialEventRow, type TrialRow } from "../trial-funnel";
 
 const NOW = new Date("2026-11-06T12:00:00Z");
@@ -60,4 +61,13 @@ describe("summarizeTrialFunnel", () => {
     expect(funnel.conversionRateFinished).toBe(0);
     expect(funnel.activationRateFinished).toBe(0);
   });
+});
+
+test("trial telemetry records its real allowed surface, without query parameters", () => {
+  const api = "https://egxbots.com/api/subscription/trial";
+  expect(trialActivationPath("https://egxbots.com/profile#portfolio", api)).toBe("/profile");
+  expect(trialActivationPath("https://egxbots.com/pricing?plan=pro", api)).toBe("/pricing");
+  expect(trialActivationPath("https://egxbots.com/chat", api)).toBe("/chat");
+  expect(trialActivationPath("https://other.example/profile", api)).toBe("/api/subscription/trial");
+  expect(trialActivationPath(null, api)).toBe("/api/subscription/trial");
 });

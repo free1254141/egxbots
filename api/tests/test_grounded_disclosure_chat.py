@@ -91,12 +91,13 @@ def test_verified_news_labels_press_as_non_filing_when_no_disclosure_passes(monk
                   [{"symbol": "SWDY", "headlines": ["Press coverage"], "date": "2026-12-18"}])
     result = tools._sync_get_news(["SWDY"])
     assert result["count"] == 1
-    assert result["news"][0]["source_kind"] == "press_news"
+    assert result["news"][0]["source_kind"] == "press_news_undated"
     assert result["news"][0]["title"] == "Press coverage"
 
 
 def test_verified_answer_cache_cannot_serve_old_compound_egx_reply(monkeypatch):
     from api.agentic_chat import analysis_cache as cache
+    monkeypatch.setattr(cache, "is_market_live_session", lambda *_a, **_kw: False)
 
     key = "vip_stock_SWDY"  # Legacy stock replies can contain disclosure data.
     old_reply = "Legacy cached stock report and trading information. " * 4
@@ -120,3 +121,33 @@ def test_verified_answer_cache_cannot_serve_old_compound_egx_reply(monkeypatch):
         assert "Legacy cached stock report" in cache.get_vip_analysis_cache(key)["reply"]
     finally:
         cache.clear_analysis_cache()
+
+def test_abuk_undated_press_does_not_fake_publication_or_sentiment(monkeypatch):
+    monkeypatch.setenv("EGX_GROUNDED_DISCLOSURES_CHAT", "verified")
+    headline = "أبو قير للأسمدة تضاعف أرباحها بنهاية مارس 2023 - آراب فاينانس"
+    _mock_news_db(monkeypatch, [], [
+        {"symbol": "ABUK", "headlines": [headline], "date": "2026-12-22", "sentiment_score": 1, "news_count": 1},
+        {"symbol": "ABUK", "headlines": [], "date": "2026-12-21", "sentiment_score": 0, "news_count": 0},
+    ])
+    result = tools._sync_get_news(["ABUK"])
+    assert result["count"] == 1
+    [item] = result["news"]
+    assert item["title"] == headline and item["record_date"] == "2026-12-22"
+    assert item["publication_date"] is None and item["sentiment_score"] is None
+    assert "date" not in item and item["publication_date_verified"] is False
+
+
+def test_news_timeline_excludes_undated_press_and_preserves_verified_filings():
+    from api.agentic_chat.pipeline import _collect_structured_outputs
+    visuals = {}
+    undated = {"symbol": "ABUK", "title": "March 2023 article",
+               "source_kind": "press_news_undated", "publication_date_verified": False,
+               "record_date": "2026-12-22", "sentiment_score": None}
+    _collect_structured_outputs({"news": [undated]}, [], [], visuals)
+    assert "disclosures" not in visuals
+    dated = {"symbol": "ABUK", "title": "Official filing", "date": "2026-12-23",
+             "source_kind": "verified_disclosure", "sentiment": 0}
+    _collect_structured_outputs({"news": [undated, dated]}, [], [], visuals)
+    assert len(visuals["disclosures"]) == 1
+    assert visuals["disclosures"][0]["disclosure_date"] == "2026-12-23"
+    assert visuals["disclosures"][0]["sentiment"] == 0

@@ -6,7 +6,7 @@ import MobileBottomNav from "../MobileBottomNav";
 import Header from "../Header";
 import PwaInstallPrompt from "../PwaInstallPrompt";
 import { ANDROID_APK_URL } from "@/lib/android-download";
-import TradeStrategyTabs, { strategyFromTab } from "../TradeStrategyTabs";
+import TradeStrategyTabs, { strategyFromTab, tradeViewFromQuery } from "../TradeStrategyTabs";
 
 const mockRouter = { push: jest.fn(), replace: jest.fn() };
 let mockUser: { id: string } | null = null;
@@ -209,4 +209,11 @@ test("bottom nav: home first, More far left, no portfolio tab", () => {
     expect(within(nav).queryByRole("link", { name: "المحفظة" })).toBeNull();
     const slots = Array.from(nav.querySelectorAll("a,button")).map((el) => el.textContent);
     expect(slots).toEqual(["الرئيسية", "حسابي", "الفرص", "السوق", "المزيد"]);
+});
+
+test.each([
+    ["closed", "closed"], ["all", "all"], ["calendar", "calendar"],
+    ["active", "active"], ["unknown", "active"], [null, "active"],
+])("notification strategy view %s selects %s", (view, expected) => {
+    expect(tradeViewFromQuery(view)).toBe(expected);
 });

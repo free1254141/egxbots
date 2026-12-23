@@ -158,15 +158,18 @@ def test_scheduled_automations_cache_safety_and_hourly_prefix():
     assert worker._is_cacheable_automation_prompt("اعلى عشرة اسهم حاصلين على سكور") is False
     assert worker._is_cacheable_automation_prompt("أعلى 5 أسهم اليوم") is False
 
-    # Generic scheduled prompt hits VIP cache when available -> zero DeepSeek call
+    # Generic VIP reply lacks exact task/evidence attestation; never read it
+    # in scheduled consultation. Exact-task snapshot reuse remains tested below.
     worker._AUTO_METRICS_TLS.last_cached = False
     worker._AUTO_METRICS_TLS.last_cache_key = None
-    with patch("api.agentic_chat.analysis_cache.get_vip_analysis_cache", return_value={"reply": "رد من الكاش", "key": "vip_top_stocks"}) as m_cache:
+    worker._clear_automation_snapshot_cache()
+    with patch("api.agentic_chat.analysis_cache.get_vip_analysis_cache", return_value={"reply": "رد من الكاش", "key": "vip_top_stocks"}) as m_cache, \
+         patch.dict("os.environ", {"DEEPSEEK_API_KEY": "" , "DEEPSEEK_OFFICIAL_API_KEY": ""}):
         reply = worker._generate_ai_consultation("أقوى الأسهم النهارده", "Tester", user_id="u1")
-        assert reply == "رد من الكاش"
-        assert worker._AUTO_METRICS_TLS.last_cached is True
-        assert worker._AUTO_METRICS_TLS.last_cache_key == "vip_top_stocks"
-        assert m_cache.call_args[0][0] == "vip_top_stocks"
+        assert reply != "رد من الكاش"
+        assert worker._AUTO_METRICS_TLS.last_cached is False
+        assert worker._AUTO_METRICS_TLS.last_cache_key is None
+        m_cache.assert_not_called()
 
     # Non-cached automation prompt uses static system prompt for 24/7 DeepSeek Prefix Cache & places Cairo hour in user content
     captured_payloads = []

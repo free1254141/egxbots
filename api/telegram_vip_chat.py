@@ -9,7 +9,9 @@ dialogs + pricing upgrade cards when a user reaches their plan limit.
 """
 from __future__ import annotations
 
+import base64
 import html
+import json
 import os
 import re
 import threading
@@ -768,6 +770,17 @@ def _split_html_chunks(text: str, max_len: int = 3850) -> List[str]:
         cut = remaining.rfind("\n", 0, max_len)
         if cut < 800:
             cut = max_len
+        # Keep complete metric cards together: Telegram needs balanced HTML
+        # entities in each message, even when the response takes several.
+        openings = list(re.finditer(r"<blockquote(?: expandable)?>", remaining[:cut]))
+        quote_start = openings[-1].start() if openings else -1
+        if quote_start > remaining.rfind("</blockquote>", 0, cut):
+            close_at = remaining.find("</blockquote>", quote_start)
+            quote_end = close_at + len("</blockquote>")
+            if close_at != -1 and quote_end <= max_len:
+                cut = quote_end
+            elif quote_start > 0:
+                cut = quote_start
         chunks.append(remaining[:cut].rstrip())
         remaining = remaining[cut:].lstrip("\n")
     if remaining:
@@ -839,14 +852,21 @@ def call_web_vip_chat_api(payload: Dict[str, Any], timeout: int = 75) -> Dict[st
     Never invokes Vercel Serverless Functions, completely eliminating Vercel Active CPU.
     """
     tg_uid = int(payload.get("telegram_user_id") or 0)
+    native_started = False
     try:
         from api.native_telegram_vip_chat import handle_native_vip_chat
+        native_started = True
         res = handle_native_vip_chat(payload)
         if res and (res.get("ok") or res.get("error_code")):
             _update_user_quota_cache(tg_uid, res)
             return res
     except Exception as exc:
         print(f"[TELEGRAM_VIP_CHAT] Native chat handler error: {exc}")
+
+    if native_started and payload.get("action", "chat") == "chat":
+        # The first call may already have written. Do not replay the turn via HTTP.
+        return {"ok": False, "error_code": "CHAT_STATE_UNCONFIRMED",
+                "detail": "حالة الطلب غير مؤكدة. لو كان فيه تعديل للمحفظة، راجع محفظتي قبل ما تكرر الطلب."}
 
     # Fallback to local Python FastAPI if available, NEVER to external Vercel prod
     admin_key = os.getenv("ADMIN_SECRET_KEY", "").strip()
@@ -922,6 +942,99 @@ def _format_cell_value(val: str, is_value_col: bool = False) -> str:
     return f"<i>{esc}</i>"
 
 
+def _append_compact_details(out: List[str], lines: List[str], visible: int = 4) -> None:
+    """Keep the answer readable without discarding additional table fields."""
+    out.extend(lines[:visible])
+    batch: List[str] = []
+    size = 0
+
+    def flush() -> None:
+        nonlocal size
+        if batch:
+            out.append("<blockquote expandable>\u200f<b>تفاصيل إضافية</b>\n" + "\n".join(batch) + "</blockquote>")
+            batch.clear()
+            size = 0
+
+    for line in lines[visible:]:
+        if size + len(line) > 1250:
+            flush()
+        if len(line) > 1250:
+            out.append(line)  # Leave oversized source text to the standard chunker.
+        else:
+            batch.append(line)
+            size += len(line) + 1
+    flush()
+
+
+def _format_mobile_metric_value(raw: str) -> str:
+    value = raw.strip().strip("`*").strip()
+    escaped = html.escape(value)
+    if re.fullmatch(r"(?:[$€£]\s*)?[+\-−]?[\d,.]+(?:\s*(?:[%٪$€£]|ج\.م|EGP|USD|SAR|AED|x))?", value):
+        return f"<code>\u2066{escaped}\u2069</code>"
+    return escaped or "—"
+
+
+def _format_mobile_metric_line(label: str, raw: str) -> str:
+    return f"\u200f• <b>{html.escape(label)}:</b> {_format_mobile_metric_value(raw)}"
+
+
+def _format_sideways_stock_table(
+    headers: List[str], rows: List[List[str]],
+) -> Optional[List[str]]:
+    """Stack stock columns under each metric instead of joining them with pipes."""
+    if len(headers) < 3 or not headers[0]:
+        return None
+    stock_headers = []
+    for header in headers[1:]:
+        # Require an explicit ticker; ordinary metric/period columns keep their layout.
+        match = re.fullmatch(r"(.*?)\s*\(([A-Z][A-Z0-9.]{1,11})\)", header)
+        if not match or not match[1].strip():
+            return None
+        stock_headers.append((match[1].strip(), match[2]))
+    if any(len(row) != len(headers) or not row[0].strip() for row in rows):
+        return None
+
+    out: List[str] = []
+    rtl, ltr_start, isolate_end = "\u200f", "\u2066", "\u2069"
+    if len(stock_headers) <= 3:
+        # Pair each number with its short ticker: alignment must not depend on
+        # an Android client's bidirectional-text handling or the chat-bubble width.
+        metrics = []
+        for row in rows:
+            label = html.escape(_clean_arabic_label(row[0]))
+            pairs = (
+                f"{ltr_start}<b>{ticker}</b> {_format_mobile_metric_value(value)}{isolate_end}"
+                for (_, ticker), value in zip(stock_headers, row[1:])
+            )
+            metrics.append(f"{rtl}• <b>{label}</b>\n{rtl}" + "  ·  ".join(pairs))
+        _append_compact_details(out, metrics)
+        out.append("<blockquote expandable>" + "\n".join(
+            [f"{rtl}<b>أسماء الشركات</b>"]
+            + [f"{rtl}• <b>{ltr_start}{ticker}{isolate_end}</b>: {html.escape(name)}" for name, ticker in stock_headers]
+        ) + "</blockquote>")
+        return out
+
+    # Keep the prior per-metric blocks for wide comparisons that cannot fit on a phone.
+    for row in rows:
+        metric = html.escape(_clean_arabic_label(row[0]))
+        entries = []
+        for (name, ticker), raw in zip(stock_headers, row[1:]):
+            value = raw.strip().strip("`*").strip()
+            escaped = html.escape(value)
+            if re.fullmatch(r"(?:[$€£]\s*)?[+\-−]?[\d,.]+(?:\s*(?:[%٪$€£]|ج\.م|EGP|USD|SAR|AED))?", value):
+                shown = f"<code>{ltr_start}{escaped}{isolate_end}</code>"
+            else:
+                shown = escaped or "—"
+            entries.append(f"{rtl}• <b>{ltr_start}{ticker}{isolate_end}</b> · {html.escape(name)}: {shown}")
+        # Repeat the metric on later cards so even a split message has context.
+        for offset in range(0, len(entries), 5):
+            continuation = " (تابع)" if offset else ""
+            heading = f"{rtl}<b>{metric}{continuation}</b>"
+            out.append("<blockquote>" + "\n".join([heading, *entries[offset:offset + 5]]) + "</blockquote>")
+            out.append("")
+    return out
+
+
 def _format_markdown_table_smart(buf: List[str]) -> List[str]:
     """Parse and render a Markdown table buffer into sleek, mobile-optimized Telegram HTML."""
     if len(buf) < 2:
@@ -942,6 +1055,10 @@ def _format_markdown_table_smart(buf: List[str]) -> List[str]:
     headers = [_clean_arabic_label(h) for h in parsed_rows[0]]
     rows = parsed_rows[1:]
     out: List[str] = []
+
+    stacked = _format_sideways_stock_table(headers, rows)
+    if stacked is not None:
+        return stacked
 
     # Detect Table Structure
     # 1. Vertical Dashboard Table (2 or 3 columns: Item/Metric, Value, Description/Note)
@@ -1060,26 +1177,28 @@ def _format_markdown_table_smart(buf: List[str]) -> List[str]:
             out.append("")  # Empty separator between cards
 
     else:
-        # Generic clean key-value bullets
+        # All other structured tables (stock, portfolio, disclosures, market,
+        # value and other tools) share a readable key/value layout without pipes.
         for row in rows:
             if not row or not any(row):
                 continue
-            first = html.escape(_clean_arabic_label(row[0]))
-            details: List[str] = []
-            for idx in range(1, len(row)):
-                val = row[idx]
-                if not val or val == "—":
+            title = _clean_arabic_label(row[0])
+            if title:
+                out.append(f"\u200f<b>{html.escape(title)}</b>")
+            priority = []
+            detail = []
+            for idx, value in enumerate(row[1:], 1):
+                if not value:
                     continue
-                col_name = html.escape(headers[idx]) if idx < len(headers) else ""
-                val_formatted = _format_cell_value(val)
-                if col_name:
-                    details.append(f"{col_name}: {val_formatted}")
+                label = headers[idx] if idx < len(headers) else ""
+                segment = _format_mobile_metric_line(label, value) if label else _format_mobile_metric_value(value)
+                key = label.casefold().strip()
+                if key.startswith(("السعر", "سعر", "آخر سعر", "التغير", "الدعم", "المقاومة", "وقف", "القيمة العادلة", "الإجمالي", "الكاش", "التاريخ")):
+                    priority.append(segment)
                 else:
-                    details.append(val_formatted)
-            if details:
-                out.append(f"▫️ <b>{first}</b> — " + " | ".join(details))
-            else:
-                out.append(f"▫️ <b>{first}</b>")
+                    detail.append(segment)
+            _append_compact_details(out, priority + detail)
+            out.append("")
 
     return out
 
@@ -1144,6 +1263,357 @@ def _convert_md_links_to_telegram_html(escaped_text: str, origin: str) -> str:
         lambda m: f'<a href="{origin}{m.group(2)}">{m.group(1)}</a>',
         out,
     )
+
+
+# Rasterized pilot logos: EGX BOTS ABUK.svg and the web manifest PRCL TradingView SVG.
+_RICH_LOGO_PNGS = {
+    "ABUK": (
+        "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"
+    ),
+    "PRCL": (
+        "iVBORw0KGgoAAAANSUhEUgAAANwAAAB8CAMAAAA1mC5dAAABIFBMVEX///////7///38///9/v77/f/7+/v9+vz6+vv6+vj4"
+        "+v71+v/1+P729/r89PL09/3z9v3z9frx9/7x9fzx9Pv38/Lw8/vw8/rv8/ry8fLr7fD05OHl5ujp4N/a3eDa3d/a2dvh0c/N"
+        "0NPJyszTwr+8v8PkraC0t7ussLOhpqmdn6K5k4uMlJp/iZLZemO8d2dyeX5qdoBra2poa2zNTzKbV0ZnaGhlZWRgaG5VWV5N"
+        "UlZBUF04RVE3O0ApO0kjNUTFMxEhM0LDKwbCKQbEJwLHJgDEJgDFJQDDJQDCJQDBJQDCJADBJADDIgDAIwC/IQDAIAC/HgC5"
+        "JAC1IQCfHwCDGAFlEwBHEwYmJCQkDAYODg0NBAIIAQADAQABAAAAAABifQHTAAAF5ElEQVR42u3ce1faSBQA8LCYbg2vVLOm"
+        "BKpRSoAcZbHlaAEBUXmlHCQ8wzPf/1vszCRQCoGVCm7D3vuHJw7x6M87jzsTlCrscVCAAxzgAAc4wAEOcIADHOAABzjAAQ5w"
+        "gNsNjpqPfcJRVrEPOGpd2BtH/VvYF0e9JOyB47cUgAMc4AAHOMABDnCAAxzgAGcvnI9FH7jjIxTHHLpkfSf7gmOZYNB35DoW"
+        "gp8+BQXedeQLnjK+lbdTNsJ9pAU5e/PnuRSPJ1HE49Jn740mC7SdcNSKtDnD6ZHe//v+WVUbKFRVvU/29XE6SrMrcJRdcD7x"
+        "dqDr+qhTrCnTKHZGqGmQEn12wVGWOEbM6iR6SnVqqyo9o00TGWscZQ8c50mMCWTYLs4S1x6SpnHCw9kDR1njeGd4YKSpWzRT"
+        "Vy12jZZB2LmiW/6XupfiODfrCqaNzOn9VsnAlVp9o2WcDjKsm7MnjhNCgj+lm7Zuq2LgKq2uqdNTfnQLZ0scHRmkbma02ZBD"
+        "g27Gu0kNIvRvj6OWcayQNhM06bWLOG01Ejh5xXZvYr6YFlgL3PK3uJoevx/4z6Lf8guNHiEkZ+Zvz1yGg/536Nbr3I87z7aG"
+        "c0XN0Tbu1lHaao360+PDw+NTvYF8xWZ3+mrUtRmOhJhZbjyI5me08MGs2X+1fdyJkJ3ayiht6mMyLgW83oAUTz6qKHnlqS4r"
+        "nGyOo4SMRaNs3pvwzLdebB/HxMx+1y1VldpzUvKiWxwO9MErJVHyqiVzRdBl5hdwVNii8Z3RBa8PqG3iqGWcL5Qmw6rXREtA"
+        "Ix6gqD/MoKhA/FlRyk1SqEzSIZ8FjrLEoZ8uf5cQSCe8m2vMpULki76RPvmeXJ9dZXK5zNXFLnA8fZY1K5Pac9w7oxGeN/5c"
+        "MysVTaT5TXA4MzPIj8YcyVYCX0bIy7MB+C26A5xbRPP9BBUmtcaCjegaNVSqoNz2RdemuDtqCplrJOm8xsx3pC/mV37563Ef"
+        "3VTYTJyaDCzYkC6QVJUSSV2Ecn/cVuYyP726M5z7QsbFSb9SrT9KSzakkx7rShmv5Wn5wr0Jbs2YI5PMJb56n98lzikPxqRc"
+        "VhpJr2MZ5/AmGwopoScD2flS3PrZ8hR7CzF8GSzsFoe73LhdUepxi8Sh1MXrSqWNfwHDX8Etr3N+mdjeAkfLeKszblWVJ8ka"
+        "J+EaGuMGMr0xzqJC+StmdMU36JZ0DGdu1KzWHvB04lgIPKU81KpNfN4wjG2Ew7Xldd5KHM4X3mZCYUJf0DI3xDg85A4XAg86"
+        "jEO/geyXELPZbLnUmM8YaxupIt9gKeCPmfDEyJzX4Tj8shCHDgM30idh5ph/JQ7VLWEy7O6sFvHYLhbxUw2POdwtEe72p0A4"
+        "0i3RmNPO3PzrcYW7D/gyNld+iQlSfoV2Un65LjQyWyqSNQ5NKCU0W2oh1zZw5jxC5pnEqsL5R9y9blfACRrZEuClwKpb4qWA"
+        "bAy0xYOGNbuCNbgcWdoja7c8W8PxHlyh9MxFfGlCMRZxvC9Iefht4Izrg9TyZvVyBzi3qOHasozLL8fSUoDLrzKuLTXRvR1c"
+        "Pog/Cc0fMxz4TyOJXGEHOI6RR2RXsKpwJruCkcxwL8L9ZqdfrHCb0Prt4ootD9rP9bXEreCz56Es66Fjek+pWG9WK0pPl2kP"
+        "a9MTZzKpjDtF62OGYmespz+c8LbF+aKaPuwUrQ6Iyp2hrkVZWzwrsH7Kwzkj2ljrlMqLR3vlUqc31iJOztaPsOhI+DTbbTW+"
+        "zx/Kfm+0utmzcIS2ySOslY+N3bQ40HvJpqrWjeP0ekNt3vf0gUi77f7YGNdhsvb1HPXG+7qKonGP+uf5V00WON4+uMLqd2qI"
+        "gsvFBj6df5akz+eBwAeXSxAZdh/eqsHzJz60Y+OOZoFSduw+4fcDB+/9AhzgAAc4wAEOcIADHOAAZ3+c5aMf2/0Z/P/xL/x/"
+        "iVco2Be31/9VYw2w8HsG/CcbuwbgAAc4wAEOcIADHOAABzjAAQ5wgAPcluIfrMUQxNVARm4AAAAASUVORK5CYII="
+    ),
+}
+
+
+def _rich_source_table(
+    reply: str, tables: List[Dict[str, Any]],
+) -> Optional[Tuple[str, str, List[str], List[List[str]]]]:
+    """Extract exactly one complete table; ambiguous or oversized replies use normal HTML."""
+    if len(reply) > 5200 or len(tables) > 1:
+        return None
+    lines = reply.splitlines()
+    inline = [i for i, line in enumerate(lines) if line.strip().startswith("|") and line.strip().endswith("|")]
+    title = str(tables[0].get("title") or "").strip() if tables else ""
+    if inline:
+        if len(inline) < 3 or inline != list(range(inline[0], inline[-1] + 1)):
+            return None
+        if not re.fullmatch(r"[|:\-\s]+", lines[inline[1]]) or "-" not in lines[inline[1]]:
+            return None
+        matrix = [[cell.strip() for cell in lines[i].strip()[1:-1].split("|")] for i in (inline[0], *inline[2:])]
+        headers, rows = matrix[0], matrix[1:]
+        if tables:
+            structured_headers = [str(v).strip() for v in tables[0].get("headers") or []]
+            structured_rows = tables[0].get("rows") or []
+            if headers != structured_headers or rows != [
+                [str(v).strip() if v is not None else "" for v in row]
+                for row in structured_rows if isinstance(row, list)
+            ]:
+                return None
+        reply = "\n".join(lines[:inline[0]] + lines[inline[-1] + 1:])
+    elif tables:
+        headers = [str(v).strip() for v in tables[0].get("headers") or []]
+        raw_rows = tables[0].get("rows") or []
+        if not isinstance(raw_rows, list) or any(not isinstance(row, list) for row in raw_rows):
+            return None
+        rows = [[str(v).strip() if v is not None else "" for v in row] for row in raw_rows]
+    else:
+        return None
+    if not (2 <= len(headers) <= 26 and 1 <= len(rows) <= 14 and len(title) <= 180):
+        return None
+    if any(len(row) != len(headers) for row in rows):
+        return None
+    if any(len(value) > 150 for row in [headers, *rows] for value in row):
+        return None
+    return reply.strip(), title, headers, rows
+
+
+def _rich_inline_text(text: str) -> str:
+    safe = html.escape(text)
+    safe = _convert_md_links_to_telegram_html(safe, (get_web_origin() or "https://egxbots.com").rstrip("/"))
+    safe = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", safe)
+    safe = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<i>\1</i>", safe)
+    return re.sub(r"`([^`\n]+)`", r"<code>\1</code>", safe)
+
+
+def _rich_analysis_blocks(lines: List[str]) -> Tuple[List[str], List[str]]:
+    blocks: List[str] = []
+    notes: List[str] = []
+    numbered: List[Tuple[int, str]] = []
+
+    def flush_list() -> None:
+        if numbered:
+            start = numbered[0][0]
+            attr = f' start="{start}"' if start != 1 else ''
+            blocks.append(f"<ol{attr}>" + "".join(f"<li>{value}</li>" for _, value in numbered) + "</ol>")
+            numbered.clear()
+
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            flush_list()
+            continue
+        plain = line.strip("*_ ").strip()
+        if (plain.startswith(("تحليل بحثي", "تحليل كمي", "هذا التحليل"))
+                and re.search(r"(?:لا|ليست|ليس).{0,12}توصية", plain)):
+            flush_list()
+            if plain not in notes:
+                notes.append(plain)
+            continue
+        item = re.fullmatch(r"(\d{1,2})[.)]\s+(.+)", line)
+        if item:
+            value = int(item.group(1))
+            if numbered and value != numbered[-1][0] + 1:
+                flush_list()
+            numbered.append((value, _rich_inline_text(item.group(2))))
+            continue
+        flush_list()
+        summary = re.fullmatch(r"(?:#{1,6}\s*)?\**(الخلاصة|الحكم|النتيجة)\**\s*[:：]\**\s*(.*)", line)
+        if summary:
+            blocks.append("<h5>" + html.escape(summary.group(1)) + "</h5>")
+            if summary.group(2):
+                blocks.append("<p>" + _rich_inline_text(summary.group(2)) + "</p>")
+        else:
+            blocks.append("<p>" + _rich_inline_text(line) + "</p>")
+    flush_list()
+    return blocks, notes
+
+
+def _build_rich_telegram_reply(
+    reply: str, tables: List[Dict[str, Any]], is_pro: Optional[bool], remaining: int, limit: int,
+    *, include_logos: bool = True,
+) -> Optional[Tuple[Dict[str, Any], Dict[str, Tuple[str, bytes, str]]]]:
+    """Create a compact, native Telegram table plus only bundled logo photos."""
+    # The web pipeline may add chart/visual records with no visible table.
+    # Ignore only those inert records; preserve actual supplemental table rows.
+    unique_tables: List[Dict[str, Any]] = []
+    for table in tables:
+        if not isinstance(table, dict):
+            return None
+        if not table.get("headers") and not table.get("rows"):
+            continue
+        if any(
+            table.get("title") == old.get("title")
+            and table.get("headers") == old.get("headers")
+            and table.get("rows") == old.get("rows")
+            for old in unique_tables
+        ):
+            continue
+        unique_tables.append(table)
+    if len(unique_tables) > 3:
+        return None
+    source = _rich_source_table(reply, unique_tables[:1])
+    if source is None:
+        return None
+    prose, title, headers, rows = source
+    supplemental = []
+    for table in unique_tables[1:]:
+        extra = _rich_source_table("", [table])
+        if extra is None or len(extra[2]) > 4:
+            return None  # Don't drop unsupported sections; use the normal formatter.
+        supplemental.append(extra)
+    company_names: List[Tuple[str, str]] = []
+    stocks: List[str] = []
+    nick = [re.fullmatch(r"(.+?)\s*\(([A-Z][A-Z0-9.]{1,11})\)", _clean_arabic_label(v)) for v in headers[1:]]
+    if len(headers) <= 4 and all(nick):
+        company_names = [(m[2], m[1].strip()) for m in nick if m]
+        stocks = [ticker for ticker, _ in company_names]
+        if len(set(stocks)) != len(stocks):
+            return None
+        headers = [headers[0] or "المؤشر", *stocks]
+        title = title or ("مقارنة الأسهم" if len(stocks) > 1 else "مؤشرات السهم")
+    else:
+        key = _clean_arabic_label(headers[0]).casefold()
+        if key in {"الرمز", "رمز", "السهم", "الكود", "كود", "رمز السهم", "كود السهم", "symbol", "ticker"} and len(rows) == 1:
+            ticker = rows[0][0].strip().upper()
+            if re.fullmatch(r"[A-Z][A-Z0-9.]{1,11}", ticker):
+                stocks = [ticker]
+                rows = [[label, value] for label, value in zip(headers[1:], rows[0][1:])]
+                headers = ["المؤشر", ticker]
+                title = title or "تحليل السهم"
+        elif len(headers) > 4:
+            return None  # Wide holdings or market tables stay stacked on mobile.
+    if len({header for header in headers}) != len(headers):
+        return None
+
+    def row_html(values: List[str], tag: str) -> str:
+        parts = []
+        for value in values:
+            clean = value or "—"
+            parts.append(f"<{tag}>{_rich_inline_text(clean)}</{tag}>")
+        return "<tr>" + "".join(parts) + "</tr>"
+
+    def table_html(values: List[List[str]]) -> str:
+        return "<table striped compact>" + row_html(headers, "th") + "".join(row_html(row, "td") for row in values) + "</table>"
+
+    heading = html.escape(title or "البيانات")
+    chunks = ["<h3>أرتورو</h3>", f"<h4>{heading}</h4>"]
+    files: Dict[str, Tuple[str, bytes, str]] = {}
+    media = []
+    photo_nodes = []
+    for ticker in (stocks if include_logos else []):
+        if ticker not in _RICH_LOGO_PNGS:
+            continue
+        media_id = f"logo_{ticker}"
+        field_name = f"photo_{ticker}"
+        files[field_name] = (f"{ticker}.png", base64.b64decode(_RICH_LOGO_PNGS[ticker], validate=True), "image/png")
+        media.append({"id": media_id, "media": {"type": "photo", "media": f"attach://{field_name}"}})
+        photo_nodes.append(f'<img src="tg://photo?id={media_id}"/>')
+    if len(photo_nodes) > 1:
+        chunks.append("<tg-collage>" + "".join(photo_nodes) + "</tg-collage>")
+    elif photo_nodes:
+        chunks.extend(photo_nodes)
+    paragraphs = prose.splitlines()
+    if (paragraphs and len(paragraphs[0]) <= 200
+            and not re.match(r"^\s*(?:\d{1,2}[.)]\s|[*_# ]*(?:الخلاصة|الحكم|النتيجة|تحليل بحثي|تحليل كمي|هذا التحليل))", paragraphs[0])):
+        chunks.append(f"<p>{_rich_inline_text(paragraphs.pop(0))}</p>")
+    chunks.append(table_html(rows[:4]))
+    details = []
+    if rows[4:]:
+        details.append(table_html(rows[4:]))
+    for _, extra_title, extra_headers, extra_rows in supplemental:
+        details.append("<h5>" + html.escape(extra_title or "بيانات إضافية") + "</h5>")
+        details.append(
+            "<table striped compact>" + row_html(extra_headers, "th")
+            + "".join(row_html(row, "td") for row in extra_rows) + "</table>"
+        )
+    analysis_blocks, notes = _rich_analysis_blocks(paragraphs)
+    if company_names:
+        details.append("<h5>أسماء الشركات</h5><ul>" + "".join(
+            f"<li>{html.escape(name)} <b>({ticker})</b></li>" for ticker, name in company_names
+        ) + "</ul>")
+    if analysis_blocks:
+        details.append("<h5>قراءة المقارنة</h5>" if len(company_names) > 1 else "<h5>قراءة التحليل</h5>")
+        details.extend(analysis_blocks)
+    if details:
+        chunks.append("<details open><summary>التفاصيل والتحليل</summary>" + "".join(details) + "</details>")
+    for note in notes:
+        chunks.append(f"<p><i>{html.escape(note)}</i></p>")
+    if is_pro is not None:
+        badge = "PRO VIP" if is_pro else "مجاني"
+        chunks.append(f"<footer>الباقة: <b>{badge}</b> · المتبقي: {remaining} من {limit}</footer>")
+    html_body = "\n".join(chunks)
+    if len(html_body) > 8500:
+        return None
+    body: Dict[str, Any] = {"html": html_body, "is_rtl": bool(re.search(r"[\u0621-\u064A]", prose + title))}
+    if media:
+        body["media"] = media
+    return body, files
+
+
+def _try_send_rich_telegram_reply(
+    bot_token: str, chat_id: Any, tg_user_id: int, message_thread_id: Optional[int],
+    reply_to_message_id: Optional[int], reply_markup: Dict[str, Any],
+    reply: str, tables: List[Dict[str, Any]], is_pro: Optional[bool], remaining: int, limit: int,
+    *, include_logos: bool = True, retry_without_logos: bool = False,
+) -> str:
+    """Rich reply in the private pilot or exact public ARTORO topic."""
+    if os.getenv("ARTORO_RICH_TELEGRAM", "") != "1" or not tg_user_id:
+        return "not_attempted"
+    if str(chat_id) == str(tg_user_id):
+        allowlist = {entry.strip() for entry in os.getenv("ARTORO_RICH_TELEGRAM_CHAT_IDS", "").split(",")}
+        if str(tg_user_id) not in allowlist:
+            return "not_attempted"
+    else:
+        target_topic = get_vip_topic_id()
+        if (os.getenv("ARTORO_RICH_TELEGRAM_PUBLIC_TOPIC", "1") != "1"
+                or str(chat_id) != get_vip_group_id()
+                or not target_topic or message_thread_id != target_topic):
+            return "not_attempted"
+        # Roll out only the stock-analysis/comparison formatter, not account or portfolio data.
+        def is_public_stock_table(table: Dict[str, Any]) -> bool:
+            title = str(table.get("title") or "").strip()
+            return (title == "مقارنة الأسهم الفنية والمالية"
+                    or title.startswith("التحليل الفني لسهم "))
+        visible = [t for t in tables if isinstance(t, dict) and (t.get("rows") or t.get("headers"))]
+        if not visible or not all(is_public_stock_table(t) for t in visible):
+            return "not_attempted"
+        # Public posts should not show plan/quota or attempt the unverified media transport.
+        is_pro = None
+        include_logos = False
+    if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("TESTING") == "true" or os.getenv("TELEGRAM_TEST_MODE") == "true":
+        return "not_attempted"
+    built = _build_rich_telegram_reply(reply, tables, is_pro, remaining, limit, include_logos=include_logos)
+    if built is None:
+        print("[TELEGRAM_VIP_CHAT] Private rich pilot: no compatible table, using text")
+        return "not_attempted"
+    rich, files = built
+    fields: Dict[str, Any] = {"chat_id": chat_id, "rich_message": rich}
+    if reply_markup:
+        fields["reply_markup"] = reply_markup
+    if message_thread_id is not None:
+        fields["message_thread_id"] = int(message_thread_id)
+    if reply_to_message_id:
+        fields["reply_parameters"] = {"message_id": int(reply_to_message_id), "allow_sending_without_reply": True}
+    origin = (os.getenv("TELEGRAM_RELAY_URL", "").strip() or "https://api.telegram.org").rstrip("/")
+    url = f"{origin}/bot{bot_token}/sendRichMessage"
+    try:
+        if files:
+            form = {k: json.dumps(v, ensure_ascii=False) if isinstance(v, dict) else str(v) for k, v in fields.items()}
+            response = requests.post(url, data=form, files=files, timeout=10)
+        else:
+            response = requests.post(url, json=fields, timeout=10)
+        result = response.json()
+    except (requests.RequestException, ValueError):
+        # A timeout or non-Telegram response could have followed a successful send.
+        print("[TELEGRAM_VIP_CHAT] Rich reply outcome unknown; not sending a duplicate")
+        return "unknown"
+    if isinstance(result, dict) and result.get("ok") is True:
+        return "accepted"
+    if (isinstance(result, dict) and result.get("ok") is False
+            and result.get("error_code") in (400, 404)
+            and isinstance(result.get("description"), str)
+            and response.status_code == result.get("error_code")):
+        if files and retry_without_logos:
+            print(f"[TELEGRAM_VIP_CHAT] Private rich pilot: media request rejected ({response.status_code}); trying table only")
+            return _try_send_rich_telegram_reply(
+                bot_token, chat_id, tg_user_id, message_thread_id, reply_to_message_id, reply_markup,
+                reply, tables, is_pro, remaining, limit, include_logos=False,
+            )
+        print(f"[TELEGRAM_VIP_CHAT] Private rich pilot: provider rejected request ({response.status_code}), using text")
+        return "rejected"
+    print("[TELEGRAM_VIP_CHAT] Rich reply not confirmed; not sending a duplicate")
+    return "unknown"
 
 
 def format_pipeline_reply_for_telegram(
@@ -1248,6 +1718,8 @@ def format_pipeline_reply_for_telegram(
         esc_line = re.sub(r"\*\*([^\*\n]+)\*\*", r"<b>\1</b>", esc_line)
         esc_line = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", esc_line)
 
+        if re.match(r"^\s*[0-9٠-٩]+[.)]\s+", line) and processed_lines and processed_lines[-1]:
+            processed_lines.append("")
         processed_lines.append(esc_line)
 
     _flush_table_buf()
@@ -1796,6 +2268,16 @@ def _execute_and_reply_vip_chat_inner(
         )
         return
 
+    is_priv = str(chat_id) == str(tg_user_id)
+    reply_markup = build_vip_chat_keyboard(is_private=is_priv, feedback_ref=api_res.get("feedback_ref"))
+    rich_status = _try_send_rich_telegram_reply(
+        bot_token, chat_id, tg_user_id, thread_id, reply_to_message_id, reply_markup,
+        str(api_res.get("reply") or ""), api_res.get("tables") or [], bool(api_res.get("is_pro")),
+        int(api_res.get("remaining") or 0), int(api_res.get("limit") or 5), retry_without_logos=True,
+    )
+    if rich_status in ("accepted", "unknown"):
+        return
+
     formatted_html = format_pipeline_reply_for_telegram(
         reply_text=str(api_res.get("reply") or ""),
         tables=api_res.get("tables") or [],
@@ -1808,14 +2290,13 @@ def _execute_and_reply_vip_chat_inner(
         period=str(api_res.get("period") or "daily"),
     )
 
-    is_priv = str(chat_id) == str(tg_user_id)
     send_vip_message(
         bot_token=bot_token,
         chat_id=chat_id,
         text=formatted_html,
         message_thread_id=thread_id,
         reply_to_message_id=reply_to_message_id,
-        reply_markup=build_vip_chat_keyboard(is_private=is_priv, feedback_ref=api_res.get("feedback_ref")),
+        reply_markup=reply_markup,
     )
 
 
@@ -2469,6 +2950,50 @@ def handle_vip_chat_update(data: Dict[str, Any], bot_token: str) -> bool:
         return True
 
     clean_lower = text.lower().split("@")[0].split()[0] if text else ""
+
+    if clean_lower in ("/keyboard", "/platformmenu"):
+        # Only change the requesting pilot user's own chat, never the global bot menu.
+        pilot_users = {entry.strip() for entry in os.getenv("ARTORO_RICH_TELEGRAM_CHAT_IDS", "").split(",")}
+        if not (is_private and str(chat_id) == str(tg_user_id) and str(tg_user_id) in pilot_users):
+            return True
+        target_menu = "commands" if clean_lower == "/keyboard" else "default"
+        result = _call_telegram_api(
+            bot_token, "setChatMenuButton",
+            {"chat_id": tg_user_id, "menu_button": {"type": target_menu}}, timeout=8,
+        )
+        saved = result.get("ok") is True and result.get("result") is True
+        if saved:
+            message = (
+                "تم استبدال زر «فتح المنصة» بزر الأوامر في المحادثة دي بس. "
+                "لو التطبيق لسه بيعرض الزر القديم، اقفل المحادثة وافتحها تاني. "
+                "للرجوع لزر المنصة: /platformmenu"
+                if target_menu == "commands" else "رجّعت قائمة البوت الافتراضية للمحادثة دي."
+            )
+        else:
+            message = "ما قدرتش أغيّر زر القائمة. جرّب /keyboard مرة تانية."
+        send_vip_message(bot_token, chat_id, message, reply_to_message_id=msg_id)
+        return True
+
+    if clean_lower == "/richcheck":
+        pilot_users = {entry.strip() for entry in os.getenv("ARTORO_RICH_TELEGRAM_CHAT_IDS", "").split(",")}
+        if not (chat_type == "private" and str(chat_id) == str(tg_user_id) and str(tg_user_id) in pilot_users):
+            return True
+        if os.getenv("ARTORO_RICH_TELEGRAM", "") != "1":
+            send_vip_message(bot_token, chat_id, "اختبار العرض: زر تفعيل الجداول غير مفعّل على الخادم.", reply_to_message_id=msg_id)
+            return True
+        fixture = [{"title": "معاينة فقط · أرقام وهمية", "headers": ["المؤشر", "أبو قير (ABUK)", "شيني (PRCL)"],
+                    "rows": [["مثال ١", "100", "200"], ["مثال ٢", "10%", "20%"]]}]
+        status_labels = {"not_attempted": "لم يُرسل", "rejected": "تيليجرام رفضه", "unknown": "النتيجة غير مؤكدة", "accepted": "تيليجرام قبله"}
+        outcomes = []
+        for include_logos, label in ((False, "جدول فقط"), (True, "جدول ولوجوهات")):
+            result = _try_send_rich_telegram_reply(
+                bot_token, chat_id, tg_user_id, None, msg_id, {},
+                "معاينة جدول ولوجوهات" if include_logos else "معاينة جدول فقط",
+                fixture, None, 0, 0, include_logos=include_logos,
+            )
+            outcomes.append(f"{label}: {status_labels[result]}")
+        send_vip_message(bot_token, chat_id, "نتيجة اختبار العرض:\n" + "\n".join(outcomes), reply_to_message_id=msg_id)
+        return True
 
     if is_private and clean_lower == "/myid" and tg_user_id:
         send_vip_message(bot_token=bot_token, chat_id=chat_id,

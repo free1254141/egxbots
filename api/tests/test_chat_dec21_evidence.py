@@ -115,7 +115,7 @@ def _reply(content="", calls=None):
     return {"choices": [{"finish_reason": "tool_calls" if calls else "stop", "message": msg}], "usage": {}}
 
 
-def _stream(monkeypatch, message, replies, results, history=None, telegram_user_id=None):
+def _stream(monkeypatch, message, replies, results, history=None, telegram_user_id=None, expect_error=False):
     seen, tools, writes = [], [], []
     scripted = iter(replies)
 
@@ -151,6 +151,10 @@ def _stream(monkeypatch, message, replies, results, history=None, telegram_user_
             telegram_user_id=telegram_user_id,
         ) if line.startswith("data: ") and "[DONE]" not in line]
     events = asyncio.run(run())
+    if expect_error:
+        errors = [e for e in events if e["type"] == "error"]
+        assert errors and not [e for e in events if e["type"] == "done"], events
+        return errors[-1], seen, tools, writes
     assert [e for e in events if e["type"] == "done"], events
     assert not [e for e in events if e["type"] == "error"], events
     return events[-1], seen, tools, writes
@@ -365,3 +369,137 @@ def test_fwry_analysis_recovers_from_unrelated_accumulation_scan(monkeypatch):
     assert "FWRY" in review and "get_accumulation_stocks" in review
     assert "18.07" in done["reply"] and "11.55" not in done["reply"]
     assert not writes
+
+
+@pytest.mark.parametrize("case", ["auth_required", "partial", "runtime", "success"])
+def test_telegram_sale_does_not_substitute_analysis_or_replay(monkeypatch, case):
+    import api.native_telegram_vip_chat as native
+    from api.agentic_chat import auth_guard
+    from api.agentic_chat import analysis_cache
+
+    test_user = {
+        "linked": True, "linked_user_id": "test-linked-user", "display_name": "Test",
+        "is_pro": True, "is_admin": False, "used": 1, "limit": 350, "remaining": 349,
+        "period": "monthly", "has_user_rules": False, "quota_fetch_failed": False,
+        "state_fetch_failed": False, "state_row": {"chat_history": []},
+    }
+    looked_up = []
+    calls = []
+    sale = "تم بيع ٧٥ سهم LCSW بسعر ٣٢٫٢٠"
+    monkeypatch.setattr(native, "_resolve_telegram_user", lambda *_a, **_k: test_user.copy())
+    monkeypatch.setattr(auth_guard, "check_and_consume_quota", lambda *_a, **_k: (True, 348, 350, None))
+    monkeypatch.setattr(native, "_load_recent_session_history_from_db", lambda *_a, **_k: [])
+    monkeypatch.setattr(native, "_supabase_request", lambda endpoint, *_a, **_k: looked_up.append(endpoint) or [])
+    monkeypatch.setattr(analysis_cache, "build_analysis_cache_key", lambda *_a, **_k: None)
+
+    async def stream(**kwargs):
+        calls.append(kwargs["message"])
+        if case == "runtime":
+            raise RuntimeError("fixture transport error after unknown result")
+        if case == "auth_required":
+            # Real atomic write entry point: linked chat alone lacks the web credential.
+            result = tools_execution._atomic_egx_portfolio_trade(
+                None, "test-linked-user", "sell", "LCSW", 75, 32.20, None,
+                {"user_id": "test-linked-user", "client_message_id": "", "access_token": ""},
+            )
+            assert result["status"] == "error"
+            payload = {"type": "error", "detail": result["message"], "error_code": result["error_code"]}
+        elif case == "partial":
+            payload = {"type": "token", "token": "تم تسجيل البيع"}  # No final receipt.
+        else:
+            payload = {"type": "done", "reply": "تم تسجيل البيع التجريبي؛ المتبقي 25 سهم.", "tables": []}
+        yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(pipeline, "run_agentic_chat_stream", stream)
+    result = native.handle_native_vip_chat({
+        "action": "chat", "telegram_user_id": 877000211, "telegram_username": "fixture",
+        "chat_source": "telegram_private", "message": sale,
+    })
+    assert calls == [sale]
+    assert not any("stock_technical_indicators?" in endpoint for endpoint in looked_up)
+    assert result["ok"] and not result["tables"]
+    if case == "auth_required":
+        assert "ما اتسجلتش" in result["reply"] and "/profile#my-portfolio" in result["reply"]
+    elif case == "success":
+        assert "المتبقي 25" in result["reply"]
+    else:
+        assert "قبل ما تكرر" in result["reply"] and "تم تسجيل البيع" not in result["reply"]
+
+
+def test_telegram_http_fallback_does_not_replay_chat_after_native_started(monkeypatch):
+    import api.native_telegram_vip_chat as native
+    import api.telegram_vip_chat as bot
+    received = []
+
+    def failed_after_entry(payload):
+        received.append(payload["message"])
+        raise RuntimeError("fixture outcome unknown")
+
+    def never_post(*_a, **_k):
+        pytest.fail("Do not replay a chat that entered the native handler")
+
+    monkeypatch.setattr(native, "handle_native_vip_chat", failed_after_entry)
+    monkeypatch.setattr(bot._WEB_SESSION, "post", never_post)
+    result = bot.call_web_vip_chat_api({"action": "chat", "telegram_user_id": 877000212, "message": "fixture sale"})
+    assert received == ["fixture sale"] and result["error_code"] == "CHAT_STATE_UNCONFIRMED"
+
+
+@pytest.mark.parametrize("status,tool_code,expected", [
+    ("error", "portfolio_authenticated_form_required", "portfolio_authenticated_form_required"),
+    ("uncertain", None, "portfolio_write_not_confirmed"),
+])
+def test_pipeline_reports_sale_failure_without_resynthesis(monkeypatch, status, tool_code, expected):
+    def mocked_write(name, args):
+        assert name == "manage_portfolio" and args["operation"] == "sell"
+        assert args["symbol"] == "LCSW" and args["quantity"] == 75 and args["price"] == 32.20
+        return {"status": status, "error_code": tool_code, "message": "Synthetic ledger response."}
+    error, requests, used, writes = _stream(
+        monkeypatch, "تم بيع ٧٥ سهم LCSW بسعر ٣٢٫٢٠",
+        [_reply(calls=[_call(1, "manage_portfolio", operation="sell", symbol="LCSW", quantity=75, price=32.20)])],
+        mocked_write, expect_error=True,
+    )
+    assert error["error_code"] == expected
+    assert len(requests) == 1 and len(used) == 1 and not writes
+
+
+def test_cash_only_allocation_completion_after_portfolio_and_scan(monkeypatch):
+    def result(name, args):
+        if name == "manage_portfolio":
+            assert args["operation"] == "view"
+            return {"status": "success", "operation": "view",
+                    "positions": [{"symbol": "EPPK"}], "cash_balance": 30373.55}
+        if name == "get_technical_scan":
+            return {"status": "success", "stocks": [{"symbol": "COMI"}]}
+        assert name == "optimize_portfolio"
+        assert args["use_my_portfolio"] is False
+        assert args["capital"] == 30373.55 and args["symbols"] == ["COMI"]
+        return {"status": "success", "optimization": {"allocations": []}}
+    done, _, tools, writes = _stream(monkeypatch, "توزيع الكاش على افضل الفرص", [
+        _reply(calls=[_call(1, "manage_portfolio", operation="view"),
+                      _call(2, "get_technical_scan")]),
+        _reply("راقب أفضل الفرص واترك كاش."),
+        _reply(json.dumps({"requires_tools": True, "tool_names": ["optimize_portfolio"]})),
+        _reply(calls=[_call(3, "optimize_portfolio", capital=30373.55,
+                            symbols=["COMI"], use_my_portfolio=False)]),
+        _reply("أجريت محاكاة مستقلة للكاش فقط."),
+    ], result)
+    assert [name for name, _ in tools] == ["manage_portfolio", "get_technical_scan", "optimize_portfolio"]
+    assert "COMI" not in str(writes)
+    assert "محاكاة" in done["reply"]
+
+
+def test_scan_and_portfolio_read_does_not_force_unrequested_optimizer(monkeypatch):
+    def result(name, args):
+        if name == "manage_portfolio":
+            return {"status": "success", "operation": "view", "positions": [{"symbol": "COMI"}]}
+        assert name == "get_technical_scan"
+        return {"status": "success", "stocks": [{"symbol": "COMI"}]}
+    done, _, tools, _ = _stream(monkeypatch, "اعرض مراكزي ونتيجة المسح فقط", [
+        _reply(calls=[_call(1, "manage_portfolio", operation="view"),
+                      _call(2, "get_technical_scan")]),
+        _reply("COMI موجود في القائمة."),
+        _reply(json.dumps({"requires_tools": False, "tool_names": []})),
+    ], result)
+    assert [name for name, _ in tools] == ["manage_portfolio", "get_technical_scan"]
+    assert "COMI" in done["reply"]

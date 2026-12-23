@@ -453,7 +453,8 @@ export default function ChatWidget() {
     } catch {
         pathname = "";
     }
-    const isChatRoute = pathname === "/chat" || pathname.startsWith("/chat");
+    const isAutomationResultRoute = pathname.startsWith("/chat/automation/");
+    const isChatRoute = !isAutomationResultRoute && (pathname === "/chat" || pathname.startsWith("/chat"));
     const replyMeasurementOwnerRef = useRef(user?.id);
     replyMeasurementOwnerRef.current = user?.id;
     const replyMeasurementKeyRef = useRef("");
@@ -931,6 +932,7 @@ export default function ChatWidget() {
         await sendMessage(textToSend, currentPreviews.length ? currentPreviews : undefined);
     };
 
+    if (isAutomationResultRoute) return null;
     if (["/login", "/signup", "/forgot-password", "/update-password"].includes(pathname)) return null;
 
     if (!isOpen && !isChatRoute) {

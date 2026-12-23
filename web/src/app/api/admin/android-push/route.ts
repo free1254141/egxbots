@@ -227,7 +227,7 @@ export async function POST(req: NextRequest) {
           subkind: "update",
           title: "تحديث جديد لتطبيق ARTORO",
           body: `نزّل أحدث نسخة من تطبيق ARTORO (${version}) عشان تحصل على تحسينات الإشعارات.`,
-          href: "/profile/android-push",
+          href: "/dl/artoro",
           eventKey,
         },
         audience: "all",

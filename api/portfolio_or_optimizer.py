@@ -815,14 +815,14 @@ def _cash_floor_amount(equity_after_fees: float, fraction: float) -> float:
 
 def _enforce_net_cash_floor(
     shares, current, intended_shares, prices, target_weights,
-    capital, fee_rate, min_cash, dust_threshold, has_existing,
+    capital, fee_rate, min_cash, dust_threshold, has_existing, frozen_equity=0.0,
 ):
     """Trim buys first; allow only already-targeted sales to remedy dust holds."""
     while True:
         held = sum(q * px for q, px in zip(shares, prices))
         fees = round(sum(abs(q - c) * px for q, c, px in zip(shares, current, prices)) * fee_rate, 2)
         net_cash = round(round(capital - held, 2) - fees, 2)
-        floor = _cash_floor_amount(round(capital, 2) - fees, min_cash)
+        floor = _cash_floor_amount(round(capital, 2) + frozen_equity - fees, min_cash)
         if net_cash >= floor:
             return
         buyers = [i for i, q in enumerate(shares) if q > current[i]]
@@ -849,6 +849,7 @@ def optimize_portfolio_or(
     min_cash_pct: float = 0.0,
     exchange: str = "EGX",
     turnover_penalty: float = 0.0,
+    frozen_equity: float = 0.0,
 ) -> Dict[str, Any]:
     """Run full Operations Research optimization and return rich structured results."""
     valid_assets: List[AssetInput] = []
@@ -882,6 +883,9 @@ def optimize_portfolio_or(
     max_sec = max(0.10, min(1.0, _finite_or(max_sector_pct, 45.0) / 100.0))
     min_cash = max(0.0, min(0.80, _finite_or(min_cash_pct, 0.0) / 100.0))
 
+    frozen_equity = max(0.0, _finite_or(frozen_equity, 0.0))
+    sleeve_cash = min(1.0, min_cash * (capital + frozen_equity) / capital)
+
     cov, corr, common_dates = estimate_covariance_matrix(valid_assets)
     sectors = [a.sector or "أخرى" for a in valid_assets]
 
@@ -896,7 +900,7 @@ def optimize_portfolio_or(
         objective=obj,
         max_weight=max_w,
         max_sector_weight=max_sec,
-        min_cash_weight=min_cash,
+        min_cash_weight=sleeve_cash,
         current_weights=curr_weights,
         turnover_penalty=turnover_penalty if has_existing else 0.0,
     )
@@ -905,7 +909,7 @@ def optimize_portfolio_or(
         valid_assets,
         target_w,
         capital,
-        min_cash_weight=min_cash,
+        min_cash_weight=sleeve_cash,
         max_weight=eff_max_w,
         max_sector_weight=eff_max_sec,
         fee_reserve_pct=market_fee_rate(exchange),
@@ -956,7 +960,7 @@ def optimize_portfolio_or(
     current_shares = [int(round(max(0.0, float(a.current_shares)))) for a in valid_assets]
     _enforce_net_cash_floor(
         final_shares, current_shares, target_shares, [float(a.price) for a in valid_assets], target_w,
-        capital, fee_rate, min_cash, dust_threshold, has_existing,
+        capital, fee_rate, min_cash, dust_threshold, has_existing, frozen_equity,
     )
     final_actions = [
         "BUY" if q > c else "SELL" if q < c else "HOLD" if has_existing else "SKIP"
@@ -1063,7 +1067,7 @@ def optimize_portfolio_or(
     top_corr_pairs.sort(key=lambda x: x["correlation"], reverse=True)
 
     after_metrics = _portfolio_risk_metrics(actual_weights, cov, sectors)
-    equal_w = np.full(len(valid_assets), (1.0 - min_cash) / len(valid_assets), dtype=float)
+    equal_w = np.full(len(valid_assets), (1.0 - sleeve_cash) / len(valid_assets), dtype=float)
     baseline_weights = curr_weights if has_existing else equal_w
     before_metrics = _portfolio_risk_metrics(baseline_weights, cov, sectors)
 
@@ -1085,7 +1089,7 @@ def optimize_portfolio_or(
     leftover_r = round(leftover_cash, 2)
     net_cash_after_fees = round(leftover_r - est_fees, 2)
     post_fee_equity = round(round(capital, 2) - est_fees, 2)
-    required_cash = _cash_floor_amount(post_fee_equity, min_cash)
+    required_cash = _cash_floor_amount(post_fee_equity + frozen_equity, min_cash)
     if net_cash_after_fees < required_cash:
         raise CashFloorInfeasible("لا يمكن تحقيق الحد الأدنى للكاش بعد الرسوم دون تغيير قيود الخطة.")
     # For an existing portfolio the identity is:
@@ -1155,6 +1159,7 @@ def optimize_portfolio_or(
         "cashAfterFees": net_cash_after_fees,
         "postFeeEquity": post_fee_equity,
         "requiredCashAfterFees": required_cash,
+        "cashFloorEquityAfterFees": round(post_fee_equity + frozen_equity, 2),
         "cashAfterFeesPct": round(net_cash_after_fees / post_fee_equity * 100, 4) if post_fee_equity > 0 else None,
         "budgetReconciliationAr": budget_reconcile_ar,
         "estimatedFees": est_fees,

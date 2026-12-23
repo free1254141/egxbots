@@ -352,11 +352,14 @@ def validate_vision_output(data: Any) -> Optional[Dict[str, Any]]:
     if img_type not in ("portfolio", "chart", "table", "market_depth", "text_screenshot", "unknown"):
         img_type = "unknown"
 
+    portfolio_rows_complete = True
     for s in raw_symbols:
         entry = s if isinstance(s, dict) else {"symbol": str(s)}
         raw_sym = str(entry.get("symbol") or "").strip().upper()
         raw_sym = re.sub(r"[^A-Za-z0-9]", "", raw_sym)
         if len(raw_sym) < 2:
+            if img_type == "portfolio":
+                portfolio_rows_complete = False
             continue
 
         sym_cand = resolve_stock_symbol(raw_sym) or raw_sym
@@ -396,6 +399,10 @@ def validate_vision_output(data: Any) -> Optional[Dict[str, Any]]:
 
         existing = next((item for item in unique_symbols if item["symbol"] == resolved), None)
         if existing:
+            if img_type == "portfolio":
+                # Retain the display row reconciliation but decline a full total:
+                # duplicate positions/screens can overlap, and rows may be distinct lots.
+                portfolio_rows_complete = False
             # Merge fields from duplicate symbol rows
             v = existing["visible_values"]
             if v["quantity"] is None and quantity is not None:
@@ -436,6 +443,7 @@ def validate_vision_output(data: Any) -> Optional[Dict[str, Any]]:
                 "cost_basis": cost_basis,
                 "profit_loss": profit_loss,
                 "cash_dividends": cash_dividends,
+                "currency": str(vis.get("currency") or entry.get("currency") or "").upper(),
             },
         })
 
@@ -456,6 +464,7 @@ def validate_vision_output(data: Any) -> Optional[Dict[str, Any]]:
         "history_requested": data.get("history_requested") is True,
         "account_requested": data.get("account_requested") is True,
         "symbols": unique_symbols,
+        "portfolio_rows_complete": portfolio_rows_complete,
         "technical_observations": technical_observations,
         "market_depth": {
             "total_bid": coerce_number_or_null(market_depth.get("total_bid")),
@@ -865,15 +874,16 @@ def format_vision_context_for_prompt(vision: Dict[str, Any]) -> str:
     else:
         lines.append(
             "\nتوجيه صارم للإجابة:\n"
-            "1. اعتمد الأرقام والأسهم المستخرجة أعلاه كحقائق مؤكدة من الصورة.\n"
+            "1. اعتمد الأرقام والأسهم المقروءة أعلاه من الصورة فقط مع حدود الثقة. لا تدّع إجمالي المحفظة عند تعذر التحقق من جميع الصفوف.\n"
             "2. قارن أسعار الشراء المستخرجة من الصورة بأسعار السوق اللحظية الحالية في البورصة المصرية ومستويات الدعم والمقاومة المستدعاة من الأدوات.\n"
             "3. تحذير حسابي حاسم: الربح أو الخسارة الحقيقيان للمركز يُحسبان حصراً بمقارنة **سعر السوق/الإغلاق الحالي** مع **متوسط الشراء (average_price)** وليس مقارنة بالسعر الظاهر بالصورة؛ إذا كان الإغلاق أقل من متوسط الشراء فالسهم ما زال خاسراً حتى لو ارتفع عن سعر اللقطة.\n"
             "4. قدم تحليلاً مالياً وفنياً دقيقاً ووافياً للمحفظة أو الشارت باللغة العربية بأسلوب استثماري احترافي."
         )
         if img_type == "portfolio":
-            cap_note = " (تجاوزت الحد الأقصى 15 سهماً — وضّح الحد واعرض تسجيل أهم 15 أو حسب اختياره)" if len(symbols) > 15 else ""
             lines.append(
-                f"5. تسجيل المحفظة: إذا تضمّنت الصورة `quantity` و`average_price` وطلب المستخدم تسجيلها أو حفظها، نفّذ `manage_portfolio(operation=\"buy\", ...)` فوراً حتى 15 سهماً{cap_note}؛ أما إن أخفت شاشة الوسيط الكمية أو متوسط الشراء فصرّح بوضوح بالعمود الناقص عند عرض التسجيل بدلاً من الوعد بالحفظ التلقائي الصامت."
+                "5. تسجيل المحفظة: لا تسجل تلقائياً لمجرد إرفاق الصورة. حدّد من كلام المستخدم وسياق الحوار هل يريد تحليلاً فقط أم مزامنة فعلية؛ إذا كان قصد المزامنة واضحاً فاستخرج فقط الحقول الظاهرة، واسأل بالعمود الناقص لكل سهم، الكمية أو متوسط الشراء، بدلاً من تخمينه. الحد الأقصى 15 سهماً في المتتبع؛ اعرض جميع مراكز الصورة للتحليل وإن تجاوزت ذلك، والحد يخص الحفظ فقط. "
+                "لا تستخدم عملية buy/add كأنها استيراد لقطة كاملة؛ هذه العمليات تزيد الكمية وقد تكرر مراكز موجودة. إذا كان المطلوب مزامنة لقطة كاملة ولا توجد أداة آمنة تمنع التكرار وتضمن اكتمال كل الصفوف، لا تعدّل الحساب ولا تقل إنك حفظت؛ وضّح ذلك واطلب تأكيداً قبل أي تعديل جزئي. "
+                "إذا كانت النية غير واضحة لكن سياق المحفظة يجعل الحفظ مرجحاً، اسأل سؤالاً قصيراً هل يريد مزامنتها، مع الاستمرار في التحليل الممكن دون كتابة."
             )
         elif img_type in ("chart", "table"):
             lines.append(

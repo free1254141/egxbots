@@ -24,6 +24,13 @@ describe("news evidence boundary", () => {
         expect(summarizeNewsEvidence([row], "2026-09-29").today_count).toBe(0);
         expect(input.headlines).toHaveLength(2);
     });
+    it("does not present a complete but undated captured headline as current sentiment", () => {
+        const [row] = sanitizeNewsRows([{ symbol: "ABUK", date: "2026-12-22",
+            sentiment_score: 1, news_count: 1,
+            headlines: ["أبو قير للأسمدة تضاعف أرباحها بنهاية مارس 2023 - آراب فاينانس"] }],
+            new Map([["ABUK", "أبو قير للأسمدة"]]));
+        expect(row).toMatchObject({ record_date: "2026-12-22", event_date: null, sentiment_score: null, sentiment_status: "unavailable" });
+    });
     it("keeps an explicit publication timestamp distinct from an aggregation date", () => {
         const [row] = sanitizeNewsRows([{symbol:"ORWE",date:"2026-09-29",published_at:"2026-09-27T10:00:00Z",headlines:["النساجون الشرقيون تعلن نتائج الأعمال"]}],names);
         expect(row).toMatchObject({record_date:"2026-09-29",event_date:"2026-09-27"});

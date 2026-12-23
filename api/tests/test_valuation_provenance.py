@@ -127,20 +127,24 @@ def test_existing_currency_and_split_normalization_are_preserved():
 
 
 @pytest.mark.parametrize("key", ["vip_stock_POUL", "vip_compare_POUL_COMI", "vip_fair_value_POUL"])
-def test_versioned_cache_read_write_excludes_v4(monkeypatch, key):
+def test_versioned_cache_read_write_excludes_v4_v5(monkeypatch, key):
     from api.agentic_chat import analysis_cache as cache
     cache.clear_analysis_cache()
     monkeypatch.setattr(cache, "is_egx_live_session", lambda: False)
+    monkeypatch.setattr(cache, "is_market_live_session", lambda *_a, **_kw: False)
     monkeypatch.setattr(cache, "is_test_environment", lambda: True)
     monkeypatch.setattr(cache, "get_minimum_required_length", lambda _: 1)
     monkeypatch.setattr(cache, "personalize_cached_analysis", lambda reply, *args, **kwargs: reply)
     scoped = cache.resolve_scoped_cache_key(key, is_b2b=False, allow_recommendations=True, market="EGX")
     old_key = "session_quote_valuation_v4__" + scoped
     cache._memory_cache[old_key] = {"reply": "Old POUL analysis", "computed_at": __import__("time").time()}
+    cache._memory_cache["session_quote_valuation_v5__" + scoped] = {"reply": "Old POUL analysis V5", "computed_at": __import__("time").time()}
     assert cache.get_vip_analysis_cache(key, market="EGX") is None
     cache.set_vip_analysis_cache(key, "New POUL analysis", market="EGX")
     new_key = cache._versioned_analysis_storage_key(key, is_b2b=False, allow_recommendations=True, market="EGX")
-    assert new_key == "session_quote_valuation_v5__" + scoped
+    expected_scope = ("news_date_grounding_v1__" + scoped
+                      if key.startswith(("vip_stock_", "vip_compare_")) else scoped)
+    assert new_key == "session_quote_valuation_v6__" + expected_scope
     assert cache.get_vip_analysis_cache(key, market="EGX")["reply"] == "New POUL analysis"
     assert cache._memory_cache[old_key]["reply"] == "Old POUL analysis"
     cache.clear_analysis_cache()

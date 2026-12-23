@@ -3,6 +3,11 @@
 import { Layers, Scale, Target, Zap } from "lucide-react";
 
 export type TradeStrategy = "medium_swings" | "short_swings" | "fast_scanner" | "comparison";
+export type TradeView = "active" | "closed" | "all" | "calendar";
+
+export function tradeViewFromQuery(view: string | null): TradeView {
+    return view === "closed" || view === "all" || view === "calendar" ? view : "active";
+}
 
 const strategies = [
     { id: "medium_swings", ar: "متوسطة", en: "Medium", timeAr: "٢–٦ أسابيع", timeEn: "2–6 weeks", icon: Layers },

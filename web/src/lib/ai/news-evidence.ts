@@ -61,12 +61,16 @@ export function sanitizeNewsRows(rows: any[], companyNames: Map<string, string>)
         const headlines = original.filter(title => isRelevantNews(title, symbol, companyNames.get(symbol) || ""));
         if (!headlines.length) return [];
         const sourceCount = Number(row.news_count);
-        const sentimentSupported = headlines.length === original.length && sourceCount === headlines.length;
+        const eventDate = newsEventDate({ ...row, date_kind: "aggregation" });
+        // A captured bucket can be complete but still lack a dated publication.
+        // Only one explicitly dated headline can ground this aggregate score.
+        const sentimentSupported = Boolean(eventDate) && headlines.length === 1
+            && headlines.length === original.length && sourceCount === headlines.length;
         return [{ ...row, headlines, news_count: headlines.length,
             sentiment_score: sentimentSupported ? row.sentiment_score ?? null : null,
             sentiment_status: sentimentSupported && row.sentiment_score != null ? "supported" : "unavailable",
             record_date: row.record_date || row.date || null, date_kind: "aggregation",
-            event_date: newsEventDate({ ...row, date_kind: "aggregation" }), record_type: "news_headlines" }];
+            event_date: eventDate, record_type: "news_headlines" }];
     });
 }
 

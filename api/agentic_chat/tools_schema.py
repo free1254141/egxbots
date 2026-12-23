@@ -498,6 +498,11 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                             "required": ["action", "symbol"],
                         },
                     },
+                    "portfolio_write_basis": {
+                        "type": "string",
+                        "enum": ["explicit_current_text", "screenshot_import"],
+                        "description": "مصدر طلب التعديل: explicit_current_text فقط لصفقة نصية مستقلة وصريحة في الرسالة الحالية بلا اعتماد على الصورة؛ screenshot_import عند محاولة حفظ مراكز من لقطة (لا تحولها إلى buy/add؛ الاستيراد غير مدعوم). يلزم تحديد المصدر عند وجود صورة محفظة سابقاً.",
+                    },
                     "deduct_from_cash": {
                         "type": "boolean",
                         "description": (
@@ -558,7 +563,7 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                     },
                     "min_cash_pct": {
                         "type": "number",
-                        "description": "نسبة السيولة النقدية المحتفظ بها ككاش أمان % (الافتراضي 0، بين 0 و 80).",
+                        "description": "الحد الأدنى للكاش بعد الرسوم (% من قيمة المحفظة؛ 5% افتراضياً لتدوير المراكز المحفوظة، و0% للتوزيع المستقل).",
                     },
                     "sharia_only": {
                         "type": "boolean",

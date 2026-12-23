@@ -1171,6 +1171,7 @@ def generate_weekly_performance_report(trigger: str = "manual", chat_id: Optiona
             supabase.table("scan_results")
             .select("symbol, exchange, entry_price, exit_price, profit_loss_pct, status, updated_at")
             .in_("status", ["win", "loss"])
+            .eq("is_public", True)
             .gte("updated_at", seven_days_ago)
             .execute()
         )
@@ -1240,7 +1241,7 @@ def generate_weekly_performance_report(trigger: str = "manual", chat_id: Optiona
             f"📊 *التقرير الأسبوعي للأداء / Weekly Report* 📊\n"
             f"📅 *الفترة:* من `{start_date_str}` إلى `{end_date_str}`\n"
             f"━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"📈 *ملخص الأداء المغلق / Closed Performance Summary:*\n"
+            f"📈 *نتائج سجل المنصة، وليست أداء إشارات تليجرام المؤكدة:*\n"
             f"▪️ *الصفقات المغلقة:* `{total_closed}` صفقة\n"
             f"▪️ *نسبة النجاح (Win Rate):* `{win_rate:.1f}%` 🎯\n"
             f"▪️ *متوسط العائد لكل صفقة:* `{avg_pnl:+.2f}%`\n"
@@ -1267,7 +1268,7 @@ def generate_weekly_performance_report(trigger: str = "manual", chat_id: Optiona
         else:
             _notify_vip_telegram(msg, "weekly_performance_report")
             free_msg = (
-                f"📊 *ملخص أسبوعي مجاني / Weekly Summary*\n"
+                f"📊 *ملخص سجل المنصة — لا يقيس إشارات تليجرام المؤكدة*\n"
                 f"📅 `{start_date_str}` → `{end_date_str}`\n\n"
                 f"▪️ الصفقات المغلقة: `{total_closed}`\n"
                 f"▪️ نسبة النجاح: `{win_rate:.1f}%`\n"
@@ -1455,6 +1456,42 @@ def _notify_central_telegram(message: str, service_type: str = "central"):
 
     # Legacy callers without an explicit route default to VIP for recommendation content.
     return _notify_vip_telegram(message, service_type)
+
+
+def _telegram_receipts_with_ids(outcome: Any) -> List[Dict[str, Any]]:
+    return [r for r in (getattr(outcome, "receipts", []) or [])
+            if isinstance(r, dict) and type(r.get("message_id")) is int and r["message_id"] > 0]
+
+
+def _add_medium_delivery(payload: Dict[str, Any], day: str, rows: List[Dict[str, Any]],
+                         receipts: List[Dict[str, Any]], *, manual: bool = False) -> None:
+    """Record all batches touched by an acknowledged send without changing website evaluation."""
+    if not receipts or not rows:
+        return
+    if day not in payload.setdefault("sent_dates", []):
+        payload["sent_dates"].append(day)
+    previous = payload.get("delivery_batches")
+    by_batch = dict(previous) if isinstance(previous, dict) else {}
+    by_batch = {key: value for key, value in by_batch.items() if isinstance(value, dict)}
+    deliveries = payload.get("deliveries")
+    if not isinstance(deliveries, dict):
+        deliveries = {}
+    payload["deliveries"] = deliveries
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault(str(row.get("batch_id") or row.get("id") or "unknown"), []).append(row)
+    last = receipts[-1]
+    for batch_id, batch_rows in groups.items():
+        rec = {"batch_id": batch_id, "acknowledged_at": now,
+               "recommendation_ids": [str(row["id"]) for row in batch_rows if row.get("id")],
+               "symbols": [str(row["symbol"]) for row in batch_rows if row.get("symbol")],
+               "receipts": receipts, "manual": manual}
+        deliveries[day] = rec  # Last-batch compatibility view for older consumers.
+        by_batch[f"{day}:{batch_id}:{last.get('chat_id')}:{last['message_id']}"] = rec
+    payload["delivery_batches"] = dict(sorted(
+        by_batch.items(), key=lambda pair: str(pair[1].get("acknowledged_at") or "")
+    )[-180:])
 
 
 def _daily_cache_payload(cache_key: str) -> Dict[str, Any]:
@@ -3407,19 +3444,9 @@ async def generate_daily_recommendations(
             cache_res = supabase.table("market_cache").select("payload").eq("cache_key", "telegram_recommendations_sent").maybe_single().execute()
             existing_payload = getattr(cache_res, "data", None) if cache_res is not None else None
             payload = existing_payload.get("payload") if isinstance(existing_payload, dict) and existing_payload.get("payload") else {"sent_dates": [], "queued_dates": []}
-            if delivered:
-                if current_date not in payload.get("sent_dates", []):
-                    payload.setdefault("sent_dates", []).append(current_date)
-                deliveries = payload.setdefault("deliveries", {})
-                if not isinstance(deliveries, dict):
-                    deliveries = {}
-                    payload["deliveries"] = deliveries
-                deliveries[current_date] = {
-                    "batch_id": batch_id,
-                    "recommendation_ids": [str(row.get("id")) for row in persisted_recommendations if row.get("id")],
-                    "symbols": [str(row.get("symbol")) for row in persisted_recommendations if row.get("symbol")],
-                    "receipts": getattr(delivered, "receipts", []) or [],
-                }
+            receipts = _telegram_receipts_with_ids(delivered)
+            if delivered and receipts:
+                _add_medium_delivery(payload, current_date, persisted_recommendations, receipts)
                 supabase.table("market_cache").upsert({
                     "cache_key": "telegram_recommendations_sent",
                     "country": "Egypt",
@@ -4131,14 +4158,11 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
         if _stage_needed('egx_disclosures'):
             _start_step("egx_disclosures", "Syncing new EGX disclosures and insider transactions")
             try:
-                try:
-                    from jobs.daily_disclosures_sync import run_incremental_sync
-                    disc_res = run_incremental_sync()
-                except ImportError:
-                    from jobs.daily_disclosures_sync import run_daily_sync
-                    disc_res = run_daily_sync()
-                disc_added = int(disc_res.get("added", disc_res.get("new_count", 0))) if isinstance(disc_res, dict) else 0
-                _record_step("egx_disclosures", True, f"Synced {disc_added} new disclosures", disc_added)
+                from jobs.daily_disclosures_sync import run_incremental_sync, disclosure_step_result
+                disc_res = run_incremental_sync()
+                disc_ok, disc_details, disc_added, disc_evidence = disclosure_step_result(disc_res)
+                _record_step("egx_disclosures", disc_ok, disc_details, disc_added,
+                             failure_details=disc_evidence)
             except Exception as e:
                 _record_step("egx_disclosures", False, str(e)[:200], 0)
                 print(f"[EGX_DISCLOSURES] Error: {e}")

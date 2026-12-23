@@ -145,3 +145,17 @@ export function summarizeTrialFunnel(
     variants,
   };
 }
+
+/** Bounded browser attribution only; never used to decide trial eligibility. */
+export function trialActivationPath(referer: string | null, requestUrl: string): string {
+  try {
+    if (referer) {
+      const origin = new URL(requestUrl).origin;
+      const from = new URL(referer);
+      if (from.origin === origin && ["/profile", "/pricing", "/chat", "/"].includes(from.pathname)) {
+        return from.pathname;
+      }
+    }
+  } catch {}
+  return "/api/subscription/trial";
+}

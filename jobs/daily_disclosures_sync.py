@@ -168,6 +168,31 @@ def run_daily_sync():
     raise ValueError("Unsupported EGX_GROUNDED_DISCLOSURES_MODE; use live or shadow (legacy RSS sync removed)")
 
 
+def disclosure_step_result(result):
+    """Translate sync outcomes into truthful daily-job status and compact metrics."""
+    if not isinstance(result, dict):
+        return False, "Invalid disclosure sync result", 0, {}
+    status = str(result.get("status") or "unknown")
+    keys = ("discovered", "reviewed", "verified", "published", "deferred", "source_unavailable",
+            "publish_failed", "already_published", "needs_review")
+    counts = {k: result[k] for k in keys if type(result.get(k)) is int and result[k] >= 0}
+    added = result.get("added", 0)
+    added = added if type(added) is int and added >= 0 else 0
+    detail = f"{status}; added={added}; " + "; ".join(f"{k}={v}" for k, v in counts.items())
+    evidence = {"sync_status": status, **counts}
+    for key in ("queue_states", "outcome_reasons", "source_failures", "feed_error", "paid_claim_released", "claim_reason"):
+        if key in result:
+            evidence[key] = result[key]
+    if status in {"live_daily_run_already_claimed", "live_no_new_documents", "shadow"}:
+        return True, "Skipped: " + detail, added, evidence
+    if status != "live":
+        return False, detail, added, evidence
+    # A completed invocation is not necessarily a successful ingestion.
+    incomplete = any(counts.get(k, 0) for k in ("needs_review", "source_unavailable", "publish_failed", "deferred"))
+    complete = counts.get("reviewed", 0) == added + counts.get("already_published", 0)
+    return not incomplete and complete and counts.get("reviewed", 0) > 0, detail, added, evidence
+
+
 def run_incremental_sync():
     """Alias for daily bot run pipeline compatibility."""
     return run_daily_sync()

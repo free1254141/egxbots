@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import {
@@ -52,6 +53,7 @@ export default function MyPortfolioSection({
     const [saleDraft, setSaleDraft] = useState<{ symbol: string; quantity: number | null; key: number } | null>(null);
     const [holdingsQuery, setHoldingsQuery] = useState("");
     const [sortBy, setSortBy] = useState<"default" | "value" | "pnl">("default");
+    const [showEmptyAdvanced, setShowEmptyAdvanced] = useState(false);
 
     const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
         if (typeof window !== "undefined") {
@@ -223,6 +225,7 @@ export default function MyPortfolioSection({
 
     const totals = snapshot?.totals;
     const positions = useMemo(() => snapshot?.positions || [], [snapshot?.positions]);
+    const loadedEmptyPortfolio = Boolean(!loading && snapshot?.ok === true && positions.length === 0);
     const filteredPositions = useMemo(() => {
         const q = holdingsQuery.trim().toUpperCase();
         const list = q
@@ -248,7 +251,7 @@ export default function MyPortfolioSection({
     return (
         <section className={`relative z-10 min-w-0 rounded-2xl p-3 sm:p-6 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 shadow-sm transition-all duration-200 ${effectiveCollapsed ? "space-y-0" : "space-y-3 sm:space-y-5"}`}>
             {/* Mobile headline uses the same saved snapshot as the table below. */}
-            {!effectiveCollapsed && (
+            {!effectiveCollapsed && !loadedEmptyPortfolio && (
                 <div className="md:hidden rounded-2xl border border-zinc-200 bg-zinc-50 p-4 text-zinc-950 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white">
                     <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
@@ -298,13 +301,13 @@ export default function MyPortfolioSection({
                     ) : (
                         <div className="flex flex-wrap items-center gap-2 text-xs font-bold mt-1 text-zinc-600 dark:text-zinc-400">
                             <span className="font-mono">
-                                {positions.length} {isAr ? "أسهم" : "holdings"}
+                                {loadedEmptyPortfolio ? (isAr ? "لا توجد حيازات بعد" : "No holdings yet") : `${positions.length} ${isAr ? "أسهم" : "holdings"}`}
                             </span>
-                            <span className="text-zinc-300 dark:text-zinc-600">•</span>
+                            {!loadedEmptyPortfolio && <><span className="text-zinc-300 dark:text-zinc-600">•</span>
                             <span className="text-black dark:text-white font-mono font-black">
                                 {money(totals?.market_value)} {isAr ? "ج.م" : "EGP"}
-                            </span>
-                            {totalProfit !== null && (
+                            </span></>}
+                            {!loadedEmptyPortfolio && totalProfit !== null && (
                                 <>
                                     <span className="text-zinc-300 dark:text-zinc-600">•</span>
                                     <span className={`font-mono font-black ${profitTone}`}>
@@ -509,6 +512,7 @@ export default function MyPortfolioSection({
             {/* Summary tiles: on mobile retain the cash editor and holding count;
                 equity/P&L already appear in the headline above. */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
+                {!loadedEmptyPortfolio && <>
                 <div className="hidden md:block min-w-0 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950/35 p-3">
                     <span className="text-[9px] font-black text-zinc-500 uppercase tracking-widest block mb-1">{isAr ? "القيمة السوقية" : "Market Value"}</span>
                     <span dir="ltr" className={`${styles.amount} text-lg font-black text-black dark:text-white font-mono`}>{money(totals?.market_value)}</span>
@@ -524,6 +528,7 @@ export default function MyPortfolioSection({
                         {totals?.profit_pct != null && totals.profit_pct >= 0 ? "+" : ""}{money(totals?.profit_pct)}%
                     </span>
                 </div>
+                </>}
                 <div className={`${editingCash ? styles.cashEditing : ""} min-w-0 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950/35 p-3`}>
                     <span className="text-[9px] font-black text-zinc-500 uppercase tracking-widest block mb-1">{isAr ? "السيولة" : "Cash"}</span>
                     {editingCash ? (
@@ -559,17 +564,20 @@ export default function MyPortfolioSection({
                         </button>
                     )}
                 </div>
-                <div className="hidden md:block min-w-0 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950/35 p-3">
+                {!loadedEmptyPortfolio && <div className="hidden md:block min-w-0 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950/35 p-3">
                     <span className="text-[9px] font-black text-zinc-500 uppercase tracking-widest block mb-1">{isAr ? "إجمالي المحفظة" : "Total Equity"}</span>
                     <span className="text-lg font-black text-black dark:text-white font-mono flex items-center gap-1.5">
                         <BadgeDollarSign className="w-4 h-4 text-indigo-500" />
                         <bdi dir="ltr" className={styles.amount}>{money(totals?.equity)}</bdi>
                     </span>
                     <span className="text-[9px] text-zinc-500 font-bold block">{positions.length} {isAr ? "سهم" : "stocks"}</span>
-                </div>
+                </div>}
             </div>
 
             {/* 2-Column Bento Workspace */}
+            {loadedEmptyPortfolio && <button type="button" aria-expanded={showEmptyAdvanced} onClick={() => setShowEmptyAdvanced(value => !value)} className="min-h-10 rounded-lg border border-zinc-300 px-3 text-xs font-bold dark:border-zinc-700">
+                {showEmptyAdvanced ? (isAr ? "إخفاء تفاصيل المحفظة المتقدمة" : "Hide advanced portfolio details") : (isAr ? "عرض تفاصيل المحفظة المتقدمة" : "Show advanced portfolio details")}
+            </button>}
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
                 {/* Main Column: Holdings (front & center), Performance & Transactions */}
                 <div className="xl:col-span-8 space-y-5 min-w-0">
@@ -627,14 +635,25 @@ export default function MyPortfolioSection({
                             <div className="flex items-center justify-center py-12">
                                 <Loader2 className="w-6 h-6 animate-spin text-emerald-500" />
                             </div>
-                        ) : positions.length === 0 ? (
-                            <div className="min-h-[160px] border-4 border-dashed border-black/40 dark:border-white/30 bg-zinc-50 dark:bg-zinc-950/30 flex flex-col items-center justify-center gap-4 text-center p-8">
-                                <Wallet className="h-8 w-8 text-zinc-400" />
-                                <p className="max-w-md text-sm font-bold text-zinc-600 dark:text-zinc-400">
-                                    {isAr
-                                        ? "محفظتك فاضية. ضيف أسهمك من الزر فوق، أو ابعت صورة محفظتك للشات بوت وهو يسجلها لك بعد تأكيدك."
-                                        : "Your portfolio is empty. Add holdings above, or send a portfolio screenshot to the chatbot."}
-                                </p>
+                        ) : !snapshot?.ok ? (
+                            <p role="status" className="text-sm text-zinc-500">{isAr ? "تعذّر تأكيد بيانات المحفظة الآن. جرّب التحديث مرة أخرى." : "Portfolio details could not be confirmed. Please try refreshing."}</p>
+                        ) : loadedEmptyPortfolio ? (
+                            <div className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50 p-4 dark:border-zinc-700 dark:bg-zinc-950/30">
+                                <div className="flex items-start gap-3">
+                                    <Wallet className="mt-0.5 h-5 w-5 shrink-0 text-zinc-500" />
+                                    <div className="min-w-0 flex-1">
+                                        <p className="text-sm font-bold text-zinc-800 dark:text-zinc-200">{isAr ? "ابدأ بإضافة أسهمك لمتابعة محفظتك" : "Add your holdings to track your portfolio"}</p>
+                                        <p className="mt-1 text-xs leading-5 text-zinc-600 dark:text-zinc-400">{isAr ? "تقدر تضيفها يدويًا، أو تسأل ARTORO عن سهم. لو أرسلت صورة، يحللها ARTORO، ويمكنك تسجيل المراكز يدويًا بعد مراجعتها." : "Add them manually or ask ARTORO about a stock. If you share a screenshot, ARTORO can analyze it; review the details before adding holdings manually."}</p>
+                                        <div className="mt-3 flex flex-wrap gap-2">
+                                            <Link href="/chat" prefetch={false} className="inline-flex min-h-10 items-center gap-2 rounded-md bg-sky-200 px-3 text-xs font-black text-black">
+                                                <MessageSquare className="h-4 w-4" />{isAr ? "اسأل ARTORO عن محفظتي" : "Ask ARTORO about my portfolio"}
+                                            </Link>
+                                            <button type="button" onClick={() => setShowAdd(true)} className="inline-flex min-h-10 items-center gap-2 rounded-md bg-emerald-400 px-3 text-xs font-black text-black">
+                                                <Plus className="h-4 w-4" />{isAr ? "أضف الأسهم يدويًا" : "Add holdings manually"}
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
                         ) : filteredPositions.length === 0 ? (
                             <div className="py-8 text-center text-xs font-bold text-zinc-500">
@@ -726,15 +745,19 @@ export default function MyPortfolioSection({
                         )}
                     </div>
 
-                    <PortfolioPerformanceDashboard userId={user?.id || null} snapshot={snapshot} isAr={isAr} supplied={reportState} />
-                    <PortfolioTransactions snapshot={snapshot} events={reportState.report?.transactions || []} isAr={isAr} initialSale={saleDraft}
-                        onSaved={async()=>{ await load(true); reportState.refresh(); onPortfolioUpdated?.(); }} />
+                    {(!loadedEmptyPortfolio || showEmptyAdvanced) && <>
+                        <PortfolioPerformanceDashboard userId={user?.id || null} snapshot={snapshot} isAr={isAr} supplied={reportState} />
+                        <PortfolioTransactions snapshot={snapshot} events={reportState.report?.transactions || []} isAr={isAr} initialSale={saleDraft}
+                            onSaved={async()=>{ await load(true); reportState.refresh(); onPortfolioUpdated?.(); }} />
+                    </>}
                 </div>
 
                 {/* Side Rail: Concentration, Stress Simulator & Dividends */}
                 <div className="xl:col-span-4 space-y-5 min-w-0 xl:sticky xl:top-44">
-                    <PortfolioOverview report={reportState.report} snapshot={snapshot} isAr={isAr} loading={reportState.loading} error={reportState.error} onRefresh={reportState.refresh} compact />
-                    <PortfolioDividendsCard positions={snapshot?.positions || []} />
+                    {(!loadedEmptyPortfolio || showEmptyAdvanced) && <>
+                        <PortfolioOverview report={reportState.report} snapshot={snapshot} isAr={isAr} loading={reportState.loading} error={reportState.error} onRefresh={reportState.refresh} compact />
+                        <PortfolioDividendsCard positions={snapshot?.positions || []} />
+                    </>}
                 </div>
             </div>
 

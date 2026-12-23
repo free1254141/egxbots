@@ -19,6 +19,7 @@ import time
 import urllib.request
 import urllib.error
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Dict, Any, List, Optional, Sequence, Set, Tuple
 from uuid import NAMESPACE_URL, UUID, uuid5
 import pytz
@@ -722,6 +723,15 @@ def _resolve_symbol_and_market(sym: Any, explicit_market: Optional[str] = None) 
     # resolve within that exchange first and do NOT fall back to EGX aliases/tickers for clean ticker symbols.
     if explicit_market:
         exp_mkt = _normalize_market_code(explicit_market)
+        if exp_mkt == "EGX":
+            # Respect an explicit market; exact Egyptian ticker/name before
+            # Saudi aliases (e.g. EGX SAIB vs Tadawul 1030).
+            known_egx = set(ARABIC_STOCK_MAPPINGS.values()) | set(CANONICAL_EGX_STOCK_NAMES) | set(EGX_USD_SYMBOLS)
+            if clean in known_egx:
+                return (clean, "EGX")
+            egx_hit = _lookup_symbol_in_db(raw, market="EGX")
+            if egx_hit:
+                return (egx_hit, "EGX")
         if exp_mkt != "EGX":
             if exp_mkt == "TADAWUL":
                 saudi_hit = _resolve_saudi_alias_local(raw) or _lookup_symbol_in_db(raw, market="TADAWUL")
@@ -2003,6 +2013,75 @@ def _compute_stock_context_metrics(
     return metrics
 
 
+def _summarize_portfolio_trade_events(events: Any) -> Dict[str, Any]:
+    """Exact ledger arithmetic; distinguish gross executions from cash settlements."""
+    def number(value: Any) -> Optional[Decimal]:
+        try:
+            n = Decimal(str(value))
+            return n if n.is_finite() and abs(n) <= Decimal("1000000000000000") else None
+        except (InvalidOperation, TypeError, ValueError):
+            return None
+
+    def money(value: Decimal) -> float:
+        return float(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+    trades = []
+    by_symbol: Dict[str, List[Dict[str, Any]]] = {}
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        p = event.get("payload")
+        if not isinstance(p, dict):
+            continue
+        action = {"portfolio_buy": "buy", "portfolio_sell": "sell"}.get(event.get("event_type"))
+        symbol = str(p.get("symbol") or "").upper()
+        q, price, fees = (number(p.get(k)) for k in ("quantity", "price", "fees"))
+        if not action or not symbol or q is None or q <= 0 or price is None or price <= 0:
+            continue
+        gross = q * price
+        valid_fees = fees is not None and fees >= 0 and (action == "buy" or fees <= gross)
+        settlement = gross + fees if valid_fees and action == "buy" else (
+            gross - fees if valid_fees else None
+        )
+        row = {
+            "symbol": symbol, "action": action, "event_at": event.get("event_at"),
+            "quantity": float(q), "execution_price": float(price),
+            "gross_execution_value": money(gross),
+            "fees": money(fees) if valid_fees else None,
+            "net_cash_settlement": money(settlement) if settlement is not None else None,
+        }
+        # The transaction ledger's entry price is its cost basis per share,
+        # commonly inclusive of acquisition fees; never call that gross P/L.
+        entry_price = number(p.get("entry_price"))
+        if action == "sell" and entry_price is not None and entry_price > 0 and settlement is not None:
+            row["net_realized_pnl_from_recorded_cost_basis"] = money(settlement - q * entry_price)
+        trades.append(row)
+        by_symbol.setdefault(symbol, []).append(row)
+
+    matched = []
+    for symbol, rows in by_symbol.items():
+        # A single matching buy and sale in the same day permits an exact cash-flow
+        # comparison, not a claim about lot basis if there were preexisting shares.
+        if len(rows) != 2:
+            continue
+        buys = [r for r in rows if r["action"] == "buy"]
+        sells = [r for r in rows if r["action"] == "sell"]
+        if not buys or not sells:
+            continue
+        buy, sell = buys[0], sells[0]
+        if buy["quantity"] != sell["quantity"] or not buy["event_at"] or not sell["event_at"] or buy["event_at"] > sell["event_at"]:
+            continue
+        gross_gain = number(sell["gross_execution_value"]) - number(buy["gross_execution_value"])
+        buy_settle, sell_settle = number(buy["net_cash_settlement"]), number(sell["net_cash_settlement"])
+        matched.append({
+            "symbol": symbol, "quantity": buy["quantity"],
+            "gross_cash_flow_difference_before_fees": money(gross_gain),
+            "net_cash_flow_difference_after_fees": money(sell_settle - buy_settle) if buy_settle is not None and sell_settle is not None else None,
+            "interpretation_ar": "فرق قيمة عمليتي شراء وبيع متساويتي الكمية، لا إثبات لأساس تكلفة مركز سابق.",
+        })
+    return {"recorded_trades": trades, "matched_same_day_cash_flows": matched}
+
+
 def _summarize_breadth(breadth: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Compute advance/decline ratio and a concise market breadth verdict."""
     if not isinstance(breadth, dict):
@@ -2018,7 +2097,7 @@ def _summarize_breadth(breadth: Optional[Dict[str, Any]]) -> Optional[Dict[str, 
         return None
     ratio = round(adv_n / max(dec_n, 1), 2)
     if ratio >= 1.5:
-        verdict = "🟢 اتساع إيجابي (سيولة شرائية غالبة)"
+        verdict = "🟢 اتساع إيجابي (عدد الصاعدة أكبر من الهابطة؛ لا يقيس صافي السيولة)"
     elif ratio <= 0.65:
         verdict = "🔴 ضغط بيعي واسع (تفضيل الحذر)"
     else:
@@ -4096,7 +4175,32 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
 
 
 async def execute_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[str, Any]:
-    return await asyncio.to_thread(_sync_get_stock, symbols, market)
+    # The resolver deliberately caps each exchange at 25. Partition an explicit
+    # larger tool request rather than silently dropping portfolio symbols.
+    if len(symbols) <= 25:
+        return await asyncio.to_thread(_sync_get_stock, symbols, market)
+    rows, warnings, suggested = [], [], {}
+    seen = set()
+    bounded = symbols[:50]
+    for start in range(0, len(bounded), 25):
+        part = await asyncio.to_thread(_sync_get_stock, bounded[start:start + 25], market)
+        for row in part.get("stocks") or []:
+            key = (str(row.get("symbol") or "").upper(), str(row.get("exchange") or row.get("market") or market or "EGX"))
+            if key not in seen:
+                seen.add(key)
+                rows.append(row)
+        warnings.extend(part.get("warnings") or [])
+        if part.get("status") != "success":
+            warnings.append(str(part.get("message") or "تعذر جلب جزء من الرموز."))
+        suggested.update(part.get("suggested_matches") or {})
+    if len(symbols) > len(bounded):
+        warnings.append("رموز خارج الحد الأقصى لهذه الجولة: " + "، ".join(map(str, symbols[50:])))
+    result = {"status": "success" if rows else "error", "stocks": rows}
+    if warnings:
+        result["warnings"] = warnings
+    if suggested:
+        result["suggested_matches"] = suggested
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -4779,7 +4883,7 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
         "breadth_summary": _summarize_breadth(breadth),
         "top_gainers": top_gainers,
         "top_losers": top_losers,
-        "liquidity_summary": payload.get("liquidity", "سيولة متوازنة في جلسة اليوم"),
+        "liquidity_summary": (payload.get("liquidity") if payload_matches_snapshot else None) or "لا تتوفر قراءة موثقة للسيولة الإجمالية في هذه اللقطة.",
     }
     if index_close_verified:
         _set_tool_cached(cache_key, res)
@@ -6190,16 +6294,26 @@ def _sync_get_news(
                 q_sent = q_sent.in_("symbol", egx_syms[:10])
             res_s = q_sent.execute()
             for r in (res_s.data or []):
-                headlines = r.get("headlines") or []
-                first_hl = headlines[0] if isinstance(headlines, list) and headlines else None
+                raw_headlines = r.get("headlines")
+                headlines = [
+                    h.strip() for h in raw_headlines
+                    if isinstance(h, str) and h.strip()
+                ] if isinstance(raw_headlines, list) else []
+                if not headlines:
+                    continue  # Zero-news aggregation buckets are not news items.
+                # This table stores capture-day aggregates, not publication dates.
+                # Preserve historical DB values but never imply a current sentiment.
                 news_items.append({
                     "symbol": r.get("symbol"),
-                    "title": first_hl or f"ملخص أخبار {r.get('symbol')}",
-                    "headlines": headlines[:3] if isinstance(headlines, list) else [],
-                    "sentiment_score": r.get("sentiment_score"),
-                    "news_count": r.get("news_count"),
-                    "date": r.get("date"),
-                    **({"source_kind": "press_news"} if grounded_only else {}),
+                    "title": headlines[0],
+                    "headlines": headlines[:3],
+                    "record_date": r.get("date"),
+                    "publication_date": None,
+                    "publication_date_verified": False,
+                    "sentiment_score": None,
+                    "sentiment_status": "unavailable",
+                    "source_kind": "press_news_undated",
+                    "freshness": "unknown",
                 })
         except Exception:
             pass
@@ -8305,6 +8419,7 @@ def _build_portfolio_view_payload(
 
     denom_w = equity if total_value is not None and equity > 0 else 0.0
     exit_priority_syms: List[str] = []
+    frozen_liquidity_syms: List[str] = []
     trim_excess_syms: List[str] = []
     hold_core_syms: List[str] = []
     hold_watch_syms: List[str] = []
@@ -8338,6 +8453,8 @@ def _build_portfolio_view_payload(
         over_and_weak = bool(pe_v is not None and pe_v > 30.0 and ((chk_fcf is not None and chk_fcf < 0) or (lp and e50 and lp < e50)))
         heavy_trim = bool(w_pct >= 16.0 and ((pe_v is not None and pe_v > 30.0) or (fs_v is not None and fs_v < 55.0) or below_both))
 
+        if illq:
+            frozen_liquidity_syms.append(sym_u)
         if illq or neg_eq or (loss_mk and (fs_v is None or fs_v < 50.0)):
             rot_act = "EXIT_PRIORITY"
             forbidden = True
@@ -8382,7 +8499,8 @@ def _build_portfolio_view_payload(
             "HOLD_WATCH": "مراقبة دون تعزيز 🟡",
         }
         item["rotation_action"] = rot_act
-        item["rotation_action_ar"] = _ROT_AR_LABELS.get(rot_act, "مراقبة")
+        item["rotation_action_ar"] = "تجميد لحين عودة سيولة التداول" if illq else _ROT_AR_LABELS.get(rot_act, "مراقبة")
+        item["rotation_cash_realizable"] = not illq
         item["rotation_reason_ar"] = " — ".join(reasons)
         item["forbidden_to_buy"] = forbidden
 
@@ -8484,6 +8602,8 @@ def _build_portfolio_view_payload(
         total_freed_r = round(exit_cash_freed + trim_cash_freed, 2)
         res_payload["portfolio_rotation_matrix"] = {
             "exit_priority_symbols": exit_priority_syms,
+            "zero_liquidity_frozen_symbols": frozen_liquidity_syms,
+            "zero_liquidity_note_ar": "المراكز عديمة السيولة مجمّدة لحين عودة التداول؛ لا تدخل قيمتها المرجعية في حصيلة بيع أو ميزانية شراء.",
             "trim_excess_symbols": trim_excess_syms,
             "hold_core_symbols": hold_core_syms,
             "hold_watch_symbols": hold_watch_syms,
@@ -8986,6 +9106,7 @@ def _atomic_egx_portfolio_trade(
     message_id = request_context.get("client_message_id") or ""
     if request_context.get("user_id") != user_id or not token or not message_id:
         return {"status": "error", "operation": operation, "symbol": symbol,
+                "error_code": "portfolio_authenticated_form_required",
                 "message": "تعذر تأكيد هوية العملية؛ سجل المركز والرصيد بنفسك من قسم محفظتي في البروفايل: https://egxbots.com/profile#my-portfolio"}
     try:
         jwt_part = token.split(".")[1]
@@ -9326,6 +9447,7 @@ def _sync_manage_portfolio(
                 except Exception:
                     events = []
                 view_payload["recent_portfolio_events"] = events
+                view_payload["recent_trade_math"] = _summarize_portfolio_trade_events(events)
                 view_payload["activity_coverage_note_ar"] = (
                     "هذه سجلات عمليات المحفظة المتاحة ومراكز أُغلقت بالكامل اليوم. "
                     "البيوع الجزئية وتغييرات الكاش عبر الشات قد لا تظهر في السجل؛ "
@@ -9887,7 +10009,8 @@ def _sync_optimize_portfolio(
             return {"status": "error", "message": "يجب إدخال رأس مال صحيح وموجب لتشغيل التحسين الرياضي."}
         parsed_capital = cap_val
 
-    use_pf = bool(use_my_portfolio)
+    use_pf = bool(use_my_portfolio) or not any(str(s or "").strip() for s in (symbols or []))
+    cash_floor_pct = float(min_cash_pct) if min_cash_pct is not None else (5.0 if use_pf else 0.0)
     if capital_mode not in (None, "total", "additional"):
         return {"status": "error", "message": "حدد معنى رأس المال: إجمالي المحفظة أو سيولة إضافية."}
     req_syms_raw = [str(s).strip() for s in (symbols or []) if str(s or "").strip()]
@@ -10343,7 +10466,6 @@ def _sync_optimize_portfolio(
             "zero_vol_days_10": zero_vol_days_10,
         })
 
-    holdings_eq_pre = sum(it["existing_shares"] * it["price"] for it in candidate_items)
     unpriced_holdings = [s for s in missing_syms if existing_shares_map.get(s, 0.0) > 0]
     if use_pf and unpriced_holdings:
         return {
@@ -10354,9 +10476,37 @@ def _sync_optimize_portfolio(
             "message": "تعذر تسعير مراكز مملوكة: " + ", ".join(unpriced_holdings)
                        + ". لا يمكن حساب إجمالي المحفظة أو تدويرها بدقة قبل توفير أسعار صالحة لها.",
         }
-    if parsed_capital is not None:
-        est_total_eq = (holdings_eq_pre + existing_cash + parsed_capital
-                        if use_pf and capital_mode == "additional" else parsed_capital)
+    # A zero-volume holding may be marked at its close but must never finance buys.
+    # Require one verified session across both groups; stale marks are not silently dropped.
+    sessions = sorted({value for value in price_dates.values() if value})
+    if use_pf and len(sessions) > 1:
+        return {
+            "status": "error", "rotationBlocked": True, "priceDates": sessions,
+            "message": "لا يمكن تدوير المحفظة بأسعار من جلسات مختلفة.",
+        }
+    frozen = [
+        {"symbol": it["sym"], "shares": int(it["existing_shares"]),
+         "price": it["price"], "referenceValue": round(it["existing_shares"] * it["price"], 2),
+         "priceAsOf": price_dates[it["sym"]], "reason": "zero_liquidity"}
+        for it in candidate_items if it["sym"] in suspended_held
+    ]
+    if frozen:
+        candidate_items = [it for it in candidate_items if it["sym"] not in suspended_held]
+        if not candidate_items or not any(it["existing_shares"] > 0 for it in candidate_items):
+            return {
+                "status": "error", "rotationBlocked": True, "frozenHoldings": frozen,
+                "zeroLiquidityHeldSymbols": sorted(suspended_held),
+                "message": "لا توجد مراكز قابلة للتدوير؛ المراكز عديمة التداول تظل كما هي.",
+            }
+    frozen_equity = round(sum(it["referenceValue"] for it in frozen), 2)
+    # An explicit total includes the marked value of the frozen positions.
+    sleeve_capital = (parsed_capital - frozen_equity
+                      if parsed_capital is not None and use_pf and capital_mode == "total"
+                      else parsed_capital)
+    holdings_eq_pre = sum(it["existing_shares"] * it["price"] for it in candidate_items)
+    if sleeve_capital is not None:
+        est_total_eq = (holdings_eq_pre + existing_cash + sleeve_capital
+                        if use_pf and capital_mode == "additional" else sleeve_capital)
     else:
         est_total_eq = holdings_eq_pre + existing_cash
 
@@ -10365,7 +10515,7 @@ def _sync_optimize_portfolio(
     eff_default_max_w = 25.0 if healthy_count >= 5 else 35.0
     eff_cap_pct = float(max_weight_pct) if max_weight_pct is not None else eff_default_max_w
     eff_cap_frac = eff_cap_pct / 100.0
-    eff_invested_frac = max(0.0, min(1.0, 1.0 - max(0.0, min(0.80, float(min_cash_pct or 0.0) / 100.0))))
+    eff_invested_frac = max(0.0, min(1.0, 1.0 - max(0.0, min(0.80, (cash_floor_pct / 100.0) * (1 + frozen_equity / est_total_eq) if est_total_eq > 0 else 0.0))))
     core_cap_sum = sum(
         min(eff_cap_frac, 0.15) if (healthy_count >= 3 and it["is_thin_liquidity"]) else eff_cap_frac
         for it in candidate_items
@@ -10447,28 +10597,12 @@ def _sync_optimize_portfolio(
         }
 
 
-    if use_pf and suspended_held:
-        return {
-            "status": "error",
-            "rotationBlocked": True,
-
-            "zeroLiquidityHeldSymbols": sorted(suspended_held),
-            "message": "لم تُحسب خطة تدوير كاملة: توجد مراكز بلا سعر موثوق أو بلا تداول كافٍ. لم تُحسب حصيلة بيع افتراضية لهذه المراكز.",
-        }
-    sessions = sorted({value for value in price_dates.values() if value})
-    quote_complete = len(sessions) == 1 and all(price_dates.get(a.symbol) for a in assets)
-    if use_pf and len(sessions) > 1:
-        return {
-            "status": "error",
-            "rotationBlocked": True,
-            "priceDates": sessions,
-            "message": "لم تُحسب خطة تدوير: أسعار المراكز من جلسات مختلفة، ولا يمكن مطابقة حصيلة البيع والشراء على لقطة واحدة.",
-        }
+    quote_complete = len(sessions) == 1 and all(price_dates.get(s) for s in [*(a.symbol for a in assets), *(r["symbol"] for r in frozen)])
 
     holdings_equity = sum(a.current_shares * a.price for a in assets)
-    if parsed_capital is not None:
-        total_capital = (holdings_equity + existing_cash + parsed_capital
-                         if use_pf and capital_mode == "additional" else parsed_capital)
+    if sleeve_capital is not None:
+        total_capital = (holdings_equity + existing_cash + sleeve_capital
+                         if use_pf and capital_mode == "additional" else sleeve_capital)
         if use_pf and capital_mode == "total" and total_capital + 0.01 < holdings_equity + existing_cash:
             return {"status": "error", "message": "إجمالي رأس المال المحدد أقل من قيمة المراكز والسيولة المسجلة؛ حدد مبلغ السحب أو استخدم محفظة مستقلة قبل حساب التدوير."}
     elif holdings_equity + existing_cash > 0:
@@ -10484,7 +10618,8 @@ def _sync_optimize_portfolio(
             objective=normalize_objective(objective),
             max_weight_pct=eff_cap_pct,
             max_sector_pct=float(max_sector_pct) if max_sector_pct is not None else 35.0,
-            min_cash_pct=float(min_cash_pct) if min_cash_pct is not None else 0.0,
+            min_cash_pct=cash_floor_pct,
+            frozen_equity=frozen_equity,
             exchange=exch,
             turnover_penalty=0.015 if holdings_equity > 0 else 0.0,
         )
@@ -10564,6 +10699,10 @@ def _sync_optimize_portfolio(
         "priceSnapshotComplete": quote_complete,
         "startingCash": round(total_capital - holdings_equity, 2),
         "beforeHoldingsValue": round(holdings_equity, 2),
+        "partialRotation": bool(frozen),
+        "frozenHoldings": frozen,
+        "frozenHoldingsValue": frozen_equity,
+        "fullPortfolioBeforeHoldingsValue": round(holdings_equity + frozen_equity, 2),
         "disclaimerAr": "نتائج المحاكاة الرياضية (بحوث العمليات) أداة تحليل كمي لإدارة المخاطر والتنويع لأغراض البحث والتعليم الشخصي فقط، وليست توصية استثمارية أو ضماناً للعائد.",
     }
 

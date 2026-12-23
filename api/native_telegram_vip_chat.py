@@ -362,15 +362,22 @@ def _load_recent_session_history_from_db(session_id: str, limit: int = 10) -> Li
     return out
 
 
-def _extract_stock_symbol(text: str) -> Optional[str]:
-    # Match symbols like #COMI, COMI, فورى, التجاري الدولي, etc.
-    words = re.findall(r"[A-Za-z]{2,8}", text)
-    if words:
-        for w in words:
-            w_upper = w.upper()
-            if w_upper not in {"THE", "AND", "FOR", "BUY", "SELL", "VIP", "BOT", "EGX"}:
-                return w_upper
-    return None
+def _unconfirmed_chat_reply(error: Optional[str], error_code: Optional[str]) -> str:
+    if error_code == "portfolio_authenticated_form_required":
+        return (
+            "العملية ما اتسجلتش من تليجرام. تسجيل الشراء أو البيع مع تحديث الرصيد "
+            "محتاج تسجيل دخول للموقع. افتح [محفظتي](https://egxbots.com/profile#my-portfolio) "
+            "وسجّل العملية من هناك لو مش ظاهرة بالفعل."
+        )
+    if error_code == "portfolio_write_not_confirmed":
+        return "ما وصلنيش تأكيد إن الطلب اتسجل بالكامل. راجع المركز ورصيد الكاش من «محفظتي» قبل ما تكرر الطلب."
+    known_rotation_error = _rotation_data_block_reply(error)
+    if known_rotation_error:
+        return known_rotation_error
+    return (
+        "تعذّر إكمال الطلب. لو كان فيه تسجيل شراء أو بيع أو تعديل للمحفظة، "
+        "راجع «محفظتي» قبل ما تكرر الطلب، لأن حالة الحفظ غير مؤكدة."
+    )
 
 
 def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -688,6 +695,8 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
     inflight_lock: Optional[threading.Lock] = None
     usage_stats: Optional[Dict[str, Any]] = None
     guard_warnings_list: List[str] = []
+    stream_error = None
+    stream_error_code = None
     tg_market: str = "EGX"
     tg_is_cross: bool = False
     try:
@@ -739,6 +748,7 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
     # Serialize uncached multi-turn processing per tg_user_id so two rapid messages cannot race and overwrite/miss history.
     stream_error: Optional[str] = None
     hydrated_chat_history: List[Dict[str, Any]] = []
+    portfolio_image_evidence = None
     user_chat_lock: Optional[threading.Lock] = None
     acquired_user_lock: bool = False
     if not reply_text:
@@ -807,14 +817,50 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     ]
                 )
 
+                # Screenshot memory is private, scoped to this Telegram session and owner.
+                # Never include the evidence in a group/topic turn. Recover from persisted
+                # assistant metadata even when the bounded 24-turn state lost its anchor.
+                if chat_source == "telegram_private" and early_cache_key is None and not images:
+                    try:
+                        from api.agentic_chat.image_portfolio_evidence import sanitize_portfolio_image_evidence
+                        from uuid import UUID
+                        scoped_session = str(UUID(str(session_id)))
+                        scoped_owner = str(UUID(str(audit_user_id)))
+                        if UUID(scoped_owner).int == 0:
+                            raise ValueError("anonymous screenshot evidence scope")
+                        restored = None
+                        for row in reversed(chat_history):
+                            if (row.get("role") == "assistant"
+                                    and row.get("imageEvidenceSessionId") == scoped_session
+                                    and row.get("imageEvidenceOwnerId") == scoped_owner):
+                                restored = sanitize_portfolio_image_evidence(row.get("portfolioImageEvidence"))
+                                if restored:
+                                    break
+                        if not restored:
+                            scoped_rows = _supabase_request(
+                                f"ai_chat_messages?session_id=eq.{scoped_session}&user_id=eq.{scoped_owner}"
+                                "&role=eq.assistant&metadata->portfolio_image_evidence=not.is.null"
+                                "&select=metadata&order=created_at.desc&limit=1"
+                            )
+                            if isinstance(scoped_rows, list) and scoped_rows:
+                                meta = scoped_rows[0].get("metadata") or {}
+                                if meta.get("chat_source") == "telegram_private":
+                                    restored = sanitize_portfolio_image_evidence(meta.get("portfolio_image_evidence"))
+                        if restored:
+                            formatted_history.append({"role": "assistant", "content": "", "portfolioImageEvidence": restored})
+                    except Exception as exc:
+                        logger.warning("[NATIVE_VIP_CHAT] Screenshot memory restore failed: %s", type(exc).__name__)
+
                 async def _run_agentic():
-                    full = ""
+                    nonlocal portfolio_image_evidence
+                    final_reply = ""
                     tbls = []
                     stream_cached = False
                     stream_cache_key = None
                     stream_usage = None
                     stream_guard_warnings: List[str] = []
                     stream_error = None
+                    stream_error_code = None
                     async for sse_chunk in run_agentic_chat_stream(
                         message=query,
                         history=formatted_history,
@@ -837,12 +883,14 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                             if dp != "[DONE]":
                                 try:
                                     ev = json.loads(dp)
-                                    if ev.get("type") == "token":
-                                        full += ev.get("token", "")
-                                    elif ev.get("type") == "error":
+                                    if ev.get("type") == "error":
                                         stream_error = ev.get("detail") or ev.get("message") or "stream_error"
+                                        stream_error_code = ev.get("error_code")
                                     elif ev.get("type") == "done":
-                                        full = ev.get("reply", full)
+                                        final_reply = str(ev.get("reply") or "")
+                                        if chat_source == "telegram_private" and isinstance(ev.get("portfolio_image_evidence"), dict):
+                                            from api.agentic_chat.image_portfolio_evidence import sanitize_portfolio_image_evidence
+                                            portfolio_image_evidence = sanitize_portfolio_image_evidence(ev["portfolio_image_evidence"])
                                         tbls = ev.get("tables", [])
                                         if ev.get("cached") is True:
                                             stream_cached = True
@@ -854,18 +902,21 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                                             stream_guard_warnings = [str(w) for w in ev["guard_warnings"] if w]
                                 except Exception:
                                     pass
-                    return full, tbls, stream_cached, stream_cache_key, stream_usage, stream_guard_warnings, stream_error
+                    if stream_error or not final_reply:
+                        return "", [], False, None, stream_usage, stream_guard_warnings, stream_error, stream_error_code
+                    return final_reply, tbls, stream_cached, stream_cache_key, stream_usage, stream_guard_warnings, None, None
 
-                stream_error = None
-                guard_warnings_list: List[str] = []
+                # Choose a loop before starting. A RuntimeError from the operation
+                # itself is not permission to run a possibly committed turn again.
                 try:
-                    loop = asyncio.get_event_loop()
-                    if loop.is_running():
-                        reply_text, tables, was_cached, used_cache_key, usage_stats, guard_warnings_list, stream_error = _VIP_CHAT_EXECUTOR.submit(lambda: asyncio.run(_run_agentic())).result(timeout=65)
-                    else:
-                        reply_text, tables, was_cached, used_cache_key, usage_stats, guard_warnings_list, stream_error = loop.run_until_complete(_run_agentic())
+                    loop = asyncio.get_running_loop()
                 except RuntimeError:
-                    reply_text, tables, was_cached, used_cache_key, usage_stats, guard_warnings_list, stream_error = asyncio.run(_run_agentic())
+                    loop = None
+                if loop is not None:
+                    turn = _VIP_CHAT_EXECUTOR.submit(lambda: asyncio.run(_run_agentic())).result(timeout=65)
+                else:
+                    turn = asyncio.run(_run_agentic())
+                reply_text, tables, was_cached, used_cache_key, usage_stats, guard_warnings_list, stream_error, stream_error_code = turn
         except Exception as exc:
             logger.warning(f"[NATIVE_VIP_CHAT] Agentic pipeline error: {exc}")
             stream_error = str(exc)
@@ -876,38 +927,17 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                 except Exception:
                     pass
 
-    # Fallback to direct technical indicators if agentic call failed
+    # A stock symbol alone is not evidence the user requested analysis.
+    # Incomplete turns cannot publish partial confirmations or another answer.
     is_fallback_error = False
     if not reply_text:
         was_cached = False
         used_cache_key = None
-        reply_text = _rotation_data_block_reply(stream_error)
-        is_fallback_error = bool(reply_text)
-        symbol = _extract_stock_symbol(query) if not reply_text else None
-        if symbol:
-            ind_rows = _supabase_request(f"stock_technical_indicators?exchange=eq.EGX&symbol=eq.{symbol}&select=symbol,date,close,change_pct,volume,vol_sma20,r_vol,rsi_14,macd,bb_upper,bb_lower,ema_20,ema_50&order=date.desc&limit=5") or []
-            if ind_rows:
-                latest = ind_rows[0]
-                reply_text = (
-                    f"📊 **التحليل الفني السريع لسهم #{symbol}:**\n\n"
-                    f"• **آخر سعر إغلاق:** `{latest.get('close')} ج.م` ({float(latest.get('change_pct') or 0):+.2f}%)\n"
-                    f"• **النشاط والسيولة:** حجم التداول `{int(latest.get('volume') or 0):,}` سهم بنشاط نسبي `{float(latest.get('r_vol') or 1.0):.2f}x`\n"
-                    f"• **مؤشر القوة النسبية RSI:** `{float(latest.get('rsi_14') or 50):.1f}`\n"
-                    f"• **الدعم والمقاومة:** الدعم الفني عند متوسط 20 يوم `{latest.get('ema_20')} ج.م` والمقاومة عند `{latest.get('bb_upper')} ج.م`.\n\n"
-                    f"💡 _نصيحة إدارة المخاطر: ينصح دائماً بوضع وقف خسارة أسفل مستوى الدعم بنسبة 2.5% إلى 3.0% لحماية المحفظة._"
-                )
-
-        if not reply_text:
-            if _is_greeting_or_start_query(query):
-                reply_text = (
-                    f"مرحباً بك يا {user_info['display_name']}! 👋\n\n"
-                    f"أنا **أرتورو (ARTORO AI)**، المساعد الذكي لتحليل الأسهم المصرية.\n"
-                    f"يمكنك سؤالي عن أي سهم بكتابة رمزه (مثال: `COMI` أو `فوري` أو `سهم طلعت مصطفى`)، "
-                    f"أو الاستفسار عن وضع المؤشرات العامة والسيولة وسأجيبك بأدق القراءات الفنية اللحظية."
-                )
-            else:
-                is_fallback_error = True
-                reply_text = "⚠️ تعذّر إكمال التحليل مؤقتاً بسبب ضغط لحظي على الخادم — يرجى إعادة إرسال سؤالك خلال ثوانٍ."
+        if not stream_error and _is_greeting_or_start_query(query):
+            reply_text = f"مرحباً بك يا {user_info['display_name']}! 👋 أنا أرتورو. اكتب سؤالك هنا."
+        else:
+            is_fallback_error = True
+            reply_text = _unconfirmed_chat_reply(stream_error, stream_error_code)
 
     latency_ms = max(1, int((time.time() - start_time) * 1000))
     assistant_created_dt = datetime.now(timezone.utc)
@@ -932,6 +962,8 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
         common_meta["cache_key"] = used_cache_key
     if is_fallback_error:
         common_meta["fallback_error"] = True
+        if stream_error_code in ("portfolio_authenticated_form_required", "portfolio_write_not_confirmed"):
+            common_meta["error_code"] = stream_error_code
         if stream_error:
             common_meta["error_detail"] = str(stream_error)[:240]
     if was_cached and usage_stats is None:
@@ -941,6 +973,10 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
         common_meta["usage"] = usage_stats
     if guard_warnings_list:
         common_meta["guard_warnings"] = guard_warnings_list
+
+    assistant_meta = dict(common_meta)
+    if portfolio_image_evidence and chat_source == "telegram_private" and not is_fallback_error:
+        assistant_meta["portfolio_image_evidence"] = portfolio_image_evidence
 
     logged_user_query = query if (query and query.strip()) else ("📷 صورة مرفقة للتحليل" if (images or image_storage_url) else "")
 
@@ -989,7 +1025,7 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     "role": "assistant",
                     "content": reply_text,
                     "latency_ms": latency_ms,
-                    "metadata": common_meta,
+                    "metadata": assistant_meta,
                     "created_at": assistant_now_iso,
                 }
             ]).execute()
@@ -1015,6 +1051,16 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
             {"role": "user", "content": logged_user_query, "created_at": user_now_iso},
             {"role": "assistant", "content": stored_assistant_hist, "created_at": now_iso},
         ]
+        if portfolio_image_evidence and chat_source == "telegram_private" and not is_fallback_error:
+            from uuid import UUID
+            try:
+                scoped_session, scoped_owner = str(UUID(str(session_id))), str(UUID(str(audit_user_id)))
+                if UUID(scoped_owner).int:
+                    new_turn_entries[-1].update({"portfolioImageEvidence": portfolio_image_evidence,
+                                                  "imageEvidenceSessionId": scoped_session,
+                                                  "imageEvidenceOwnerId": scoped_owner})
+            except (ValueError, TypeError):
+                pass
         initial_history = list(state_row.get("chat_history") or []) or list(hydrated_chat_history)
 
         def _persist_tg_state():

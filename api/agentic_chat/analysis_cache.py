@@ -1514,8 +1514,14 @@ def is_cached_reply_consistent_with_key(cache_key: str, reply: Optional[str]) ->
 
 def _versioned_analysis_storage_key(cache_key: str, **scope: Any) -> str:
     key = resolve_scoped_cache_key(cache_key, **scope)
+    # Old EGX cached news/stock answers may present capture-day headlines as
+    # contemporary news. Re-key only those answer families; don't flush caches.
+    if normalize_exchange_code(scope.get("market", "EGX")) == "EGX" and (
+        cache_key == "vip_market_news" or cache_key.startswith(("vip_news_", "vip_stock_", "vip_compare_"))
+    ):
+        key = f"news_date_grounding_v1__{key}"
     if cache_key.startswith(("vip_stock_", "vip_compare_", "vip_fair_value_")):
-        return f"session_quote_valuation_v5__{key}"
+        return f"session_quote_valuation_v6__{key}"
     return key
 
 

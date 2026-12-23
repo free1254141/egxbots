@@ -289,6 +289,41 @@ def _merge_history_with_persisted(session_id, user_id, client_history):
     return merged[-24:]
 
 
+def _load_scoped_portfolio_image_history(session_id: str, user_id: str, history: Any) -> List[Dict[str, Any]]:
+    """Use only server-persisted screenshot evidence for this authenticated session."""
+    from api.agentic_chat.image_portfolio_evidence import sanitize_portfolio_image_evidence
+    clean = []
+    for item in history or []:
+        if isinstance(item, dict):
+            row = dict(item)
+            row.pop("portfolioImageEvidence", None)
+            row.pop("portfolio_image_evidence", None)
+            if isinstance(row.get("metadata"), dict):
+                row["metadata"] = {k: v for k, v in row["metadata"].items() if k != "portfolio_image_evidence"}
+            clean.append(row)
+    if not session_id or not user_id or user_id == "00000000-0000-0000-0000-000000000000":
+        return clean
+    try:
+        _init_supabase()
+        from api import stock_ai as _sa
+        sb = supabase if supabase is not None else _sa.supabase
+        if sb is None:
+            return clean
+        rows = (sb.from_("ai_chat_messages").select("metadata")
+                .eq("session_id", session_id).eq("user_id", user_id).eq("role", "assistant")
+                .not_.is_("metadata->portfolio_image_evidence", "null")
+                .order("created_at", desc=True).limit(1).execute()).data or []
+        for row in rows:
+            metadata = row.get("metadata") or {}
+            evidence = sanitize_portfolio_image_evidence(metadata.get("portfolio_image_evidence"))
+            if evidence:
+                clean.append({"role": "assistant", "content": "", "portfolioImageEvidence": evidence})
+                break
+    except Exception as exc:
+        logger.warning("[agentic_chat] Could not restore scoped image evidence: %s", type(exc).__name__)
+    return clean
+
+
 def _persist_message_background(
     session_id: str,
     user_id: Optional[str],
@@ -303,6 +338,7 @@ def _persist_message_background(
     usage: Optional[Dict[str, Any]] = None,
     guard_warnings: Optional[List[str]] = None,
     answer_stages: Optional[List[Dict[str, Any]]] = None,
+    portfolio_image_evidence: Optional[Dict[str, Any]] = None,
 ):
     """Save user and assistant messages to ai_chat_messages in background."""
     if user_id == "00000000-0000-0000-0000-000000000000" or not session_id:
@@ -350,6 +386,14 @@ def _persist_message_background(
             meta["tables"] = tables
         if isinstance(usage, dict) and usage:
             meta["usage"] = usage
+        if isinstance(portfolio_image_evidence, dict):
+            try:
+                from api.agentic_chat.image_portfolio_evidence import sanitize_portfolio_image_evidence
+                safe_evidence = sanitize_portfolio_image_evidence(portfolio_image_evidence)
+                if safe_evidence:
+                    meta["portfolio_image_evidence"] = safe_evidence
+            except Exception as evidence_error:
+                logger.warning("[agentic_chat] Skipped invalid portfolio image evidence: %s", evidence_error)
         if isinstance(guard_warnings, list) and guard_warnings:
             meta["guard_warnings"] = guard_warnings
         clean_stages = _normalize_persisted_answer_stages(answer_stages)
@@ -563,6 +607,9 @@ async def get_chat_root(
                         msg_item["createdAt"] = created_at_val
                     if msg_tables:
                         msg_item["tables"] = msg_tables
+                    image_evidence = meta.get("portfolio_image_evidence")
+                    if isinstance(image_evidence, dict):
+                        msg_item["portfolioImageEvidence"] = image_evidence
                     if msg_answer_stages:
                         msg_item["answerStages"] = msg_answer_stages
                     messages.append(msg_item)
@@ -766,6 +813,11 @@ async def chat_stream_endpoint(
         )
 
     session_id = body.session_id or body.sessionId or f"sess_{int(time.time() * 1000)}"
+    # Server-side evidence is not restricted to the paginated client history.
+    scoped_history = await asyncio.to_thread(
+        _load_scoped_portfolio_image_history, session_id, verified_user_id,
+        await asyncio.to_thread(_merge_history_with_persisted, session_id, verified_user_id, body.history)
+    )
     model = body.model or "deepseek-chat"
     auto_recs = (body.autonomous_recommendations or body.autonomousRecommendations or False) and user_is_pro
     raw_market = (
@@ -804,6 +856,7 @@ async def chat_stream_endpoint(
         async def streaming_wrapper():
             final_reply = ""
             final_tables: List[Any] = []
+            portfolio_image_evidence: Optional[Dict[str, Any]] = None
             latency_ms = 0
             was_cached = False
             used_cache_key: Optional[str] = None
@@ -816,7 +869,7 @@ async def chat_stream_endpoint(
                 yield f"data: {json.dumps({'type': 'image_urls', 'image_urls': prepared_images}, ensure_ascii=False)}\n\n"
             async for sse_chunk in run_agentic_chat_stream(
                 message=user_msg,
-                history=_merge_history_with_persisted(session_id, verified_user_id, body.history),
+                history=scoped_history,
                 images=pipeline_images,
                 session_id=session_id,
                 user_id=verified_user_id,
@@ -848,6 +901,8 @@ async def chat_stream_endpoint(
                                     usage_stats = event.get("usage")
                                 if isinstance(event.get("guard_warnings"), list):
                                     guard_warnings = event.get("guard_warnings")
+                                if isinstance(event.get("portfolio_image_evidence"), dict):
+                                    portfolio_image_evidence = event.get("portfolio_image_evidence")
                         except Exception:
                             pass
                 yield sse_chunk
@@ -887,6 +942,7 @@ async def chat_stream_endpoint(
                         usage=usage_stats,
                         guard_warnings=guard_warnings,
                         answer_stages=final_answer_stages or None,
+                        portfolio_image_evidence=portfolio_image_evidence,
                     )
                 )
 
@@ -911,11 +967,12 @@ async def chat_stream_endpoint(
         used_cache_key: Optional[str] = None
         usage_stats: Optional[Dict[str, Any]] = None
         guard_warnings: Optional[List[str]] = None
+        portfolio_image_evidence: Optional[Dict[str, Any]] = None
         status_events: List[Dict[str, Any]] = []
         t_req_start = time.time()
         async for sse_chunk in run_agentic_chat_stream(
             message=user_msg,
-            history=_merge_history_with_persisted(session_id, verified_user_id, body.history),
+            history=scoped_history,
             images=pipeline_images,
             session_id=session_id,
             user_id=verified_user_id,
@@ -956,6 +1013,8 @@ async def chat_stream_endpoint(
                                 usage_stats = event.get("usage")
                             if isinstance(event.get("guard_warnings"), list):
                                 guard_warnings = event.get("guard_warnings")
+                            if isinstance(event.get("portfolio_image_evidence"), dict):
+                                portfolio_image_evidence = event.get("portfolio_image_evidence")
                     except Exception:
                         pass
 
@@ -991,6 +1050,7 @@ async def chat_stream_endpoint(
                     usage=usage_stats,
                     guard_warnings=guard_warnings,
                     answer_stages=final_answer_stages or None,
+                    portfolio_image_evidence=portfolio_image_evidence,
                 )
             )
 

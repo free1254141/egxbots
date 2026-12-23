@@ -53,6 +53,12 @@ from api.agentic_chat.vision import (
     safe_portfolio_image_reply,
     format_vision_context_for_prompt,
 )
+from api.agentic_chat.image_portfolio_evidence import (
+    build_portfolio_image_evidence,
+    ground_portfolio_image_reply,
+    format_portfolio_image_evidence,
+    sanitize_portfolio_image_evidence,
+)
 from api.agentic_chat.deterministic_calc import validate_symbol_returned
 from api.stock_ai import _init_supabase, supabase
 from api.agentic_chat.market_registry import (
@@ -94,6 +100,9 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
         "support/resistance. For contextual requests for current actionable signals, distinguish "
         "get_recommendations open signals from watchlist scans and prior-turn entities. "
         "For EGX intraday use get_recommendations(strategy='intraday', status='open'); "
+        "A follow-up on an attached portfolio image can be answered from visible values, returns, and reported profit/loss even when the saved account is empty. "
+        "Do not require quantities/cost or a saved account to analyze image values; only require them for an explicit operation or calculation that needs them. "
+        "Do not reuse Monte Carlo probabilities as probabilities for a different target, stop, entry or horizon. "
         "Judge whether the draft completed the latest request, not whether any tools ran. "
         "Do not ask for support/resistance if the user only asks for portfolio analysis. "
         "Distinguish this request's scope from the last mentioned stock; keep that stock only "
@@ -108,7 +117,7 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
         "للمستويات أو get_stock للتحليل الفني الشامل "
         "للرموز المسجلة إن كانت ناقصة. لا تفترض أن ذكر أرقام في المسودة دليل على جلبها. "
         "مسح السوق لا يكفي لتحليل سهم محدد، اطلب get_stock للسهم نفسه. خطة بيع وشراء بكميات أو حصيلة "
-        "تتطلب optimize_portfolio للمحفظة المسجلة ولو جُلبت مستوياتها. "
+        "تتطلب optimize_portfolio للمحفظة المسجلة ولو جُلبت مستوياتها. توزيع الكاش المتاح فقط على أفضل الفرص يتطلب أيضاً optimize_portfolio مستقلاً بالمبلغ ورموز الفرص المثبتة، use_my_portfolio=false، دون بيع المراكز. مجرد المسح أو عرض المحفظة لا يقدم توزيع مبالغ وكميات. لا تطلب التحسين إذا كان المستخدم يريد المسح أو القراءة وحدهما. "
         "أعد JSON فقط: {\"requires_tools\": boolean, \"tool_names\": [أسماء الأدوات المناسبة], "
         "\"reason\": نص قصير}. لا تطلب أداة للأسئلة العامة أو سؤال توضيحي لازم فعلاً.\n"
         f"الأدوات المتاحة: {', '.join(tool_names)}\n"
@@ -924,19 +933,24 @@ def _collect_structured_outputs(
             if isinstance(d, dict) and (d.get("title") or d.get("symbol"))
         ]
     elif isinstance(news_list, list) and news_list and "disclosures" not in visuals_data:
-        visuals_data["disclosures"] = [
+        dated_news = [
             {
                 "symbol": n.get("symbol"),
                 "company_name": n.get("company_name"),
                 "disclosure_type": n.get("type") or "news",
-                "disclosure_date": str(n.get("date") or "")[:10],
+                "disclosure_date": str(n.get("published_at") or n.get("publication_date") or n.get("date") or "")[:10],
                 "title": n.get("title"),
-                "sentiment": n.get("sentiment") or n.get("sentiment_score"),
+                "sentiment": n.get("sentiment") if n.get("sentiment") is not None else n.get("sentiment_score"),
                 "source_url": n.get("source_url"),
             }
-            for n in news_list[:8]
+            for n in news_list
             if isinstance(n, dict) and (n.get("title") or n.get("symbol"))
-        ]
+            and n.get("source_kind") != "press_news_undated"
+            and n.get("publication_date_verified") is not False
+            and (n.get("published_at") or n.get("publication_date") or n.get("date"))
+        ][:8]
+        if dated_news:
+            visuals_data["disclosures"] = dated_news
 
     # 9. Quantitative Intelligence Scorecard & Monte Carlo Visual
     if isinstance(result.get("stocks"), list):
@@ -1091,6 +1105,16 @@ def _compact_llm_value(val: Any, *, trim_diag: bool = False, compact_batch: bool
         out: Dict[str, Any] = {}
         for k, v in val.items():
             if k == "_ui_chart":
+                # The model needs the very same last point rendered in the UI,
+                # not the full chart series and not a provider snapshot.
+                if isinstance(v, dict) and v.get("basis") == "stored_daily_series":
+                    series = v.get("series") or []
+                    point = series[-1] if series else None
+                    if isinstance(point, dict) and point.get("d") and isinstance(point.get("c"), (int, float)) and not isinstance(point["c"], bool) and math.isfinite(point["c"]) and point["c"] > 0:
+                        out["stored_daily_chart_latest"] = {
+                            "date": point["d"], "price": point["c"],
+                            "basis": "stored_daily_series_not_confirmed_close",
+                        }
                 continue
             if compact_batch and k in _BATCH_STRIP_TEXT_KEYS:
                 continue
@@ -1409,7 +1433,9 @@ def _validate_tool_results_before_synthesis(
             continue
 
         # إذا كانت الأداة أرجعت خطأ صريحاً
-        if result.get("status") == "error":
+        if result.get("status") == "error" or (
+            fn_name == "manage_portfolio" and result.get("status") == "uncertain"
+        ):
             msg = result.get("message") or "خطأ غير محدد"
             return f"فشل تنفيذ أداة {fn_name}: {msg}"
 
@@ -2225,6 +2251,35 @@ def _select_history_with_image_anchor(history: List[Dict[str, Any]], *, has_new_
     return recent
 
 
+def _latest_portfolio_image_evidence(history: Any) -> Optional[Dict[str, Any]]:
+    """Find the newest compact portfolio-image evidence in a session's loaded history."""
+    if not isinstance(history, list):
+        return None
+    for item in reversed(history):
+        if not isinstance(item, dict) or item.get("role") != "assistant":
+            continue
+        metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        candidate = item.get("portfolioImageEvidence") or metadata.get("portfolio_image_evidence")
+        evidence = sanitize_portfolio_image_evidence(candidate)
+        if evidence:
+            return evidence
+    return None
+
+
+def _portfolio_image_mutation_forbidden(
+    name: str, args: Dict[str, Any], screenshot_context: bool, *, current_image: bool = False
+) -> bool:
+    """Validate mutation provenance, not user intent. A screenshot is not an atomic import."""
+    if name != "manage_portfolio" or str(args.get("operation") or "view").lower() in ("view", "get"):
+        return False
+    basis = args.get("portfolio_write_basis")
+    if current_image or basis == "screenshot_import":
+        return True
+    # A later explicit independent text trade is legitimate, but the model must
+    # identify its provenance rather than treating saved image quantities as orders.
+    return bool(screenshot_context and basis != "explicit_current_text")
+
+
 async def run_agentic_chat_stream(
     message: str,
     history: Optional[List[Dict[str, Any]]] = None,
@@ -2280,6 +2335,11 @@ async def run_agentic_chat_stream(
         reset_allow_recommendations_context(recs_token)
         reset_telegram_portfolio_context(tg_pf_token)
         reset_active_market_context(mkt_token)
+
+
+def _response_output_token_limit(vision_data: Optional[Dict[str, Any]]) -> int:
+    """Bound normal replies; allow larger portfolio screenshots to retain every symbol."""
+    return 6144 if vision_data and len(vision_data.get("symbols") or []) > 20 else 4096
 
 
 async def _run_agentic_chat_stream_impl(
@@ -2501,6 +2561,19 @@ async def _run_agentic_chat_stream_impl(
                 + "، ".join(_anchor_parts)
                 + ". عند طلب المقارنة بأول مرة/أول لقطة قارن رقميًا بهذه الأرقام تحديدًا، "
                 "ولا تدّعِ غياب لقطة سابقة ولا تطلب سكرين شوت ولا تستبدلها بأرقام من سجل العمليات أو سياق أقدم."})
+    history_portfolio_evidence = _latest_portfolio_image_evidence(history)
+    if history_portfolio_evidence and not is_group_context and not (images or []):
+        evidence_context = format_portfolio_image_evidence(history_portfolio_evidence, historical=True)
+        if evidence_context:
+            formatted_messages.append({
+                "role": "system",
+                "content": (
+                    "Session memory: a prior user-uploaded portfolio image may be relevant. "
+                    "Use it only if the model determines the current message refers to that image; "
+                    "otherwise answer the unrelated request without applying it. It is not a saved account or live market data.\n"
+                    + evidence_context
+                ),
+            })
     history_end_idx = len(formatted_messages)
 
     # 1. Vision Analysis Pipeline (Ported 1:1 from legacy Vercel system)
@@ -2529,6 +2602,7 @@ async def _run_agentic_chat_stream_impl(
         )
     vision_data = None
     vision_err = None
+    portfolio_image_evidence = None
     if valid_images:
         yield f"data: {json.dumps({'type': 'status', 'status': 'vision', 'step_id': 'understand', 'message': 'قراءة الصورة مع حفظ درجة الثقة وحدودها...'}, ensure_ascii=False)}\n\n"
         try:
@@ -2548,6 +2622,12 @@ async def _run_agentic_chat_stream_impl(
                 vision_data = reconcile_vision_with_market(vision_data, supabase)
             except Exception as rec_ex:
                 logger.warning(f"[agentic_chat] Reconcile error: {rec_ex}")
+
+            # Independent exact arithmetic uses only values visibly extracted from
+            # this attachment; never feed a guessed/model-summarized total back in.
+            portfolio_image_evidence = build_portfolio_image_evidence(vision_data, ui_exch)
+            if portfolio_image_evidence:
+                vision_data["portfolio_image_calculations"] = portfolio_image_evidence["calculations"]
 
             # Send vision result events to client immediately
             if blank_images:
@@ -2595,6 +2675,15 @@ async def _run_agentic_chat_stream_impl(
         yield "data: [DONE]\n\n"
         return
 
+    # Until the API offers an absolute, atomic screenshot import, block all
+    # portfolio mutations in a screenshot turn. Older image evidence stays usable
+    # for analysis, but cannot be interpreted as transaction authorization.
+    current_portfolio_image = bool(vision_data and vision_data.get("image_type") == "portfolio")
+    screenshot_context = bool(history_portfolio_evidence or current_portfolio_image)
+    if screenshot_context:
+        formatted_messages.append({"role": "system", "content": "عند ذكر إجمالي لقطة الصورة، لا تكتب مجاميع تقريبية في النص. اكتب الوسم [[PORTFOLIO_IMAGE_TOTALS]] مكان المجاميع ليعرض النظام الحساب الدقيق للمستخدم. لا تستخدم الوسم لسؤال غير مرتبط بالصورة."})
+    if screenshot_context:
+        formatted_messages.append({"role": "system", "content": "بيانات لقطة المحفظة للقراءة فقط؛ لا يوجد استيراد ذري للمراكز المطلقة. لا تدّع حفظاً أو تنفذ شراء أو بيع أو تحديثاً من دليل الصورة. إذا طلب المستخدم تسجيلها فاذكر الحقول الناقصة، ووجّهه لنموذج المحفظة الرسمي. إذا طلب في رسالة نصية لاحقة مستقلة صفقة مكتملة وصريحة غير مستندة للصورة، اختر portfolio_write_basis=explicit_current_text. إذا استندت للصورة اختر screenshot_import ولا تحاول تحويلها إلى صفقة."})
     attachment_only = bool(vision_data and vision_data.get("image_type") in ("portfolio", "chart", "table", "market_depth")
                            and not vision_data.get("account_requested"))
     if attachment_only:
@@ -2658,6 +2747,9 @@ async def _run_agentic_chat_stream_impl(
     if vision_data:
         vision_context_str = format_vision_context_for_prompt(vision_data)
         formatted_messages.append({"role": "system", "content": vision_context_str})
+        current_evidence_context = format_portfolio_image_evidence(portfolio_image_evidence)
+        if current_evidence_context:
+            formatted_messages.append({"role": "system", "content": current_evidence_context})
 
         if message and message.strip():
             clean_user_text = message.strip()
@@ -2670,7 +2762,7 @@ async def _run_agentic_chat_stream_impl(
         if vision_symbols and attachment_only:
             prompt_instruction = (
                 f"استدعِ فوراً أداة get_stock فقط (ولا تستدعِ get_stock_levels المكررة) للرموز المستخرجة من الصورة: {', '.join(vision_symbols)} "
-                f"لجلب أسعار الإغلاق ومستويات الدعم والمقاومة ووقف الخسارة المدمجة، ومقارنتها بأسعار الشراء وكميات المراكز المستخرجة من الصورة لتقديم تحليل مالي وفني متكامل."
+                f"لجلب السعر المؤرخ ومستويات الدعم والمقاومة ووقف الخسارة لكل رمز. استخدم القيم والعائد والربح/الخسارة الظاهرة في الصورة مباشرة لتحليل التركز والخسارة حتى لو غابت الكمية أو متوسط الشراء. لا تستنتج حقلاً غائباً ولا تشترط حفظ المحفظة للتحليل. للرموز الكثيرة استخدم جدولاً موجزاً وسطر قرار مشروط لكل رمز، واذكر غير المتاح فقط."
             )
             formatted_messages.append({"role": "system", "content": prompt_instruction})
     else:
@@ -2683,6 +2775,8 @@ async def _run_agentic_chat_stream_impl(
 
     accumulated_reply = ""
     answer_completed = False
+    answer_truncated = False
+    output_token_limit = _response_output_token_limit(vision_data)
     tables_data: List[Any] = []
     acc_fallback_rows: List[Any] = []
     recommendations_data: List[Any] = []
@@ -2704,7 +2798,7 @@ async def _run_agentic_chat_stream_impl(
         not is_cross_market
         and (not has_conversation_history or _is_unambiguous_standalone_input(message, market=effective_market))
         and not has_user_rules
-        and not vision_data
+        and not vision_data and not history_portfolio_evidence
         and (not images or len(images) == 0)
     ):
         early_key = build_analysis_cache_key(message, market=effective_market)
@@ -2775,7 +2869,7 @@ async def _run_agentic_chat_stream_impl(
         if (
             not has_user_rules
             and not is_cross_market
-            and not vision_data
+            and not vision_data and not history_portfolio_evidence
             and (not images or len(images) == 0)
         )
         else None
@@ -2785,7 +2879,7 @@ async def _run_agentic_chat_stream_impl(
         if (
             not has_user_rules
             and not is_cross_market
-            and not vision_data
+            and not vision_data and not history_portfolio_evidence
             and (not images or len(images) == 0)
         )
         else None
@@ -2797,7 +2891,7 @@ async def _run_agentic_chat_stream_impl(
             and is_standalone_allowed
             and not has_user_rules
             and not is_cross_market
-            and not vision_data
+            and not vision_data and not history_portfolio_evidence
             and (not images or len(images) == 0)
         )
         else None
@@ -2901,7 +2995,7 @@ async def _run_agentic_chat_stream_impl(
         and is_standalone_allowed
         and not has_user_rules
         and not is_cross_market
-        and not vision_data
+        and not vision_data and not history_portfolio_evidence
         and (not images or len(images) == 0)
     ):
         used_fast_track = True
@@ -3018,6 +3112,15 @@ async def _run_agentic_chat_stream_impl(
 
     if attachment_only:
         active_tools_schema = [t for t in active_tools_schema if t["function"]["name"].startswith(("get_", "search_", "calculate_"))]
+    if current_portfolio_image and not attachment_only:
+        active_tools_schema = [
+            ({**tool, "function": {**tool["function"], "parameters": {
+                **tool["function"]["parameters"], "properties": {
+                    **tool["function"]["parameters"]["properties"],
+                    "operation": {"type": "string", "enum": ["view"], "description": "قراءة المحفظة فقط؛ لا حفظ من لقطة."},
+                }}}} if tool["function"]["name"] == "manage_portfolio" else tool)
+            for tool in active_tools_schema
+        ]
     fetched_stock_syms_turn: set = set()
     completion_read_only = False
     fetched_disc_syms_turn: set = set()
@@ -3042,7 +3145,7 @@ async def _run_agentic_chat_stream_impl(
                     "tools": completion_tools,
                     "tool_choice": "required" if force_completion_tools else "auto",
                     "temperature": 0.2,
-                    "max_tokens": 4096,
+                    "max_tokens": output_token_limit,
                 }
                 force_completion_tools = False
                 completion_required_tool_names = []
@@ -3110,6 +3213,7 @@ async def _run_agentic_chat_stream_impl(
                     usage_acc["llm_ms"] = int(usage_acc.get("llm_ms") or 0) + int(t_turn1 * 1000)
                     content = assistant_msg.get("content", "")
                     answer_completed = bool(content) and choice.get("finish_reason") == "stop"
+                    answer_truncated = choice.get("finish_reason") == "length"
                     if not content and vision_data:
                         content = safe_image_evidence_reply(vision_data, message)
                     portfolio_view_only = (
@@ -3122,7 +3226,7 @@ async def _run_agentic_chat_stream_impl(
                     partial_reads = portfolio_view_only or (bool(used) and (
                         used <= {"get_accumulation_stocks", "get_technical_scan"}
                         or (has_conversation_history and used <= {"get_stock", "get_stock_levels", "search_stocks", "get_technical_scan", "get_accumulation_stocks"})
-                        or ("manage_portfolio" in used and used <= {"manage_portfolio", "get_stock_levels", "get_stock"}
+                        or ("manage_portfolio" in used and used <= {"manage_portfolio", "get_stock_levels", "get_stock", "get_technical_scan", "get_accumulation_stocks", "search_stocks"}
                             and any(p.get("operation") == "view" for p in turn_tool_payloads))
                     ))
                     if (tools_executed_count == 0 or partial_reads) and not completion_retry_used and active_tools_schema:
@@ -3139,6 +3243,8 @@ async def _run_agentic_chat_stream_impl(
                                 f"manage_portfolio(view) فقط؛ رموز المحفظة: {', '.join(symbols[:30])}. "
                                 "لم تُستدعَ أدوات المستويات أو التحليل الفني لهذه الرموز في هذا الدور."
                             )
+                        if history_portfolio_evidence and not is_group_context:
+                            evidence_summary += "; prior authenticated image evidence (not saved account): " + json.dumps(history_portfolio_evidence, ensure_ascii=False)[:1200]
                         review_started = time.time()
                         review = await _review_tool_free_draft(
                             client, headers, message, content or "", available_names, formatted_messages,
@@ -3184,9 +3290,8 @@ async def _run_agentic_chat_stream_impl(
                     if accumulated_reply:
                         accumulated_reply = _guard_closed_egx_claim(accumulated_reply, effective_market, is_cross_market)
                         guard_res = verify_and_guard_reply(accumulated_reply, turn_tool_payloads, market=effective_market)
-                        accumulated_reply = _prepend_portfolio_confirmation(
-                            guard_res["reply"], turn_tool_payloads
-                        )
+                        accumulated_reply = ground_portfolio_image_reply(guard_res["reply"], portfolio_image_evidence if current_portfolio_image else history_portfolio_evidence, current_image=current_portfolio_image)
+                        accumulated_reply = _prepend_portfolio_confirmation(accumulated_reply, turn_tool_payloads)
                         if guard_res["warnings"]:
                             guard_warnings = list(dict.fromkeys(guard_warnings + guard_res["warnings"]))
                         if guard_res["block_cache"]:
@@ -3261,7 +3366,7 @@ async def _run_agentic_chat_stream_impl(
                     and cache_allowed_for_turn
                     and round_count == 1
                     and len(tool_calls) >= 1
-                    and not vision_data
+                    and not vision_data and not history_portfolio_evidence
                     and (not images or len(images) == 0)
                 ):
                     dynamic_key = resolve_tool_calls_to_cache_key(cache_tool_calls)
@@ -3404,6 +3509,11 @@ async def _run_agentic_chat_stream_impl(
                         if name not in allowed:
                             results_by_idx[idx] = {"status": "skipped", "reason": "Use current attachment only"}
                     active_prepared_calls = [c for c in active_prepared_calls if c[1] in allowed]
+                if screenshot_context or any(c[2].get("portfolio_write_basis") == "screenshot_import" for c in active_prepared_calls):
+                    blocked_image_calls = [c for c in active_prepared_calls if _portfolio_image_mutation_forbidden(c[1], c[2], screenshot_context, current_image=current_portfolio_image)]
+                    for idx, _, _ in blocked_image_calls:
+                        results_by_idx[idx] = {"status": "skipped", "reason": "screenshot_import_requires_authenticated_atomic_form", "message": "لم أسجل أي مركز؛ صورة المحفظة لا تسمح باستيراد ذري آمن. راجع نموذج المحفظة."}
+                    active_prepared_calls = [c for c in active_prepared_calls if c not in blocked_image_calls]
                 pf_calls = [c for c in active_prepared_calls if c[1] == "manage_portfolio"]
                 if pf_calls and any(str(c[2].get("operation") or "view").strip().lower() not in ("view", "get") for c in pf_calls):
                     # Run mutating manage_portfolio ops sequentially first, then read-only/view ops
@@ -3547,13 +3657,33 @@ async def _run_agentic_chat_stream_impl(
                             "تم تسجيل بعض تعديلات المحفظة: " + ", ".join(successful_writes[:8])
                             + ". فشل باقي الطلب؛ راجع المحفظة قبل إعادة إرساله. " + _validation_error
                         )
-                    # Emit as a normal reply (not a bare error event) so the
-                    # web UI renders it and the exchange is persisted;
-                    # a bare error event showed the user only the disclaimer
-                    # footer and silently dropped the conversation turn.
-                    error_reply = filter_output(f"⚠️ {_validation_error}")
-                    yield f"data: {json.dumps({'type': 'token', 'token': error_reply}, ensure_ascii=False)}\n\n"
-                    yield f"data: {json.dumps({'type': 'done', 'reply': error_reply, 'session_id': session_id, 'suggested_buttons': ['💼 فحص محفظتي', '📈 وضع السوق'], 'tables': [], 'latency_ms': int((time.time() - start_time) * 1000), 'is_pro': is_pro, 'remaining_quota': remaining_quota, 'quota_limit': quota_limit, 'cached': False, 'cache_key': None, 'usage': _finalize_usage_cost(usage_acc, cached=False), 'guard_warnings': ['tool_validation_error']}, ensure_ascii=False)}\n\n"
+                    error_event = {"type": "error", "detail": _validation_error}
+                    portfolio_failures = [
+                        result for (idx, name, args), result in zip(prepared_calls, tool_results)
+                        if name == "manage_portfolio"
+                        and str(active_args_by_idx.get(idx, args).get("operation") or "view").lower() not in ("view", "get")
+                        and (isinstance(result, Exception) or (
+                            isinstance(result, dict) and result.get("status") in ("error", "uncertain")
+                        ))
+                    ]
+                    if portfolio_failures:
+                        needs_web = not (successful_writes or portfolio_write_success) and all(
+                            isinstance(result, dict) and result.get("error_code") == "portfolio_authenticated_form_required"
+                            for result in portfolio_failures
+                        )
+                        error_event["error_code"] = (
+                            "portfolio_authenticated_form_required" if needs_web else "portfolio_write_not_confirmed"
+                        )
+                    if telegram_user_id is not None or not user_id:
+                        yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n"
+                    else:
+                        # Emit as a normal reply (not a bare error event) so the
+                        # web UI renders it and the exchange is persisted;
+                        # a bare error event showed the user only the disclaimer
+                        # footer and silently dropped the conversation turn.
+                        error_reply = filter_output(f"⚠️ {_validation_error}")
+                        yield f"data: {json.dumps({'type': 'token', 'token': error_reply}, ensure_ascii=False)}\n\n"
+                        yield f"data: {json.dumps({'type': 'done', 'reply': error_reply, 'session_id': session_id, 'suggested_buttons': ['💼 فحص محفظتي', '📈 وضع السوق'], 'tables': [], 'latency_ms': int((time.time() - start_time) * 1000), 'is_pro': is_pro, 'remaining_quota': remaining_quota, 'quota_limit': quota_limit, 'cached': False, 'cache_key': None, 'usage': _finalize_usage_cost(usage_acc, cached=False), 'guard_warnings': ['tool_validation_error']}, ensure_ascii=False)}\n\n"
                     yield "data: [DONE]\n\n"
                     return
 
@@ -3709,7 +3839,7 @@ async def _run_agentic_chat_stream_impl(
                     "model": "deepseek-chat",
                     "messages": [*formatted_messages, _exchange_clock_message(effective_market)],
                     "temperature": 0.3,
-                    "max_tokens": 4096,
+                    "max_tokens": output_token_limit,
                 }
                 if not used_fast_track:
                     synthesis_payload["tools"] = active_tools_schema
@@ -3756,12 +3886,16 @@ async def _run_agentic_chat_stream_impl(
                     if synth_content:
                         filtered_synth = filter_output(synth_content)
                         answer_completed = bool(filtered_synth) and synth_choice.get("finish_reason") == "stop"
+                        answer_truncated = synth_choice.get("finish_reason") == "length"
                         # DSML safety fallback: if synthesis emitted only DSML tool calls, execute them and synthesize once cleanly
                         if not filtered_synth and ("DSML" in synth_content or "dsml" in synth_content):
                             dsml_extra_calls = parse_dsml_tool_calls(synth_content)
                             if attachment_only:
                                 allowed_names = {t["function"]["name"] for t in active_tools_schema}
                                 dsml_extra_calls = [tc for tc in dsml_extra_calls if tc["function"]["name"] in allowed_names]
+                            dsml_extra_calls = [tc for tc in dsml_extra_calls
+                                if tc.get("function", {}).get("name") != "manage_portfolio"
+                                or not _portfolio_image_mutation_forbidden("manage_portfolio", json.loads(tc["function"].get("arguments", "{}") or "{}"), screenshot_context, current_image=current_portfolio_image)]
                             if dsml_extra_calls:
                                 logger.warning(f"[agentic_chat] Synthesis emitted DSML fallback ({len(dsml_extra_calls)} calls); executing cleanly")
                                 extra_default_mkt = effective_market if not is_cross_market else ui_exch
@@ -3812,6 +3946,7 @@ async def _run_agentic_chat_stream_impl(
                                     retry_content = retry_choice.get("message", {}).get("content", "")
                                     filtered_synth = filter_output(retry_content)
                                     answer_completed = bool(filtered_synth) and retry_choice.get("finish_reason") == "stop"
+                                    answer_truncated = retry_choice.get("finish_reason") == "length"
                         if _claims_completed_portfolio_write(filtered_synth) and not portfolio_write_success:
                             answer_completed = False
                             filtered_synth = "لم أتمكن من تأكيد حفظ العملية في المحفظة. راجع مراكزك في البروفايل، ثم أعد الطلب إذا لم تظهر العملية."
@@ -3830,7 +3965,7 @@ async def _run_agentic_chat_stream_impl(
                                             guard_res["warnings"], turn_tool_payloads)},
                                     ],
                                     "temperature": 0.2,
-                                    "max_tokens": 4096,
+                                    "max_tokens": output_token_limit,
                                     "tools": active_tools_schema,
                                     "tool_choice": "none",
                                 }
@@ -3860,7 +3995,7 @@ async def _run_agentic_chat_stream_impl(
                                             guard_warnings.append("fair_value_rephrased_once")
                             except Exception as rephrase_err:
                                 logger.warning(f"[agentic_chat] Fair-value rephrase failed: {rephrase_err}")
-                        accumulated_reply = guard_res["reply"]
+                        accumulated_reply = ground_portfolio_image_reply(guard_res["reply"], portfolio_image_evidence if current_portfolio_image else history_portfolio_evidence, current_image=current_portfolio_image)
                         if guard_res["warnings"]:
                             guard_warnings = list(dict.fromkeys(guard_warnings + guard_res["warnings"]))
                         if guard_res["block_cache"]:
@@ -3934,6 +4069,11 @@ async def _run_agentic_chat_stream_impl(
     if comparison_line:
         accumulated_reply = _strip_snapshot_denial(accumulated_reply)
         accumulated_reply = f"{accumulated_reply.rstrip()}\n\n{comparison_line}"
+
+    if answer_truncated and not answer_completed:
+        accumulated_reply = accumulated_reply.rstrip() + "\n\n⚠️ لم يكتمل الرد بسبب حد طول الإجابة؛ الجزء غير المعروض لم يُحلل في هذا الرد."
+        guard_warnings = list(dict.fromkeys(guard_warnings + ["response_truncated"]))
+        guard_block_cache = True
 
     # Apply compliance filter on final reply
     accumulated_reply = filter_output(accumulated_reply)
@@ -4161,7 +4301,7 @@ async def _run_agentic_chat_stream_impl(
         and not visuals_data.get("dca_plan")
         and accumulated_reply
         and answer_completed
-        and not vision_data
+        and not vision_data and not history_portfolio_evidence
         and (not images or len(images) == 0)
     ):
         effective_key = (
@@ -4205,6 +4345,7 @@ async def _run_agentic_chat_stream_impl(
         "remaining_quota": remaining_quota,
         "quota_limit": quota_limit,
         "vision": vision_data,
+        "portfolio_image_evidence": portfolio_image_evidence,
         "cached": False,
         "cache_key": saved_cache_key or candidate_cache_key,
         "usage": _finalize_usage_cost(usage_acc, cached=False),

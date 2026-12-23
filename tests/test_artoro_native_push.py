@@ -184,7 +184,7 @@ def test_telegram_delivery_maps_to_app_audience_and_generic_copy(monkeypatch):
     assert args[1] == "signal"
     assert kwargs["subkind"] == "recommendation_new"
     assert "secret paid body" not in kwargs["body"]
-    assert kwargs["href"] == "/scanner/backtests?tab=bots"
+    assert kwargs["href"] == "/scanner/backtests?tab=active"
     push.notify_from_telegram_delivery(db, "free", "recommendation_exit", "TELEGRAM_FREE")
     assert captured[-1][1]["audience"] == "free"
     # Internal ops messages never become user notifications.

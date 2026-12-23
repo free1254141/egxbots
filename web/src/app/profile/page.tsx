@@ -402,7 +402,14 @@ export default function ProfilePage() {
         </div>
       )}
 
-      <GettingStartedCard />
+      <GettingStartedCard
+        trialEligible={Boolean(
+          quotaData?.ok &&
+            quotaData?.plan?.trial_eligible === true &&
+            !quotaData?.plan?.is_pro &&
+            !quotaData?.plan?.is_trial
+        )}
+      />
 
       {/* ── Compact Identity Command Header ── */}
       <header className="relative z-10 rounded-3xl border border-zinc-200 sm:border-4 sm:border-black dark:border-zinc-800 sm:dark:border-white bg-white dark:bg-zinc-900 p-5 shadow-sm sm:shadow-[4px_4px_0px_rgba(0,0,0,1)] sm:dark:shadow-[4px_4px_0px_rgba(255,255,255,1)]">

@@ -148,9 +148,39 @@ def test_mixed_sessions_and_zero_trades_are_not_a_funded_sale(run_tools):
         if row["symbol"] == "CCAP":
             row["volume"] = 0
     view, plan = run_tools(db)
-    assert plan["zeroLiquidityHeldSymbols"] == ["CCAP"]
+    assert plan["status"] == "success", plan
+    assert plan["partialRotation"] and [r["symbol"] for r in plan["frozenHoldings"]] == ["CCAP"]
+    assert plan["frozenHoldings"][0]["shares"] == 4
+    assert plan["frozenHoldingsValue"] == pytest.approx(22.12)
+    assert not any(r["symbol"] == "CCAP" for r in plan["optimization"]["allocations"])
+    opt = plan["optimization"]
+    assert opt["constraints"]["minCashPct"] == pytest.approx(5)
+    assert opt["cashAfterFees"] >= 0.05 * (opt["postFeeEquity"] + plan["frozenHoldingsValue"])
+    assert plan["fullPortfolioBeforeHoldingsValue"] == pytest.approx(
+        plan["beforeHoldingsValue"] + plan["frozenHoldingsValue"], abs=0.02
+    )
+    reply = verify_and_guard_reply("حصة CCAP اتباعت", [view, plan])["reply"]
+    assert "تدوير جزئي" in reply and "CCAP (4 سهم)" in reply and "حصة CCAP اتباعت" not in reply
+    # No cash proceeds or allocation from the frozen stock.
+    assert "CCAP" not in opt["tradeSummary"]["sellSymbols"]
     assert "CCAP" in view["portfolio_rotation_matrix"]["unfunded_exit_symbols"]
     assert view["portfolio_rotation_matrix"]["exit_priority_cash_freed"] == 0
+
+
+def test_all_frozen_withholds_plan_and_never_sells(run_tools):
+    db = MemoryPortfolio(1)
+    for row in db.data["stock_prices"]:
+        row["volume"] = 0
+    _, plan = run_tools(db)
+    assert plan["status"] == "error" and plan["rotationBlocked"]
+    assert plan["zeroLiquidityHeldSymbols"] == ["AALR"]
+    assert "optimization" not in plan
+
+
+def test_explicit_zero_reserve_is_not_overwritten(run_tools):
+    _, plan = run_tools(MemoryPortfolio(3), min_cash_pct=0)
+    assert plan["status"] == "success"
+    assert plan["optimization"]["constraints"]["minCashPct"] == 0
 
 
 def test_visual_payload_includes_all_60_rows_without_cutting_denominator():

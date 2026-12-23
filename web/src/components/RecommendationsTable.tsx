@@ -22,7 +22,7 @@ import RecommendationCalendar from "./RecommendationCalendar";
 import ShortSwingsTab from "./ShortSwingsTab";
 import { requestShortSwings } from "@/lib/short-swings-client";
 import FastScannerTab from "./FastScannerTab";
-import TradeStrategyTabs, { strategyFromTab, type TradeStrategy } from "./TradeStrategyTabs";
+import TradeStrategyTabs, { strategyFromTab, tradeViewFromQuery, type TradeStrategy } from "./TradeStrategyTabs";
 import SystemsComparisonTab from "./SystemsComparisonTab";
 import {
     Search, Filter, AlertTriangle, RefreshCw, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Clock,
@@ -2465,9 +2465,9 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
             {/* ── Main View Switching ─────────────────────────────────────── */}
             {mainTab === "short_swings" ? (
-                <ShortSwingsTab key={user?.id || "anonymous"} viewerKey={user?.id || "anonymous"} viewerReady={!authLoading} isPro={isProView} onSelectStock={handleStockClick} />
+                <ShortSwingsTab key={user?.id || "anonymous"} viewerKey={user?.id || "anonymous"} viewerReady={!authLoading} isPro={isProView} onSelectStock={handleStockClick} initialView={tradeViewFromQuery(searchParams.get("view"))} />
             ) : mainTab === "fast_scanner" ? (
-                <FastScannerTab isAr={isAr} isPro={isProView} />
+                <FastScannerTab isAr={isAr} isPro={isProView} initialView={tradeViewFromQuery(searchParams.get("view"))} />
             ) : mainTab === "comparison" ? (
                 <SystemsComparisonTab isAr={isAr} isPro={isProView} recommendations={recommendations} />
             ) : (

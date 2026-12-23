@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import TelegramOnboardingDialog, { OPEN_TELEGRAM_SETUP_EVENT } from "../TelegramOnboardingDialog";
+import TelegramOnboardingDialog, { OPEN_TELEGRAM_SETUP_EVENT, OPEN_TRIAL_SETUP_EVENT } from "../TelegramOnboardingDialog";
 const mockQuota = jest.fn();
 const mockTriggerSuccess = jest.fn();
 jest.mock("@/lib/user-quota-client", () => ({ fetchUserQuotaCached: (...args: unknown[]) => mockQuota(...args), invalidateUserQuotaCache: jest.fn() }));
@@ -33,4 +33,19 @@ test("only the activation button starts a trial and shows success", async () => 
   await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(1));
   expect(global.fetch).toHaveBeenCalledWith("/api/subscription/trial", expect.objectContaining({ method: "POST" }));
   await waitFor(() => expect(mockTriggerSuccess).toHaveBeenCalledWith(expect.objectContaining({ invite_link: "https://t.me/+vip" })));
+});
+test("trial entry is separate and does not activate until explicit confirmation", async () => {
+  render(<TelegramOnboardingDialog />);
+  act(() => window.dispatchEvent(new Event(OPEN_TRIAL_SETUP_EVENT)));
+  expect(await screen.findByRole("dialog")).toBeTruthy();
+  await screen.findByRole("button", { name: /تفعيل 3 أيام Pro مجاناً الآن/ });
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+test("ineligible users cannot activate a trial from the dialog", async () => {
+  mockQuota.mockResolvedValueOnce({ ok: true, plan: { trial_eligible: false, is_pro: true, telegram_linked: false } });
+  render(<TelegramOnboardingDialog />);
+  act(() => window.dispatchEvent(new Event(OPEN_TRIAL_SETUP_EVENT)));
+  expect((await screen.findByRole("status")).textContent).toMatch(/التجربة غير متاحة/);
+  expect(screen.queryByRole("button", { name: /تفعيل 3 أيام Pro مجاناً الآن/ })).toBeNull();
+  expect(global.fetch).not.toHaveBeenCalled();
 });

@@ -41,6 +41,7 @@ import {
   Activity
 } from "lucide-react";
 import StockLogo from "./StockLogo";
+import type { TradeView } from "./TradeStrategyTabs";
 import ShortSwingTradeChart from "./short-swings/TradeChart";
 import { requestShortSwings, invalidateShortSwingsRequest } from "@/lib/short-swings-client";
 import { formatShortSwingReturn, shortSwingQuote } from "@/lib/short-swings-view";
@@ -136,9 +137,10 @@ interface ShortSwingsTabProps {
   viewerKey?: string;
   viewerReady?: boolean;
   onSelectStock?: (stock: any) => void;
+  initialView?: TradeView;
 }
 
-export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous", viewerReady = true, onSelectStock }: ShortSwingsTabProps) {
+export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous", viewerReady = true, onSelectStock, initialView = "active" }: ShortSwingsTabProps) {
   const { language } = useLanguage();
   const isAr = language === "ar";
   const { theme } = useTheme();
@@ -151,7 +153,8 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
   const [loadError, setLoadError] = useState(false);
   const requestVersion = useRef(0);
   const entitlementRefresh = useRef(false);
-  const [viewMode, setViewMode] = useState<"active" | "closed" | "all" | "calendar">("active");
+  const [viewMode, setViewMode] = useState<TradeView>(initialView);
+  useEffect(() => { setViewMode(initialView); }, [initialView]);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const toggleGuide = useCallback(() => {
     setIsGuideOpen((prev) => !prev);

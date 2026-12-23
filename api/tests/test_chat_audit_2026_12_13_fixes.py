@@ -306,7 +306,7 @@ def test_empty_portfolio_automation_skips_random_stocks_and_singleflight_coalesc
 
         def json(self):
             return {
-                "choices": [{"message": {"content": "تقرير عام للسوق المصرى محدث بتاريخ الجلسة."}, "finish_reason": "stop"}],
+                "choices": [{"message": {"content": "تقرير عام للسوق المصرى محدث بتاريخ الجلسة.\n[[ARTORO_COVERAGE_COMPLETE]]"}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "prompt_cache_hit_tokens": 800},
             }
 

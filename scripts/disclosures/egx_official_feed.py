@@ -233,6 +233,9 @@ def _open_ledger(path):
     db = sqlite3.connect(path, timeout=5)
     db.executescript("""
         create table if not exists disclosure_shadow_days (cairo_day text primary key);
+        create table if not exists disclosure_shadow_free_passes (
+          cairo_day text primary key, attempts integer not null default 0
+        );
         create table if not exists disclosure_shadow_items (
           announcement_id text primary key, payload text not null, state text not null,
           attempt_day text, outcome text
@@ -241,14 +244,15 @@ def _open_ledger(path):
     return db
 
 
-def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None):
+def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, prioritize_recent=False):
     """Claim one automated paid preview per Cairo day on a shared persistent path."""
     from contextlib import closing
     day = ((utc_now or datetime.now(timezone.utc)).astimezone(CAIRO)).date().isoformat()
     try:
         records = read_feed()
-    except (httpx.HTTPError, ValueError):
-        return {"status": "shadow_official_feed_unavailable", "added": 0}
+    except (httpx.HTTPError, ValueError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc).startswith("official_") else type(exc).__name__
+        return {"status": "shadow_official_feed_unavailable", "added": 0, "feed_error": reason[:100]}
     with closing(_open_ledger(path)) as db:
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -268,17 +272,56 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None):
                   "multiple_attachments" if len(x.get("attachments", [])) > 1 else "queued")
                  for x in records],
             )
-            candidates = db.execute("""
+            eligible = "state = 'queued' or (state = 'source_unavailable' and attempt_day < ?)"
+            # Reserve half the bounded daily batch for recent notices; use the
+            # remaining slots for backlog. New filings cannot be starved by
+            # old unavailable PDFs, and old filings still get a fair turn.
+            recent = []
+            if prioritize_recent:
+                # The public archive can lag the current session. Reserve
+                # recent prior-session work as well as same-day notices.
+                today_rows = db.execute(f"""
+                    select announcement_id, payload from disclosure_shadow_items
+                    where ({eligible}) and json_extract(payload, '$.published_date') = ?
+                    order by coalesce(attempt_day, ''), announcement_id desc
+                    limit 5
+                """, (day, day)).fetchall()
+                prior_rows = db.execute(f"""
+                    select announcement_id, payload from disclosure_shadow_items
+                    where ({eligible}) and json_extract(payload, '$.published_date') < ?
+                    order by json_extract(payload, '$.published_date') desc,
+                             coalesce(attempt_day, ''), announcement_id desc
+                    limit ?
+                """, (day, day, 10 - len(today_rows))).fetchall()
+                for i in range(max(len(today_rows), len(prior_rows))):
+                    if i < len(prior_rows): recent.append(prior_rows[i])
+                    if i < len(today_rows): recent.append(today_rows[i])
+            exclude = " and announcement_id not in (" + ",".join("?" for _ in recent) + ")" if recent else ""
+            older = db.execute(f"""
                 select announcement_id, payload from disclosure_shadow_items
-                where state = 'queued' or (state = 'source_unavailable' and attempt_day < ?)
+                where ({eligible}){exclude}
                 order by coalesce(attempt_day, ''), json_extract(payload, '$.published_date') asc, announcement_id
-                limit 20
-            """, (day,)).fetchall()
+                limit ?
+            """, (day, *(identity for identity, _ in recent), 20 - len(recent))).fetchall()
+            # Interleave rather than putting all old work at the end of the
+            # time budget. Both sets are disjoint.
+            candidates = []
+            for i in range(max(len(recent), len(older))):
+                if i < len(recent): candidates.append(recent[i])
+                if i < len(older): candidates.append(older[i])
+            counts = dict(db.execute("select state, count(*) from disclosure_shadow_items group by state"))
             if not candidates:
-                return {"status": "shadow_no_new_documents", "discovered": len(records), "added": 0}
+                return {"status": "shadow_no_new_documents", "discovered": len(records), "added": 0, "queue_states": counts}
+            free_passes = db.execute("select attempts from disclosure_shadow_free_passes where cairo_day=?", (day,)).fetchone()
+            if prioritize_recent and free_passes and free_passes[0] >= 3:
+                return {"status": "shadow_daily_run_already_claimed", "discovered": len(records), "added": 0,
+                        "queue_states": counts, "claim_reason": "bounded_source_attempts_exhausted"}
             claim = db.execute("insert or ignore into disclosure_shadow_days values (?)", (day,))
             if not claim.rowcount:
-                return {"status": "shadow_daily_run_already_claimed", "discovered": len(records), "added": 0}
+                return {"status": "shadow_daily_run_already_claimed", "discovered": len(records), "added": 0, "queue_states": counts}
+            if prioritize_recent:
+                db.execute("""insert into disclosure_shadow_free_passes values (?, 1)
+                    on conflict(cairo_day) do update set attempts=attempts+1""", (day,))
             db.executemany("update disclosure_shadow_items set state='reserved', attempt_day=? where announcement_id=?",
                            [(day, identity) for identity, _ in candidates])
         entries = [json.loads(blob) for _, blob in candidates]
@@ -291,14 +334,25 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None):
                 )
                 if value.get("reason") == "source_read_failed":
                     state = "source_unavailable"  # No completion called; allow retry next day.
-                elif value.get("reason") == "budget_not_started":
+                elif value.get("reason") in {"budget_not_started", "related_context_unavailable"}:
                     state = "queued"  # A later day can claim only known untouched work.
                 stored = {k: v for k, v in value.items() if k != "_ledger_state"}
                 db.execute("update disclosure_shadow_items set state=?,outcome=? where announcement_id=?",
                            (state, json.dumps(stored, ensure_ascii=False), identity))
+            # Only a completed, demonstrably pre-model pass may release the
+            # paid-day reservation. Unknown/crashed requests keep the claim.
+            # Subsequent phases can try other queued filings, not repeat the
+            # same unavailable attachment on the same Cairo day.
+            free_pass = (prioritize_recent and len(outcomes) == len(candidates)
+                         and isinstance(usage, dict) and type(usage.get("calls")) is int and usage["calls"] == 0
+                         and all(x.get("reason") in {"source_read_failed", "budget_not_started", "related_context_unavailable"}
+                                 for x in outcomes))
+            if free_pass:
+                db.execute("delete from disclosure_shadow_days where cairo_day=?", (day,))
         return {"status": "shadow", "added": 0, "discovered": len(records), "reviewed": len(outcomes),
+                "paid_claim_released": free_pass,
                 "verified": sum(x.get("status") == "verified" for x in outcomes), "usage": usage,
-                "outcomes": outcomes}
+                "outcomes": outcomes, "queue_states": dict(db.execute("select state, count(*) from disclosure_shadow_items group by state"))}
 
 
 def main():

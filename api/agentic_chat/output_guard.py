@@ -119,6 +119,7 @@ _ZERO_DIV_PAREN_LEAK_RE = re.compile(
 )
 _LEAKED_FIELD_LABELS: Dict[str, str] = {
     "has_active_recommendation": "التوصية المفتوحة",
+    "open_count": "عدد التوصيات المفتوحة",
     "calibrated_target_prob_pct": "احتمال الصعود المعاير",
     "prob_hit_target_first_pct": "احتمال بلوغ الهدف أولاً",
     "prob_hit_stop_first_pct": "احتمال كسر الوقف أولاً",
@@ -2300,7 +2301,26 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
             raise ValueError("cash does not reconcile")
         if abs(before + funding - after - gross_cash) > 0.1:
             raise ValueError("equity does not reconcile")
-        post_fee_equity = round(before + funding - fees, 2)
+        frozen = event.get("frozenHoldings") or []
+        if bool(frozen) != bool(event.get("partialRotation")):
+            raise ValueError("inconsistent partial rotation")
+        frozen_symbols = set()
+        frozen_value = 0.0
+        traded_symbols = {str(r["symbol"]) for r in rows}
+        for f in frozen:
+            sym, qty, px, value = str(f["symbol"]), int(f["shares"]), float(f["price"]), float(f["referenceValue"])
+            if (not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", sym)
+                    or sym in traded_symbols or sym in frozen_symbols or qty <= 0
+                    or not math.isfinite(px) or not math.isfinite(value) or px <= 0
+                    or abs(round(qty * px, 2) - value) > 0.01
+                    or f["reason"] != "zero_liquidity" or f["priceAsOf"] != event["priceAsOf"]):
+                raise ValueError("invalid frozen holding")
+            frozen_symbols.add(sym)
+            frozen_value += value
+        if frozen and (abs(float(event["frozenHoldingsValue"]) - frozen_value) > 0.01
+                       or abs(float(event["fullPortfolioBeforeHoldingsValue"]) - before - frozen_value) > 0.02):
+            raise ValueError("frozen holding values do not reconcile")
+        post_fee_equity = round(before + funding + frozen_value - fees, 2)
         floor_pct = float((opt.get("constraints") or {}).get("minCashPct") or 0.0)
         if not math.isfinite(floor_pct) or not 0.0 <= floor_pct <= 80.0 or post_fee_equity <= 0:
             raise ValueError("invalid cash floor")
@@ -2341,12 +2361,20 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
     excluded += [str(x) for x in event.get("missingSymbols", [])]
     scope = ("\n- خارج هذه المحاكاة لاختلاف السوق أو العملة أو غياب السعر: " + "، ".join(excluded) + ".") if excluded else ""
     currency = str(event.get("currency") or "")
+    partial_note = (
+        "\n- **المراكز المثبّتة خارج التدوير:** "
+        + "، ".join(f"{f['symbol']} ({f['shares']:,} سهم)" for f in frozen)
+        + f". قيمتها المرجعية **{frozen_value:,.2f} {currency}**، ولم تُحسب منها حصيلة بيع. "
+          "الأوزان في الجدول تخص الجزء القابل للتدوير فقط."
+    ) if frozen else ""
+    title = "محاكاة تدوير جزئي للمحفظة" if frozen else "محاكاة تدوير المحفظة"
+    scope_label = "المراكز القابلة للتدوير" if frozen else "المراكز"
     return (
-        f"### محاكاة تدوير المحفظة • أسعار جلسة {event['priceAsOf']}\n"
-        f"- قيمة المراكز قبل التدوير: **{before:,.2f}**، والكاش المتاح للمحاكاة: **{funding:,.2f} {currency}**.\n"
+        f"### {title} • أسعار جلسة {event['priceAsOf']}\n"
+        f"- قيمة {scope_label} قبل التدوير: **{before:,.2f}**، والكاش المبدئي المتاح: **{funding:,.2f} {currency}**.\n"
         f"- مبيعات **{proceeds:,.2f}**، مشتريات **{purchases:,.2f}**، عمولة تقديرية **{fees:,.2f}**، "
         f"والكاش بعد العمولة **{net:,.2f} {currency} ({net_pct:.2f}%)**."
-        f"{scope}\n\n"
+        f"{partial_note}{scope}\n\n"
         f"| السهم | الوزن قبل | الوزن بعد | الإجراء | الكمية | سعر السهم ({currency}) | القيمة ({currency}) |\n"
         "|---|---:|---:|---|---:|---:|---:|\n" + "\n".join(table)
         + ("\n\n**تنبيهات السيولة:** " + "؛ ".join(str(r["executionPlan"]["noteAr"]) for r in rows
@@ -2487,6 +2515,161 @@ def _strip_unsupported_news_only_quotes(reply: str, payloads: List[Dict[str, Any
     return f"{remaining}\n\n{notice}" if remaining else notice
 
 
+_DAILY_CHART_CLAIM_LINE = re.compile(
+    r"^(?P<prefix>\s*(?:[-•]|\d+[.)])?\s*\*{0,2})(?:"
+    r"(?:آخر\s+)?(?:نقطة\s+يومية\s+محفوظة|نقطة\s+محفوظة|سعر\s+الشارت)"
+    r"(?:\s+في\s+الشارت)?|last\s+stored\s+daily\s+(?:chart\s+)?(?:point|price))"
+    r"\s*[:：]?", re.IGNORECASE,
+)
+
+
+def _correct_single_stock_chart_claim(reply: str, payloads: List[Dict[str, Any]]) -> Tuple[str, bool]:
+    """Render an explicitly labeled chart-price claim from the actual chart series.
+
+    No user-question routing; only a standalone labeled output line for one
+    unambiguous symbol with provider and stored chart evidence is corrected.
+    """
+    import math
+    rows = [row for p in payloads if isinstance(p, dict)
+            for row in (p.get("stocks") or []) if isinstance(row, dict)]
+    keys = {(str(row.get("symbol") or "").upper(), str(row.get("exchange") or row.get("market") or "EGX"))
+            for row in rows if row.get("symbol")}
+    if len(keys) != 1:
+        return reply, False
+    chart_row = next((row for row in rows if row.get("price_type") == "provider_snapshot"
+                      and row.get("live_quote_available") is True
+                      and isinstance(row.get("_ui_chart"), dict)
+                      and row["_ui_chart"].get("basis") == "stored_daily_series"), None)
+    if not chart_row:
+        return reply, False
+    points = chart_row["_ui_chart"].get("series") or []
+    point = points[-1] if points and isinstance(points[-1], dict) else {}
+    stored = _to_pos_float_guard(point.get("c"))
+    quote = _to_pos_float_guard(chart_row.get("close"))
+    date = str(point.get("d") or "")
+    currency = str(chart_row.get("currency") or "")
+    if (stored is None or quote is None or not math.isfinite(stored) or not math.isfinite(quote)
+            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)
+            or len(currency) > 12 or "\n" in currency):
+        return reply, False
+    if abs(stored - quote) < 1e-9:
+        return reply, False
+    lines = reply.splitlines()
+    changed = False
+    for i, line in enumerate(lines):
+        match = _DAILY_CHART_CLAIM_LINE.match(line)
+        if not match:
+            continue
+        if match.group(0).lower().lstrip(" *-0123456789.)").startswith("last"):
+            line_out = (f"Last stored daily chart point: {stored:g} {currency} ({date}); "
+                        f"provider observation: {quote:g} {currency}, a separate reading.")
+        else:
+            line_out = (f"آخر نقطة يومية محفوظة في الشارت: **{stored:g} {currency}** ({date})؛ "
+                        f"سعر المزود **{quote:g} {currency}** قراءة منفصلة (ليست إغلاقاً نهائياً).")
+        prefix = match.group("prefix").replace("*", "")
+        replacement = prefix + line_out
+        if replacement != line:
+            lines[i] = replacement
+            changed = True
+    return "\n".join(lines), changed
+
+
+_BLANKET_BELOW_EMAS = re.compile(
+    r"(?:جميع|كل)\s+(?:الأسهم|المراكز)(?:\s+[^\s،.:]+){0,3}\s+تحت\s+(?:كل\s+|جميع\s+)?(?:متوسطاتها|المتوسطات)"
+)
+
+
+def _correct_blanket_below_emas(reply: str, payloads: List[Dict[str, Any]]) -> Tuple[str, bool]:
+    # Require same evidence as the scheduled stock rows; support only a single
+    # explicit collection of stocks, and never infer above one from above_all=False.
+    collections = [p.get("stocks") for p in payloads if isinstance(p, dict) and isinstance(p.get("stocks"), list)]
+    if len(collections) != 1:
+        return reply, False
+    rows = [row for row in collections[0] if isinstance(row, dict) and row.get("symbol")]
+    if len(rows) < 2:
+        return reply, False
+    exceptions = []
+    for row in rows:
+        close = _to_pos_float_guard(row.get("close"))
+        if close is None:
+            continue
+        above = [name for name, key in (("EMA20", "ema_20"), ("EMA50", "ema_50"), ("EMA200", "ema_200"))
+                 if _to_pos_float_guard(row.get(key)) is not None and close > float(row[key])]
+        sym = str(row["symbol"])
+        if above and re.fullmatch(r"[A-Za-z0-9_.-]{1,24}", sym):
+            exceptions.append(f"{sym} فوق {'/'.join(above)}")
+    if not exceptions:
+        return reply, False
+    # Only correct the affirmative blanket statement, leaving individual analysis intact.
+    lines = reply.splitlines()
+    changed = False
+    for i, line in enumerate(lines):
+        if not _BLANKET_BELOW_EMAS.search(line) or re.search(r"(?:ليس|ليست|مش|لا)\s+(?:جميع|كل)", line):
+            continue
+        # A single-line aggregate claims every stock is below every average.
+        # State exceptions instead of inventing a count for missing EMA data.
+        lines[i] = "> **ملخص المتوسطات:** ليست جميع الأسهم تحت المتوسطات الثلاثة؛ " + "، ".join(exceptions) + "."
+        changed = True
+    return "\n".join(lines), changed
+
+
+_OPEN_DENIAL = re.compile(
+    r"لا\s+توجد(?:\s+حالياً)?\s+(?:أي\s+)?(?:توصية|توصيات)\s+(?:شراء\s+)?(?:رسمية\s+)?مفتوحة(?:\s+حالياً)?"
+)
+
+
+def _correct_open_signal_denial(reply: str, payloads: List[Dict[str, Any]]) -> Tuple[str, bool]:
+    """An empty traditional result cannot deny separately published active signals."""
+    rows = [p for p in payloads if isinstance(p, dict) and p.get("exchange") == "EGX"
+            and isinstance(p.get("recommendations"), list)
+            and isinstance(p.get("strategy_signals"), list)]
+    if len(rows) != 1 or rows[0].get("recommendations") or not rows[0].get("strategy_signals"):
+        return reply, False
+    p = rows[0]
+    signals = [s for s in p["strategy_signals"] if isinstance(s, dict) and s.get("status") in ("active","open")]
+    if not signals or p.get("strategy_filter") == "intraday":
+        return reply, False
+    lines = reply.splitlines()
+    changed = False
+    for i, line in enumerate(lines):
+        if not _OPEN_DENIAL.search(line) or re.search(r"تقليدي|جدول المسح|متوسط الأجل", line):
+            continue
+        lines[i] = _OPEN_DENIAL.sub("لا توجد توصيات مفتوحة في جدول المسح التقليدي؛ توجد إشارات استراتيجيات نشطة", line, count=1)
+        changed = changed or lines[i] != line
+    return "\n".join(lines), changed
+
+
+_BLANKET_ABOVE_FAIR_VALUE = re.compile(
+    r"(?:جميع|كل)\s+(?:الأسهم|المراكز)(?:\s+[^\s،.:]+){0,2}\s+(?:تتداول\s+)?(?:أعلى|فوق)\s+(?:من\s+)?(?:قيمها|قيمتها|القيمة)\s+العادلة"
+)
+
+
+def _correct_blanket_fair_value(reply: str, payloads: List[Dict[str, Any]]) -> Tuple[str, bool]:
+    collections = [p.get("stocks") for p in payloads if isinstance(p, dict) and isinstance(p.get("stocks"), list)]
+    if len(collections) != 1:
+        return reply, False
+    data = collections[0]
+    exceptions = []
+    if len(data) < 2:
+        return reply, False
+    for r in data:
+        if not isinstance(r, dict):
+            continue
+        px, fv = _to_pos_float_guard(r.get("close")), _to_pos_float_guard(r.get("fair_value"))
+        sym = str(r.get("symbol") or "")
+        if px and fv and fv > px and re.fullmatch(r"[A-Za-z0-9_.-]{1,24}", sym):
+            exceptions.append(f"{sym} (السعر {px:g}، العادل {fv:g})")
+    if not exceptions:
+        return reply, False
+    changed = False
+    lines = reply.splitlines()
+    for i, line in enumerate(lines):
+        if _BLANKET_ABOVE_FAIR_VALUE.search(line) and not re.search(r"(?:ليس|ليست|مش|لا)\s+(?:جميع|كل)", line):
+            lines[i] = "> **ملخص القيمة العادلة:** ليست كل الأسهم أعلى من قيمتها العادلة التقديرية؛ " + "، ".join(exceptions) + " أقل منها."
+            changed = True
+    return "\n".join(lines), changed
+
+
 def verify_and_guard_reply(
     reply: str,
     tool_payloads: List[Dict[str, Any]],
@@ -2570,6 +2753,23 @@ def verify_and_guard_reply(
             "block_cache": False,
             "prepended_warning": False,
         }
+
+    guarded, signal_denial_fixed = _correct_open_signal_denial(guarded, tool_payloads)
+    if signal_denial_fixed:
+        warnings.append("open_strategy_scope_corrected")
+        block_cache = True
+    guarded, fv_blanket_fixed = _correct_blanket_fair_value(guarded, tool_payloads)
+    if fv_blanket_fixed:
+        warnings.append("blanket_fair_value_claim_corrected")
+        block_cache = True
+    guarded, blanket_fixed = _correct_blanket_below_emas(guarded, tool_payloads)
+    if blanket_fixed:
+        warnings.append("blanket_ema_claim_corrected")
+        block_cache = True
+    guarded, chart_claim_fixed = _correct_single_stock_chart_claim(guarded, tool_payloads)
+    if chart_claim_fixed:
+        warnings.append("stored_daily_chart_claim_reconciled")
+        block_cache = True
 
     if any(isinstance(p, dict) and isinstance(p.get("optimization"), dict) for p in tool_payloads):
         guarded, subtotal_fixed = _fix_quantity_price_table_subtotals(guarded)

@@ -26,6 +26,7 @@ FILES_TO_SYNC = [
     "api/agentic_chat/customer_standing.py",
     "api/agentic_chat/domain_facts.py",
     "api/agentic_chat/goals.py",
+    "api/agentic_chat/image_portfolio_evidence.py",
     "api/agentic_chat/intraday_volume.py",
     "api/agentic_chat/market_events.py",
     "api/agentic_chat/deterministic_calc.py",

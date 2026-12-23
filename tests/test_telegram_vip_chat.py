@@ -193,7 +193,8 @@ def test_stock_button_sets_pending_prompt_and_processes_stock_name():
         assert "المتبقي (اليوم): <code>3</code> من <code>5</code>" in final_sends[0]["text"]
 
 
-def test_limit_reached_triggers_private_alert_dialog_and_pricing_card():
+def test_limit_reached_triggers_private_alert_dialog_and_pricing_card(monkeypatch):
+    monkeypatch.setattr("api.telegram_vip_chat._pro_offer_state", lambda: (150, False))
     calls = []
 
     def fake_tg_api(bot_token, method, payload, timeout=15):
@@ -234,13 +235,15 @@ def test_limit_reached_triggers_private_alert_dialog_and_pricing_card():
         assert len(alert_calls) == 1
         assert alert_calls[0]["show_alert"] is True
         assert "انتهى رصيدك المجاني" in alert_calls[0]["text"]
-        assert "PRO" in alert_calls[0]["text"]
+        assert "الشاملة (150 ج.م) (350 سؤال+VIP)" in alert_calls[0]["text"]
 
         # 2. Verify Pricing Upgrade Card was sent with /pricing button
         msg_calls = [p for m, p in calls if m == "sendMessage"]
         assert len(msg_calls) >= 1
         card = msg_calls[0]
-        assert "مميزات الاشتراك في باقة PRO VIP" in card["text"]
+        assert "الباقة الشاملة Pro" in card["text"]
+        assert "150 ج.م شهرياً" in card["text"]
+        assert "350 استفساراً تحليلياً شهرياً" in card["text"]
         kb_rows = card["reply_markup"]["inline_keyboard"]
         pricing_btn = kb_rows[0][0]
         assert "/pricing" in pricing_btn["url"]
@@ -413,6 +416,7 @@ def test_telegram_api_retries_on_flood_control(monkeypatch):
 
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setenv("TELEGRAM_TEST_MODE", "false")
+    monkeypatch.delenv("TESTING", raising=False)
     monkeypatch.setattr(vip.time, "sleep", lambda *_: None)
     calls = []
 
