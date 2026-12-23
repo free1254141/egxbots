@@ -1291,6 +1291,12 @@ html.dark .landing-trust-chip {
     scroll-padding-bottom: var(--mobile-nav-height);
   }
 
+  /* Floating install capsule + ARTORO must not cover the last content. */
+  .app-shell:has(.mobile-bottom-nav):has(.artoro-install-launcher) {
+    padding-bottom: calc(var(--mobile-nav-height) + 4.5rem);
+    scroll-padding-bottom: calc(var(--mobile-nav-height) + 4.5rem);
+  }
+
   /* ARTORO stays reachable above the bottom navigation on phones. */
   .app-shell .mobile-bottom-nav ~ .mobile-nav-chat-launcher {
     display: flex;

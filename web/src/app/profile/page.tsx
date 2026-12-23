@@ -560,12 +560,12 @@ export default function ProfilePage() {
       )}
 
       {/* ── Compact 4-Card Live Summary Strip ── */}
-      <section aria-label={isAr ? "ملخص الحساب" : "Account summary"} className="no-scrollbar sticky top-[calc(var(--header-offset,88px)+8px)] z-30 flex gap-2 overflow-x-auto pb-1 md:static md:grid md:grid-cols-2 lg:grid-cols-4 md:gap-3 md:overflow-visible md:pb-0 min-w-0">
+      <section aria-label={isAr ? "ملخص الحساب" : "Account summary"} className="sticky top-[calc(var(--header-offset,88px)+8px)] z-30 grid grid-cols-2 gap-2 md:static lg:grid-cols-4 md:gap-3 min-w-0">
         {/* Card 1: Portfolio */}
         <button
           type="button"
           onClick={() => setActiveTab("portfolio")}
-          className={`min-w-[150px] shrink-0 md:min-w-0 md:shrink text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
+          className={`min-w-0 text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
             activeTab === "portfolio"
               ? "border-emerald-500 shadow-[3px_3px_0px_rgba(16,185,129,0.35)]"
               : "border-zinc-200 dark:border-zinc-800 hover:border-black dark:hover:border-white"
@@ -603,7 +603,7 @@ export default function ProfilePage() {
         <button
           type="button"
           onClick={() => setActiveTab("account")}
-          className={`min-w-[150px] shrink-0 md:min-w-0 md:shrink text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
+          className={`min-w-0 text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
             activeTab === "account"
               ? "border-indigo-500 shadow-[3px_3px_0px_rgba(99,102,241,0.35)]"
               : "border-zinc-200 dark:border-zinc-800 hover:border-black dark:hover:border-white"
@@ -644,7 +644,7 @@ export default function ProfilePage() {
         <button
           type="button"
           onClick={() => setActiveTab("automations")}
-          className={`min-w-[150px] shrink-0 md:min-w-0 md:shrink text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
+          className={`min-w-0 text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
             activeTab === "automations"
               ? "border-amber-500 shadow-[3px_3px_0px_rgba(245,158,11,0.35)]"
               : "border-zinc-200 dark:border-zinc-800 hover:border-black dark:hover:border-white"
@@ -673,7 +673,7 @@ export default function ProfilePage() {
         <button
           type="button"
           onClick={() => setActiveTab("watchlist")}
-          className={`min-w-[150px] shrink-0 md:min-w-0 md:shrink text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
+          className={`min-w-0 text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
             activeTab === "watchlist"
               ? "border-sky-500 shadow-[3px_3px_0px_rgba(14,165,233,0.35)]"
               : "border-zinc-200 dark:border-zinc-800 hover:border-black dark:hover:border-white"

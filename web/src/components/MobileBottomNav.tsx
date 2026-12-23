@@ -2,19 +2,17 @@
 
 import Link, { useLinkStatus } from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { BarChart3, Briefcase, Globe, Home, Menu, UserRound } from "lucide-react";
+import { BarChart3, Globe, Menu, UserRound } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { usesMobileBottomNav } from "@/lib/mobile-navigation";
 
-// Five destinations only, one job each. The full site menu (search,
-// notifications, app download) opens from the floating button below,
-// since the desktop header shell is hidden on phones.
+// Four slots: account first (portfolio lives inside it), opportunities,
+// market, and More (the full site menu) at the far left in RTL.
 const items = [
-    { href: "/", ar: "الرئيسية", en: "Home", icon: Home },
-    { href: "/scanner/backtests?tab=bots", ar: "الفرص", en: "Opportunities", icon: BarChart3 },
-    { href: "/profile#portfolio", ar: "المحفظة", en: "Portfolio", icon: Briefcase },
-    { href: "/scanner/market", ar: "السوق", en: "Market", icon: Globe },
     { href: "/profile#account", ar: "حسابي", en: "Account", icon: UserRound },
+    { href: "/scanner/backtests?tab=bots", ar: "الفرص", en: "Opportunities", icon: BarChart3 },
+    { href: "/scanner/market", ar: "السوق", en: "Market", icon: Globe },
+    { href: null, ar: "المزيد", en: "More", icon: Menu },
 ];
 
 function NavigationProgress() {
@@ -32,22 +30,24 @@ export default function MobileBottomNav() {
     }
 
     return (
-        <>
-        <button id="mobile-site-menu-trigger" type="button" aria-haspopup="dialog" aria-controls="mobile-site-menu"
-            onClick={() => window.dispatchEvent(new Event("open-site-menu"))}
-            aria-label="Toggle menu"
-            className="fixed left-3 top-[calc(env(safe-area-inset-top,0px)+0.75rem)] z-[95] grid h-11 w-11 place-items-center rounded-full border border-zinc-200 bg-white/95 text-zinc-700 shadow-md backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/95 dark:text-zinc-200 md:hidden">
-            <Menu className="h-5 w-5" aria-hidden="true" />
-        </button>
         <nav className="mobile-bottom-nav fixed inset-x-0 bottom-0 z-[90] border-t border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950 md:hidden"
             aria-label={ar ? "التنقّل الرئيسي" : "Main navigation"} dir={ar ? "rtl" : "ltr"}>
-            <div className="mx-auto grid max-w-lg grid-cols-5 gap-0.5 px-1 py-1">
+            <div className="mx-auto grid max-w-lg grid-cols-4 gap-0.5 px-1 py-1">
                 {items.map(({ href, ar: labelAr, en, icon: Icon }) => {
+                    if (!href) {
+                        return (
+                            <button key="more" id="mobile-site-menu-trigger" type="button" aria-haspopup="dialog" aria-controls="mobile-site-menu"
+                                onClick={() => window.dispatchEvent(new Event("open-site-menu"))}
+                                className="relative flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-0.5 text-center text-[10px] font-bold leading-tight text-zinc-600 hover:bg-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] dark:text-zinc-300 dark:hover:bg-zinc-800">
+                                <Icon className="h-[19px] w-[19px]" aria-hidden="true" />
+                                <span>{ar ? labelAr : en}</span>
+                            </button>
+                        );
+                    }
                     const route = href.split(/[?#]/)[0];
-                    const hash = href.includes("#") ? href.slice(href.indexOf("#")) : "";
                     const selected = route === "/scanner/backtests"
                         ? pathname === route && tab !== "similarity" && tab !== "backtests"
-                        : pathname === route && (!hash || (typeof window !== "undefined" && window.location.hash === hash));
+                        : pathname === route;
                     return (
                         <Link key={href} href={href} aria-current={selected ? "page" : undefined} prefetch={false}
                             onClick={(event) => {
@@ -69,6 +69,5 @@ export default function MobileBottomNav() {
                 })}
             </div>
         </nav>
-        </>
     );
 }

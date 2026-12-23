@@ -24,7 +24,7 @@ export default function BrandedPageHeader({
   return (
     <header
       dir={dir}
-      className={`relative isolate mb-6 overflow-hidden border border-zinc-200 bg-white p-5 text-zinc-950 shadow-[0_16px_44px_rgba(15,23,42,0.10)] dark:border-slate-700/80 dark:bg-gradient-to-br dark:from-[#080d1e] dark:via-[#111827] dark:to-[#0b1733] dark:text-white dark:shadow-[0_16px_44px_rgba(2,6,23,0.28)] sm:mb-8 sm:p-7 md:p-9 ${compact ? "md:flex md:items-center md:justify-between md:gap-8" : ""}`}
+      className={`relative isolate mb-4 overflow-hidden border border-zinc-200 bg-white p-4 text-zinc-950 shadow-[0_16px_44px_rgba(15,23,42,0.10)] dark:border-slate-700/80 dark:bg-gradient-to-br dark:from-[#080d1e] dark:via-[#111827] dark:to-[#0b1733] dark:text-white dark:shadow-[0_16px_44px_rgba(2,6,23,0.28)] sm:mb-8 sm:p-7 md:p-9 ${compact ? "md:flex md:items-center md:justify-between md:gap-8" : ""}`}
     >
       <div
         aria-hidden="true"
@@ -58,14 +58,14 @@ export default function BrandedPageHeader({
           />
         </div>
         <div className="min-w-0 flex-1">
-          <span className="mb-3 inline-flex max-w-full items-center gap-2 border border-amber-300/50 bg-amber-300 px-2.5 py-1 text-[10px] font-black uppercase tracking-[0.14em] text-slate-950 sm:text-xs">
+          <span className="mb-2 inline-flex max-w-full items-center gap-2 border border-amber-300/50 bg-amber-300 px-2.5 py-1 text-[10px] font-black uppercase tracking-[0.14em] text-slate-950 sm:text-xs">
             {badgeIcon ?? <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
             <span className="truncate">{eyebrow}</span>
           </span>
-          <h1 className="break-words text-2xl font-black leading-tight tracking-tight text-zinc-950 dark:text-white sm:text-3xl md:text-4xl">
+          <h1 className="break-words text-xl font-black leading-tight tracking-tight text-zinc-950 dark:text-white sm:text-3xl md:text-4xl">
             {title}
           </h1>
-          <p className="mt-2 max-w-4xl text-xs font-medium leading-6 text-zinc-600 dark:text-slate-300 sm:text-sm sm:leading-7">
+          <p className="mt-2 hidden max-w-4xl text-xs sm:block font-medium leading-6 text-zinc-600 dark:text-slate-300 sm:text-sm sm:leading-7">
             {description}
           </p>
         </div>
