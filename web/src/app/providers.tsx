@@ -17,8 +17,11 @@ import { AffiliateProvider } from "@/contexts/AffiliateContext";
 import { SupportChatProvider } from "@/contexts/SupportChatContext";
 import UserActivityTracker from "@/components/UserActivityTracker";
 import ArtoroNativeBridge from "@/components/ArtoroNativeBridge";
+import { captureAttributionFromLocation } from "@/lib/attribution";
 
 if (typeof window !== "undefined") {
+  // First-touch signup attribution (market + UTM/ref) before any auth flow.
+  captureAttributionFromLocation();
   // Proactive ChunkLoadError auto-recovery (handles deployment skew / stale client chunks)
   const handleChunkError = (err: any) => {
     const msg = err?.message || String(err || '');

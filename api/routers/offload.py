@@ -67,7 +67,12 @@ _MARKET_ALLOWED_EXCHANGES = {
 }
 _MARKET_CURRENCY_MAP = {"egx": "EGP", "tasi": "SAR", "uae": "AED", "qatar": "QAR", "commodities": "USD"}
 _ARABIC_LETTER_RE = re.compile(r"[\u0600-\u06FF]")
-_ALLOWED_EVENTS = frozenset({"page_view", "feature_use"})
+_ALLOWED_EVENTS = frozenset({
+    "page_view", "feature_use", "signup_attribution", "market_first_choice",
+})
+# Attribution events are once-per-account facts; the handler dedupes them
+# server-side so repeat logins/devices cannot inflate signup counts.
+_ONCE_PER_USER_EVENTS = frozenset({"signup_attribution", "market_first_choice"})
 
 _RUN_TO_RUN_TTL = 86400.0
 
@@ -1768,6 +1773,17 @@ async def api_analytics_events(request: Request):
         return JSONResponse({"ok": False, "unavailable": True}, status_code=202)
 
     try:
+        if event_name in _ONCE_PER_USER_EVENTS:
+            existing = (
+                sb.table("user_activity_events")
+                .select("id")
+                .eq("user_id", viewer["user_id"])
+                .eq("event_name", event_name)
+                .limit(1)
+                .execute()
+            )
+            if getattr(existing, "data", None):
+                return {"ok": True, "duplicate": True}
         sb.table("user_activity_events").insert({
             "user_id": viewer["user_id"],
             "session_id": session_id,

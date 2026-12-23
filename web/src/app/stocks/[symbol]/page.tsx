@@ -131,14 +131,14 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     ? (isCommodities
       ? `سعر ${shortAr} (${symbol}) اليوم | التحليل الفني ومستويات الدعم والمقاومة`
       : isSaudi
-        ? `سعر سهم ${shortAr} (${symbol}) اليوم في تاسي | تحليل فني ودعم ومقاومة | TASI BOTS`
+        ? `سعر سهم ${shortAr} اليوم | ${symbol} تداول تاسي | تحليل فني ودعم ومقاومة`
         : isUae
           ? `سعر سهم ${shortAr} (${symbol}) اليوم في سوق ${actualExchange === "DFM" ? "دبي" : "أبوظبي"} | تحليل فني ودعم ومقاومة`
           : isQatar
             ? `سعر سهم ${shortAr} (${symbol}) اليوم في بورصة قطر | تحليل فني ودعم ومقاومة`
             : `سعر سهم ${shortAr} (${symbol}) اليوم | تحليل فني ودعم ومقاومة`)
     : (isSaudi
-      ? `سعر وتحليل سهم ${symbol} اليوم في تاسي | نقاط الدعم والمقاومة | TASI BOTS`
+      ? `سعر سهم ${symbol} اليوم | ${symbol} تداول تاسي | تحليل ونقاط الدعم والمقاومة`
       : `سعر وتحليل ${symbol} اليوم | نقاط الدعم والمقاومة`);
   const useAbsoluteTitle = isSaudi || isUae || isQatar || isCommodities;
 
@@ -164,7 +164,9 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       : "";
   const description = isCommodities
     ? `${pricePart}سعر إغلاق ${nameAr} (${symbol}) والتحليل الفني ومستويات الدعم والمقاومة بحسب آخر بيانات متاحة.`
-    : `${pricePart}تعرف على سعر سهم ${nameAr} (${symbol}${nameEn !== symbol ? ` - ${nameEn}` : ""}) في ${marketAr}: بيانات الإغلاق ومستويات الدعم والمقاومة بحسب آخر بيانات متاحة.`;
+    : isSaudi
+      ? `${pricePart}سعر سهم ${nameAr} اليوم (${symbol} تداول - تاسي ${symbol}): آخر سعر إغلاق وبيانات التحليل الفني ومستويات الدعم والمقاومة لسهم ${shortAr} في السوق السعودي بحسب آخر بيانات متاحة.`
+      : `${pricePart}تعرف على سعر سهم ${nameAr} (${symbol}${nameEn !== symbol ? ` - ${nameEn}` : ""}) في ${marketAr}: بيانات الإغلاق ومستويات الدعم والمقاومة بحسب آخر بيانات متاحة.`;
 
   return {
     title: useAbsoluteTitle ? { absolute: title } : title,
@@ -178,6 +180,14 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       `تحليل ${isCommodities ? nameAr : `سهم ${nameAr}`}`,
       `توقعات ${isCommodities ? nameAr : `سهم ${nameAr}`}`,
       `سعر ${symbol}`,
+      ...(isSaudi
+        ? [
+            `سعر سهم ${shortAr} اليوم`,
+            `سهم ${shortAr} تداول`,
+            `تاسي ${symbol}`,
+            `${symbol} تداول`,
+          ]
+        : []),
       `${symbol} price`,
       marketAr,
       isSaudi ? "TASI BOTS" : isUae || isQatar ? "تحليل الأسهم الخليجية" : "EGX BOTS",

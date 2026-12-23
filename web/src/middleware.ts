@@ -1,34 +1,41 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import {
+  GEO_MARKET_COOKIE_NAME,
+  VERCEL_COUNTRY_HEADER,
+  resolveGeoDefaultMarket,
+} from "@/lib/geo-market";
 
-export async function middleware(request: NextRequest) {
-  const pathParts = request.nextUrl.pathname.split("/");
-  const localePrefix = pathParts[1];
-  if ((localePrefix === "ar" || localePrefix === "en") && !request.nextUrl.pathname.startsWith("/api/")) {
-    const url = request.nextUrl.clone();
-    url.pathname = `/${pathParts.slice(2).join("/")}` || "/";
-    return NextResponse.redirect(url);
+// Locale redirects (/ar/*, /en/*) are handled at zero CPU cost by
+// next.config.js redirects, and the x-admin-key header is injected
+// server-side by /api/admin/[...path]/route.ts. The only middleware job is
+// the geo default market: a first-time visitor from Saudi Arabia (Vercel's
+// x-vercel-ip-country header) with no saved market choice gets a
+// `egxbots_geo_market=tasi` cookie so the client opens on TASI. An explicit
+// saved choice (egxbots_market cookie) is always respected, and only the
+// derived market is stored — never the country or IP.
+export function middleware(request: NextRequest) {
+  const savedMarket = request.cookies.get("egxbots_market")?.value ?? null;
+  const geoMarket = resolveGeoDefaultMarket(
+    request.headers.get(VERCEL_COUNTRY_HEADER),
+    savedMarket,
+  );
+
+  const response = NextResponse.next();
+  if (
+    geoMarket &&
+    request.cookies.get(GEO_MARKET_COOKIE_NAME)?.value !== geoMarket
+  ) {
+    response.cookies.set(GEO_MARKET_COOKIE_NAME, geoMarket, {
+      path: "/",
+      maxAge: 60 * 60 * 24 * 30,
+      sameSite: "lax",
+    });
   }
-
-  // ─── Inject Admin Key for backend admin API proxy calls (Secured) ─────────
-  if (request.nextUrl.pathname.startsWith("/api/admin")) {
-    const adminKey = process.env.ADMIN_SECRET_KEY;
-    if (adminKey) {
-      const requestHeaders = new Headers(request.headers);
-      requestHeaders.set("x-admin-key", adminKey);
-      return NextResponse.next({
-        request: { headers: requestHeaders },
-      });
-    }
-  }
-  // ──────────────────────────────────────────────────────────────────────────
-
-  return NextResponse.next();
+  return response;
 }
 
-// All redirects (/ar/*, /en/*) are now handled at zero CPU cost by next.config.js redirects.
-// The x-admin-key header is already injected server-side by /api/admin/[...path]/route.ts.
-// Keeping the matcher empty avoids paying Edge Middleware execution on any request.
 export const config = {
-  matcher: [],
+  // Page routes only: skip API, Next internals, and static files.
+  matcher: ["/((?!api|_next/static|_next/image|favicon.ico|.*\\..*).*)"],
 };

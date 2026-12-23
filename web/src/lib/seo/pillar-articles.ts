@@ -921,8 +921,8 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
       en: "A practical comparison between legacy charting platforms and TASI BOTS AI Radar for tracking liquidity on Saudi Tadawul"
     },
     description: {
-      ar: "تعرف على أفضل برنامج تحليل الأسهم السعودية تاسي 2026 بالذكاء الاصطناعي. كيف يرصد TASI BOTS تدفقات السيولة المؤسسية لأسهم أرامكو والراجحي وسابك والأسهم النقية باشتراك يبدأ من 20 ر.س شهرياً.",
-      en: "Discover the best Saudi TASI stock analysis software in 2026. Learn how TASI BOTS uses quantitative AI to track institutional flows across Aramco, Al Rajhi, SABIC, and Sharia-compliant stocks starting at 20 SAR/mo."
+      ar: "تعرف على أفضل برنامج تحليل الأسهم السعودية تاسي 2026 بالذكاء الاصطناعي. كيف يرصد TASI BOTS تدفقات السيولة المؤسسية لأسهم أرامكو والراجحي وسابك والأسهم النقية باشتراك يبدأ من 15 ر.س شهرياً.",
+      en: "Discover the best Saudi TASI stock analysis software in 2026. Learn how TASI BOTS uses quantitative AI to track institutional flows across Aramco, Al Rajhi, SABIC, and Sharia-compliant stocks starting at 15 SAR/mo."
     },
     keywords: [
       "أفضل برنامج تحليل الأسهم السعودية",
@@ -953,7 +953,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
         },
         answer: {
           ar: "تبدأ باقة Pro بسعر أساسي 20 ريالاً سعودياً فقط شهرياً (وباقات موفرة: 100 ر.س لـ 6 شهور، 180 ر.س للسنة، و225 ر.س لباقة VIP مدى الحياة)، مع إمكانية الدفع المباشر بالبطاقة البنكية أو تطبيق خصم المؤسسين والأكواد الترويجية.",
-          en: "Standard Pro starts at just 20 SAR/month, with discounted multi-period plans (100 SAR for 6 months, 180 SAR/year, and 225 SAR Lifetime VIP), supporting Visa/Mastercard checkout."
+          en: "Standard Pro starts at just 15 SAR/month, with discounted multi-period plans (75 SAR for 6 months, 135 SAR/year, and 225 SAR Lifetime VIP), supporting Visa/Mastercard checkout."
         }
       },
       {
@@ -981,15 +981,16 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
           <li><strong>تنقية شرعية مدمجة:</strong> فلترة فورية للأسهم النقية وحساب نسبة التطهير بدون الحاجة لملفات Excel منفصلة.</li>
         </ul>
 
-        <h3>3. كيف تستفيد من المنصة بسعر 20 ر.س شهرياً فقط؟</h3>
+        <h3>3. كيف تستفيد من المنصة بسعر 15 ر.س شهرياً فقط؟</h3>
         <p>صُممت خطط الأسعار لتكون متاحة لكل متداول في المملكة بنفس هيكل الباقات المرن:</p>
         <ul>
-          <li><strong>الخطة الشهرية (Pro):</strong> 20 ر.س شهرياً (وتتوفر فترات 6 شهور بـ 100 ر.س، وسنة بـ 180 ر.س، وVIP مدى الحياة بـ 225 ر.س لمرة واحدة).</li>
+          <li><strong>الخطة الشهرية (Pro):</strong> 15 ر.س شهرياً (وتتوفر فترات 6 شهور بـ 75 ر.س، وسنة بـ 135 ر.س، وVIP مدى الحياة بـ 225 ر.س لمرة واحدة).</li>
           <li><strong>الأدوات التفاعلية المباشرة:</strong> تصفح ملف <a href="/stocks/2222" class="text-emerald-600 font-bold underline">تحليل سهم أرامكو (2222)</a> أو <a href="/stocks/1120" class="text-emerald-600 font-bold underline">تحليل سهم الراجحي (1120)</a>، أو افتح <a href="/scanner/ai?market=tasi" class="text-emerald-600 font-bold underline">رادار الأسهم السعودية AI</a> مباشرة.</li>
         </ul>
 
+        <p>صفحات أسهم سعودية ذات صلة: <a href="/stocks/1120" class="text-emerald-600 font-bold underline">سعر سهم الراجحي اليوم (1120 تداول)</a>، <a href="/stocks/2222" class="text-emerald-600 font-bold underline">سعر سهم أرامكو السعودية اليوم (2222 تداول)</a>، <a href="/stocks/7010" class="text-emerald-600 font-bold underline">سعر سهم إس تي سي اليوم (7010 تداول)</a>، <a href="/stocks/2310" class="text-emerald-600 font-bold underline">سعر سهم سبكيم العالمية اليوم (2310 تداول)</a>.</p>
         <div class="p-4 mt-4 border-2 border-black bg-emerald-50 dark:bg-emerald-950/30 font-bold text-sm">
-          ابدأ بمسح السوق السعودي الآن عبر <a href="/scanner/ai?market=tasi" class="underline text-emerald-700 dark:text-emerald-300">رادار TASI BOTS AI</a> أو اطلع على <a href="/pricing?market=tasi" class="underline text-emerald-700 dark:text-emerald-300">باقات السوق السعودي (تبدأ من 20 ر.س)</a>.
+          ابدأ بمسح السوق السعودي الآن عبر <a href="/scanner/ai?market=tasi" class="underline text-emerald-700 dark:text-emerald-300">رادار TASI BOTS AI</a> أو اطلع على <a href="/pricing?market=tasi" class="underline text-emerald-700 dark:text-emerald-300">باقات السوق السعودي (تبدأ من 15 ر.س)</a>.
         </div>
       `,
       en: `
@@ -1005,8 +1006,9 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
           <li><strong>Built-In Sharia Screening & Fair Value:</strong> Filter pure/mixed listings and compute dividend purification directly alongside valuation benchmarks.</li>
         </ul>
 
-        <h3>3. Transparent Saudi Pricing Starting at 20 SAR/Month</h3>
-        <p>Explore live analytics free or unlock Pro starting at <strong>20 SAR/month</strong> (with 6-month 100 SAR, 1-year 180 SAR, and Lifetime VIP 225 SAR tiers) on our <a href="/pricing?market=tasi" class="text-emerald-600 font-bold underline">Saudi Pricing Page</a>.</p>
+        <h3>3. Transparent Saudi Pricing Starting at 15 SAR/Month</h3>
+        <p>Explore live analytics free or unlock Pro starting at <strong>15 SAR/month</strong> (with 6-month 75 SAR, 1-year 135 SAR, and Lifetime VIP 225 SAR tiers) on our <a href="/pricing?market=tasi" class="text-emerald-600 font-bold underline">Saudi Pricing Page</a>.</p>
+        <p>Related Saudi stock pages: <a href="/stocks/1120" class="text-emerald-600 font-bold underline">Al Rajhi Bank share price today (1120 Tadawul)</a>, <a href="/stocks/2222" class="text-emerald-600 font-bold underline">Saudi Aramco share price today (2222 Tadawul)</a>, <a href="/stocks/7010" class="text-emerald-600 font-bold underline">stc share price today (7010 Tadawul)</a>, <a href="/stocks/2310" class="text-emerald-600 font-bold underline">Sipchem share price today (2310 Tadawul)</a>.</p>
       `
     }
   },
@@ -1179,6 +1181,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
 
         <h3>3. التكامل بين الفلتر الشرعي والرادار الذكي</h3>
         <p>يمكنك استعراض الأسهم المتوافقة مع الضوابط الشرعية بالتوازي مع إشارات <a href="/scanner/ai?market=tasi" class="text-emerald-600 font-bold underline">رادار TASI BOTS AI</a> وقراءة تقييم <a href="/fair-value?market=tasi" class="text-emerald-600 font-bold underline">السعر العادل</a> لبناء محفظة نقية وموزونة المخاطر.</p>
+        <p>صفحات أسهم سعودية ذات صلة: <a href="/stocks/1120" class="text-emerald-600 font-bold underline">سعر سهم الراجحي اليوم (1120 تداول)</a>، <a href="/stocks/2222" class="text-emerald-600 font-bold underline">سعر سهم أرامكو السعودية اليوم (2222 تداول)</a>، <a href="/stocks/7010" class="text-emerald-600 font-bold underline">سعر سهم إس تي سي اليوم (7010 تداول)</a>، <a href="/stocks/2310" class="text-emerald-600 font-bold underline">سعر سهم سبكيم العالمية اليوم (2310 تداول)</a>.</p>
       `,
       en: `
         <p>Sharia compliance is a foundational criterion for most retail and institutional investors across the <strong>Saudi Exchange (Tadawul / TASI)</strong>. As corporate debt and non-operating income fluctuate with quarterly disclosures, automated screening saves hours of manual verification.</p>
@@ -1192,6 +1195,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
 
         <h3>2. Instant SAR Purification & Integrated AI Screening</h3>
         <p>Verify compliance status and estimate SAR dividend purification automatically inside our <a href="/sharia?market=tasi" class="text-emerald-600 font-bold underline">TASI Sharia Screener</a>, then cross-check institutional momentum on the <a href="/scanner/ai?market=tasi" class="text-emerald-600 font-bold underline">Saudi AI Radar</a>.</p>
+        <p>Related Saudi stock pages: <a href="/stocks/1120" class="text-emerald-600 font-bold underline">Al Rajhi Bank share price today (1120 Tadawul)</a>, <a href="/stocks/2222" class="text-emerald-600 font-bold underline">Saudi Aramco share price today (2222 Tadawul)</a>, <a href="/stocks/7010" class="text-emerald-600 font-bold underline">stc share price today (7010 Tadawul)</a>, <a href="/stocks/2310" class="text-emerald-600 font-bold underline">Sipchem share price today (2310 Tadawul)</a>.</p>
       `
     }
   },
@@ -1569,6 +1573,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
 
         <h3>3. كيف تبدأ تجربة شات ARTORO الآن؟</h3>
         <p>افتح <a href="/chat" class="text-emerald-600 font-bold underline">شات الذكاء الاصطناعي ARTORO (egxbots.com/chat)</a> مباشرة واسأله باللهجة المصرية أو الخليجية أو بالفصحى أو الإنجليزية (مثلاً: <em>«حلل سهم التجاري الدولي COMI»</em> أو <em>«ما هي نقاط الدعم والمقاومة لسهم أرامكو 2222؟»</em> أو <em>«قارن بين إعمار EMAAR والدار ALDAR»</em> أو <em>«مستويات الذهب XAUUSD اليوم»</em>).</p>
+        <p>صفحات أسهم سعودية ذات صلة: <a href="/stocks/1120" class="text-emerald-600 font-bold underline">سعر سهم الراجحي اليوم (1120 تداول)</a>، <a href="/stocks/2222" class="text-emerald-600 font-bold underline">سعر سهم أرامكو السعودية اليوم (2222 تداول)</a>، <a href="/stocks/7010" class="text-emerald-600 font-bold underline">سعر سهم إس تي سي اليوم (7010 تداول)</a>، <a href="/stocks/2310" class="text-emerald-600 font-bold underline">سعر سهم سبكيم العالمية اليوم (2310 تداول)</a>.</p>
       `,
       en: `
         <p>When searching for the <strong>best AI chatbot specialized in the Egyptian (EGX), Saudi (TASI), or Gulf stock markets</strong>, the critical distinction is whether the assistant generates generic text or queries verified regional market databases in real time.</p>
@@ -1585,6 +1590,7 @@ export const PILLAR_ARTICLES: Record<string, PillarArticle> = {
 
         <h3>2. Try ARTORO AI Chat Live</h3>
         <p>Launch <a href="/chat" class="text-emerald-600 font-bold underline">ARTORO AI Chat (egxbots.com/chat)</a> to query support/resistance levels, Fair Value, Shariah compliance, institutional accumulation, and side-by-side stock comparisons.</p>
+        <p>Related Saudi stock pages: <a href="/stocks/1120" class="text-emerald-600 font-bold underline">Al Rajhi Bank share price today (1120 Tadawul)</a>, <a href="/stocks/2222" class="text-emerald-600 font-bold underline">Saudi Aramco share price today (2222 Tadawul)</a>, <a href="/stocks/7010" class="text-emerald-600 font-bold underline">stc share price today (7010 Tadawul)</a>, <a href="/stocks/2310" class="text-emerald-600 font-bold underline">Sipchem share price today (2310 Tadawul)</a>.</p>
       `
     }
   }

@@ -8,7 +8,17 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const preferredRegion = "fra1"; // Prevent multi-region cold starts
 
-const ALLOWED_EVENTS = new Set(["page_view", "feature_use", ...PARTNER_FUNNEL_EVENTS]);
+const ALLOWED_EVENTS = new Set([
+  "page_view",
+  "feature_use",
+  "signup_attribution",
+  "market_first_choice",
+  ...PARTNER_FUNNEL_EVENTS,
+]);
+
+// Once-per-account attribution facts; deduped server-side (HF parity:
+// api/routers/offload.py) so repeat logins cannot inflate signup counts.
+const ONCE_PER_USER_EVENTS = new Set(["signup_attribution", "market_first_choice"]);
 
 function cleanMetadata(value: unknown): Record<string, string | number | boolean> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
@@ -46,6 +56,17 @@ export async function POST(request: NextRequest) {
       metadata = { feature: "trial_journey", action: "first_reply_visible", version: 1 };
     }
     const service = getSupabaseServiceClient();
+    if (ONCE_PER_USER_EVENTS.has(eventName)) {
+      const { data: existing } = await service
+        .from("user_activity_events")
+        .select("id")
+        .eq("user_id", user.id)
+        .eq("event_name", eventName)
+        .limit(1);
+      if (existing && existing.length > 0) {
+        return NextResponse.json({ ok: true, duplicate: true });
+      }
+    }
     // Confirm the write; an untracked task may stop after the response.
     const { error } = await service.from("user_activity_events").insert({
       user_id: user.id,

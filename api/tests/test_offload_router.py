@@ -623,6 +623,44 @@ def test_analytics_events_validation_and_zero_trust_user_id():
     assert inserted["metadata"] == {"tab": "rsi"}
 
 
+def test_analytics_attribution_events_are_once_per_user():
+    _reset_all_caches()
+    sb = _FakeSupabase(tables={
+        "user_activity_events": [
+            {"id": "evt-1", "user_id": "real-user", "event_name": "signup_attribution"},
+        ],
+    })
+    client = _make_client()
+    viewer = {"authenticated": True, "pro": False, "user_id": "real-user", "email": ""}
+
+    with mock.patch("api.routers.offload.resolve_verified_viewer", return_value=viewer), mock.patch(
+        "api.routers.offload.get_primary_supabase", return_value=sb
+    ):
+        dup = client.post(
+            "/api/analytics/events",
+            json={
+                "event_name": "signup_attribution",
+                "path": "/pricing",
+                "metadata": {"market": "tasi", "utm_source": "telegram"},
+            },
+        )
+        assert dup.status_code == 200 and dup.json() == {"ok": True, "duplicate": True}
+        assert sb.inserts == []
+
+        first_choice = client.post(
+            "/api/analytics/events",
+            json={
+                "event_name": "market_first_choice",
+                "path": "/",
+                "metadata": {"market": "tasi"},
+            },
+        )
+        assert first_choice.status_code == 200 and first_choice.json() == {"ok": True}
+        assert len(sb.inserts) == 1
+        assert sb.inserts[0][1]["event_name"] == "market_first_choice"
+        assert sb.inserts[0][1]["user_id"] == "real-user"
+
+
 def test_scanner_intraday_session_batch_post():
     _reset_all_caches()
     client = _make_client()

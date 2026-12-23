@@ -15,6 +15,7 @@ import React, {
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useLanguage } from "@/contexts/LanguageContext";
+import { readGeoMarketCookie } from "@/lib/geo-market";
 
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -166,7 +167,14 @@ export function MarketProvider({ children }: { children: ReactNode }) {
   const marketRef = useRef<MarketMode>("egx");
 
   const commitMarket = useCallback(
-    (next: MarketMode, options: { syncUrl?: boolean; forceDispatch?: boolean } = {}) => {
+    (
+      next: MarketMode,
+      options: {
+        syncUrl?: boolean;
+        forceDispatch?: boolean;
+        source?: "user" | "url";
+      } = {}
+    ) => {
       const normalized: MarketMode = normalizeMarket(next) ?? "egx";
       const changed = marketRef.current !== normalized;
       marketRef.current = normalized;
@@ -190,7 +198,9 @@ export function MarketProvider({ children }: { children: ReactNode }) {
 
       if (options.forceDispatch || changed) {
         window.dispatchEvent(
-          new CustomEvent(MARKET_CHANGE_EVENT, { detail: { market: normalized } })
+          new CustomEvent(MARKET_CHANGE_EVENT, {
+            detail: { market: normalized, source: options.source ?? "user" },
+          })
         );
       }
     },
@@ -213,15 +223,31 @@ export function MarketProvider({ children }: { children: ReactNode }) {
       readMarketFromSearch(window.location.search) ??
       readMarketFromStorage() ??
       readMarketFromCookie();
-    const resolved = explicitOrSaved ?? "egx";
+    // Geo default (Saudi visitor, no saved choice): middleware set the
+    // egxbots_geo_market cookie from Vercel's country header. It is a
+    // default, not a choice — hasChosenMarket stays false and the welcome
+    // dialog can still ask — but it is persisted so every subsystem that
+    // reads egxbots_market (chat, API header, scanners) agrees on TASI.
+    const geoDefault =
+      explicitOrSaved === null
+        ? readGeoMarketCookie(document.cookie)
+        : null;
+    const resolved = explicitOrSaved ?? geoDefault ?? "egx";
 
     setHasChosenMarket(explicitOrSaved !== null);
     if (resolved !== marketRef.current) {
       marketRef.current = resolved;
       setMarketState(resolved);
     }
-    if (explicitOrSaved !== null) {
+    if (explicitOrSaved !== null || geoDefault !== null) {
       persistMarket(resolved);
+    }
+    if (geoDefault !== null) {
+      window.dispatchEvent(
+        new CustomEvent(MARKET_CHANGE_EVENT, {
+          detail: { market: resolved, source: "geo" },
+        })
+      );
     }
 
     const handleStorage = (e: StorageEvent) => {
@@ -260,7 +286,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const handleParamMarket = useCallback(
-    (paramMarket: MarketMode) => commitMarket(paramMarket, { syncUrl: false, forceDispatch: false }),
+    (paramMarket: MarketMode) =>
+      commitMarket(paramMarket, { syncUrl: false, forceDispatch: false, source: "url" }),
     [commitMarket]
   );
 
