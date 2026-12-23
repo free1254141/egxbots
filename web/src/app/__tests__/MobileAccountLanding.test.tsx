@@ -11,10 +11,12 @@ const mockRouter = { replace: mockReplace };
 jest.mock("next/navigation", () => ({ useRouter: () => mockRouter }));
 jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: mockUser, loading: mockLoading }) }));
 jest.mock("@/contexts/LanguageContext", () => ({ useLanguage: () => ({ language: "ar" }) }));
+jest.mock("../MobileHome", () => () => <div>Mobile home</div>);
 
 beforeEach(() => {
     mockReplace.mockClear();
     sessionStorage.clear();
+    localStorage.clear();
     history.replaceState({}, "", "/");
     mockUser = { id: "A" };
     mockLoading = false;
@@ -31,11 +33,12 @@ test("desktop keeps the public homepage", () => {
     expect(screen.getByText("Marketing homepage")).toBeTruthy();
     expect(mockReplace).not.toHaveBeenCalled();
 });
-test("signed-in mobile root opens account instead of a second dashboard", () => {
+test("signed-in mobile root opens the mobile home, not the account page", () => {
     mobile = true;
     mount();
     expect(screen.queryByText("Marketing homepage")).toBeNull();
-    expect(mockReplace).toHaveBeenCalledWith("/profile#account");
+    expect(screen.getByText("Mobile home")).toBeTruthy();
+    expect(mockReplace).not.toHaveBeenCalled();
 });
 test("mobile public visitors retain marketing and registration", () => {
     mobile = true;
@@ -57,10 +60,30 @@ test("Android app waits for auth and opens account after login", () => {
     view.rerender(<MobileAccountLanding><div>Marketing homepage</div></MobileAccountLanding>);
     expect(mockReplace).toHaveBeenCalledWith("/login?redirect=%2Fprofile%23account");
 });
-test("Android app signed-in launch lands in account", () => {
+test("Android app signed-in launch lands on the mobile home", () => {
     mobile = true;
     history.replaceState({}, "", "/?source=twa");
     jest.spyOn(navigator, "userAgent", "get").mockReturnValue("Android Chrome");
     mount();
-    expect(mockReplace).toHaveBeenCalledWith("/profile#account");
+    expect(screen.getByText("Mobile home")).toBeTruthy();
+    expect(mockReplace).not.toHaveBeenCalled();
+});
+
+test("returning signed-in phone shows mobile home during auth restore, no landing", () => {
+    mobile = true;
+    mockUser = null;
+    mockLoading = true;
+    localStorage.setItem("artoro:mobile-home-hint", "1");
+    mount();
+    expect(screen.queryByText("Marketing homepage")).toBeNull();
+    expect(screen.getByText("Mobile home")).toBeTruthy();
+});
+test("hint is saved after verified sign-in and cleared when signed out", () => {
+    mobile = true;
+    const view = mount();
+    expect(localStorage.getItem("artoro:mobile-home-hint")).toBe("1");
+    mockUser = null;
+    view.rerender(<MobileAccountLanding><div>Marketing homepage</div></MobileAccountLanding>);
+    expect(localStorage.getItem("artoro:mobile-home-hint")).toBeNull();
+    expect(screen.getByText("Marketing homepage")).toBeTruthy();
 });

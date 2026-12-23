@@ -1773,7 +1773,7 @@ export default function MarketClient() {
 
     return (
         <div
-            className="market-shell app-page-shell mx-auto max-w-[1600px] w-full px-4 py-8 md:px-6 md:py-12 mt-2 min-h-[calc(100vh-200px)]"
+            className="market-shell app-page-shell mx-auto max-w-[1600px] w-full px-4 py-4 md:px-6 md:py-12 mt-2 min-h-[calc(100vh-200px)]"
             dir={isAr ? "rtl" : "ltr"}
         >
             <BrandedPageHeader
@@ -1818,14 +1818,17 @@ export default function MarketClient() {
 
             {/* Fast access to the actual market sections on narrow phones. These
                 are links to existing pages; no extra market-data request is made. */}
-            <nav aria-label={isAr ? "أقسام السوق" : "Market sections"} className="mb-5 -mx-1 flex gap-2 overflow-x-auto px-1 pb-1 sm:flex-wrap md:hidden">
+            <nav aria-label={isAr ? "أقسام السوق" : "Market sections"} className="no-scrollbar sticky top-[calc(var(--header-offset,68px)+4px)] z-30 mb-4 -mx-1 flex gap-2 overflow-x-auto rounded-2xl border border-zinc-200 bg-white/95 px-2 py-2 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-950/95 md:hidden">
                 {[
+                    { href: "#market-chart", ar: "المؤشرات والشارت", en: "Indices & chart" },
+                    { href: "#market-opportunities", ar: "الفرص", en: "Opportunities" },
+                    { href: "#market-tools", ar: "أدوات السوق", en: "Market tools" },
                     { href: "/stocks", ar: "دليل الأسهم والبحث", en: "Stocks & search" },
                     { href: "/profile#watchlist", ar: "قائمة متابعتي", en: "My watchlist" },
                     { href: "/news", ar: "الأخبار", en: "News" },
                     { href: "/disclosures", ar: "الإفصاحات", en: "Disclosures" },
                 ].map((item) => (
-                    <Link key={item.href} prefetch={false} href={item.href} className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-xl border-2 border-zinc-700 bg-zinc-950 px-3 text-xs font-bold text-zinc-100 transition-colors hover:border-emerald-500 hover:bg-zinc-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400">
+                    <Link key={item.href} prefetch={false} href={item.href} className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-full border border-zinc-300 bg-white px-3.5 text-xs font-black text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 transition-colors hover:border-emerald-500 hover:bg-zinc-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400">
                         {isAr ? item.ar : item.en}
                     </Link>
                 ))}
@@ -1844,7 +1847,12 @@ export default function MarketClient() {
                 </div>
             )}
             {!breadthLoading && breadthData && (
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
+                <details className="mobile-collapse mb-4 md:mb-8">
+                    <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
+                        {isAr ? "نبض السوق والصحة" : "Market pulse & health"}
+                        <span aria-hidden="true">▾</span>
+                    </summary>
+                <div className="mt-3 grid grid-cols-1 lg:grid-cols-3 gap-6 md:mt-0">
                     <div className="lg:col-span-1">
                         <MarketHealthScore data={breadthData} isAr={isAr} />
                     </div>
@@ -1852,11 +1860,12 @@ export default function MarketClient() {
                         <MarketBreadthStrip data={breadthData} isAr={isAr} />
                     </div>
                 </div>
+                </details>
             )}
 
             {/* Metrics Cards Grid */}
             {isSaudi ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-10 font-sans font-medium">
+                <div className="grid grid-cols-2 gap-3 mb-6 md:gap-6 md:mb-10 font-sans font-medium">
                     {/* TASI Index Card */}
                     <div
                         onClick={() => setActiveTab("tasi")}
@@ -1869,7 +1878,7 @@ export default function MarketClient() {
                             <Landmark className="w-5 h-5 text-emerald-400" />
                         </div>
                         <div className={`flex items-baseline gap-2 ${isAr ? "justify-start flex-row-reverse" : "justify-start"}`}>
-                            <span className="text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
+                            <span className="text-xl sm:text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
                                 {tasiStats.last.toLocaleString(undefined, { maximumFractionDigits: 1 })}
                             </span>
                             <span className="text-xs text-zinc-600 dark:text-zinc-500 font-bold">{t("market.points")}</span>
@@ -1894,7 +1903,7 @@ export default function MarketClient() {
                             <DollarSign className="w-5 h-5 text-emerald-400" />
                         </div>
                         <div className={`flex items-baseline gap-2 ${isAr ? "justify-start flex-row-reverse" : "justify-start"}`}>
-                            <span className="text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
+                            <span className="text-xl sm:text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
                                 {currencyCode}
                             </span>
                             <span className="text-xs text-zinc-600 dark:text-zinc-500 font-bold">{currencyLabel}</span>
@@ -1905,7 +1914,7 @@ export default function MarketClient() {
                     </div>
                 </div>
             ) : isUae ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-10 font-sans font-medium">
+                <div className="grid grid-cols-2 gap-3 mb-6 md:gap-6 md:mb-10 font-sans font-medium">
                     {/* DFM Index Card */}
                     <div
                         onClick={() => setActiveTab("dfm")}
@@ -1920,7 +1929,7 @@ export default function MarketClient() {
                             <Landmark className={`w-5 h-5 ${effectiveTab === "dfm" ? "text-sky-400" : "text-zinc-500"}`} />
                         </div>
                         <div className={`flex items-baseline gap-2 ${isAr ? "justify-start flex-row-reverse" : "justify-start"}`}>
-                            <span className="text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
+                            <span className="text-xl sm:text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
                                 {dfmStats.last.toLocaleString(undefined, { maximumFractionDigits: 1 })}
                             </span>
                             <span className="text-xs text-zinc-600 dark:text-zinc-500 font-bold">{t("market.points")}</span>
@@ -1950,7 +1959,7 @@ export default function MarketClient() {
                             <Layers className={`w-5 h-5 ${effectiveTab === "adx" ? "text-teal-400" : "text-zinc-500"}`} />
                         </div>
                         <div className={`flex items-baseline gap-2 ${isAr ? "justify-start flex-row-reverse" : "justify-start"}`}>
-                            <span className="text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
+                            <span className="text-xl sm:text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
                                 {adxStats.last.toLocaleString(undefined, { maximumFractionDigits: 1 })}
                             </span>
                             <span className="text-xs text-zinc-600 dark:text-zinc-500 font-bold">{t("market.points")}</span>
@@ -1967,7 +1976,7 @@ export default function MarketClient() {
                     </div>
                 </div>
             ) : isQatar ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-10 font-sans font-medium">
+                <div className="grid grid-cols-2 gap-3 mb-6 md:gap-6 md:mb-10 font-sans font-medium">
                     {/* QSE Index Card */}
                     <div
                         onClick={() => setActiveTab("qse")}
@@ -1980,7 +1989,7 @@ export default function MarketClient() {
                             <Landmark className="w-5 h-5 text-purple-400" />
                         </div>
                         <div className={`flex items-baseline gap-2 ${isAr ? "justify-start flex-row-reverse" : "justify-start"}`}>
-                            <span className="text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
+                            <span className="text-xl sm:text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
                                 {qseStats.last.toLocaleString(undefined, { maximumFractionDigits: 1 })}
                             </span>
                             <span className="text-xs text-zinc-600 dark:text-zinc-500 font-bold">{t("market.points")}</span>
@@ -2005,7 +2014,7 @@ export default function MarketClient() {
                             <DollarSign className="w-5 h-5 text-purple-400" />
                         </div>
                         <div className={`flex items-baseline gap-2 ${isAr ? "justify-start flex-row-reverse" : "justify-start"}`}>
-                            <span className="text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
+                            <span className="text-xl sm:text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
                                 {currencyCode}
                             </span>
                             <span className="text-xs text-zinc-600 dark:text-zinc-500 font-bold">{currencyLabel}</span>
@@ -2016,7 +2025,7 @@ export default function MarketClient() {
                     </div>
                 </div>
             ) : (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10 font-sans font-medium">
+            <div className="grid grid-cols-2 gap-3 mb-6 md:grid-cols-3 md:gap-6 md:mb-10 font-sans font-medium">
                 {/* EGX 30 Card */}
                 <div
                     onClick={() => setActiveTab("egx30")}
@@ -2029,7 +2038,7 @@ export default function MarketClient() {
                         <Landmark className={`w-5 h-5 ${effectiveTab === "egx30" ? "text-indigo-400" : "text-zinc-500"}`} />
                     </div>
                     <div className={`flex items-baseline gap-2 ${isAr ? "justify-start flex-row-reverse" : "justify-start"}`}>
-                        <span className="text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
+                        <span className="text-xl sm:text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
                             {egx30Stats.last.toLocaleString(undefined, { maximumFractionDigits: 1 })}
                         </span>
                         <span className="text-xs text-zinc-600 dark:text-zinc-500 font-bold">{t("market.points")}</span>
@@ -2057,7 +2066,7 @@ export default function MarketClient() {
                         <Layers className={`w-5 h-5 ${effectiveTab === "egx100" ? "text-blue-400" : "text-zinc-500"}`} />
                     </div>
                     <div className={`flex items-baseline gap-2 ${isAr ? "justify-start flex-row-reverse" : "justify-start"}`}>
-                        <span className="text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
+                        <span className="text-xl sm:text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
                             {egx100Stats.last.toLocaleString(undefined, { maximumFractionDigits: 1 })}
                         </span>
                         <span className="text-xs text-zinc-600 dark:text-zinc-500 font-bold">{t("market.points")}</span>
@@ -2085,7 +2094,7 @@ export default function MarketClient() {
                         <DollarSign className={`w-5 h-5 ${effectiveTab === "usdegp" ? "text-purple-400" : "text-zinc-500"}`} />
                     </div>
                     <div className={`flex items-baseline gap-2 ${isAr ? "justify-start flex-row-reverse" : "justify-start"}`}>
-                        <span className="text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
+                        <span className="text-xl sm:text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">
                             {usdegpStats.last.toFixed(2)}
                         </span>
                         <span className="text-xs text-zinc-600 dark:text-zinc-500 font-bold">{t("market.egp")}</span>
@@ -2104,7 +2113,7 @@ export default function MarketClient() {
             )}
 
             {/* Current Market Regime Status */}
-            <div className={`border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-3 sm:p-6 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.15)] mb-6 sm:mb-10 font-sans ${activeRegime.border}`}>
+            <div className={`rounded-3xl border sm:border-4 sm:border-black dark:sm:border-white bg-white dark:bg-zinc-950 p-4 sm:p-6 shadow-sm sm:shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] sm:dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.15)] mb-6 sm:mb-10 font-sans ${activeRegime.border}`}>
                 <div className={`flex flex-col md:flex-row md:items-center justify-between gap-4`}>
                     <div className={`flex items-start gap-3.5 ${isAr ? "flex-row-reverse" : "flex-row"}`}>
                         <AlertCircle className={`w-5 h-5 mt-0.5 flex-shrink-0 ${activeRegime.icon}`} />
@@ -2126,7 +2135,7 @@ export default function MarketClient() {
             </div>
 
             {/* Main Chart Card */}
-            <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-3 sm:p-6 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.15)] mb-6 sm:mb-10 rounded-none">
+            <div id="market-chart" className="market-chart-card scroll-mt-36 rounded-3xl border border-zinc-200 sm:border-4 sm:border-black dark:border-zinc-800 sm:dark:border-white bg-white dark:bg-zinc-950 p-3 sm:p-6 shadow-sm sm:shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] sm:dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.15)] mb-6 sm:mb-10 sm:rounded-none">
                 <div className={`flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between mb-4 sm:mb-6 ${isAr ? "sm:flex-row-reverse" : "sm:flex-row"}`}>
                     <div className="space-y-1">
                         <span className="text-xs font-black text-zinc-700 dark:text-zinc-400 uppercase tracking-wider">
@@ -2146,7 +2155,7 @@ export default function MarketClient() {
                     </div>
                 </div>
 
-                <div className="h-[280px] sm:h-[380px] min-w-0 w-full touch-pan-y" dir="ltr" data-testid="market-index-chart">
+                <div className="h-[200px] sm:h-[380px] min-w-0 w-full touch-pan-y" dir="ltr" data-testid="market-index-chart">
                     {activeChartData && activeChartData.length > 0 ? (
                         <ResponsiveContainer width="100%" height="100%">
                             <ComposedChart data={chartWithRecommendationCounts} margin={{ top: 8, right: 4, left: 4, bottom: 2 }}>
@@ -2163,7 +2172,7 @@ export default function MarketClient() {
                                     stroke="currentColor"
                                     className="text-zinc-500/70 dark:text-white/15"
                                     tick={{ fontSize: 9, fontFamily: 'monospace' }}
-                                    minTickGap={32}
+                                    minTickGap={48}
                                     tickMargin={6}
                                 />
                                 <YAxis
@@ -2173,7 +2182,7 @@ export default function MarketClient() {
                                     className="text-zinc-500/70 dark:text-white/15"
                                     tick={{ fontSize: 9, fontFamily: 'monospace' }}
                                     tickCount={4}
-                                    width={56}
+                                    width={42}
                                     orientation={isAr ? "left" : "right"}
                                 />
                                 {showRecOverlay && <YAxis yAxisId="recommendations" orientation={isAr ? "right" : "left"} hide domain={[0, (max: number) => Math.max(max * 3, 3)]} />}
@@ -2183,7 +2192,7 @@ export default function MarketClient() {
                                     type="monotone"
                                     dataKey="close"
                                     stroke={chartColor}
-                                    strokeWidth={2.5}
+                                    strokeWidth={2}
                                     fillOpacity={1}
                                     fill="url(#chartGradient)"
                                 />
@@ -2199,10 +2208,18 @@ export default function MarketClient() {
             </div>
 
             {/* Pinned Global Gold & Silver (XAUUSD & XAGUSD) Charts — Fixed Across All 4 Markets */}
-            <GlobalMetalsCharts gold={data.gold} silver={data.silver} isAr={isAr} />
+            <details className="market-tools mb-6 sm:mb-10">
+                <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
+                    {isAr ? "الذهب والفضة" : "Gold & silver"}
+                    <span aria-hidden="true">▾</span>
+                </summary>
+                <div className="mt-3 md:mt-0">
+                    <GlobalMetalsCharts gold={data.gold} silver={data.silver} isAr={isAr} />
+                </div>
+            </details>
 
             {/* Today's Opportunities Section */}
-            <div className={`grid grid-cols-1 ${isGccChatOnly ? "" : "lg:grid-cols-3"} gap-6 mb-10`}>
+            <div id="market-opportunities" className={`grid scroll-mt-36 grid-cols-1 ${isGccChatOnly ? "" : "lg:grid-cols-3"} gap-6 mb-10`}>
                 {!isGccChatOnly && (
                 <div className="lg:col-span-2">
                     {aiSignalsLoading && (
@@ -2240,7 +2257,13 @@ export default function MarketClient() {
                 </div>
             </div>
 
-            {/* Daily Market-Wide Liquidity Update Section (below Chart & Recommendations) */}
+            {/* Secondary market tools: collapsed on phones, always open on desktop (see .market-tools in globals.css) */}
+            <details id="market-tools" className="market-tools scroll-mt-36">
+                <summary className="mb-4 flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
+                    {isAr ? "أدوات السوق: السيولة وخريطة الأموال والارتباطات" : "Market tools: liquidity, money map & correlations"}
+                    <span aria-hidden="true">▾</span>
+                </summary>
+                        {/* Daily Market-Wide Liquidity Update Section (below Chart & Recommendations) */}
             {!breadthLoading && breadthData && (
                 <DailyLiquidityUpdateCard data={breadthData} isAr={isAr} />
             )}
@@ -2687,6 +2710,7 @@ export default function MarketClient() {
                     />
                 </div>
             )}
+            </details>
         </div>
     );
 }

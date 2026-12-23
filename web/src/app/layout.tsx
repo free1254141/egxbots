@@ -192,6 +192,28 @@ export default function RootLayout({
           }}
         />
         <style>{`html.artoro-android .app-footer-surface { display: none !important; }`}</style>
+        {/* No landing flash for returning signed-in phones: the local hint
+            (set after a verified sign-in, cleared on sign-out) hides the
+            marketing landing in the server HTML before first paint, so the
+            phone home is what shows while auth restores. Hint only — no
+            account data is stored or shown from it. */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
+              (function() {
+                try {
+                  if (window.location.pathname !== '/') return;
+                  if (localStorage.getItem('artoro:mobile-home-hint') !== '1') return;
+                  var phone = window.matchMedia('(max-width: 767px)').matches ||
+                    /Android/i.test(navigator.userAgent || '') ||
+                    (document.referrer || '').indexOf('android-app://com.egxbots.artoro') === 0;
+                  if (phone) document.documentElement.classList.add('artoro-mobile-home-hint');
+                } catch (e) {}
+              })();
+            `,
+          }}
+        />
+        <style>{`[data-mobile-home-skeleton] { display: none; } html.artoro-mobile-home-hint [data-mobile-landing], html.artoro-mobile-home-hint .app-footer-surface { display: none !important; } html.artoro-mobile-home-hint [data-mobile-home-skeleton] { display: block; }`}</style>
         {/* Script to prevent FOUC (Flash of Unstyled Content) */}
         <script
           dangerouslySetInnerHTML={{

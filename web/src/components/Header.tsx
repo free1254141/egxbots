@@ -6,7 +6,7 @@ import { usePathname, useSearchParams, useRouter } from "next/navigation";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import {
-    Globe, BarChart2, Brain, Activity, Menu, X, User, ChevronDown, BadgeDollarSign,
+    Globe, BarChart2, Brain, Activity, X, User, ChevronDown, BadgeDollarSign,
     Search, Loader2, Sun, Moon, TrendingUp, Heart, Bot, FileText, Wallet, Sparkles, HelpCircle, Bell, Download,
     ExternalLink, Headphones
 } from "lucide-react";
@@ -1108,18 +1108,6 @@ export default function Header() {
                             </Link>
                         )}
 
-                        <button
-                            onClick={() => {
-                                setMobileMenuOpen(!mobileMenuOpen);
-                                if (!mobileMenuOpen) {
-                                    setSearchModalOpen(false);
-                                }
-                            }}
-                            className="app-icon-button md:hidden h-9 w-9 flex items-center justify-center rounded-xl hover:bg-white/10 transition-all"
-                            aria-label="Toggle menu"
-                        >
-                            {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-                        </button>
                     </div>
 
             </div>

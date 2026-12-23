@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { safeAuthDestination } from "@/lib/auth-navigation";
+import { writeMobileHomeHint } from "@/lib/mobile-home-hint";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 
 type AuthContextValue = {
@@ -40,6 +41,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } else {
           setSession(data.session);
           setUser(data.session?.user ?? null);
+          writeMobileHomeHint(Boolean(data.session?.user));
         }
       })
       .catch((error) => {
@@ -55,6 +57,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { data: sub } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
       authEventReceived = true;
+      if (event === "SIGNED_OUT") writeMobileHomeHint(false);
+      else if (nextSession?.user) writeMobileHomeHint(true);
       setSession(nextSession);
       const nextUser = nextSession?.user ?? null;
       setUser((currentUser) => {
@@ -115,6 +119,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           try {
             window.localStorage.removeItem("egx_pro_active");
             window.localStorage.removeItem("egx_chat_pro_active");
+            writeMobileHomeHint(false);
           } catch {}
           // NativePushLink revokes only this installation, even on a slow sign-out.
           window.dispatchEvent(new Event("artoro-local-signout"));

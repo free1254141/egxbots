@@ -2338,7 +2338,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
             )}
 
             {limit === Infinity && (!isLandingPage || user) && (
-                <div className={mainTab === "medium_swings" ? undefined : "hidden md:block"}>
+                <div className="hidden md:block">
                     <MarketOverviewSummary isAr={isAr} onOpen={() => router.push("/scanner/market")} />
                 </div>
             )}
@@ -2444,7 +2444,36 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
             ) : mainTab === "comparison" ? (
                 <SystemsComparisonTab isAr={isAr} isPro={isProView} recommendations={recommendations} />
             ) : (
-                <div className="space-y-6">
+                <div className="space-y-4 md:space-y-6">
+                    {/* Compact system summary first on phones: recommendation
+                        count (incl. the empty state) + the averages, without
+                        scrolling past banners and big KPI cards. */}
+                    {limit === Infinity && (!isLandingPage || user) && (
+                        <section aria-label={isAr ? "خلاصة النظام المتوسط" : "Medium system summary"} className="rounded-2xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950 md:hidden">
+                            {tabCounts.activeCount === 0 ? (
+                                <p className="text-sm font-black text-black dark:text-white">
+                                    {isAr ? "لا توجد توصية نشطة حاليًا في النظام المتوسط" : "No active recommendation in the medium system right now"}
+                                </p>
+                            ) : (
+                                <p className="text-sm font-black text-black dark:text-white">
+                                    {isAr ? `${tabCounts.activeCount} توصية نشطة في النظام المتوسط` : `${tabCounts.activeCount} active medium-system recommendations`}
+                                </p>
+                            )}
+                            <div className="mt-2 grid grid-cols-4 gap-2 text-center">
+                                {[
+                                    { label: isAr ? "نشطة" : "Active", value: String(tabCounts.activeCount) },
+                                    { label: isAr ? "متوسط المدة" : "Avg holding", value: `${systemKpis.avgHoldingDays.toFixed(1)}${isAr ? " يوم" : "d"}` },
+                                    { label: isAr ? "النجاح" : "Win rate", value: `${systemKpis.winRate.toFixed(1)}%` },
+                                    { label: isAr ? "عامل الربح" : "Profit factor", value: systemKpis.profitFactor.toFixed(2) },
+                                ].map((item) => (
+                                    <div key={item.label} className="rounded-xl bg-zinc-100 px-1 py-2 dark:bg-zinc-900">
+                                        <div className="font-mono text-sm font-black text-black dark:text-white">{item.value}</div>
+                                        <div className="mt-0.5 text-[10px] font-bold text-zinc-500">{item.label}</div>
+                                    </div>
+                                ))}
+                            </div>
+                        </section>
+                    )}
                     {/* ── 1. COLLAPSIBLE DEFINITION & METHODOLOGY BANNER (Matching Short & Fast Swings) ── */}
                     {limit === Infinity && (!isLandingPage || user) && (
                         <div className="border-4 border-black dark:border-white bg-[#FFE600] text-black shadow-[6px_6px_0px_#000] dark:shadow-[6px_6px_0px_#fff] overflow-hidden">
@@ -2455,17 +2484,17 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                             <Layers className="w-4 h-4 text-[#FFE600]" />
                                             <span>{isAr ? "إشارات المدى المتوسط 📈" : "Medium-Term Signals 📈"}</span>
                                         </span>
-                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 border-2 border-black bg-white text-black text-xs font-black shadow-[2px_2px_0px_#000]">
+                                        <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 border-2 border-black bg-white text-black text-xs font-black shadow-[2px_2px_0px_#000]">
                                             <LineChart className="w-3.5 h-3.5 text-blue-600" />
                                             <span>{isAr ? "تحليل الاتجاه الفني والاستثماري (2 إلى 6 أسابيع)" : "Trend & Technical Analysis (2–6 Weeks)"}</span>
                                         </span>
-                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 border-2 border-black bg-emerald-400 text-black text-xs font-black shadow-[2px_2px_0px_#000]">
+                                        <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 border-2 border-black bg-emerald-400 text-black text-xs font-black shadow-[2px_2px_0px_#000]">
                                             <ShieldCheck className="w-3.5 h-3.5" />
                                             <span>{isAr ? "نماذج فنية كلاسيكية • تقييم كمي شامل" : "Classic Chart Patterns • Multi-Factor Scoring"}</span>
                                         </span>
                                     </div>
 
-                                    <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-black tracking-tight leading-tight">
+                                    <h1 className="text-base sm:text-2xl lg:text-3xl font-black text-black tracking-tight leading-tight">
                                         {isAr ? "نظام إشارات المدى المتوسط ورصد الاتجاه الفني والأساسي" : "Medium-Term Signals & Technical Trend Scanning System"}
                                     </h1>
 
@@ -2633,7 +2662,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
                     {/* Medium Swings Sub-Tabs Navigation Bar (At Top) */}
                     {limit === Infinity && (!isLandingPage || user) && (
-                        <div className="strategy-subtabs grid grid-cols-2 sm:grid-cols-4 border-4 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] p-1.5 gap-2 select-none">
+                        <div className="strategy-subtabs no-scrollbar flex overflow-x-auto sm:grid sm:grid-cols-4 border-4 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] p-1.5 gap-2 select-none">
                             {[
                                 { id: "active", label: isAr ? "الإشارات النشطة (المفتوحة)" : "Active Signals", count: tabCounts.activeCount, icon: Activity },
                                 { id: "closed", label: isAr ? "أرشيف الإشارات (المغلقة)" : "Closed Signals", count: tabCounts.closedCount, icon: History },
@@ -2658,7 +2687,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                                 window.history.replaceState({}, "", url.toString());
                                             }
                                         }}
-                                        className={`py-2.5 sm:py-3 px-3 sm:px-4 font-black text-xs sm:text-sm flex items-center justify-between gap-2 transition-all duration-100 active:scale-98 border-2 ${
+                                        className={`shrink-0 sm:shrink py-2.5 sm:py-3 px-3 sm:px-4 font-black text-xs sm:text-sm flex items-center justify-between gap-2 transition-all duration-100 active:scale-98 border-2 ${
                                             isSelected
                                                 ? tab.isSpecial
                                                     ? "bg-[#FFE600] text-black border-black shadow-[2px_2px_0px_#000]"
@@ -2696,7 +2725,12 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
                     {/* Performance Summary Cards (Neo-Brutalist 4 KPI Cards - Consistent across Medium, Short & Fast) */}
                     {limit === Infinity && (!isLandingPage || user) && activeTab !== "analytics" && (
-                        <div className="strategy-kpis grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                        <details className="mobile-collapse">
+                            <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
+                                {isAr ? "أرقام وتحليلات النظام" : "System numbers & analytics"}
+                                <span aria-hidden="true">▾</span>
+                            </summary>
+                        <div className="strategy-kpis mt-3 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 md:mt-0">
                             {/* KPI 1: Profit Factor */}
                             <div className="p-4 border-4 border-black dark:border-white bg-white dark:bg-zinc-950 shadow-[4px_4px_0px_#000] dark:shadow-[4px_4px_0px_#fff]">
                                 <div className="flex items-center justify-between mb-2">
@@ -2769,6 +2803,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                 </p>
                             </div>
                         </div>
+                        </details>
                     )}
 
                     {activeTab === "analytics" ? (
@@ -2795,8 +2830,8 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                 <>
             {/* Interactive Filters */}
             {limit === Infinity && (!isLandingPage || user) && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 p-4 border-4 border-black dark:border-white bg-white dark:bg-zinc-950 text-black dark:text-white shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)]">
-                    <div className="relative flex items-center">
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-4 p-3 sm:p-4 border-4 border-black dark:border-white bg-white dark:bg-zinc-950 text-black dark:text-white shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)]">
+                    <div className="relative col-span-2 flex items-center md:col-span-1">
                         <Search className="absolute left-3 w-4 h-4 text-zinc-500" />
                         <input
                             type="text"

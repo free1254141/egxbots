@@ -390,7 +390,7 @@ export default function ProfilePage() {
   return (
     <div
       dir={isAr ? "rtl" : "ltr"}
-      className="profile-page-shell neobrutal-layout flex flex-col gap-4 sm:gap-5 pb-32 max-w-[1600px] mx-auto mt-2 px-2 sm:px-4 neobrutal-grid-bg min-h-screen min-w-0"
+      className="profile-page-shell neobrutal-layout flex flex-col gap-5 sm:gap-5 pb-32 max-w-[1600px] mx-auto mt-2 px-2 sm:px-4 neobrutal-grid-bg min-h-screen min-w-0"
     >
       {/* ── Founding Member Announcement Banner ── */}
       {quotaData?.plan?.is_founding_member && (
@@ -405,7 +405,7 @@ export default function ProfilePage() {
       <GettingStartedCard />
 
       {/* ── Compact Identity Command Header ── */}
-      <header className="relative z-10 rounded-2xl border-2 sm:border-4 border-black dark:border-white bg-white dark:bg-zinc-900 p-4 sm:p-5 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)]">
+      <header className="relative z-10 rounded-3xl border border-zinc-200 sm:border-4 sm:border-black dark:border-zinc-800 sm:dark:border-white bg-white dark:bg-zinc-900 p-5 shadow-sm sm:shadow-[4px_4px_0px_rgba(0,0,0,1)] sm:dark:shadow-[4px_4px_0px_rgba(255,255,255,1)]">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
             <div className="h-12 w-12 sm:h-14 sm:w-14 rounded-xl border-3 border-black dark:border-white bg-[#FFE600] text-black flex items-center justify-center font-black text-lg sm:text-xl shadow-[3px_3px_0px_rgba(0,0,0,1)] shrink-0">
@@ -560,12 +560,12 @@ export default function ProfilePage() {
       )}
 
       {/* ── Compact 4-Card Live Summary Strip ── */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 relative z-10 min-w-0">
+      <section aria-label={isAr ? "ملخص الحساب" : "Account summary"} className="no-scrollbar sticky top-[calc(var(--header-offset,88px)+8px)] z-30 flex gap-2 overflow-x-auto pb-1 md:static md:grid md:grid-cols-2 lg:grid-cols-4 md:gap-3 md:overflow-visible md:pb-0 min-w-0">
         {/* Card 1: Portfolio */}
         <button
           type="button"
           onClick={() => setActiveTab("portfolio")}
-          className={`min-w-0 text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
+          className={`min-w-[150px] shrink-0 md:min-w-0 md:shrink text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
             activeTab === "portfolio"
               ? "border-emerald-500 shadow-[3px_3px_0px_rgba(16,185,129,0.35)]"
               : "border-zinc-200 dark:border-zinc-800 hover:border-black dark:hover:border-white"
@@ -603,7 +603,7 @@ export default function ProfilePage() {
         <button
           type="button"
           onClick={() => setActiveTab("account")}
-          className={`min-w-0 text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
+          className={`min-w-[150px] shrink-0 md:min-w-0 md:shrink text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
             activeTab === "account"
               ? "border-indigo-500 shadow-[3px_3px_0px_rgba(99,102,241,0.35)]"
               : "border-zinc-200 dark:border-zinc-800 hover:border-black dark:hover:border-white"
@@ -644,7 +644,7 @@ export default function ProfilePage() {
         <button
           type="button"
           onClick={() => setActiveTab("automations")}
-          className={`min-w-0 text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
+          className={`min-w-[150px] shrink-0 md:min-w-0 md:shrink text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
             activeTab === "automations"
               ? "border-amber-500 shadow-[3px_3px_0px_rgba(245,158,11,0.35)]"
               : "border-zinc-200 dark:border-zinc-800 hover:border-black dark:hover:border-white"
@@ -673,7 +673,7 @@ export default function ProfilePage() {
         <button
           type="button"
           onClick={() => setActiveTab("watchlist")}
-          className={`min-w-0 text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
+          className={`min-w-[150px] shrink-0 md:min-w-0 md:shrink text-start rounded-xl border-2 p-2.5 sm:p-3.5 bg-white dark:bg-zinc-900 transition-all cursor-pointer ${
             activeTab === "watchlist"
               ? "border-sky-500 shadow-[3px_3px_0px_rgba(14,165,233,0.35)]"
               : "border-zinc-200 dark:border-zinc-800 hover:border-black dark:hover:border-white"
@@ -704,7 +704,7 @@ export default function ProfilePage() {
       <nav
         role="tablist"
         aria-label={isAr ? "أقسام الملف الشخصي" : "Profile workspace sections"}
-        className="sticky top-[calc(var(--header-offset,88px)+8px)] z-20 grid grid-cols-2 sm:flex sm:flex-wrap gap-1.5 sm:gap-2 rounded-2xl border-2 sm:border-3 border-black dark:border-white bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md p-2 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)]"
+        className="sticky top-[calc(var(--header-offset,88px)+8px)] z-20 hidden md:flex md:flex-wrap gap-2 rounded-3xl border border-zinc-200 sm:border-3 sm:border-black dark:border-zinc-800 sm:dark:border-white bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md p-2 shadow-sm sm:shadow-[4px_4px_0px_rgba(0,0,0,1)] sm:dark:shadow-[4px_4px_0px_rgba(255,255,255,1)]"
       >
         {tabs.map((tab) => {
           const Icon = tab.icon;
@@ -927,11 +927,19 @@ export default function ProfilePage() {
         {/* TAB 4: ACCOUNT, PLAN QUOTA & TELEGRAM HUB */}
         {activeTab === "account" && (
           <div className="space-y-5">
-            <PlanQuotaCard
-              refreshTrigger={portfolioVersion}
-              onQuotaLoaded={setQuotaData}
-              hideCollapseToggle
-            />
+            <details className="mobile-collapse">
+              <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
+                {isAr ? "تفاصيل الخطة والكوتا" : "Plan & quota details"}
+                <span aria-hidden="true">▾</span>
+              </summary>
+              <div className="mt-3 md:mt-0">
+                <PlanQuotaCard
+                  refreshTrigger={portfolioVersion}
+                  onQuotaLoaded={setQuotaData}
+                  hideCollapseToggle
+                />
+              </div>
+            </details>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start min-w-0">
               {/* Left 5 cols: Account Info + WhatsApp + Affiliate Card */}

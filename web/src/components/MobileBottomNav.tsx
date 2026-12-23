@@ -2,17 +2,19 @@
 
 import Link, { useLinkStatus } from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
-import { BarChart3, UserRound, Menu, Globe, Bell } from "lucide-react";
+import { BarChart3, Briefcase, Globe, Home, Menu, UserRound } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
-import { useAuth } from "@/contexts/AuthContext";
 import { usesMobileBottomNav } from "@/lib/mobile-navigation";
 
+// Five destinations only, one job each. The full site menu (search,
+// notifications, app download) opens from the floating button below,
+// since the desktop header shell is hidden on phones.
 const items = [
-    { href: "/profile#account", ar: "حسابي", en: "Account", icon: UserRound },
+    { href: "/", ar: "الرئيسية", en: "Home", icon: Home },
     { href: "/scanner/backtests?tab=bots", ar: "الفرص", en: "Opportunities", icon: BarChart3 },
+    { href: "/profile#portfolio", ar: "المحفظة", en: "Portfolio", icon: Briefcase },
     { href: "/scanner/market", ar: "السوق", en: "Market", icon: Globe },
-    { href: "/profile/android-push", ar: "الإشعارات", en: "Notifications", icon: Bell },
+    { href: "/profile#account", ar: "حسابي", en: "Account", icon: UserRound },
 ];
 
 function NavigationProgress() {
@@ -23,34 +25,6 @@ function NavigationProgress() {
 export default function MobileBottomNav() {
     const pathname = usePathname();
     const tab = useSearchParams()?.get("tab");
-    const [inboxCount, setInboxCount] = useState<{ owner: string; unread: number } | null>(null);
-    const { user } = useAuth();
-    const unread = inboxCount?.owner === user?.id ? inboxCount?.unread ?? 0 : 0;
-    useEffect(() => {
-        if (!user?.id) { setInboxCount(null); return; }
-        const owner = user.id;
-        const setUnread = (value: unknown) => setInboxCount({ owner, unread: Math.max(0, Math.floor(Number(value) || 0)) });
-        let mounted = true;
-        const refresh = () => {
-            if (document.visibilityState !== "visible") return;
-            fetch("/api/notifications/inbox?count=1", { credentials: "same-origin", cache: "no-store" })
-                .then((response) => response.ok ? response.json() : null)
-                .then((data) => { if (mounted && data) setUnread(Number(data.unread) || 0); })
-                .catch(() => {});
-        };
-        const onCount = (event: Event) => setUnread(Number((event as CustomEvent<number>).detail) || 0);
-        refresh();
-        window.addEventListener("focus", refresh);
-        window.addEventListener("artoro-inbox-count", onCount);
-        document.addEventListener("visibilitychange", refresh);
-        return () => {
-            mounted = false;
-            window.removeEventListener("focus", refresh);
-            window.removeEventListener("artoro-inbox-count", onCount);
-            document.removeEventListener("visibilitychange", refresh);
-        };
-    }, [user?.id]);
-
     const { language } = useLanguage();
     const ar = language === "ar";
     if (!usesMobileBottomNav(pathname)) {
@@ -58,16 +32,24 @@ export default function MobileBottomNav() {
     }
 
     return (
+        <>
+        <button id="mobile-site-menu-trigger" type="button" aria-haspopup="dialog" aria-controls="mobile-site-menu"
+            onClick={() => window.dispatchEvent(new Event("open-site-menu"))}
+            aria-label="Toggle menu"
+            className="fixed left-3 top-[calc(env(safe-area-inset-top,0px)+0.75rem)] z-[95] grid h-11 w-11 place-items-center rounded-full border border-zinc-200 bg-white/95 text-zinc-700 shadow-md backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/95 dark:text-zinc-200 md:hidden">
+            <Menu className="h-5 w-5" aria-hidden="true" />
+        </button>
         <nav className="mobile-bottom-nav fixed inset-x-0 bottom-0 z-[90] border-t border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950 md:hidden"
             aria-label={ar ? "التنقّل الرئيسي" : "Main navigation"} dir={ar ? "rtl" : "ltr"}>
             <div className="mx-auto grid max-w-lg grid-cols-5 gap-0.5 px-1 py-1">
                 {items.map(({ href, ar: labelAr, en, icon: Icon }) => {
                     const route = href.split(/[?#]/)[0];
-                    const selected = route === "/scanner/backtests" ? pathname === route && tab !== "similarity" && tab !== "backtests" : pathname === route;
-                    const notifications = route === "/profile/android-push";
+                    const hash = href.includes("#") ? href.slice(href.indexOf("#")) : "";
+                    const selected = route === "/scanner/backtests"
+                        ? pathname === route && tab !== "similarity" && tab !== "backtests"
+                        : pathname === route && (!hash || (typeof window !== "undefined" && window.location.hash === hash));
                     return (
                         <Link key={href} href={href} aria-current={selected ? "page" : undefined} prefetch={false}
-                            aria-label={notifications && unread > 0 ? (ar ? `الإشعارات، ${unread} غير مقروءة` : `Notifications, ${unread} unread`) : undefined}
                             onClick={(event) => {
                                 window.dispatchEvent(new Event("close-site-menu"));
                                 if (pathname !== "/profile" || !href.includes("#")) return;
@@ -79,23 +61,14 @@ export default function MobileBottomNav() {
                             className={`relative flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-0.5 text-center text-[10px] font-bold leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] ${selected ? "bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-300" : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"}`}>
                             <span className="relative">
                                 <Icon className="h-[19px] w-[19px]" aria-hidden="true" />
-                                {notifications && unread > 0 && <span aria-hidden="true" className="absolute -end-3 -top-2 min-w-4 rounded-full bg-rose-500 px-0.5 text-[9px] leading-4 text-white">{unread > 9 ? "9+" : unread}</span>}
                             </span>
                             <span>{ar ? labelAr : en}</span>
                             <NavigationProgress />
                         </Link>
                     );
                 })}
-                <button id="mobile-site-menu-trigger" type="button" aria-haspopup="dialog" aria-controls="mobile-site-menu"
-                    onClick={() => window.dispatchEvent(new Event("open-site-menu"))}
-                    aria-label={ar ? "المزيد" : "More"}
-                    className="relative flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-bold text-zinc-600 dark:text-zinc-300">
-                    <span className="relative">
-                        <Menu className="h-[19px] w-[19px]" aria-hidden />
-                    </span>
-                    {ar ? "المزيد" : "More"}
-                </button>
             </div>
         </nav>
+        </>
     );
 }

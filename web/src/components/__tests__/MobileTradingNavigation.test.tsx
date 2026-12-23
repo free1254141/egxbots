@@ -41,10 +41,10 @@ test("marks scanner paths as Opportunities and does not show member navigation i
     const view = render(<MobileBottomNav />);
     const nav = screen.getByRole("navigation", { name: "التنقّل الرئيسي" });
     expect(nav.getAttribute("dir")).toBe("rtl");
-    expect(within(nav).getAllByRole("link")).toHaveLength(4);
-    expect(within(nav).getAllByRole("link")[0].getAttribute("href")).toBe("/profile#account");
-    expect(within(nav).queryByRole("link", { name: "الرئيسية" })).toBeNull();
-    expect(within(nav).queryByRole("link", { name: "محفظتي" })).toBeNull();
+    expect(within(nav).getAllByRole("link")).toHaveLength(5);
+    expect(within(nav).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual([
+        "/", "/scanner/backtests?tab=bots", "/profile#portfolio", "/scanner/market", "/profile#account",
+    ]);
     expect(within(nav).getAllByRole("link", { name: "حسابي" })).toHaveLength(1);
     expect(within(nav).getByRole("link", { name: "الفرص" }).getAttribute("aria-current")).toBe("page");
     pathname.mockReturnValue("/admin/chat-verification");
@@ -52,14 +52,10 @@ test("marks scanner paths as Opportunities and does not show member navigation i
     expect(screen.queryByRole("navigation")).toBeNull();
 });
 
-test("technical scanner is not a trade and More opens the site menu", () => {
+test("technical scanner is not a trade", () => {
     jest.mocked(usePathname).mockReturnValue("/scanner/technical");
-    const open = jest.fn();
-    window.addEventListener("open-site-menu", open, { once: true });
     render(<MobileBottomNav />);
     expect(screen.getByRole("link", { name: "الفرص" }).hasAttribute("aria-current")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "المزيد" }));
-    expect(open).toHaveBeenCalledTimes(1);
 });
 
 test("More stays non-modal and closes from a navigation link, toggle or Escape", () => {
@@ -67,7 +63,7 @@ test("More stays non-modal and closes from a navigation link, toggle or Escape",
     jest.mocked(usePathname).mockReturnValue("/chat");
     render(<><MobileBottomNav /><Header /></>);
     const nav = screen.getByRole("navigation");
-    const more = within(nav).getByRole("button", { name: "المزيد" });
+    const more = screen.getByRole("button", { name: "Toggle menu" });
     const openMenu = () => {
         fireEvent.click(more);
         return screen.getByRole("dialog", { name: "المزيد" });
@@ -142,7 +138,7 @@ test("More shows the Android pilot link directly, even before sign-in", () => {
     try {
         jest.mocked(usePathname).mockReturnValue("/chat");
         render(<><MobileBottomNav /><Header /></>);
-        fireEvent.click(screen.getByRole("button", { name: "المزيد" }));
+        fireEvent.click(screen.getByRole("button", { name: "Toggle menu" }));
         const dialog = screen.getByRole("dialog", { name: "المزيد" });
         const pilot = within(dialog).getByRole("link", { name: "إشعارات التطبيق" });
         expect(pilot.getAttribute("href")).toBe("/profile/android-push");
@@ -164,7 +160,7 @@ test("More and the Android install dialog point to the same bundled APK", () => 
     window.matchMedia = jest.fn().mockReturnValue({ matches: false });
     try {
         render(<><MobileBottomNav /><Header /><PwaInstallPrompt /></>);
-        fireEvent.click(screen.getByRole("button", { name: "المزيد" }));
+        fireEvent.click(screen.getByRole("button", { name: "Toggle menu" }));
         const more = screen.getByRole("dialog", { name: "المزيد" });
         const apk = within(more).getByRole("link", { name: /تحميل ARTORO/ });
         expect(apk.getAttribute("href")).toBe(ANDROID_APK_URL);
@@ -185,44 +181,27 @@ test("More and the Android install dialog point to the same bundled APK", () => 
     }
 });
 
-test("Account stays selected inside the portfolio tab without a duplicate portfolio shortcut", () => {
+test("Portfolio tab selects المحفظة and account tab selects حسابي", () => {
     jest.mocked(usePathname).mockReturnValue("/profile");
     history.replaceState({}, "", "/profile#portfolio");
     try {
         render(<MobileBottomNav />);
         const nav = screen.getByRole("navigation");
-        expect(within(nav).getByRole("link", { name: "حسابي" }).getAttribute("aria-current")).toBe("page");
-        expect(within(nav).queryByRole("link", { name: "محفظتي" })).toBeNull();
+        expect(within(nav).getByRole("link", { name: "المحفظة" }).getAttribute("aria-current")).toBe("page");
+        expect(within(nav).getByRole("link", { name: "حسابي" }).hasAttribute("aria-current")).toBe(false);
     } finally {
         history.replaceState({}, "", "/");
     }
 });
 
-test("Notifications has a dedicated selected tab and its unread badge never appears on More", async () => {
-    jest.mocked(usePathname).mockReturnValue("/profile/android-push");
-    mockUser = { id: "A" };
-    const originalFetch = global.fetch;
-    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ unread: 12 }) });
-    try {
-        const view = render(<MobileBottomNav />);
-        const nav = screen.getByRole("navigation");
-        await act(async () => {
-            window.dispatchEvent(new CustomEvent("artoro-inbox-count", { detail: 12 }));
-        });
-        const notifications = within(nav).getByRole("link", { name: "الإشعارات، 12 غير مقروءة" });
-        expect(notifications.getAttribute("href")).toBe("/profile/android-push");
-        expect(notifications.getAttribute("aria-current")).toBe("page");
-        expect(within(notifications).getByText("9+")).toBeTruthy();
-        expect(within(within(nav).getByRole("button", { name: "المزيد" })).queryByText("9+")).toBeNull();
-        act(() => window.dispatchEvent(new CustomEvent("artoro-inbox-count", { detail: 0 })));
-        expect(within(nav).getByRole("link", { name: "الإشعارات" })).toBeTruthy();
-        act(() => window.dispatchEvent(new CustomEvent("artoro-inbox-count", { detail: 4 })));
-        mockUser = null;
-        view.rerender(<MobileBottomNav />);
-        expect(within(nav).queryByText("4")).toBeNull();
-        view.unmount();
-    } finally {
-        mockUser = null;
-        global.fetch = originalFetch;
-    }
+test("bottom nav has exactly the five main destinations, no notifications or More tab", () => {
+    jest.mocked(usePathname).mockReturnValue("/");
+    render(<MobileBottomNav />);
+    const nav = screen.getByRole("navigation");
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual([
+        "الرئيسية", "الفرص", "المحفظة", "السوق", "حسابي",
+    ]);
+    expect(within(nav).getByRole("link", { name: "الرئيسية" }).getAttribute("aria-current")).toBe("page");
+    expect(within(nav).queryByRole("link", { name: /الإشعارات/ })).toBeNull();
+    expect(within(nav).queryByRole("button", { name: "المزيد" })).toBeNull();
 });

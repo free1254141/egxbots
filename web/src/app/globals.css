@@ -1552,3 +1552,31 @@ html.dark .onboarding-example { background: #27230f; color: #fef9c3; }
   }
   .strategy-header-actions > * > span { overflow-wrap: anywhere; }
 }
+
+/* --- Mobile redesign: calmer phone layout, same identity --- */
+/* Secondary market tools collapse into <details> on phones; on desktop the
+   summary is hidden and the content is always shown. */
+@media (min-width: 768px) {
+  details.market-tools:not([open]) > *:not(summary),
+  details.mobile-collapse:not([open]) > *:not(summary) {
+    display: block;
+  }
+}
+details.market-tools > summary::-webkit-details-marker,
+details.mobile-collapse > summary::-webkit-details-marker {
+  display: none;
+}
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+/* Simpler phone chart: no grid noise, smaller axis labels. */
+@media (max-width: 767px) {
+  .market-chart-card .recharts-cartesian-grid {
+    display: none;
+  }
+  .market-chart-card .recharts-cartesian-axis-tick text {
+    font-size: 10px;
+  }
+  .market-shell {
+    padding-inline: 1rem;
+  }
+}

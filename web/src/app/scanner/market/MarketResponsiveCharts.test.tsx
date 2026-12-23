@@ -4,12 +4,12 @@ import { join } from "node:path";
 const source = readFileSync(join(__dirname, "MarketClient.tsx"), "utf8");
 
 test("index and correlation charts use mobile-first height and bounded axis labels", () => {
-    expect(source).toContain('p-3 sm:p-6 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]');
-    expect(source).toContain('h-[280px] sm:h-[380px] min-w-0 w-full touch-pan-y');
+    expect(source).toContain('p-3 sm:p-6 shadow-sm sm:shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]');
+    expect(source).toContain('h-[200px] sm:h-[380px] min-w-0 w-full touch-pan-y');
     expect(source).toContain('h-[240px] sm:h-[280px] min-w-0 w-full touch-pan-y');
-    expect(source).toContain("minTickGap={32}");
+    expect(source).toContain("minTickGap={48}");
     expect(source).toContain("tickCount={4}");
-    expect(source).toContain("width={56}");
+    expect(source).toContain("width={42}");
     expect(source).toContain('notation: "compact"');
 });
 

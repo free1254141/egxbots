@@ -1045,7 +1045,15 @@ export default function AIScannerPage() {
             {activeTab === "bots" && (
                 <div className="space-y-6">
                     {/* ── Telegram Notification Card ── */}
-                    {user && <TelegramNotificationCard />}
+                    {user && (
+                        <details className="mobile-collapse">
+                            <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
+                                {language === "ar" ? "تنبيهات تيليجرام" : "Telegram alerts"}
+                                <span aria-hidden="true">▾</span>
+                            </summary>
+                            <div className="mt-3 md:mt-0"><TelegramNotificationCard /></div>
+                        </details>
+                    )}
                     <RecommendationsTable hideTelegramToggle={true} />
                 </div>
             )}

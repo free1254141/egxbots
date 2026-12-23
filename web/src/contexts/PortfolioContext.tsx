@@ -134,6 +134,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         }
         const shouldFetchRoute =
           pathname === null ||
+          pathname === "/" ||
           pathname.startsWith("/profile") ||
           pathname.startsWith("/chat");
         if (!shouldFetchRoute) {
