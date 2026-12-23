@@ -82,7 +82,7 @@ const BARS_ALPHA = [
 export default function LandingClient() {
     const { user, signInWithGoogle } = useAuth();
     const { language } = useLanguage();
-    const { market, isSaudi, currencyLabel } = useMarket();
+    const { market, isSaudi, isQatar, isUae, currencyLabel } = useMarket();
     const { setIsOpen } = useChat();
     const isAr = language === "ar";
     const stats = isSaudi
@@ -90,7 +90,17 @@ export default function LandingClient() {
             { value: "260+", labelEn: "TASI Symbols", labelAr: "سهم سعودي", colorClass: "neobrutal-bg-yellow" },
             ...STATS.slice(1),
         ]
-        : STATS;
+        : isQatar
+            ? [
+                { value: "QSE", labelEn: "Qatar Exchange", labelAr: "بورصة قطر", colorClass: "neobrutal-bg-yellow" },
+                ...STATS.slice(1),
+            ]
+            : isUae
+                ? [
+                    { value: "DFM", labelEn: "Dubai & Abu Dhabi", labelAr: "دبي وأبوظبي", colorClass: "neobrutal-bg-yellow" },
+                    ...STATS.slice(1),
+                ]
+                : STATS;
 
     const [similarityScans, setSimilarityScans] = useState<any[]>([]);
     const [similarityLoading, setSimilarityLoading] = useState(true);
@@ -490,10 +500,18 @@ export default function LandingClient() {
                             {isAr
                                 ? isSaudi
                                     ? "منصة تحليل السوق السعودي والمصري بالذكاء الاصطناعي"
-                                    : "منصة تحليل البورصة المصرية بالذكاء الاصطناعي"
+                                    : isQatar
+                                        ? "منصة تحليل بورصة قطر بالذكاء الاصطناعي"
+                                        : isUae
+                                            ? "منصة تحليل أسواق الإمارات بالذكاء الاصطناعي"
+                                            : "منصة تحليل البورصة المصرية بالذكاء الاصطناعي"
                                 : isSaudi
                                     ? "Saudi Tadawul (TASI) Analysis Powered by AI"
-                                    : "EGX Stock Analysis Powered by AI"}
+                                    : isQatar
+                                        ? "Qatar Stock Exchange (QSE) Analysis Powered by AI"
+                                        : isUae
+                                            ? "UAE Markets (DFM & ADX) Analysis Powered by AI"
+                                            : "EGX Stock Analysis Powered by AI"}
                         </span>
                     </div>
 
@@ -511,7 +529,7 @@ export default function LandingClient() {
                             />
                         </div>
                         <h1 className="text-4xl sm:text-6xl md:text-8xl font-black tracking-tighter text-black dark:text-white uppercase drop-shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:drop-shadow-[4px_4px_0px_rgba(255,255,255,0.15)]">
-                            {isSaudi ? "TASI BOTS" : "EGX BOTS"}
+                            {isSaudi ? "TASI BOTS" : isQatar ? "QSE BOTS" : isUae ? "UAE BOTS" : "EGX BOTS"}
                         </h1>
                     </div>
 
@@ -540,9 +558,17 @@ export default function LandingClient() {
                             ? (isAr
                                 ? "منصة واحدة لفهم السوق السعودي (تداول تاسي): تقييم يومي للفرص، ماسح فني قابل للتخصيص، ونتائج تاريخية تساعدك على اتخاذ قرار واعٍ."
                                 : "One place to understand the Saudi market (Tadawul TASI): daily opportunity rankings, a configurable technical scanner, and historical results for more informed decisions.")
-                            : (isAr
-                                ? "منصة واحدة لفهم السوق المصري: تقييم يومي للفرص، ماسح فني قابل للتخصيص، ونتائج تاريخية تساعدك على اتخاذ قرار واعٍ."
-                                : "One place to understand the Egyptian market: daily opportunity rankings, a configurable technical scanner, and historical results for more informed decisions.")}
+                            : isQatar
+                                ? (isAr
+                                    ? "منصة واحدة لمتابعة بورصة قطر (QSE): إفصاحات الشركات ملخصة بالذكاء الاصطناعي، وشات تحليلي يرد على أسئلتك عن الأسهم القطرية."
+                                    : "One place to follow the Qatar Stock Exchange (QSE): AI-summarized company disclosures and an analytical chat for your Qatari stock questions.")
+                                : isUae
+                                    ? (isAr
+                                        ? "منصة واحدة لمتابعة أسواق الإمارات (دبي DFM وأبوظبي ADX): إفصاحات الشركات ملخصة بالذكاء الاصطناعي، وشات تحليلي يرد على أسئلتك عن الأسهم الإماراتية."
+                                        : "One place to follow UAE markets (Dubai DFM & Abu Dhabi ADX): AI-summarized company disclosures and an analytical chat for your UAE stock questions.")
+                                    : (isAr
+                                        ? "منصة واحدة لفهم السوق المصري: تقييم يومي للفرص، ماسح فني قابل للتخصيص، ونتائج تاريخية تساعدك على اتخاذ قرار واعٍ."
+                                        : "One place to understand the Egyptian market: daily opportunity rankings, a configurable technical scanner, and historical results for more informed decisions.")}
                     </p>
 
                     <div className="landing-fade-up landing-delay-4 mb-12 flex flex-wrap items-center justify-center gap-2.5 px-4 text-xs sm:text-sm font-black text-black">
@@ -608,7 +634,11 @@ export default function LandingClient() {
                                 : `${proof.win_rate}% win rate across ${proof.closed.toLocaleString("en-US")} closed picks — real, refreshed daily`)
                             : isSaudi
                                 ? (isAr ? "بيانات حقيقية محدثة يومياً من السوق السعودي (تاسي)" : "Real Saudi market data (TASI), refreshed daily")
-                                : (isAr ? "بيانات حقيقية محدثة يومياً من السوق المصري" : "Real Egyptian market data, refreshed daily")}
+                                : isQatar
+                                    ? (isAr ? "إفصاحات بورصة قطر ملخصة ومحدثة يومياً" : "Qatar Stock Exchange disclosures, summarized and refreshed daily")
+                                    : isUae
+                                        ? (isAr ? "إفصاحات أسواق الإمارات ملخصة ومحدثة يومياً" : "UAE market disclosures, summarized and refreshed daily")
+                                        : (isAr ? "بيانات حقيقية محدثة يومياً من السوق المصري" : "Real Egyptian market data, refreshed daily")}
                     </p>
 
                     {/* Interactive AI Chatbot Spotlight Feature Banner */}
@@ -622,7 +652,11 @@ export default function LandingClient() {
                                 <h3 className="text-2xl sm:text-4xl font-black text-black tracking-tight leading-tight">
                                     {isSaudi
                                         ? (isAr ? "🤖 شات بوت تفاعلي حقيقي للسوق السعودي (وليس إشارات جافة فقط)" : "🤖 Real Interactive AI Chatbot for Saudi TASI (Not Just Static Signals)")
-                                        : (isAr ? "🤖 شات بوت تفاعلي حقيقي للبورصة المصرية (وليس إشارات جافة فقط)" : "🤖 Real Interactive AI Chatbot (Not Just Static Signals)")}
+                                        : isQatar
+                                            ? (isAr ? "🤖 شات بوت تفاعلي حقيقي لبورصة قطر (وليس إشارات جافة فقط)" : "🤖 Real Interactive AI Chatbot for Qatar QSE (Not Just Static Signals)")
+                                            : isUae
+                                                ? (isAr ? "🤖 شات بوت تفاعلي حقيقي لأسواق الإمارات (وليس إشارات جافة فقط)" : "🤖 Real Interactive AI Chatbot for UAE Markets (Not Just Static Signals)")
+                                                : (isAr ? "🤖 شات بوت تفاعلي حقيقي للبورصة المصرية (وليس إشارات جافة فقط)" : "🤖 Real Interactive AI Chatbot (Not Just Static Signals)")}
                                 </h3>
                                 <p className="text-sm sm:text-base font-bold text-zinc-900 leading-relaxed">
                                     {isSaudi
