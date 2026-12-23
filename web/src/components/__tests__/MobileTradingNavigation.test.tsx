@@ -41,9 +41,9 @@ test("marks scanner paths as Opportunities and does not show member navigation i
     const view = render(<MobileBottomNav />);
     const nav = screen.getByRole("navigation", { name: "التنقّل الرئيسي" });
     expect(nav.getAttribute("dir")).toBe("rtl");
-    expect(within(nav).getAllByRole("link")).toHaveLength(3);
+    expect(within(nav).getAllByRole("link")).toHaveLength(4);
     expect(within(nav).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual([
-        "/profile#account", "/scanner/backtests?tab=bots", "/scanner/market",
+        "/", "/profile#account", "/scanner/backtests?tab=bots", "/scanner/market",
     ]);
     expect(within(nav).getByRole("button", { name: "المزيد" })).not.toBeNull();
     expect(within(nav).getAllByRole("link", { name: "حسابي" })).toHaveLength(1);
@@ -198,15 +198,15 @@ test("account tab selects حسابي on profile hashes", () => {
     }
 });
 
-test("bottom nav: account first, More far left, no home or portfolio tab", () => {
+test("bottom nav: home first, More far left, no portfolio tab", () => {
     jest.mocked(usePathname).mockReturnValue("/");
     render(<MobileBottomNav />);
     const nav = screen.getByRole("navigation");
     expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual([
-        "حسابي", "الفرص", "السوق",
+        "الرئيسية", "حسابي", "الفرص", "السوق",
     ]);
-    expect(within(nav).queryByRole("link", { name: "الرئيسية" })).toBeNull();
+    expect(within(nav).getByRole("link", { name: "الرئيسية" }).getAttribute("aria-current")).toBe("page");
     expect(within(nav).queryByRole("link", { name: "المحفظة" })).toBeNull();
     const slots = Array.from(nav.querySelectorAll("a,button")).map((el) => el.textContent);
-    expect(slots).toEqual(["حسابي", "الفرص", "السوق", "المزيد"]);
+    expect(slots).toEqual(["الرئيسية", "حسابي", "الفرص", "السوق", "المزيد"]);
 });

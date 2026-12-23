@@ -26,7 +26,7 @@ interface UserNotificationRow {
   } | null;
 }
 
-export default function NotificationBell({ inDrawer = false, onNavigate }: { inDrawer?: boolean; onNavigate?: () => void } = {}) {
+export default function NotificationBell({ inDrawer = false, floating = false, onNavigate }: { inDrawer?: boolean; floating?: boolean; onNavigate?: () => void } = {}) {
   const { user } = useAuth();
   const { language } = useLanguage();
   const isAr = language === "ar";
@@ -176,20 +176,22 @@ export default function NotificationBell({ inDrawer = false, onNavigate }: { inD
   };
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className={floating ? "fixed left-4 top-[max(1rem,env(safe-area-inset-top))] z-[95] md:hidden" : "relative"}>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-label={isAr ? "الإشعارات وتوزيعات الكوبونات" : "Notifications & Dividends"}
         title={isAr ? "إشعارات المحفظة والكوبونات" : "Portfolio & Dividend Notifications"}
-        className={`relative flex items-center justify-center rounded-xl transition-all cursor-pointer ${inDrawer ? "min-h-11 w-full gap-2 px-3 text-sm font-bold" : "h-9 w-9"} ${
-          open
+        className={`relative flex items-center justify-center transition-all cursor-pointer ${floating ? "h-11 w-11 rounded-full border-2 border-black bg-[#FFE600] text-black shadow-[2px_2px_0px_rgba(0,0,0,1)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none" : `rounded-xl ${inDrawer ? "min-h-11 w-full gap-2 px-3 text-sm font-bold" : "h-9 w-9"}`} ${
+          !floating && open
             ? "bg-[#FFE600] text-black shadow-[0_0_16px_rgba(255,230,0,0.35)]"
-            : "app-icon-button hover:text-white"
+            : !floating
+              ? "app-icon-button hover:text-white"
+              : ""
         }`}
       >
-        <Bell className="w-4 h-4 shrink-0" aria-hidden="true" />
+        <Bell className={`${floating ? "w-5 h-5" : "w-4 h-4"} shrink-0`} aria-hidden="true" />
         {inDrawer && <span>{isAr ? "الإشعارات" : "Notifications"}</span>}
         {unreadCount > 0 && (
           <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-emerald-500 text-black text-[10px] font-black flex items-center justify-center leading-none ring-2 ring-zinc-950">
@@ -201,7 +203,7 @@ export default function NotificationBell({ inDrawer = false, onNavigate }: { inD
       {open && (
         <div
           dir={isAr ? "rtl" : "ltr"}
-          className={`${inDrawer ? "relative mt-2 w-full" : "fixed sm:absolute top-16 sm:top-full right-3 sm:right-0 sm:mt-2.5 w-[calc(100vw-1.5rem)] sm:w-[390px]"} rounded-2xl border border-zinc-200 dark:border-zinc-700/90 bg-white dark:bg-[#0d1117] shadow-[0_24px_60px_rgba(0,0,0,0.55)] z-[80] overflow-hidden animate-in fade-in zoom-in-95 duration-150`}
+          className={`${inDrawer ? "relative mt-2 w-full" : floating ? "fixed left-3 top-[calc(max(1rem,env(safe-area-inset-top))+3.5rem)] w-[calc(100vw-1.5rem)] max-w-[390px]" : "fixed sm:absolute top-16 sm:top-full right-3 sm:right-0 sm:mt-2.5 w-[calc(100vw-1.5rem)] sm:w-[390px]"} rounded-2xl border border-zinc-200 dark:border-zinc-700/90 bg-white dark:bg-[#0d1117] shadow-[0_24px_60px_rgba(0,0,0,0.55)] z-[80] overflow-hidden animate-in fade-in zoom-in-95 duration-150`}
         >
           {/* Top Accent Bar */}
           <div className="h-1 w-full bg-gradient-to-r from-emerald-500 via-[#FFE600] to-amber-500" />

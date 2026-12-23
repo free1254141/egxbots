@@ -16,10 +16,11 @@ export function strategyFromTab(tab: string | null): TradeStrategy {
     return "medium_swings";
 }
 
-export default function TradeStrategyTabs({ selected, isAr, onSelect }: {
+export default function TradeStrategyTabs({ selected, isAr, onSelect, counts }: {
     selected: TradeStrategy;
     isAr: boolean;
     onSelect: (strategy: TradeStrategy) => void;
+    counts?: Partial<Record<TradeStrategy, number | null>>;
 }) {
     return (
         <div dir={isAr ? "rtl" : "ltr"} className="min-w-0 rounded-2xl border border-zinc-200 bg-white p-1.5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950 sm:p-2">
@@ -33,6 +34,11 @@ export default function TradeStrategyTabs({ selected, isAr, onSelect }: {
                                 <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                                 {isAr ? ar : en}
                                 {"beta" in extra && <span className="rounded bg-zinc-800 px-1 py-0.5 text-[8px] leading-none text-white dark:bg-zinc-200 dark:text-zinc-900">BETA</span>}
+                                {typeof counts?.[id] === "number" && (
+                                    <span className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-black leading-none ${counts[id] ? "bg-emerald-500 text-white" : "bg-zinc-300 text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200"}`} aria-label={isAr ? `${counts[id]} توصية نشطة` : `${counts[id]} active recommendations`}>
+                                        {counts[id]}
+                                    </span>
+                                )}
                             </span>
                             <span className="text-[10px] font-semibold leading-tight opacity-80 sm:text-xs">{isAr ? timeAr : timeEn}</span>
                         </button>

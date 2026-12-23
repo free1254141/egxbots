@@ -1586,3 +1586,45 @@ details.mobile-collapse > summary::-webkit-details-marker {
     padding-inline: 1rem;
   }
 }
+
+/* Phone opportunities: trades first. The big yellow strategy banner
+   collapses to its action buttons; definition and stats open as dialogs. */
+@media (max-width: 767px) {
+  .strategy-banner {
+    border-width: 2px;
+    box-shadow: none;
+    border-radius: 1rem;
+  }
+  .strategy-banner > div:first-child {
+    padding: 0.65rem;
+    gap: 0.5rem;
+  }
+  .strategy-banner > div:first-child > div:first-child {
+    display: none;
+  }
+  #medium-strategy-definition,
+  #short-strategy-definition,
+  #fast-strategy-definition {
+    position: fixed;
+    inset: 4.5rem 0.75rem 6rem;
+    z-index: 120;
+    overflow-y: auto;
+    border: 2px solid #000;
+    border-radius: 1.25rem;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  }
+  details.stats-collapse[open] > .strategy-kpis {
+    position: fixed;
+    inset: auto 0.75rem 6rem;
+    z-index: 120;
+    max-height: 70vh;
+    overflow-y: auto;
+    border-radius: 1.25rem;
+    background: #fff;
+    padding: 0.75rem;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  }
+  .dark details.stats-collapse[open] > .strategy-kpis {
+    background: #09090b;
+  }
+}

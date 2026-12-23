@@ -604,8 +604,18 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
 
   return (
     <div className="space-y-6 w-full" dir="ltr">
-      {/* ── 1. TOP NEO-BRUTALIST HEADER BANNER & COLLAPSIBLE METHODOLOGY GUIDE ── */}
-      <div className="border-4 border-black dark:border-white bg-[#FFE600] text-black shadow-[6px_6px_0px_#000] dark:shadow-[6px_6px_0px_#fff] overflow-hidden">
+{/* Compact phone summary first: active count incl. empty state. */}
+      {!loading && (
+        <section aria-label={isAr ? "خلاصة النظام اللحظي" : "intraday system summary"} className="rounded-2xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950 md:hidden" dir={isAr ? "rtl" : "ltr"}>
+          <p className="text-sm font-black text-black dark:text-white">
+            {activeSignals.length === 0
+              ? (isAr ? "لا توجد توصية نشطة حاليًا في النظام اللحظي" : "No active recommendation in the intraday system right now")
+              : (isAr ? `${activeSignals.length} توصية نشطة في النظام اللحظي` : `${activeSignals.length} active intraday-system recommendations`)}
+          </p>
+        </section>
+      )}
+            {/* ── 1. TOP NEO-BRUTALIST HEADER BANNER & COLLAPSIBLE METHODOLOGY GUIDE ── */}
+      <div className="strategy-banner border-4 border-black dark:border-white bg-[#FFE600] text-black shadow-[6px_6px_0px_#000] dark:shadow-[6px_6px_0px_#fff] overflow-hidden">
         <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -786,7 +796,12 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
 
       {/* ── 3. TOP 4 SPOTLIGHT KPI CARDS (Neo-Brutalist Grid - Consistent across Medium, Short & Fast) ── */}
       {viewMode !== "calendar" && (
-        <div className="strategy-kpis grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <details className="mobile-collapse stats-collapse">
+          <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
+            {isAr ? "الإحصائيات" : "Statistics"}
+            <span aria-hidden="true">▾</span>
+          </summary>
+          <div className="strategy-kpis mt-3 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 md:mt-0">
           {/* Card 1: Profit Factor */}
           <div className="p-4 border-4 border-black dark:border-white bg-white dark:bg-zinc-950 shadow-[4px_4px_0px_#000] dark:shadow-[4px_4px_0px_#fff]">
             <div className="flex items-center justify-between mb-2">
@@ -880,6 +895,7 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
             </p>
           </div>
         </div>
+        </details>
       )}
 
       {/* ── 4. SMART FILTER TOOLBAR (For Active / Closed / All Views) ── */}

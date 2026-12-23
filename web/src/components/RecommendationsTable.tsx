@@ -20,6 +20,7 @@ import type { CustomMarker } from "./TradingViewChart";
 import type { Candle } from "@/lib/indicators";
 import RecommendationCalendar from "./RecommendationCalendar";
 import ShortSwingsTab from "./ShortSwingsTab";
+import { requestShortSwings } from "@/lib/short-swings-client";
 import FastScannerTab from "./FastScannerTab";
 import TradeStrategyTabs, { strategyFromTab, type TradeStrategy } from "./TradeStrategyTabs";
 import SystemsComparisonTab from "./SystemsComparisonTab";
@@ -717,6 +718,32 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
             totalCount: items.length
         };
     }, [recommendations, shariaOnly]);
+
+    // Active counts for the other strategies, so the tab that actually has
+    // a recommendation is visible (and opened first when medium is empty).
+    const [strategyCounts, setStrategyCounts] = useState<{ short_swings: number | null; fast_scanner: number | null }>({ short_swings: null, fast_scanner: null });
+    const autoPickedStrategyRef = useRef(false);
+    useEffect(() => {
+        if (limit !== Infinity || (isLandingPage && !user) || authLoading) return;
+        let active = true;
+        const marketParam = isSaudi ? "tasi" : "egx";
+        requestShortSwings(user?.id || "anonymous", false, marketParam)
+            .then((data) => { if (active) setStrategyCounts((prev) => ({ ...prev, short_swings: data.active_trades?.length ?? data.total_active ?? 0 })); })
+            .catch(() => {});
+        fetch(`/api/user/scanner-alerts?market=${marketParam}`, { cache: "no-store" })
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => { if (active && data?.ok) setStrategyCounts((prev) => ({ ...prev, fast_scanner: Array.isArray(data.active_signals) ? data.active_signals.length : 0 })); })
+            .catch(() => {});
+        return () => { active = false; };
+    }, [limit, isLandingPage, user?.id, authLoading, isSaudi]);
+    useEffect(() => {
+        if (autoPickedStrategyRef.current || tabParam || recsLoading) return;
+        if (tabCounts.activeCount > 0) { autoPickedStrategyRef.current = true; return; }
+        if (strategyCounts.short_swings === null || strategyCounts.fast_scanner === null) return;
+        autoPickedStrategyRef.current = true;
+        if (strategyCounts.short_swings > 0) setMainTab("short_swings");
+        else if (strategyCounts.fast_scanner > 0) setMainTab("fast_scanner");
+    }, [tabParam, recsLoading, tabCounts.activeCount, strategyCounts]);
 
     const isProView = Boolean(user && hasProAccess);
     const isAnonymousView = !user;
@@ -2333,7 +2360,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
             {limit === Infinity && (!isLandingPage || user) && (
                 <div className="mobile-strategy-bar sticky top-[var(--header-offset,68px)] z-40 min-w-0 md:hidden">
-                    <TradeStrategyTabs selected={mainTab} isAr={isAr} onSelect={selectStrategy} />
+                    <TradeStrategyTabs selected={mainTab} isAr={isAr} onSelect={selectStrategy} counts={{ medium_swings: recsLoading ? null : tabCounts.activeCount, short_swings: strategyCounts.short_swings, fast_scanner: strategyCounts.fast_scanner }} />
                 </div>
             )}
 
@@ -2476,7 +2503,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                     )}
                     {/* ── 1. COLLAPSIBLE DEFINITION & METHODOLOGY BANNER (Matching Short & Fast Swings) ── */}
                     {limit === Infinity && (!isLandingPage || user) && (
-                        <div className="border-4 border-black dark:border-white bg-[#FFE600] text-black shadow-[6px_6px_0px_#000] dark:shadow-[6px_6px_0px_#fff] overflow-hidden">
+                        <div className="strategy-banner border-4 border-black dark:border-white bg-[#FFE600] text-black shadow-[6px_6px_0px_#000] dark:shadow-[6px_6px_0px_#fff] overflow-hidden">
                             <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                                 <div className="space-y-2">
                                     <div className="flex flex-wrap items-center gap-2">
@@ -2725,9 +2752,9 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
                     {/* Performance Summary Cards (Neo-Brutalist 4 KPI Cards - Consistent across Medium, Short & Fast) */}
                     {limit === Infinity && (!isLandingPage || user) && activeTab !== "analytics" && (
-                        <details className="mobile-collapse">
+                        <details className="mobile-collapse stats-collapse">
                             <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
-                                {isAr ? "أرقام وتحليلات النظام" : "System numbers & analytics"}
+                                {isAr ? "الإحصائيات" : "Statistics"}
                                 <span aria-hidden="true">▾</span>
                             </summary>
                         <div className="strategy-kpis mt-3 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 md:mt-0">

@@ -2,13 +2,15 @@
 
 import Link, { useLinkStatus } from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { BarChart3, Globe, Menu, UserRound } from "lucide-react";
+import { BarChart3, Globe, Home, Menu, UserRound } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { usesMobileBottomNav } from "@/lib/mobile-navigation";
+import NotificationBell from "@/components/NotificationBell";
 
-// Four slots: account first (portfolio lives inside it), opportunities,
-// market, and More (the full site menu) at the far left in RTL.
+// Five slots: home first, account (portfolio lives inside it),
+// opportunities, market, and More at the far left in RTL.
 const items = [
+    { href: "/", ar: "الرئيسية", en: "Home", icon: Home },
     { href: "/profile#account", ar: "حسابي", en: "Account", icon: UserRound },
     { href: "/scanner/backtests?tab=bots", ar: "الفرص", en: "Opportunities", icon: BarChart3 },
     { href: "/scanner/market", ar: "السوق", en: "Market", icon: Globe },
@@ -30,9 +32,12 @@ export default function MobileBottomNav() {
     }
 
     return (
+        <>
+        {/* Floating notifications button, top-left of the phone app */}
+        <NotificationBell floating />
         <nav className="mobile-bottom-nav fixed inset-x-0 bottom-0 z-[90] border-t border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950 md:hidden"
             aria-label={ar ? "التنقّل الرئيسي" : "Main navigation"} dir={ar ? "rtl" : "ltr"}>
-            <div className="mx-auto grid max-w-lg grid-cols-4 gap-0.5 px-1 py-1">
+            <div className="mx-auto grid max-w-lg grid-cols-5 gap-0.5 px-1 py-1">
                 {items.map(({ href, ar: labelAr, en, icon: Icon }) => {
                     if (!href) {
                         return (
@@ -69,5 +74,6 @@ export default function MobileBottomNav() {
                 })}
             </div>
         </nav>
+        </>
     );
 }

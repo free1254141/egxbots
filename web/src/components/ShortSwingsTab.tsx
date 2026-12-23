@@ -677,8 +677,18 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
 
   return (
     <div className="space-y-6 w-full" dir="ltr">
-      {/* ── 1. COLLAPSIBLE GUIDE & SYSTEMS COMPARISON ── */}
-      <div className="border-4 border-black dark:border-white bg-[#FFE600] text-black shadow-[6px_6px_0px_#000] dark:shadow-[6px_6px_0px_#fff] overflow-hidden">
+{/* Compact phone summary first: active count incl. empty state. */}
+      {!loading && (
+        <section aria-label={isAr ? "خلاصة النظام القصير" : "short system summary"} className="rounded-2xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950 md:hidden" dir={isAr ? "rtl" : "ltr"}>
+          <p className="text-sm font-black text-black dark:text-white">
+            {activeTrades.length === 0
+              ? (isAr ? "لا توجد توصية نشطة حاليًا في النظام القصير" : "No active recommendation in the short system right now")
+              : (isAr ? `${activeTrades.length} توصية نشطة في النظام القصير` : `${activeTrades.length} active short-system recommendations`)}
+          </p>
+        </section>
+      )}
+            {/* ── 1. COLLAPSIBLE GUIDE & SYSTEMS COMPARISON ── */}
+      <div className="strategy-banner border-4 border-black dark:border-white bg-[#FFE600] text-black shadow-[6px_6px_0px_#000] dark:shadow-[6px_6px_0px_#fff] overflow-hidden">
         {/* Header Bar */}
         <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-2">
@@ -952,7 +962,12 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
 
       {/* ── 5. KEY SYSTEM KPIs (Neo-Brutalist Grid - Hidden on Calendar to avoid duplicate stats) ── */}
       {viewMode !== "calendar" && (
-        <div className="strategy-kpis grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <details className="mobile-collapse stats-collapse">
+          <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
+            {isAr ? "الإحصائيات" : "Statistics"}
+            <span aria-hidden="true">▾</span>
+          </summary>
+          <div className="strategy-kpis mt-3 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 md:mt-0">
           {/* KPI 1 */}
           <div className="p-4 border-4 border-black dark:border-white bg-white dark:bg-zinc-950 shadow-[4px_4px_0px_#000] dark:shadow-[4px_4px_0px_#fff]">
             <div className="flex items-center justify-between mb-2">
@@ -1017,6 +1032,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
             </p>
           </div>
         </div>
+        </details>
       )}
 
       {/* ── 6. VIEW 1: TRADING CALENDAR (تقويم الصفقات) ── */}
