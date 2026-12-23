@@ -163,10 +163,10 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       ? `آخر سعر إغلاق ${lastClose.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${currencyAr}${lastDate ? ` (${lastDate})` : ""}. `
       : "";
   const description = isCommodities
-    ? `${pricePart}سعر إغلاق ${nameAr} (${symbol}) والتحليل الفني ومستويات الدعم والمقاومة بحسب آخر بيانات متاحة.`
+    ? `${pricePart}سعر ${nameAr} (${symbol}) اليوم: التحليل الفني ومستويات الدعم والمقاومة والسعر العادل التقديري.`
     : isSaudi
-      ? `${pricePart}سعر سهم ${nameAr} اليوم (${symbol} تداول - تاسي ${symbol}): آخر سعر إغلاق وبيانات التحليل الفني ومستويات الدعم والمقاومة لسهم ${shortAr} في السوق السعودي بحسب آخر بيانات متاحة.`
-      : `${pricePart}تعرف على سعر سهم ${nameAr} (${symbol}${nameEn !== symbol ? ` - ${nameEn}` : ""}) في ${marketAr}: بيانات الإغلاق ومستويات الدعم والمقاومة بحسب آخر بيانات متاحة.`;
+      ? `${pricePart}سعر سهم ${nameAr} اليوم (${symbol} تداول - تاسي): التحليل الفني ونقاط الدعم والمقاومة والسعر العادل التقديري لسهم ${shortAr} في السوق السعودي.`
+      : `${pricePart}سعر سهم ${nameAr} (${symbol}${nameEn !== symbol ? ` - ${nameEn}` : ""}) اليوم في ${marketAr}: التحليل الفني ونقاط الدعم والمقاومة والسعر العادل التقديري.`;
 
   return {
     title: useAbsoluteTitle ? { absolute: title } : title,
@@ -383,8 +383,24 @@ export default async function StockDetailPage({ params }: PageProps) {
         "name": `سعر وتحليل سهم ${nameAr} (${symbol})`,
         "url": `https://egxbots.com/stocks/${canonicalSlug}`,
         ...(priceDate ? { dateModified: priceDate } : {}),
-        "description": `سعر إغلاق ومستويات الدعم والمقاومة والتحليل الفني لسهم ${nameAr} (${symbol}) في ${marketLabelAr}.`,
+        "description": `آخر سعر إغلاق والتحليل الفني ونقاط الدعم والمقاومة والسعر العادل التقديري لسهم ${nameAr} (${symbol}) في ${marketLabelAr}.`,
         "publisher": { "@type": "Organization", "name": "EGX BOTS", "url": "https://egxbots.com" }
+      },
+      {
+        "@type": "Dataset",
+        "name": `بيانات سهم ${nameAr} (${symbol})`,
+        "description": `آخر سعر إغلاق ونقاط الدعم والمقاومة ومؤشرات التحليل الفني لسهم ${nameAr} (${symbol}) في ${marketLabelAr}، لأغراض البحث والتعليم.`,
+        "url": `https://egxbots.com/stocks/${canonicalSlug}`,
+        ...(priceDate ? { "temporalCoverage": String(priceDate).slice(0, 10) } : {}),
+        "creator": { "@type": "Organization", "name": "EGX BOTS", "url": "https://egxbots.com" },
+        "variableMeasured": [
+          ...(Number.isFinite(lastPriceVal) && lastPriceVal > 0 ? [{ "@type": "PropertyValue", "name": "آخر سعر إغلاق", "value": lastPriceVal, "unitText": currencyNameAr }] : []),
+          ...(hasPivot ? [
+            { "@type": "PropertyValue", "name": "الدعم S1", "value": Number(pivotS1.toFixed(2)), "unitText": currencyNameAr },
+            { "@type": "PropertyValue", "name": "المقاومة R1", "value": Number(pivotR1.toFixed(2)), "unitText": currencyNameAr },
+          ] : []),
+          ...(Number.isFinite(rsiVal) && rsiVal > 0 ? [{ "@type": "PropertyValue", "name": "RSI(14)", "value": Number(rsiVal.toFixed(1)) }] : []),
+        ]
       },
       {
         "@type": "FAQPage",
@@ -414,7 +430,7 @@ export default async function StockDetailPage({ params }: PageProps) {
             "name": `كيف يُحسب السعر العادل لسهم ${nameAr} (${symbol})؟`,
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": `عبر دمج مضاعفات الربحية والقيمة الدفترية والسيولة التاريخية إحصائياً لأغراض البحث والدراسة.`
+              "text": `يُقدَّر إحصائياً من مضاعفات الربحية والقيمة الدفترية والسيولة التاريخية لأغراض البحث والتعليم${Number(fund.peRatio ?? fund.pe_ratio) > 0 ? `؛ مكرر الربحية الحالي ${Number(fund.peRatio ?? fund.pe_ratio).toFixed(1)}` : ""}${Number(fund.pbRatio ?? fund.pb_ratio) > 0 ? ` ومضاعف القيمة الدفترية ${Number(fund.pbRatio ?? fund.pb_ratio).toFixed(2)}` : ""}.`
             }
           },
           ...(latestDisc ? [{

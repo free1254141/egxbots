@@ -183,7 +183,8 @@ export default function RootLayout({
                   const ua = navigator.userAgent || '';
                   const ref = document.referrer || '';
                   const q = window.location.search || '';
-                  if (/Android/i.test(ua) || ref.indexOf('android-app://com.egxbots.artoro') === 0 || /[?&]source=twa(?:&|$)/.test(q)) {
+                  var isCrawler = /bot|googlebot|crawler|spider|bingbot|yandex|duckduckbot|slurp|lighthouse|pagespeed/i.test(ua);
+                  if (!isCrawler && (/Android/i.test(ua) || ref.indexOf('android-app://com.egxbots.artoro') === 0 || /[?&]source=twa(?:&|$)/.test(q))) {
                     document.documentElement.classList.add('artoro-android');
                   }
                 } catch (e) {}

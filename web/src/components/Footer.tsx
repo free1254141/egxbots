@@ -19,10 +19,13 @@ export default function Footer() {
   useEffect(() => {
     try {
       const ua = navigator.userAgent || "";
-      const inAndroid = /Android/i.test(ua)
+      // Googlebot Smartphone's UA contains "Android" — never hide the
+      // footer (and its internal links) from search crawlers.
+      const isCrawler = /bot|googlebot|crawler|spider|bingbot|yandex|duckduckbot|slurp|lighthouse|pagespeed/i.test(ua);
+      const inAndroid = !isCrawler && (/Android/i.test(ua)
         || document.documentElement.classList.contains("artoro-android")
         || (document.referrer || "").startsWith("android-app://com.egxbots.artoro")
-        || /[?&]source=twa(?:&|$)/.test(window.location.search || "");
+        || /[?&]source=twa(?:&|$)/.test(window.location.search || ""));
       if (inAndroid) setHiddenOnAndroid(true);
     } catch {
       // Keep the desktop footer if detection is unavailable.
