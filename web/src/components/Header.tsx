@@ -8,10 +8,11 @@ import { useTheme } from "@/contexts/ThemeContext";
 import {
     Globe, BarChart2, Brain, Activity, Menu, X, User, ChevronDown, BadgeDollarSign,
     Search, Loader2, Sun, Moon, TrendingUp, Heart, Bot, FileText, Wallet, Sparkles, HelpCircle, Bell, Download,
-    ExternalLink
+    ExternalLink, Headphones
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
+import { useOptionalSupportChat } from "@/contexts/SupportChatContext";
 import { useMarket, type MarketMode } from "@/contexts/MarketContext";
 import { POPULAR_TASI_STOCKS, SAUDI_STOCK_NAMES_AR, isSaudiSymbol } from "@/lib/saudi-stocks";
 import { CANONICAL_STOCK_NAMES } from "@/lib/ai/stock-names";
@@ -397,6 +398,7 @@ export default function Header() {
     const { market, setMarket, isSaudi, isUae, isGccChatOnly, country, exchange } = useMarket();
     const { theme, toggleTheme } = useTheme();
     const { user, signOut } = useAuth();
+    const hasVipSupport = Boolean(useOptionalSupportChat()?.isPro);
     const pathname = usePathname();
     const searchParams = useSearchParams();
     const router = useRouter();
@@ -649,17 +651,15 @@ export default function Header() {
                                 {language === "ar" ? "تحميل ARTORO لأندرويد (APK)" : "Download ARTORO for Android (APK)"}
                             </a>
 
-                            {process.env.NEXT_PUBLIC_ARTORO_PUSH_PILOT === "1" && (
-                                <Link
-                                    href="/profile/android-push"
-                                    prefetch={false}
-                                    onClick={() => setMobileMenuOpen(false)}
-                                    className="mx-3 mb-2 mt-3 flex min-h-11 items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-sm font-bold text-amber-800 dark:text-amber-300"
-                                >
-                                    <Bell size={17} aria-hidden="true" />
-                                    {language === "ar" ? "الإشعارات" : "Notifications"}
-                                </Link>
-                            )}
+                            <Link
+                                href="/profile/android-push"
+                                prefetch={false}
+                                onClick={() => setMobileMenuOpen(false)}
+                                className="mx-3 mb-2 mt-3 flex min-h-11 items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-sm font-bold text-amber-800 dark:text-amber-300"
+                            >
+                                <Bell size={17} aria-hidden="true" />
+                                {language === "ar" ? "إشعارات التطبيق" : "App notifications"}
+                            </Link>
 
                             <MarketSwitcher
                                 market={market}
@@ -754,6 +754,19 @@ export default function Header() {
                                 <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
                                     {language === "ar" ? "روابط وتواصل" : "Links & support"}
                                 </p>
+                                {hasVipSupport && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setMobileMenuOpen(false);
+                                            window.dispatchEvent(new Event("open-support-chat"));
+                                        }}
+                                        className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-sm font-bold text-amber-800 dark:text-amber-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-500"
+                                    >
+                                        <Headphones size={17} aria-hidden="true" />
+                                        {language === "ar" ? "دعم Pro" : "Pro support"}
+                                    </button>
+                                )}
                                 <div className="flex flex-wrap gap-2">
                                     {[
                                         {

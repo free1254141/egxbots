@@ -28,7 +28,7 @@ export default function TradeStrategyTabs({ selected, isAr, onSelect }: {
                     const active = id === selected;
                     return (
                         <button key={id} type="button" aria-pressed={active} onClick={() => onSelect(id)}
-                            className={`relative flex min-h-16 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border px-1 py-2 text-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] ${active ? "border-amber-500/70 bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-200" : "border-transparent bg-zinc-100 text-zinc-800 hover:border-zinc-300 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:border-zinc-700"}`}>
+                            className={`relative flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border px-1 py-1.5 text-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] sm:min-h-16 sm:py-2 ${active ? "border-amber-500/70 bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-200" : "border-transparent bg-zinc-100 text-zinc-800 hover:border-zinc-300 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:border-zinc-700"}`}>
                             <span className="flex flex-wrap items-center justify-center gap-1 text-xs font-black sm:text-sm">
                                 <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                                 {isAr ? ar : en}

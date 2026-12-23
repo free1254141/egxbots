@@ -2929,7 +2929,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                 ) : (
                     <>
                         {/* Mobile Cards View (Dashboard) */}
-                        <div className="md:hidden flex flex-col divide-y-4 divide-black dark:divide-white">
+                        <div className="md:hidden flex flex-col gap-3 px-2">
                             {displayRows.map((row, index) => {
                                 const rankNum = limit !== Infinity ? index + 1 : (currentPage - 1) * itemsPerPage + index + 1;
                                 const identityLocked = row.identity_locked === true;
@@ -2956,7 +2956,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                             if (locked) { handleLockedClick(e); return; }
                                             handleStockClick(row);
                                         }}
-                                        className={`group cursor-pointer transition-all duration-150 ${rowBgClass} p-3 space-y-3 sm:p-4 sm:space-y-4`}
+                                        className={`group cursor-pointer rounded-2xl border border-zinc-300 dark:border-zinc-700 transition-all duration-150 ${rowBgClass} p-3 space-y-2.5 sm:p-4 sm:space-y-3`}
                                     >
                                         <div className="flex items-center justify-between gap-2">
                                             <div className="flex min-w-0 items-center gap-2 sm:gap-3">
@@ -3032,7 +3032,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                         {!locked && (() => {
                                             const mobCurrency = getRowCurrencyLabel(row);
                                             return (
-                                            <div className="grid grid-cols-2 gap-2 p-2.5 border-2 border-black dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900/60 text-xs font-bold">
+                                            <div className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 p-2.5 text-xs font-bold dark:bg-zinc-900/60">
                                                 <div>
                                                     <span className="text-[10px] text-zinc-500 block">{isAr ? "سعر الدخول:" : "Entry Price:"}</span>
                                                     <span className="font-mono font-black text-black dark:text-white">

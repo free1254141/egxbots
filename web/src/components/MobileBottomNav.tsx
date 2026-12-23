@@ -3,16 +3,16 @@
 import Link, { useLinkStatus } from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Bell, BarChart3, Home, MessageCircle, UserRound, Menu } from "lucide-react";
+import { BarChart3, Home, UserRound, Menu, Wallet, Globe, Bell } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { usesMobileBottomNav } from "@/lib/mobile-navigation";
 
 const items = [
     { href: "/", ar: "الرئيسية", en: "Home", icon: Home },
-    { href: "/chat", ar: "الشات", en: "Chat", icon: MessageCircle },
-    { href: "/scanner/backtests?tab=bots", ar: "الصفقات", en: "Trades", icon: BarChart3 },
-    { href: "/profile/android-push", ar: "الإشعارات", en: "Notifications", icon: Bell },
+    { href: "/profile#portfolio", ar: "محفظتي", en: "My Portfolio", icon: Wallet },
+    { href: "/scanner/backtests?tab=bots", ar: "الفرص", en: "Opportunities", icon: BarChart3 },
+    { href: "/scanner/market", ar: "السوق", en: "Market", icon: Globe },
     { href: "/profile#account", ar: "حسابي", en: "Account", icon: UserRound },
 ];
 
@@ -100,8 +100,12 @@ export default function MobileBottomNav() {
                 })}
                 <button id="mobile-site-menu-trigger" type="button" aria-haspopup="dialog" aria-controls="mobile-site-menu"
                     onClick={() => window.dispatchEvent(new Event("open-site-menu"))}
-                    className="flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-bold text-zinc-600 dark:text-zinc-300">
-                    <Menu className="h-[19px] w-[19px]" aria-hidden />
+                    aria-label={ar ? `المزيد${unread ? `، ${unread} إشعارات غير مقروءة` : ""}` : `More${unread ? `, ${unread} unread notifications` : ""}`}
+                    className="relative flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-bold text-zinc-600 dark:text-zinc-300">
+                    <span className="relative">
+                        <Menu className="h-[19px] w-[19px]" aria-hidden />
+                        {unread > 0 && <span className="absolute -end-3 -top-2 min-w-4 rounded-full bg-rose-500 px-0.5 text-[9px] leading-4 text-white" aria-hidden="true">{unread > 9 ? "9+" : unread}</span>}
+                    </span>
                     {ar ? "المزيد" : "More"}
                 </button>
             </div>

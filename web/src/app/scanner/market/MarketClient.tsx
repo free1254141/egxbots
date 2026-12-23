@@ -1816,6 +1816,21 @@ export default function MarketClient() {
                 }
             />
 
+            {/* Fast access to the actual market sections on narrow phones. These
+                are links to existing pages; no extra market-data request is made. */}
+            <nav aria-label={isAr ? "أقسام السوق" : "Market sections"} className="mb-5 -mx-1 flex gap-2 overflow-x-auto px-1 pb-1 sm:flex-wrap md:hidden">
+                {[
+                    { href: "/stocks", ar: "دليل الأسهم والبحث", en: "Stocks & search" },
+                    { href: "/profile#watchlist", ar: "قائمة متابعتي", en: "My watchlist" },
+                    { href: "/news", ar: "الأخبار", en: "News" },
+                    { href: "/disclosures", ar: "الإفصاحات", en: "Disclosures" },
+                ].map((item) => (
+                    <Link key={item.href} prefetch={false} href={item.href} className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-xl border-2 border-zinc-700 bg-zinc-950 px-3 text-xs font-bold text-zinc-100 transition-colors hover:border-emerald-500 hover:bg-zinc-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400">
+                        {isAr ? item.ar : item.en}
+                    </Link>
+                ))}
+            </nav>
+
             {/* Market Breadth & Health Dashboard */}
             {breadthLoading && (
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8 animate-pulse">

@@ -34,14 +34,14 @@ jest.mock("@/components/NotificationBell", () => () => null);
 jest.mock("@/components/QuickProfitGuideModal", () => () => null);
 jest.mock("@/lib/api", () => ({ searchSymbols: jest.fn() }));
 
-test("marks scanner paths as Trades and does not show member navigation in admin", () => {
+test("marks scanner paths as Opportunities and does not show member navigation in admin", () => {
     const pathname = jest.mocked(usePathname);
     pathname.mockReturnValue("/scanner/backtests");
     const view = render(<MobileBottomNav />);
     const nav = screen.getByRole("navigation", { name: "التنقّل الرئيسي" });
     expect(nav.getAttribute("dir")).toBe("rtl");
     expect(within(nav).getAllByRole("link")).toHaveLength(5);
-    expect(within(nav).getByRole("link", { name: "الصفقات" }).getAttribute("aria-current")).toBe("page");
+    expect(within(nav).getByRole("link", { name: "الفرص" }).getAttribute("aria-current")).toBe("page");
     pathname.mockReturnValue("/admin/chat-verification");
     view.rerender(<MobileBottomNav />);
     expect(screen.queryByRole("navigation")).toBeNull();
@@ -52,12 +52,12 @@ test("technical scanner is not a trade and More opens the site menu", () => {
     const open = jest.fn();
     window.addEventListener("open-site-menu", open, { once: true });
     render(<MobileBottomNav />);
-    expect(screen.getByRole("link", { name: "الصفقات" }).hasAttribute("aria-current")).toBe(false);
+    expect(screen.getByRole("link", { name: "الفرص" }).hasAttribute("aria-current")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "المزيد" }));
     expect(open).toHaveBeenCalledTimes(1);
 });
 
-test("More stays non-modal and closes from the same-page Chat link, toggle or Escape", () => {
+test("More stays non-modal and closes from a navigation link, toggle or Escape", () => {
     // On /chat, the header mounts only while its menu/search is open.
     jest.mocked(usePathname).mockReturnValue("/chat");
     render(<><MobileBottomNav /><Header /></>);
@@ -71,7 +71,7 @@ test("More stays non-modal and closes from the same-page Chat link, toggle or Es
     const menu = openMenu();
     expect(menu.hasAttribute("aria-modal")).toBe(false);
     expect(document.activeElement).toBe(within(menu).getByRole("button", { name: "إغلاق القائمة" }));
-    fireEvent.click(within(nav).getByRole("link", { name: "الشات" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "حسابي" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("navigation")).toBe(nav);
 
@@ -87,7 +87,7 @@ test("More stays non-modal and closes from the same-page Chat link, toggle or Es
     const search = within(openMenu()).getByRole("button", { name: "بحث عن سهم" });
     fireEvent.click(search);
     expect(screen.getByRole("textbox")).not.toBeNull();
-    fireEvent.click(within(nav).getByRole("link", { name: "الشات" }));
+    fireEvent.click(within(nav).getByRole("link", { name: "حسابي" }));
     expect(screen.queryByRole("textbox")).toBeNull();
 });
 
@@ -139,7 +139,7 @@ test("More shows the Android pilot link directly, even before sign-in", () => {
         render(<><MobileBottomNav /><Header /></>);
         fireEvent.click(screen.getByRole("button", { name: "المزيد" }));
         const dialog = screen.getByRole("dialog", { name: "المزيد" });
-        const pilot = within(dialog).getByRole("link", { name: "الإشعارات" });
+        const pilot = within(dialog).getByRole("link", { name: "إشعارات التطبيق" });
         expect(pilot.getAttribute("href")).toBe("/profile/android-push");
         fireEvent.click(pilot);
         expect(screen.queryByRole("dialog")).toBeNull();

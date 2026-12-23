@@ -1291,9 +1291,16 @@ html.dark .landing-trust-chip {
     scroll-padding-bottom: var(--mobile-nav-height);
   }
 
-  /* Nav precedes the floating widgets in the app shell. Use sibling selectors
-     so older Android Chrome builds can still keep the nav unobstructed. */
+  /* ARTORO stays reachable above the bottom navigation on phones. */
   .app-shell .mobile-bottom-nav ~ .mobile-nav-chat-launcher {
+    display: flex;
+    bottom: calc(0.75rem + var(--mobile-nav-height));
+    right: 0.75rem;
+    z-index: 91;
+  }
+
+  /* Support is available from More instead of a second floating button. */
+  .app-shell .mobile-bottom-nav ~ .mobile-nav-support-launcher {
     display: none;
   }
 
@@ -1340,12 +1347,17 @@ html.dark .landing-trust-chip {
     bottom: var(--mobile-nav-height);
   }
 
-  .app-shell:has(.mobile-bottom-nav):has(.mobile-signup-bar) {
+  .app-shell:has(.mobile-bottom-nav):has(.mobile-signup-bar:not(.mobile-signup-bar--signed-in)) {
     padding-bottom: calc(var(--mobile-nav-height) + 72px);
   }
 
-  .app-shell:has(.mobile-bottom-nav):has(.mobile-signup-bar) .mobile-nav-support-launcher {
+  .app-shell:has(.mobile-bottom-nav):has(.mobile-signup-bar:not(.mobile-signup-bar--signed-in)) .mobile-nav-chat-launcher {
     bottom: calc(var(--mobile-nav-height) + 80px);
+  }
+
+  .app-shell:has(.mobile-bottom-nav):has(.mobile-signup-bar:not(.mobile-signup-bar--signed-in)) .mobile-nav-support-panel {
+    bottom: calc(var(--mobile-nav-height) + 80px);
+    max-height: calc(100dvh - var(--mobile-nav-height) - 88px);
   }
 
   @media (max-height: 500px) {

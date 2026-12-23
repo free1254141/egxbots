@@ -91,6 +91,37 @@ describe("MyPortfolioSection Hook Safety & Bento Filtering", () => {
     mockAuthLoading = true;
   });
 
+  it("shows mobile equity and performance from the real snapshot while keeping portfolio actions", () => {
+    mockAuthLoading = false;
+    render(<MyPortfolioSection hideCollapseToggle />);
+    expect(screen.getByText("إجمالي قيمة المحفظة")).toBeTruthy();
+    expect(screen.getAllByText("32,500.00", { exact: false }).length).toBeGreaterThan(0);
+    expect(screen.getByText("الحيازات الحالية")).toBeTruthy();
+    expect(screen.getAllByTitle("تعديل").length).toBeGreaterThan(0);
+    expect(screen.getAllByTitle("تسجيل بيع").length).toBeGreaterThan(0);
+  });
+
+  it("opens mobile portfolio navigation at the overview, not an unsolicited add form", () => {
+    mockAuthLoading = false;
+    const oldMatchMedia = window.matchMedia;
+    const oldUrl = window.location.href;
+    Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: jest.fn(() => ({ matches: true })) });
+    window.history.replaceState(null, "", "#portfolio");
+    jest.useFakeTimers();
+    try {
+      render(<MyPortfolioSection hideCollapseToggle />);
+      expect(screen.getByText("إجمالي قيمة المحفظة")).toBeTruthy();
+      expect(screen.queryByText("إضافة حيازاتك الحالية")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "إضافة حيازة" }));
+      expect(screen.getByText("إضافة حيازاتك الحالية")).toBeTruthy();
+    } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+      window.history.replaceState(null, "", oldUrl);
+      Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: oldMatchMedia });
+    }
+  });
+
   it("transitions cleanly from authLoading=true to authLoading=false without Rules of Hooks errors and filters holdings", () => {
     const { rerender, container } = render(<MyPortfolioSection hideCollapseToggle />);
     expect(container.firstChild).toBeNull();

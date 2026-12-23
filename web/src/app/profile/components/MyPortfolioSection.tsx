@@ -112,7 +112,9 @@ export default function MyPortfolioSection({
 
     useEffect(() => {
         if (typeof window !== "undefined" && (window.location.hash === "#portfolio" || window.location.hash === "#my-portfolio")) {
-            setShowAdd(true);
+            // Mobile portfolio navigation opens the overview; adding holdings is
+            // a separate explicit action. Keep the existing desktop behavior.
+            if (typeof window.matchMedia !== "function" || !window.matchMedia("(max-width: 767px)").matches) setShowAdd(true);
             setIsCollapsed(false);
         }
     }, []);
@@ -244,7 +246,32 @@ export default function MyPortfolioSection({
     const profitTone = totalProfit === null ? "text-zinc-500" : totalProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400";
 
     return (
-        <section className={`relative z-10 min-w-0 rounded-2xl p-3 sm:p-6 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 shadow-sm transition-all duration-200 ${effectiveCollapsed ? "space-y-0" : "space-y-5"}`}>
+        <section className={`relative z-10 min-w-0 rounded-2xl p-3 sm:p-6 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 shadow-sm transition-all duration-200 ${effectiveCollapsed ? "space-y-0" : "space-y-3 sm:space-y-5"}`}>
+            {/* Mobile headline uses the same saved snapshot as the table below. */}
+            {!effectiveCollapsed && (
+                <div className="md:hidden rounded-2xl border border-zinc-200 bg-zinc-50 p-4 text-zinc-950 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white">
+                    <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                            <p className="text-xs font-bold text-zinc-500 dark:text-zinc-400">{isAr ? "إجمالي قيمة المحفظة" : "Total portfolio value"}</p>
+                            <p dir="ltr" className="mt-1 break-words text-2xl font-black tracking-tight text-zinc-950 dark:text-white">{money(totals?.equity)} <span className="text-xs font-bold text-zinc-500 dark:text-zinc-400">{isAr ? "ج.م" : "EGP"}</span></p>
+                        </div>
+                        <span className={`shrink-0 rounded-full border px-2 py-1 text-[10px] font-black ${totalProfit == null || totalProfit === 0 ? "border-zinc-300 bg-zinc-200/70 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300" : totalProfit < 0 ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300" : "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"}`}>
+                            {totalProfit == null ? (isAr ? "الأداء غير متاح" : "P/L unavailable") : totalProfit === 0 ? (isAr ? "متعادل" : "Even") : totalProfit < 0 ? (isAr ? "خسارة" : "Loss") : (isAr ? "ربح" : "Profit")}
+                        </span>
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 gap-3 border-t border-zinc-200 pt-3 dark:border-white/10">
+                        <div>
+                            <p className="text-[10px] text-zinc-500 dark:text-zinc-400">{isAr ? "الربح / الخسارة" : "Unrealized P/L"}</p>
+                            <p dir="ltr" className={`mt-1 text-base font-black font-mono ${profitTone}`}>{totalProfit == null ? "—" : `${totalProfit > 0 ? "+" : ""}${money(totalProfit)}`} {totals?.profit_pct == null ? "" : `(${totals.profit_pct > 0 ? "+" : ""}${money(totals.profit_pct)}%)`}</p>
+                        </div>
+                        <div>
+                            <p className="text-[10px] text-zinc-500 dark:text-zinc-400">{isAr ? "القيمة السوقية للأسهم" : "Stocks market value"}</p>
+                            <p dir="ltr" className="mt-1 text-base font-black font-mono">{money(totals?.market_value)} <span className="text-[10px] text-zinc-500 dark:text-zinc-400">{isAr ? "ج.م" : "EGP"}</span></p>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             <div className={`flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between ${effectiveCollapsed ? "" : "border-b border-zinc-200 dark:border-zinc-800 pb-5"}`}>
                 <div className="flex flex-col gap-1">
                     <div className="flex items-center gap-3">
@@ -479,14 +506,15 @@ export default function MyPortfolioSection({
                 </div>
             )}
 
-            {/* Summary tiles */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="min-w-0 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950/35 p-3">
+            {/* Summary tiles: on mobile retain the cash editor and holding count;
+                equity/P&L already appear in the headline above. */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
+                <div className="hidden md:block min-w-0 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950/35 p-3">
                     <span className="text-[9px] font-black text-zinc-500 uppercase tracking-widest block mb-1">{isAr ? "القيمة السوقية" : "Market Value"}</span>
                     <span dir="ltr" className={`${styles.amount} text-lg font-black text-black dark:text-white font-mono`}>{money(totals?.market_value)}</span>
                     <span className="text-[9px] text-zinc-500 font-bold block">{isAr ? "ج.م" : "EGP"}</span>
                 </div>
-                <div className="min-w-0 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950/35 p-3">
+                <div className="hidden md:block min-w-0 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950/35 p-3">
                     <span className="text-[9px] font-black text-zinc-500 uppercase tracking-widest block mb-1">{isAr ? "الربح / الخسارة" : "P / L"}</span>
                     <span className={`text-lg font-black font-mono flex items-center gap-1.5 ${profitTone}`}>
                         {totalProfit === null ? null : totalProfit >= 0 ? <TrendingUp className="w-4 h-4" /> : <TrendingDown className="w-4 h-4" />}
@@ -531,7 +559,7 @@ export default function MyPortfolioSection({
                         </button>
                     )}
                 </div>
-                <div className="min-w-0 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950/35 p-3">
+                <div className="hidden md:block min-w-0 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950/35 p-3">
                     <span className="text-[9px] font-black text-zinc-500 uppercase tracking-widest block mb-1">{isAr ? "إجمالي المحفظة" : "Total Equity"}</span>
                     <span className="text-lg font-black text-black dark:text-white font-mono flex items-center gap-1.5">
                         <BadgeDollarSign className="w-4 h-4 text-indigo-500" />

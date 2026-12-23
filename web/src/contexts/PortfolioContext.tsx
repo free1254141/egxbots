@@ -135,7 +135,12 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         const shouldFetchRoute =
           pathname === null ||
           pathname.startsWith("/profile") ||
-          pathname.startsWith("/chat");
+          pathname.startsWith("/chat") ||
+          // The authenticated mobile homepage has a compact portfolio overview.
+          // Reuse the normal per-user cache above; only fetch when that cache is
+          // absent, and never make this request for desktop or guest visitors.
+          (pathname === "/" && typeof window !== "undefined" &&
+            window.matchMedia("(max-width: 767px)").matches);
         if (!shouldFetchRoute) {
           setLoading(false);
           return;
