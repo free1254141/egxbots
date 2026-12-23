@@ -2648,7 +2648,7 @@ def execute_single_automation(automation: Dict[str, Any], is_test: bool = False)
     )
     if native_device and saved_message_id and automation_finished(
         user_id, f"automation:{auto_id}:{today_cairo}",
-        session_id=auto_id, message_id=saved_message_id,
+        session_id=auto_id, message_id=saved_message_id, automation_name=name,
     ):
         if not telegram_sent:
             sent, status, err = True, "success", None

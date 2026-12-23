@@ -148,10 +148,11 @@ public class LauncherActivity
     private static String pathFor(String kind, String subkind) {
         String sub = subkind == null ? "" : subkind;
         if ("daily_report".equals(sub) || "daily_report".equals(kind)) return "/reports";
-        if ("update".equals(sub)) return "/profile/android-push";
+        if ("update".equals(sub)) return "/dl/artoro";
         if ("short_swing".equals(sub)) return "/scanner/backtests?tab=short_swings";
         if ("scanner_alert".equals(sub)) return "/scanner/backtests?tab=fast_scanner";
-        if ("no_buy".equals(sub) || "market_outlook".equals(sub)) return "/chat";
+        if ("no_buy".equals(sub)) return "/scanner/backtests?tab=bots";
+        if ("market_outlook".equals(sub)) return "/reports";
         if ("weekly_report".equals(sub) || "recommendation_new".equals(sub)
                 || "recommendation_update".equals(sub) || "recommendation_exit".equals(sub)
                 || "signal".equals(kind)) return "/scanner/backtests?tab=bots";

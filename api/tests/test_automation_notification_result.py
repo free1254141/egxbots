@@ -87,7 +87,7 @@ def test_worker_only_sends_native_push_after_confirmed_history(saved_message, te
         return saved_message
     def notify(*args, **kwargs):
         assert calls == ["saved"]
-        assert kwargs == {"session_id": SESSION, "message_id": MESSAGE}
+        assert kwargs == {"session_id": SESSION, "message_id": MESSAGE, "automation_name": "Morning brief"}
         calls.append("native")
         return True
     with patch.object(worker, "_is_user_pro", return_value=True), \

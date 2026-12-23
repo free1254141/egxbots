@@ -590,6 +590,17 @@ def _send_telegram_dm(chat_id: str, text: str) -> bool:
         return False
 
 
+def _push_dividend(sb, uid, event_key, title, body, href):
+    """Mirror a coupon notification to the user's linked ARTORO devices."""
+    try:
+        from api.artoro_native_push import dispatch_event
+        dispatch_event(sb, "dividend", event_key, user_id=uid,
+                       subkind="dividend", title=title, body=body,
+                       href=href, source="dividend")
+    except Exception:
+        pass
+
+
 def process_portfolio_dividends(dry_run: bool = False) -> Dict[str, Any]:
     """
     Match open user holdings (`positions`) against `stock_dividends`:
@@ -761,6 +772,7 @@ def process_portfolio_dividends(dry_run: bool = False) -> Dict[str, Any]:
                     "event_key": f"div_upcoming:{div['id']}",
                 }, on_conflict="user_id,event_key").execute()
 
+                _push_dividend(sb, uid, f"div_upcoming:{div['id']}", title, body, f"/stocks/{sym}")
                 if tg_chat:
                     _send_telegram_dm(tg_chat, f"🎁 *{title}*\n\n{body}\n\n🔗 egxbots.com/portfolio")
                 notified_upcoming += 1
@@ -814,6 +826,7 @@ def process_portfolio_dividends(dry_run: bool = False) -> Dict[str, Any]:
                     "event_key": f"div_paid:{div['id']}",
                 }, on_conflict="user_id,event_key").execute()
 
+                _push_dividend(sb, uid, f"div_paid:{div['id']}", title, body, "/portfolio")
                 if tg_chat:
                     _send_telegram_dm(tg_chat, f"💸 *{title}*\n\n{body}\n\n🔗 egxbots.com/portfolio")
                 credited += 1

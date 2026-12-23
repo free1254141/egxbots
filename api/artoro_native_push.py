@@ -39,6 +39,7 @@ MESSAGES: Dict[str, Tuple[str, str]] = {
     "daily_report": ("التقرير اليومي", "تقرير إغلاق السوق اليومي جاهز — افتح ARTORO لقراءته."),
     "signal": ("تحديث تحليلي", "فيه تحديث جديد في ARTORO — افتح التطبيق للمتابعة."),
     "automation": ("الأتمتة", "الأتمتة الشخصية خلصت — افتح ARTORO لمراجعة النتيجة."),
+    "dividend": ("كوبون", "فيه تحديث كوبون في محفظتك — افتح ARTORO للتفاصيل."),
     "artoro_native_test": ("إشعار تجريبي", "إشعار تجريبي من ARTORO — الإشعارات شغالة."),
 }
 
@@ -57,9 +58,9 @@ TELEGRAM_RULES: List[Tuple[str, Tuple[str, str, str, str, str]]] = [
         "فيه تحديث جديد في الصفقات القصيرة — افتح ARTORO للمتابعة.",
         "/scanner/backtests?tab=short_swings")),
     ("market_buy_hold", ("signal", "no_buy", "امتناع عن الشراء",
-        "لا توجد توصيات شراء جديدة اليوم — اعرف السبب في ARTORO.", "/chat")),
+        "لا توجد توصيات شراء جديدة اليوم — اعرف السبب في ARTORO.", "/scanner/backtests?tab=bots")),
     ("daily_market_outlook", ("signal", "market_outlook", "نظرة السوق",
-        "نظرة السوق اليومية جاهزة — افتح ARTORO لقراءتها.", "/chat")),
+        "نظرة السوق اليومية جاهزة — افتح ARTORO لقراءتها.", "/reports")),
     ("weekly_performance_report", ("signal", "weekly_report", "التقرير الأسبوعي",
         "التقرير الأسبوعي للأداء جاهز — راجع النتائج في ARTORO.",
         "/scanner/backtests?tab=bots")),
@@ -560,6 +561,46 @@ def _scanner_alert_copy(message: str) -> Tuple[str, str]:
             f"{event} على سهم {symbol} من السكانر اللحظي — افتح الفرص لمتابعة التفاصيل.")
 
 
+def _symbols_from(message: str) -> List[str]:
+    text = re.sub(r"<[^>]+>", " ", message or "")
+    found = re.findall(r"#([A-Z][A-Z0-9]{1,9})\b", text) + re.findall(r"\b([A-Z][A-Z0-9]{1,9})\.(?:EGX|SR|SA)\b", text)
+    seen: List[str] = []
+    for sym in found:
+        if sym not in seen:
+            seen.append(sym)
+    return seen[:6]
+
+
+def _signal_copy(subkind: str, title: str, body: str, message: str) -> Tuple[str, str]:
+    symbols = _symbols_from(message)
+    if subkind == "weekly_report":
+        text = re.sub(r"[*`]", "", message or "")
+        closed = re.search(r"الصفقات المغلقة:\s*(\d+)", text)
+        win = re.search(r"نسبة النجاح[^:]*:\s*([\d.]+%)", text)
+        avg = re.search(r"متوسط العائد[^:]*:\s*([+-]?[\d.]+%)", text)
+        total = re.search(r"العائد التراكمي[^:]*:\s*([+-]?[\d.]+%)", text)
+        parts = []
+        if closed: parts.append(f"{closed.group(1)} صفقة مغلقة")
+        if win: parts.append(f"نسبة نجاح {win.group(1)}")
+        if avg: parts.append(f"متوسط عائد {avg.group(1)}")
+        if total: parts.append(f"عائد تراكمي {total.group(1)}")
+        if parts:
+            return (title, "التقرير الأسبوعي: " + "، ".join(parts) + " — افتح ARTORO للتفاصيل.")
+        return (title, body)
+    if not symbols:
+        return (title, body)
+    joined = "، ".join(symbols)
+    if subkind == "recommendation_new":
+        return (f"توصيات جديدة: {joined}", f"صدرت {len(symbols)} توصية جديدة ({joined}) — افتح سجل الصفقات للتفاصيل.")
+    if subkind == "recommendation_update":
+        return (f"تحديث توصية: {joined}", f"فيه تحديث على توصية {joined} — راجع التفاصيل في ARTORO.")
+    if subkind == "recommendation_exit":
+        return (f"إغلاق صفقة: {joined}", f"تم إغلاق صفقة {joined} في سجل التداول — راجع التفاصيل في ARTORO.")
+    if subkind == "short_swing":
+        return (f"صفقات قصيرة: {joined}", f"تحديث الصفقات القصيرة: {joined} — افتح ARTORO للمتابعة.")
+    return (title, body)
+
+
 def notify_from_telegram_delivery(db: Any, message: str, service_type: str,
                                   channel_label: str) -> Dict[str, Any]:
     """Mirror a successful Telegram channel delivery to the matching app audience."""
@@ -582,6 +623,19 @@ def notify_from_telegram_delivery(db: Any, message: str, service_type: str,
         kind, subkind, title, body, href = rule
         if subkind == "scanner_alert":
             title, body = _scanner_alert_copy(message)
+        else:
+            title, body = _signal_copy(subkind, title, body, message)
+        if subkind in {"market_outlook", "daily_report"}:
+            day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            try:
+                from zoneinfo import ZoneInfo
+                day = datetime.now(ZoneInfo("Africa/Cairo")).strftime("%Y-%m-%d")
+            except Exception:
+                pass
+            href = f"/reports/{day}/market"
+            if subkind == "daily_report":
+                title = f"التقرير اليومي — {day}"
+                body = f"تقرير إغلاق السوق لجلسة {day} جاهز — افتح ARTORO لقراءته."
         digest = hashlib.sha256((message or "").encode("utf-8")).hexdigest()[:16]
         event_key = f"tg:{service}:{_cairo_date()}:{digest}"[:160]
         return dispatch_event(db, kind, event_key, audience=audience, subkind=subkind,
@@ -596,9 +650,10 @@ def notify_daily_report(db: Any, day: str, dry_run: bool = False) -> Dict[str, A
         return {"status": "skipped"}
     return dispatch_event(
         db, "daily_report", f"daily_report:{day}", audience="all",
-        subkind="daily_report", title="التقرير اليومي",
-        body="تقرير إغلاق السوق اليومي جاهز — افتح ARTORO لقراءته.",
-        href="/reports", source="daily_report",
+        subkind="daily_report", title=f"التقرير اليومي — {day}",
+        body=f"تقرير إغلاق السوق لجلسة {day} جاهز — افتح ARTORO لقراءته.",
+        href=f"/reports/{day}/market" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(day)) else "/reports",
+        source="daily_report",
     )
 
 
@@ -626,17 +681,40 @@ def automation_device(user_id: Any) -> bool:
         return False
 
 
-def automation_finished(user_id: Any, event_key: str) -> bool:
+def automation_finished(user_id: Any, event_key: str, *, session_id: Any = None,
+                        message_id: Any = None, automation_name: Any = None) -> bool:
     try:
+        href = "/chat"
+        if session_id is not None or message_id is not None:
+            session = str(session_id or "")
+            message = str(message_id or "")
+            try:
+                session = str(UUID(session))
+            except ValueError:
+                return False
+            if not (message.isdigit() or _is_uuid(message)):
+                return False
+            href = f"/chat/automation/{session}/{message}"
+        name = str(automation_name or "").strip()[:80]
+        title = f"الأتمتة: {name}" if name else "الأتمتة المجدولة"
+        body = (f"أتمتة «{name}» خلصت — افتح ARTORO لمراجعة النتيجة." if name
+                else "الأتمتة الشخصية خلصت — افتح ARTORO لمراجعة النتيجة.")
         result = dispatch_event(
             _database(), "automation", event_key, user_id=user_id,
-            subkind="automation", title="الأتمتة المجدولة",
-            body="الأتمتة الشخصية خلصت — افتح ARTORO لمراجعة النتيجة.",
-            href="/chat", source="automation",
+            subkind="automation", title=title, body=body,
+            href=href, source="automation",
         )
         return bool(result.get("accepted"))
     except Exception as exc:
         logger.warning("ARTORO native push automation failed (%s)", type(exc).__name__)
+        return False
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        UUID(value)
+        return True
+    except ValueError:
         return False
 
 
