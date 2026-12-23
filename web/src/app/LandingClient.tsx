@@ -58,6 +58,19 @@ const AI_SCORE_STEPS = [
     { score: 10, labelEn: "Strong Buy", labelAr: "شراء قوي", bg: "bg-emerald-500", height: "h-56" },
 ];
 
+// Published similarity symbols already carry the .EGX suffix (e.g. GGRN.EGX);
+// normalize so the landing never renders a doubled GGRN.EGX.EGX.
+const egxSymbolLabel = (symbol: string) => `${symbol.replace(/(\.EGX)+$/i, "")}.EGX`;
+
+// Profit factor is undefined/infinite with wins and no losses; the API
+// reports 0 there, which must not render as a real 0.00.
+const profitFactorLabel = (stock: any) =>
+    stock.losses === 0 && stock.wins > 0
+        ? "∞"
+        : stock.profitFactor > 0
+            ? stock.profitFactor.toFixed(2)
+            : "—";
+
 const BARS_ALPHA = [
     { label: "AI 1", val: -33.28, color: "bg-rose-500", isPos: false, heightPct: 94 },
     { label: "AI 2-3", val: -13.79, color: "bg-rose-400", isPos: false, heightPct: 39 },
@@ -843,7 +856,7 @@ export default function LandingClient() {
                                             }`}
                                         >
                                             <div className="flex items-center justify-between mb-1.5">
-                                                <span className="font-black text-sm uppercase">{stock.symbol}.EGX</span>
+                                                <span className="font-black text-sm uppercase">{egxSymbolLabel(stock.symbol)}</span>
                                                 <span className={`text-[10px] font-black px-2 py-0.5 border-2 border-black dark:border-white ${
                                                     isActive ? "bg-black text-emerald-400" : "bg-emerald-100 dark:bg-emerald-900 text-emerald-700 dark:text-emerald-400"
                                                 }`}>
@@ -877,7 +890,7 @@ export default function LandingClient() {
                                 {[
                                     { label: isAr ? "نسبة الربح" : "WIN RATE",       value: `${(selectedSimStock.winRate * 100).toFixed(1)}%`,          sub: `${selectedSimStock.wins || 0} Wins / ${selectedSimStock.losses || 0} Losses`, color: "text-emerald-600 dark:text-emerald-400", border: "border-emerald-500" },
                                     { label: isAr ? "متوسط العائد" : "AVG RETURN",  value: `${(selectedSimStock.avgReturn * 100).toFixed(2)}%`,          sub: `Across ${selectedSimStock.totalMatches} matches`,    color: "text-emerald-600 dark:text-emerald-400", border: "border-emerald-500" },
-                                    { label: isAr ? "عامل الربح" : "PROFIT FACTOR", value: selectedSimStock.profitFactor.toFixed(2),                   sub: "Gross profit/loss ratio",                            color: "text-amber-600 dark:text-amber-400",   border: "border-amber-400" },
+                                    { label: isAr ? "عامل الربح" : "PROFIT FACTOR", value: profitFactorLabel(selectedSimStock),                   sub: "Gross profit/loss ratio",                            color: "text-amber-600 dark:text-amber-400",   border: "border-amber-400" },
                                     { label: isAr ? "القيمة المتوقعة" : "EXPECTED EDGE", value: `${(selectedSimStock.expectedValue * 100).toFixed(2)}%`, sub: "Expected yield per trade",                           color: selectedSimStock.expectedValue >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400", border: selectedSimStock.expectedValue >= 0 ? "border-emerald-500" : "border-red-500" },
                                 ].map((stat) => (
                                     <div key={stat.label} className={`border-4 border-black dark:border-white p-4 bg-white dark:bg-zinc-950 dark:text-white shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)]`}>
@@ -894,7 +907,7 @@ export default function LandingClient() {
                                 <div className="border-b-4 border-black dark:border-white px-5 py-3 flex items-center gap-3 bg-zinc-100 dark:bg-zinc-900">
                                     <GitGraph className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                                     <span className="font-black text-sm uppercase tracking-wider text-black dark:text-white">
-                                        {selectedSimStock.symbol}.EGX {isAr ? "مخطط مسارات الإسقاط" : "TRAJECTORY SPAGHETTI PLOT"}
+                                        {egxSymbolLabel(selectedSimStock.symbol)} {isAr ? "مخطط مسارات الإسقاط" : "TRAJECTORY SPAGHETTI PLOT"}
                                     </span>
                                     <span className="ml-auto font-mono text-[9px] text-zinc-400 dark:text-zinc-500 uppercase">T = {isAr ? "نقطة الدخول" : "Entry Point"}</span>
                                 </div>
