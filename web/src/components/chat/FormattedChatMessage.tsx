@@ -2391,7 +2391,7 @@ function FormattedChatMessageInner({
                                         <span>{portfolioFeedback.message}</span>
                                     </div>
                                     <a
-                                        href="/auth/login?returnUrl=/profile"
+                                        href="/login?redirect=%2Fprofile%23portfolio"
                                         className="shrink-0 px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition-all text-[11px] shadow-xs"
                                     >
                                         تسجيل الدخول
