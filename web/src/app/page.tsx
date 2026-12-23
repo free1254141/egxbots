@@ -1,4 +1,5 @@
 import LandingClient from "./LandingClient";
+import MobileAccountLanding from "./MobileAccountLanding";
 
 /**
  * The landing page is marketing content plus client-side data widgets, so the
@@ -69,7 +70,7 @@ export default function HomePage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(SITEWIDE_SCHEMA).replace(/</g, "\\u003c") }}
       />
-      <LandingClient />
+      <MobileAccountLanding><LandingClient /></MobileAccountLanding>
     </>
   );
 }

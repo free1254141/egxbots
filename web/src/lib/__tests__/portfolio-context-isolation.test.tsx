@@ -23,16 +23,16 @@ it('never shows another account snapshot or lets an older request overwrite the 
 });
 
 
-describe('mobile homepage portfolio overview fetch',()=>{
+describe('homepage does not request private portfolio data',()=>{
  beforeEach(()=>{
   localStorage.clear(); sessionStorage.clear();
   mockUser={id:'A'}; mockPath='/';
   Object.defineProperty(window,'matchMedia',{configurable:true,value:jest.fn((query:string)=>({matches:query==='(max-width: 767px)',media:query,addListener:jest.fn(),removeListener:jest.fn(),addEventListener:jest.fn(),removeEventListener:jest.fn(),dispatchEvent:jest.fn()}))});
   global.fetch=jest.fn().mockResolvedValue({ok:true,json:async()=>({ok:true,positions:[],cash_balance:0,totals:{positions_count:0,equity:0}})});
  });
- it('fetches once for an authenticated mobile homepage when no cached portfolio exists',async()=>{
+ it('does not fetch on the mobile homepage before navigating to account',async()=>{
   render(<PortfolioProvider><Probe/></PortfolioProvider>);
-  await waitFor(()=>expect(global.fetch).toHaveBeenCalledTimes(1));
+  await act(async()=>{}); expect(global.fetch).not.toHaveBeenCalled();
  });
  it('does not fetch the portfolio on desktop homepage or for a guest',async()=>{
   (window.matchMedia as jest.Mock).mockReturnValue({matches:false});

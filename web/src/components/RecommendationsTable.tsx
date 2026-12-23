@@ -2469,17 +2469,15 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                         {isAr ? "نظام إشارات المدى المتوسط ورصد الاتجاه الفني والأساسي" : "Medium-Term Signals & Technical Trend Scanning System"}
                                     </h1>
 
-                                    {!isMediumGuideOpen && (
-                                        <p className="text-xs sm:text-sm font-bold text-zinc-900 leading-relaxed max-w-3xl">
-                                            {isAr
-                                                ? isSaudi
-                                                    ? "استراتيجية فنية واستثمارية تراكمية تفحص أسهم السوق السعودي (تاسي) لرصد نماذج القيعان والتجميع وموجات الصعود على مدى 2 إلى 6 أسابيع مع تقييم كمي شامل."
-                                                    : "استراتيجية فنية واستثمارية تراكمية تفحص أسهم البورصة المصرية لرصد نماذج القيعان والتجميع وموجات الصعود على مدى 2 إلى 6 أسابيع مع تقييم كمي شامل."
-                                                : isSaudi
-                                                    ? "Algorithmic technical and investment strategy scanning Saudi Tadawul (TASI) stocks to spot accumulation bases, bottoming patterns, and trend breakouts over 2–6 weeks."
-                                                    : "Algorithmic technical and investment strategy scanning EGX stocks to spot accumulation bases, bottoming patterns, and trend breakouts over 2–6 weeks."}
-                                        </p>
-                                    )}
+                                    <p className="hidden md:block text-xs sm:text-sm font-bold text-zinc-900 leading-relaxed max-w-3xl">
+                                        {isAr
+                                            ? isSaudi
+                                                ? "استراتيجية فنية واستثمارية تراكمية تفحص أسهم السوق السعودي (تاسي) لرصد نماذج القيعان والتجميع وموجات الصعود على مدى 2 إلى 6 أسابيع مع تقييم كمي شامل."
+                                                : "استراتيجية فنية واستثمارية تراكمية تفحص أسهم البورصة المصرية لرصد نماذج القيعان والتجميع وموجات الصعود على مدى 2 إلى 6 أسابيع مع تقييم كمي شامل."
+                                            : isSaudi
+                                                ? "Algorithmic technical and investment strategy scanning Saudi Tadawul (TASI) stocks to spot accumulation bases, bottoming patterns, and trend breakouts over 2–6 weeks."
+                                                : "Algorithmic technical and investment strategy scanning EGX stocks to spot accumulation bases, bottoming patterns, and trend breakouts over 2–6 weeks."}
+                                    </p>
                                 </div>
 
                                 <div className="strategy-header-actions flex flex-wrap items-center gap-2.5 shrink-0">
@@ -2505,9 +2503,11 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
                                     <button
                                         onClick={() => setIsMediumGuideOpen(prev => !prev)}
+                                        aria-expanded={isMediumGuideOpen}
+                                        aria-controls={isMediumGuideOpen ? "medium-strategy-definition" : undefined}
                                         className="h-10 px-4 border-2 border-black bg-black text-[#FFE600] hover:bg-zinc-900 font-black text-xs uppercase flex items-center justify-center gap-1.5 shadow-[2px_2px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] transition-all cursor-pointer"
                                     >
-                                        <span>{isMediumGuideOpen ? (isAr ? "إغلاق السيكشن ▴" : "Close Guide ▴") : (isAr ? "عرض الدليل والمعادلات ▾" : "Show Guide ▾")}</span>
+                                        <span>{isMediumGuideOpen ? (isAr ? "إغلاق التعريف ▴" : "Close details ▴") : (isAr ? "عرض تعريف الاستراتيجية ▾" : "Show strategy details ▾")}</span>
                                         {isMediumGuideOpen ? <ChevronUp className="w-4 h-4 text-[#FFE600]" /> : <ChevronDown className="w-4 h-4 text-[#FFE600]" />}
                                     </button>
                                 </div>
@@ -2515,7 +2515,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
                             {/* Collapsible Content */}
                             {isMediumGuideOpen && (
-                                <div className="border-t-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-4 sm:p-6 space-y-6" dir={isAr ? "rtl" : "ltr"}>
+                                <div id="medium-strategy-definition" className="border-t-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-4 sm:p-6 space-y-6" dir={isAr ? "rtl" : "ltr"}>
                                     <div className="border-2 border-black dark:border-zinc-700 bg-blue-50 dark:bg-blue-950/20 p-4 sm:p-5 space-y-2">
                                         <div className="flex items-center gap-2 text-blue-800 dark:text-blue-400 font-black text-sm uppercase">
                                             <Layers className="w-4 h-4" />

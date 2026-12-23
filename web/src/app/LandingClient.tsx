@@ -8,7 +8,6 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useMarket } from "@/contexts/MarketContext";
 import { useChat } from "@/contexts/ChatContext";
-import { usePortfolio } from "@/contexts/PortfolioContext";
 import { hfPublicFetch } from "@/lib/hf-browser-client";
 import { landingScannerCopy } from "@/lib/landing-scanner-copy";
 import {
@@ -33,7 +32,6 @@ import {
     MessageSquare,
     Camera,
     CheckCircle2,
-    Bell,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { trackEvent } from "@/lib/gtm";
@@ -73,7 +71,6 @@ export default function LandingClient() {
     const { language } = useLanguage();
     const { market, isSaudi, currencyLabel } = useMarket();
     const { setIsOpen } = useChat();
-    const { snapshot: portfolioSnapshot, loading: portfolioLoading } = usePortfolio();
     const isAr = language === "ar";
     const stats = isSaudi
         ? [
@@ -462,77 +459,8 @@ export default function LandingClient() {
 
     return (
         <div className="neobrutal-layout min-h-screen -mx-3 sm:-mx-6 md:-mx-8 overflow-hidden pb-16">
-            {/* Signed-in mobile users get a real, compact account overview first.
-                Desktop and guest landing/SEO remain unchanged. */}
-            {user && (
-                <section dir={isAr ? "rtl" : "ltr"} className="md:hidden px-4 pt-4 pb-2" aria-label={isAr ? "ملخص سريع" : "Quick overview"}>
-                    <div className="mx-auto mb-3 flex max-w-xl items-center justify-between gap-3">
-                        <div className="flex min-w-0 items-center gap-2">
-                            <Image src="/favicon_io/android-chrome-192x192.png" alt="" width={42} height={42} unoptimized className="shrink-0 rounded-xl border border-amber-500/30 bg-zinc-950" />
-                            <div className="min-w-0"><p className="text-lg font-black tracking-tight text-zinc-900 dark:text-white">ARTORO</p><p className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400">EGX BOTS</p></div>
-                        </div>
-                        <Link prefetch={false} href="/profile/android-push" aria-label={isAr ? "الإشعارات" : "Notifications"} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-zinc-300 bg-white text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-amber-300"><Bell className="h-5 w-5" aria-hidden="true" /></Link>
-                    </div>
-                    <div className="mx-auto max-w-xl rounded-2xl border border-zinc-300 bg-white p-4 text-zinc-950 shadow-sm dark:border-zinc-700 dark:bg-zinc-950 dark:text-white">
-                        <div className="flex flex-col gap-3">
-                            <div className="min-w-0">
-                                <p className="text-xs font-bold text-zinc-600 dark:text-zinc-400">{isAr ? "القيمة الإجمالية لمحفظتك" : "Total portfolio value"}</p>
-                                {market === "egx" ? (
-                                    <p className="mt-2 break-words font-mono text-3xl font-black tracking-tight tabular-nums sm:text-4xl">
-                                        {portfolioLoading && !portfolioSnapshot
-                                            ? (isAr ? "جارٍ تحميل بياناتك…" : "Loading your data…")
-                                            : Number.isFinite(portfolioSnapshot?.totals?.equity)
-                                                ? `${portfolioSnapshot!.totals.equity!.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${isAr ? "ج.م" : "EGP"}`
-                                                : (isAr ? "لا توجد بيانات محفظة محفوظة" : "No saved portfolio data")}
-                                    </p>
-                                ) : (
-                                    <p className="mt-1 text-sm font-semibold text-zinc-600 dark:text-zinc-300">
-                                        {isAr ? "ملخص المحفظة المتاح هنا خاص بالأسهم المصرية" : "Portfolio figures here are for Egyptian stocks"}
-                                    </p>
-                                )}
-                            </div>
-                            <span title={isAr ? "اتجاه السوق حسب آخر بيانات متاحة" : "Market direction from latest available data"} className={`self-start rounded-full border px-2.5 py-1 text-[11px] font-bold ${!marketData || (!marketData.reject_buys && !["trending_up", "trending_down", "sideways", "panic"].includes(marketData.regime)) ? "border-zinc-600 bg-zinc-800 text-zinc-300" : marketData.reject_buys || marketData.regime === "trending_down" || marketData.regime === "panic" ? "border-rose-500/50 bg-rose-500/10 text-rose-300" : marketData.regime === "trending_up" ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-300" : "border-zinc-600 bg-zinc-800 text-zinc-300"}`}>
-                                {!marketData || (!marketData.reject_buys && !["trending_up", "trending_down", "sideways", "panic"].includes(marketData.regime))
-                                    ? (isAr ? "حالة السوق غير متاحة" : "Market status unavailable")
-                                    : marketData.reject_buys
-                                        ? (isAr ? "إشارات الشراء متوقفة" : "Buy signals paused")
-                                        : marketData.regime === "trending_up"
-                                            ? (isAr ? "السوق صاعد" : "Market rising")
-                                            : marketData.regime === "trending_down"
-                                                ? (isAr ? "السوق هابط" : "Market falling")
-                                                : marketData.regime === "panic"
-                                                    ? (isAr ? "تقلب حاد" : "Market stress")
-                                                    : (isAr ? "السوق عرضي" : "Sideways")}
-                            </span>
-                        </div>
-                        {market === "egx" && portfolioSnapshot?.totals && (
-                            <div className="mt-3 grid grid-cols-3 gap-2">
-                                <div className="min-w-0 rounded-xl bg-zinc-100 p-2.5 dark:bg-white/5">
-                                    <p className="text-[10px] text-zinc-600 dark:text-zinc-400">{isAr ? "ربح / خسارة" : "P/L"}</p>
-                                    <p dir="ltr" className={`mt-1 text-sm font-bold ${portfolioSnapshot.totals.profit_value == null ? "text-zinc-600 dark:text-zinc-300" : portfolioSnapshot.totals.profit_value < 0 ? "text-rose-700 dark:text-rose-300" : "text-emerald-700 dark:text-emerald-300"}`}>
-                                        {portfolioSnapshot.totals.profit_value == null ? "—" : `${portfolioSnapshot.totals.profit_value > 0 ? "+" : ""}${portfolioSnapshot.totals.profit_value.toLocaleString("en-US", { maximumFractionDigits: 0 })}`}
-                                    </p>
-                                </div>
-                                <div className="min-w-0 rounded-xl bg-zinc-100 p-2.5 dark:bg-white/5">
-                                    <p className="text-[10px] text-zinc-600 dark:text-zinc-400">{isAr ? "السيولة" : "Cash"}</p>
-                                    <p dir="ltr" className="mt-1 text-sm font-bold">{Number.isFinite(portfolioSnapshot.cash_balance) ? portfolioSnapshot.cash_balance.toLocaleString("en-US", { maximumFractionDigits: 0 }) : "—"}</p>
-                                </div>
-                                <div className="min-w-0 rounded-xl bg-zinc-100 p-2.5 dark:bg-white/5">
-                                    <p className="text-[10px] text-zinc-600 dark:text-zinc-400">{isAr ? "عدد الأسهم" : "Holdings"}</p>
-                                    <p className="mt-1 text-sm font-bold">{portfolioSnapshot.totals.positions_count ?? "—"}</p>
-                                </div>
-                            </div>
-                        )}
-                        <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs font-bold">
-                            <Link prefetch={false} href="/profile#portfolio" className="flex min-h-11 items-center justify-center rounded-lg border border-zinc-300 px-2 py-2.5 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-white/10">{isAr ? "المحفظة" : "Portfolio"}</Link>
-                            <Link prefetch={false} href="/scanner/backtests?tab=bots" className="flex min-h-11 items-center justify-center rounded-lg border border-zinc-300 px-2 py-2.5 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-white/10">{isAr ? "الفرص" : "Opportunities"}</Link>
-                            <Link prefetch={false} href="/scanner/market" className="flex min-h-11 items-center justify-center rounded-lg border border-zinc-300 px-2 py-2.5 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-white/10">{isAr ? "السوق" : "Market"}</Link>
-                        </div>
-                    </div>
-                </section>
-            )}
             {/* Hero Section */}
-            <section className={`relative px-4 sm:px-6 lg:px-8 pt-12 sm:pt-20 pb-16 sm:pb-24 neobrutal-grid-bg overflow-hidden ${user ? "hidden md:block" : ""}`}>
+            <section className="relative px-4 sm:px-6 lg:px-8 pt-12 sm:pt-20 pb-16 sm:pb-24 neobrutal-grid-bg overflow-hidden">
                 {/* Animated dots background (light mode only) */}
                 <div className="absolute inset-0 opacity-20 dark:hidden">
                     <div className="absolute inset-0 animate-[pulse_4s_ease-in-out_infinite]" style={{
@@ -790,9 +718,9 @@ export default function LandingClient() {
             </section>
 
             {/* Recommendations Preview Section (Exactly 3 Rows with MORE redirecting) */}
-            <section className={`px-4 sm:px-6 lg:px-8 border-black dark:border-white bg-zinc-50 dark:bg-zinc-950 ${user ? "py-6 border-t border-zinc-200 dark:border-zinc-800 md:py-20 md:border-t-4 md:border-black md:dark:border-white" : "py-20 border-t-4"}`}>
+            <section className="px-4 sm:px-6 lg:px-8 py-20 border-t-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-950">
                 <div className="max-w-6xl mx-auto">
-                    <div className={user ? "text-start mb-4 md:text-center md:mb-10" : "text-center mb-10"}>
+                    <div className="text-center mb-10">
                         <div className="inline-block border-4 border-black dark:border-white px-3 py-1.5 neobrutal-bg-yellow text-black dark:text-black font-black text-xs uppercase tracking-widest rotate-[-1deg] mb-4">
                             {isAr ? "ترتيب السوق اليوم" : "TODAY'S MARKET RANKING"}
                         </div>
@@ -808,7 +736,7 @@ export default function LandingClient() {
                     </div>
 
                     {/* Transparent System Stats — moved under heading */}
-                    <div className={`max-w-5xl mx-auto mb-12 grid-cols-2 md:grid-cols-4 gap-6 ${user ? "hidden md:grid" : "grid"}`}>
+                    <div className="max-w-5xl mx-auto mb-12 grid grid-cols-2 md:grid-cols-4 gap-6">
                         {stats.map((stat, idx) => (
                             <div
                                 key={stat.value}
@@ -1707,7 +1635,7 @@ export default function LandingClient() {
 
             {/* Mobile-only sticky action: keeps the primary CTA reachable. */}
             {showStickyCta && (
-                <div className={`mobile-signup-bar lg:hidden fixed inset-x-0 bottom-0 z-40 border-t-4 border-black dark:border-white bg-white dark:bg-zinc-950 px-3 py-2.5 pr-20 ${user ? "mobile-signup-bar--signed-in hidden md:block" : ""}`} >
+                <div className="mobile-signup-bar lg:hidden fixed inset-x-0 bottom-0 z-40 border-t-4 border-black dark:border-white bg-white dark:bg-zinc-950 px-3 py-2.5 pr-20">
                     <div className="flex items-center gap-2 max-w-xl mx-auto">
                         {!user && (
                             <button

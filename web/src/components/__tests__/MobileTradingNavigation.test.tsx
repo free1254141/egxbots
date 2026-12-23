@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import React from "react";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { usePathname } from "next/navigation";
 import MobileBottomNav from "../MobileBottomNav";
 import Header from "../Header";
@@ -9,6 +9,7 @@ import { ANDROID_APK_URL } from "@/lib/android-download";
 import TradeStrategyTabs, { strategyFromTab } from "../TradeStrategyTabs";
 
 const mockRouter = { push: jest.fn(), replace: jest.fn() };
+let mockUser: { id: string } | null = null;
 jest.mock("next/navigation", () => ({
     usePathname: jest.fn(),
     useSearchParams: () => new URLSearchParams(location.search),
@@ -27,7 +28,7 @@ jest.mock("@/contexts/LanguageContext", () => ({
 jest.mock("@/contexts/MarketContext", () => ({
     useMarket: () => ({ market: "egx", setMarket: jest.fn(), country: "EG", exchange: "EGX" }),
 }));
-jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: null }) }));
+jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("@/contexts/ThemeContext", () => ({ useTheme: () => ({ theme: "dark" }) }));
 jest.mock("@/components/PortfolioHeaderChip", () => () => null);
 jest.mock("@/components/NotificationBell", () => () => null);
@@ -40,7 +41,11 @@ test("marks scanner paths as Opportunities and does not show member navigation i
     const view = render(<MobileBottomNav />);
     const nav = screen.getByRole("navigation", { name: "التنقّل الرئيسي" });
     expect(nav.getAttribute("dir")).toBe("rtl");
-    expect(within(nav).getAllByRole("link")).toHaveLength(5);
+    expect(within(nav).getAllByRole("link")).toHaveLength(4);
+    expect(within(nav).getAllByRole("link")[0].getAttribute("href")).toBe("/profile#account");
+    expect(within(nav).queryByRole("link", { name: "الرئيسية" })).toBeNull();
+    expect(within(nav).queryByRole("link", { name: "محفظتي" })).toBeNull();
+    expect(within(nav).getAllByRole("link", { name: "حسابي" })).toHaveLength(1);
     expect(within(nav).getByRole("link", { name: "الفرص" }).getAttribute("aria-current")).toBe("page");
     pathname.mockReturnValue("/admin/chat-verification");
     view.rerender(<MobileBottomNav />);
@@ -177,5 +182,47 @@ test("More and the Android install dialog point to the same bundled APK", () => 
         android.mockRestore();
         window.matchMedia = originalMatchMedia;
         globalThis.ResizeObserver = originalResizeObserver;
+    }
+});
+
+test("Account stays selected inside the portfolio tab without a duplicate portfolio shortcut", () => {
+    jest.mocked(usePathname).mockReturnValue("/profile");
+    history.replaceState({}, "", "/profile#portfolio");
+    try {
+        render(<MobileBottomNav />);
+        const nav = screen.getByRole("navigation");
+        expect(within(nav).getByRole("link", { name: "حسابي" }).getAttribute("aria-current")).toBe("page");
+        expect(within(nav).queryByRole("link", { name: "محفظتي" })).toBeNull();
+    } finally {
+        history.replaceState({}, "", "/");
+    }
+});
+
+test("Notifications has a dedicated selected tab and its unread badge never appears on More", async () => {
+    jest.mocked(usePathname).mockReturnValue("/profile/android-push");
+    mockUser = { id: "A" };
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ unread: 12 }) });
+    try {
+        const view = render(<MobileBottomNav />);
+        const nav = screen.getByRole("navigation");
+        await act(async () => {
+            window.dispatchEvent(new CustomEvent("artoro-inbox-count", { detail: 12 }));
+        });
+        const notifications = within(nav).getByRole("link", { name: "الإشعارات، 12 غير مقروءة" });
+        expect(notifications.getAttribute("href")).toBe("/profile/android-push");
+        expect(notifications.getAttribute("aria-current")).toBe("page");
+        expect(within(notifications).getByText("9+")).toBeTruthy();
+        expect(within(within(nav).getByRole("button", { name: "المزيد" })).queryByText("9+")).toBeNull();
+        act(() => window.dispatchEvent(new CustomEvent("artoro-inbox-count", { detail: 0 })));
+        expect(within(nav).getByRole("link", { name: "الإشعارات" })).toBeTruthy();
+        act(() => window.dispatchEvent(new CustomEvent("artoro-inbox-count", { detail: 4 })));
+        mockUser = null;
+        view.rerender(<MobileBottomNav />);
+        expect(within(nav).queryByText("4")).toBeNull();
+        view.unmount();
+    } finally {
+        mockUser = null;
+        global.fetch = originalFetch;
     }
 });

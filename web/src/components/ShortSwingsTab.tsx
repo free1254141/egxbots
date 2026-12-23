@@ -701,11 +701,9 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
               نظام إشارات المدى القصير ورصد موجات الصعود الفائقة
             </h1>
 
-            {!isGuideOpen && (
-              <p className="text-xs sm:text-sm font-bold text-zinc-900 leading-relaxed max-w-2xl">
-                منهجية خوارزمية كمية ترصد انفجار السيولة المؤسسية (&gt;140%) بعد كسر قمم تماسك 20 جلسة مع إدارة مخاطر صارمة.
-              </p>
-            )}
+            <p className="hidden md:block text-xs sm:text-sm font-bold text-zinc-900 leading-relaxed max-w-2xl">
+              منهجية خوارزمية كمية ترصد انفجار السيولة المؤسسية (&gt;140%) بعد كسر قمم تماسك 20 جلسة مع إدارة مخاطر صارمة.
+            </p>
           </div>
 
           <div className="strategy-header-actions flex flex-wrap items-center gap-2.5 shrink-0">
@@ -731,9 +729,11 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
 
             <button
               onClick={toggleGuide}
+              aria-expanded={isGuideOpen}
+              aria-controls={isGuideOpen ? "short-strategy-definition" : undefined}
               className="h-10 px-4 border-2 border-black bg-black text-[#FFE600] hover:bg-zinc-900 font-black text-xs uppercase flex items-center justify-center gap-1.5 shadow-[2px_2px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] transition-all"
             >
-              <span>{isGuideOpen ? (isAr ? "إغلاق السيكشن ▴" : "Close Guide ▴") : (isAr ? "عرض الدليل والمقارنة ▾" : "Show Guide & Comparison ▾")}</span>
+              <span>{isGuideOpen ? (isAr ? "إغلاق التعريف ▴" : "Close details ▴") : (isAr ? "تعريف الاستراتيجية ▾" : "Strategy details ▾")}</span>
               {isGuideOpen ? <ChevronUp className="w-4 h-4 text-[#FFE600]" /> : <ChevronDown className="w-4 h-4 text-[#FFE600]" />}
             </button>
           </div>
@@ -741,7 +741,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
 
         {/* Collapsible Content: Definition + Comparison */}
         {isGuideOpen && (
-          <div className="border-t-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-5 sm:p-7 space-y-6">
+          <div id="short-strategy-definition" className="border-t-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-5 sm:p-7 space-y-6">
             {/* 1. تعريف نظام الصفقات القصيرة */}
             <div className="border-2 border-black dark:border-zinc-700 bg-amber-50 dark:bg-amber-950/20 p-4 sm:p-5 space-y-2">
               <div className="flex items-center gap-2 text-amber-700 dark:text-amber-400 font-black text-sm uppercase">

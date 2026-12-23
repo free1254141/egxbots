@@ -3,17 +3,16 @@
 import Link, { useLinkStatus } from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { BarChart3, Home, UserRound, Menu, Wallet, Globe, Bell } from "lucide-react";
+import { BarChart3, UserRound, Menu, Globe, Bell } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { usesMobileBottomNav } from "@/lib/mobile-navigation";
 
 const items = [
-    { href: "/", ar: "الرئيسية", en: "Home", icon: Home },
-    { href: "/profile#portfolio", ar: "محفظتي", en: "My Portfolio", icon: Wallet },
+    { href: "/profile#account", ar: "حسابي", en: "Account", icon: UserRound },
     { href: "/scanner/backtests?tab=bots", ar: "الفرص", en: "Opportunities", icon: BarChart3 },
     { href: "/scanner/market", ar: "السوق", en: "Market", icon: Globe },
-    { href: "/profile#account", ar: "حسابي", en: "Account", icon: UserRound },
+    { href: "/profile/android-push", ar: "الإشعارات", en: "Notifications", icon: Bell },
 ];
 
 function NavigationProgress() {
@@ -24,11 +23,13 @@ function NavigationProgress() {
 export default function MobileBottomNav() {
     const pathname = usePathname();
     const tab = useSearchParams()?.get("tab");
-    const [profileTab, setProfileTab] = useState("portfolio");
-    const [unread, setUnread] = useState(0);
+    const [inboxCount, setInboxCount] = useState<{ owner: string; unread: number } | null>(null);
     const { user } = useAuth();
+    const unread = inboxCount?.owner === user?.id ? inboxCount?.unread ?? 0 : 0;
     useEffect(() => {
-        if (!user?.id) { setUnread(0); return; }
+        if (!user?.id) { setInboxCount(null); return; }
+        const owner = user.id;
+        const setUnread = (value: unknown) => setInboxCount({ owner, unread: Math.max(0, Math.floor(Number(value) || 0)) });
         let mounted = true;
         const refresh = () => {
             if (document.visibilityState !== "visible") return;
@@ -50,18 +51,6 @@ export default function MobileBottomNav() {
         };
     }, [user?.id]);
 
-    useEffect(() => {
-        const sync = (event?: Event) => setProfileTab(
-            event instanceof CustomEvent ? event.detail : window.location.hash.slice(1) || "portfolio"
-        );
-        sync();
-        window.addEventListener("hashchange", sync);
-        window.addEventListener("profile-tab", sync);
-        return () => {
-            window.removeEventListener("hashchange", sync);
-            window.removeEventListener("profile-tab", sync);
-        };
-    }, [pathname]);
     const { language } = useLanguage();
     const ar = language === "ar";
     if (!usesMobileBottomNav(pathname)) {
@@ -71,15 +60,14 @@ export default function MobileBottomNav() {
     return (
         <nav className="mobile-bottom-nav fixed inset-x-0 bottom-0 z-[90] border-t border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950 md:hidden"
             aria-label={ar ? "التنقّل الرئيسي" : "Main navigation"} dir={ar ? "rtl" : "ltr"}>
-            <div className="mx-auto grid max-w-lg grid-cols-6 gap-0.5 px-1 py-1">
+            <div className="mx-auto grid max-w-lg grid-cols-5 gap-0.5 px-1 py-1">
                 {items.map(({ href, ar: labelAr, en, icon: Icon }) => {
-                    const route = href.split("?")[0];
-                    const portfolio = ["portfolio", "my-portfolio"].includes(profileTab);
-                    const selected = href.includes("#") ? pathname === "/profile" && portfolio === href.endsWith("#portfolio") :
-                        route === "/scanner/backtests" ? pathname === route && tab !== "similarity" && tab !== "backtests" :
-                        pathname === route;
+                    const route = href.split(/[?#]/)[0];
+                    const selected = route === "/scanner/backtests" ? pathname === route && tab !== "similarity" && tab !== "backtests" : pathname === route;
+                    const notifications = route === "/profile/android-push";
                     return (
-                        <Link key={href} href={href} aria-current={selected ? "page" : undefined} prefetch={!selected && (route === "/" || route === "/chat") ? null : false}
+                        <Link key={href} href={href} aria-current={selected ? "page" : undefined} prefetch={false}
+                            aria-label={notifications && unread > 0 ? (ar ? `الإشعارات، ${unread} غير مقروءة` : `Notifications, ${unread} unread`) : undefined}
                             onClick={(event) => {
                                 window.dispatchEvent(new Event("close-site-menu"));
                                 if (pathname !== "/profile" || !href.includes("#")) return;
@@ -91,7 +79,7 @@ export default function MobileBottomNav() {
                             className={`relative flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-1 rounded-xl px-0.5 text-center text-[10px] font-bold leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] ${selected ? "bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-300" : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"}`}>
                             <span className="relative">
                                 <Icon className="h-[19px] w-[19px]" aria-hidden="true" />
-                                {route === "/profile/android-push" && unread > 0 && <span className="absolute -end-3 -top-2 min-w-4 rounded-full bg-rose-500 px-0.5 text-[9px] leading-4 text-white" aria-label={ar ? unread + " إشعارات غير مقروءة" : unread + " unread notifications"}>{unread > 9 ? "9+" : unread}</span>}
+                                {notifications && unread > 0 && <span aria-hidden="true" className="absolute -end-3 -top-2 min-w-4 rounded-full bg-rose-500 px-0.5 text-[9px] leading-4 text-white">{unread > 9 ? "9+" : unread}</span>}
                             </span>
                             <span>{ar ? labelAr : en}</span>
                             <NavigationProgress />
@@ -100,11 +88,10 @@ export default function MobileBottomNav() {
                 })}
                 <button id="mobile-site-menu-trigger" type="button" aria-haspopup="dialog" aria-controls="mobile-site-menu"
                     onClick={() => window.dispatchEvent(new Event("open-site-menu"))}
-                    aria-label={ar ? `المزيد${unread ? `، ${unread} إشعارات غير مقروءة` : ""}` : `More${unread ? `, ${unread} unread notifications` : ""}`}
+                    aria-label={ar ? "المزيد" : "More"}
                     className="relative flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-bold text-zinc-600 dark:text-zinc-300">
                     <span className="relative">
                         <Menu className="h-[19px] w-[19px]" aria-hidden />
-                        {unread > 0 && <span className="absolute -end-3 -top-2 min-w-4 rounded-full bg-rose-500 px-0.5 text-[9px] leading-4 text-white" aria-hidden="true">{unread > 9 ? "9+" : unread}</span>}
                     </span>
                     {ar ? "المزيد" : "More"}
                 </button>

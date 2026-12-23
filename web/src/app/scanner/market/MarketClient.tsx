@@ -306,7 +306,7 @@ const SmartMoneyTreemap = ({ sectors, isAr, selectedSector, onSelect, currencyCo
                             sentiment: b.item.sentiment,
                             stocks: b.item.stocks,
                         })}
-                        className="absolute flex flex-col items-center justify-center text-center cursor-pointer transition-all duration-500 ease-in-out hover:z-20 group"
+                        className="absolute flex flex-col items-center justify-center text-center cursor-pointer touch-manipulation transition-all duration-500 ease-in-out hover:z-20 group"
                         style={{
                             left: b.x,
                             top: b.y,
@@ -378,8 +378,8 @@ const SectorRotationWheel = ({ sectors, isAr, selectedSector, onSelect }: {
 
     return (
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.25fr_0.75fr]">
-            <div className="relative min-h-[460px] overflow-hidden border-2 border-black bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950" dir="ltr">
-                <svg viewBox={`0 0 ${size} ${size}`} className="h-full min-h-[460px] w-full">
+            <div className="relative aspect-square min-h-0 overflow-hidden border-2 border-black bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950 sm:aspect-auto sm:min-h-[460px]" dir="ltr">
+                <svg viewBox={`0 0 ${size} ${size}`} className="block h-full min-h-0 w-full sm:min-h-[460px]">
                     <defs>
                         <radialGradient id="wheelCore" cx="50%" cy="50%" r="50%">
                             <stop offset="0%" stopColor="#111827" stopOpacity="0.95" />
@@ -1000,7 +1000,7 @@ const MoneyFlowTimeline = ({ data, loading, error, isAr, t, onRefresh, dailyFram
     return (
         <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:shadow-[3px_3px_0px_rgba(255,255,255,0.15)]">
             {/* Header */}
-            <div className={`flex items-center justify-between gap-3 px-4 py-3 bg-[#FFDC58] ${isAr ? "flex-row-reverse" : "flex-row"}`}>
+            <div className={`flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-3 bg-[#FFDC58] ${isAr ? "flex-row-reverse" : "flex-row"}`}>
                 <h4 className="text-xs font-black text-black uppercase tracking-wider flex items-center gap-2">
                     <Activity className="w-4 h-4" />
                     {t("market.heatmap.timeline_title")}
@@ -1015,9 +1015,9 @@ const MoneyFlowTimeline = ({ data, loading, error, isAr, t, onRefresh, dailyFram
                 </button>
             </div>
 
-            <div className="p-4 sm:p-5 space-y-5">
+            <div className="min-w-0 p-3 sm:p-5 space-y-5">
                 <div>
-                    <div className={`flex items-baseline justify-between mb-3 ${isAr ? "flex-row-reverse" : "flex-row"}`}>
+                    <div className={`flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 mb-3 ${isAr ? "flex-row-reverse" : "flex-row"}`}>
                         <span className="text-xs font-black text-zinc-950 dark:text-white uppercase tracking-wider">{isAr ? "سيولة السوق اليومية — اضغط لعرض خريطة اليوم" : "Daily Market Liquidity — click a day to open its heatmap"}</span>
                         <span className="text-[10px] font-mono text-zinc-400">{dailyFrames.length} {isAr ? "جلسة" : "sessions"}</span>
                     </div>
@@ -1035,7 +1035,7 @@ const MoneyFlowTimeline = ({ data, loading, error, isAr, t, onRefresh, dailyFram
                 </div>
                 {/* 1. Simple Bar Chart — total market liquidity per month */}
                 <div>
-                    <div className={`flex items-baseline justify-between mb-3 ${isAr ? "flex-row-reverse" : "flex-row"}`}>
+                    <div className={`flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 mb-3 ${isAr ? "flex-row-reverse" : "flex-row"}`}>
                         <span className="text-xs font-black text-zinc-950 dark:text-white uppercase tracking-wider">{t("market.heatmap.timeline_total_market")}</span>
                         <span className="text-[10px] font-mono text-zinc-400">{monthly.length} {isAr ? "شهر" : "months"}</span>
                     </div>
@@ -1073,7 +1073,7 @@ const MoneyFlowTimeline = ({ data, loading, error, isAr, t, onRefresh, dailyFram
                                 <button
                                     key={m.month}
                                     onClick={() => setSelMonth(m.month)}
-                                    className={`flex-1 text-center text-[8px] sm:text-[9px] font-mono font-black uppercase transition-colors cursor-pointer ${isActive ? "text-[#FFDC58]" : "text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300"}`}
+                                    className={`min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-center text-[8px] sm:text-[9px] font-mono font-black uppercase transition-colors cursor-pointer ${isActive ? "text-[#FFDC58]" : "text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300"}`}
                                 >
                                     {formatMonth(m.month, isAr)}
                                 </button>
@@ -1137,7 +1137,7 @@ const MoneyFlowTimeline = ({ data, loading, error, isAr, t, onRefresh, dailyFram
 
                 {/* 3. Simple sector list with trend indicators */}
                 <div>
-                    <div className={`flex items-baseline justify-between mb-2 ${isAr ? "flex-row-reverse" : "flex-row"}`}>
+                    <div className={`flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 mb-2 ${isAr ? "flex-row-reverse" : "flex-row"}`}>
                         <span className="text-xs font-black text-zinc-950 dark:text-white uppercase tracking-wider">{isAr ? "حركة القطاعات" : "Sector Movement"}</span>
                         <span className="text-[10px] font-mono text-zinc-400">{t("market.heatmap.timeline_trend")}</span>
                     </div>
@@ -2104,7 +2104,7 @@ export default function MarketClient() {
             )}
 
             {/* Current Market Regime Status */}
-            <div className={`border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-6 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.15)] mb-10 font-sans ${activeRegime.border}`}>
+            <div className={`border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-3 sm:p-6 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.15)] mb-6 sm:mb-10 font-sans ${activeRegime.border}`}>
                 <div className={`flex flex-col md:flex-row md:items-center justify-between gap-4`}>
                     <div className={`flex items-start gap-3.5 ${isAr ? "flex-row-reverse" : "flex-row"}`}>
                         <AlertCircle className={`w-5 h-5 mt-0.5 flex-shrink-0 ${activeRegime.icon}`} />
@@ -2126,8 +2126,8 @@ export default function MarketClient() {
             </div>
 
             {/* Main Chart Card */}
-            <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-6 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.15)] mb-10 rounded-none">
-                <div className={`flex items-center justify-between mb-6 ${isAr ? "flex-row-reverse" : "flex-row"}`}>
+            <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-3 sm:p-6 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.15)] mb-6 sm:mb-10 rounded-none">
+                <div className={`flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between mb-4 sm:mb-6 ${isAr ? "sm:flex-row-reverse" : "sm:flex-row"}`}>
                     <div className="space-y-1">
                         <span className="text-xs font-black text-zinc-700 dark:text-zinc-400 uppercase tracking-wider">
                             {effectiveTab === "tasi" ? (isAr ? "المؤشر العام للسوق السعودي (تاسي TASI) — بيانات الجلسات التاريخية" : "Saudi Tadawul All Share Index (TASI) — Daily History") :
@@ -2139,17 +2139,17 @@ export default function MarketClient() {
                              t("market.tab_usdegp_desc")}
                         </span>
                     </div>
-                    <div className={`flex items-center gap-1.5 ${isAr ? "flex-row-reverse" : "flex-row"}`}>
+                    <div className={`flex flex-wrap items-center gap-x-2 gap-y-1.5 ${isAr ? "flex-row-reverse" : "flex-row"}`}>
                         <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ backgroundColor: chartColor }} />
                         <span className="text-xs text-zinc-600 dark:text-zinc-400 font-mono uppercase font-bold">{chartLabel}</span>
                         {showRecOverlay && <span className="ms-3 inline-flex items-center gap-1.5 text-[10px] font-bold text-amber-500"><span className="h-2 w-2 rounded-sm bg-amber-500" />{isAr ? "عدد التوصيات يومياً" : "Daily recommendations"}</span>}
                     </div>
                 </div>
 
-                <div className="h-[380px] w-full" dir="ltr">
+                <div className="h-[280px] sm:h-[380px] min-w-0 w-full touch-pan-y" dir="ltr" data-testid="market-index-chart">
                     {activeChartData && activeChartData.length > 0 ? (
                         <ResponsiveContainer width="100%" height="100%">
-                            <ComposedChart data={chartWithRecommendationCounts} margin={{ top: 10, right: 10, left: 10, bottom: 5 }}>
+                            <ComposedChart data={chartWithRecommendationCounts} margin={{ top: 8, right: 4, left: 4, bottom: 2 }}>
                                 <defs>
                                     <linearGradient id="chartGradient" x1="0" y1="0" x2="0" y2="1">
                                         <stop offset="5%" stopColor={chartColor} stopOpacity={0.25}/>
@@ -2163,12 +2163,17 @@ export default function MarketClient() {
                                     stroke="currentColor"
                                     className="text-zinc-500/70 dark:text-white/15"
                                     tick={{ fontSize: 9, fontFamily: 'monospace' }}
+                                    minTickGap={32}
+                                    tickMargin={6}
                                 />
                                 <YAxis
                                     domain={['auto', 'auto']}
+                                    tickFormatter={(value: number) => new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(value)}
                                     stroke="currentColor"
                                     className="text-zinc-500/70 dark:text-white/15"
                                     tick={{ fontSize: 9, fontFamily: 'monospace' }}
+                                    tickCount={4}
+                                    width={56}
                                     orientation={isAr ? "left" : "right"}
                                 />
                                 {showRecOverlay && <YAxis yAxisId="recommendations" orientation={isAr ? "right" : "left"} hide domain={[0, (max: number) => Math.max(max * 3, 3)]} />}
@@ -2340,7 +2345,7 @@ export default function MarketClient() {
                         </div>
 
                         {/* Treemap Render Container */}
-                        <div className="h-[400px] w-full border-2 border-black dark:border-zinc-800 shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:shadow-[3px_3px_0px_rgba(255,255,255,0.15)]" dir="ltr">
+                        <div className="h-[300px] sm:h-[400px] w-full min-w-0 overflow-hidden border-2 border-black dark:border-zinc-800 shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:shadow-[3px_3px_0px_rgba(255,255,255,0.15)]" dir="ltr" data-testid="market-liquidity-treemap">
                             <SmartMoneyTreemap
                                 sectors={heatmapData.sectors}
                                 isAr={isAr}
@@ -2550,14 +2555,14 @@ export default function MarketClient() {
                             </div>
 
                             {/* Interactive Chart */}
-                            <div className="border-2 border-black dark:border-zinc-800 p-6 bg-white dark:bg-zinc-900">
+                            <div className="border-2 border-black dark:border-zinc-800 p-3 sm:p-6 bg-white dark:bg-zinc-900">
                                 <h3 className={`text-sm font-black uppercase tracking-wider mb-4 ${isAr ? "text-right" : "text-left"}`}>
                                     {t("market.chart_comparison")}
                                 </h3>
-                                <div className="h-[280px] w-full" dir="ltr">
+                                <div className="h-[240px] sm:h-[280px] min-w-0 w-full touch-pan-y" dir="ltr" data-testid="market-correlation-chart">
                                     {corrData.chart_data && corrData.chart_data.length > 0 ? (
                                     <ResponsiveContainer width="100%" height="100%">
-                                        <AreaChart data={corrData.chart_data} margin={{ top: 10, right: 10, left: 10, bottom: 5 }}>
+                                        <AreaChart data={corrData.chart_data} margin={{ top: 8, right: 4, left: 4, bottom: 2 }}>
                                             <defs>
                                                 <linearGradient id="stockGrad" x1="0" y1="0" x2="0" y2="1">
                                                     <stop offset="5%" stopColor="#6366f1" stopOpacity={0.25}/>
@@ -2573,8 +2578,8 @@ export default function MarketClient() {
                                                 </linearGradient>
                                             </defs>
                                             <CartesianGrid strokeDasharray="3 3" stroke="currentColor" className="text-black/[0.06] dark:text-white/[0.03]" />
-                                            <XAxis dataKey="date" tickFormatter={formatDate} tick={{ fontSize: 9, fontFamily: 'monospace' }} stroke="currentColor" className="text-zinc-500/70 dark:text-white/15" />
-                                            <YAxis tick={{ fontSize: 9, fontFamily: 'monospace' }} stroke="currentColor" className="text-zinc-500/70 dark:text-white/15" orientation="right" domain={[0, 100]} />
+                                            <XAxis dataKey="date" tickFormatter={formatDate} tick={{ fontSize: 9, fontFamily: 'monospace' }} tickMargin={6} minTickGap={32} stroke="currentColor" className="text-zinc-500/70 dark:text-white/15" />
+                                            <YAxis tick={{ fontSize: 9, fontFamily: 'monospace' }} tickCount={4} width={42} stroke="currentColor" className="text-zinc-500/70 dark:text-white/15" orientation="right" domain={[0, 100]} />
                                             <Tooltip
                                                 content={({ active, payload, label }) => {
                                                     if (active && payload && payload.length && payload[0]?.payload) {

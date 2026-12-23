@@ -637,13 +637,14 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
               </span>
             </h1>
 
-            {!isGuideOpen && (
-              <p className="text-xs sm:text-sm font-bold text-zinc-900 leading-relaxed max-w-3xl">
-                {isAr
-                  ? "منهجية فنية خوارزمية تفحص السوق كل 5 دقائق أثناء الجلسة لرصد تدفقات السيولة المؤسسية (>2.2x)، الاختراقات السعرية المؤكدة، والارتدادات الفنية من مناطق التشبع البيعي مع حماية رأس المال الآلية. لا نرشّح إلا السهم القريب من افتتاح جلسته (≤ +2.5%)، وسعر المزود نفسه متأخر ~15 دقيقة، وكل إشارة تُنشر مع «أقصى سعر دخول» يحفظ نسبة المخاطرة/العائد."
-                  : "Algorithmic technical scanner polling every 5 minutes during market hours to detect institutional volume surges, confirmed breakouts, and oversold technical rebounds. Only stocks still within +2.5% of the session open are eligible, the provider itself lags ~15 minutes, and every signal is published with a max entry price that preserves its reward/risk."}
-              </p>
-            )}
+            <p className="hidden md:block text-xs sm:text-sm font-bold text-zinc-900 leading-relaxed max-w-3xl">
+              {isAr
+                ? "منهجية فنية خوارزمية تفحص السوق كل 5 دقائق أثناء الجلسة لرصد تدفقات السيولة المؤسسية (>2.2x)، الاختراقات السعرية المؤكدة، والارتدادات الفنية من مناطق التشبع البيعي مع حماية رأس المال الآلية. لا نرشّح إلا السهم القريب من افتتاح جلسته (≤ +2.5%)، وسعر المزود نفسه متأخر ~15 دقيقة، وكل إشارة تُنشر مع «أقصى سعر دخول» يحفظ نسبة المخاطرة/العائد."
+                : "Algorithmic technical scanner polling every 5 minutes during market hours to detect institutional volume surges, confirmed breakouts, and oversold technical rebounds. Only stocks still within +2.5% of the session open are eligible, the provider itself lags ~15 minutes, and every signal is published with a max entry price that preserves its reward/risk."}
+            </p>
+            <p className="md:hidden text-xs font-bold text-amber-800 dark:text-amber-300" role="note">
+              {isAr ? "تنبيه: سعر المزود متأخر نحو 15 دقيقة عن البورصة." : "Notice: the provider price is about 15 minutes delayed."}
+            </p>
           </div>
 
           <div className="strategy-header-actions flex flex-wrap items-center gap-2.5 shrink-0">
@@ -669,16 +670,18 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
 
             <button
               onClick={() => setIsGuideOpen((prev) => !prev)}
+              aria-expanded={isGuideOpen}
+              aria-controls={isGuideOpen ? "fast-strategy-definition" : undefined}
               className="h-10 px-4 border-2 border-black bg-black text-[#FFE600] hover:bg-zinc-900 font-black text-xs uppercase flex items-center justify-center gap-1.5 shadow-[2px_2px_0px_#000] transition-all cursor-pointer"
             >
               <span>
                 {isGuideOpen
                   ? isAr
-                    ? "إغلاق الدليل ▴"
-                    : "Close Guide ▴"
+                    ? "إغلاق التعريف ▴"
+                    : "Close details ▴"
                   : isAr
-                  ? "دليل المنهجية والمعادلات ▾"
-                  : "Methodology & Formulas ▾"}
+                  ? "تعريف الاستراتيجية ▾"
+                  : "Strategy details ▾"}
               </span>
               {isGuideOpen ? <ChevronUp className="w-4 h-4 text-[#FFE600]" /> : <ChevronDown className="w-4 h-4 text-[#FFE600]" />}
             </button>
@@ -687,7 +690,12 @@ export default function FastScannerTab({ isAr = true, isPro = false }: FastScann
 
         {/* Collapsible Methodology & Formulas */}
         {isGuideOpen && (
-          <div className="border-t-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-4 sm:p-6" dir={isAr ? "rtl" : "ltr"}>
+          <div id="fast-strategy-definition" className="border-t-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-4 sm:p-6 space-y-4" dir={isAr ? "rtl" : "ltr"}>
+            <p className="text-sm font-bold leading-relaxed text-zinc-900 dark:text-zinc-100">
+              {isAr
+                ? "يفحص السوق كل 5 دقائق أثناء الجلسة لرصد تدفقات السيولة المؤسسية (>2.2x)، والاختراقات والارتدادات الفنية. يشترط قرب السعر من افتتاح الجلسة (≤ +2.5%). سعر المزود متأخر نحو 15 دقيقة؛ وكل إشارة تعرض أقصى سعر دخول للحد من تجاوز نطاق المخاطرة."
+                : "The scanner checks every 5 minutes during the session for institutional volume surges (>2.2x), breakouts, and technical rebounds. Price must be within +2.5% of the open. Provider data is about 15 minutes delayed; each signal shows a maximum entry price to limit risk."}
+            </p>
             <ScannerDefinitionsGuide isAr={isAr} />
           </div>
         )}

@@ -145,7 +145,10 @@ export default function ProfilePage() {
   )}`;
 
   useEffect(() => {
-    if (!loading && !user) router.replace("/login");
+    if (!loading && !user) {
+      const account = window.location.hash.toLowerCase() === "#account";
+      router.replace(account ? "/login?redirect=%2Fprofile%23account" : "/login");
+    }
   }, [loading, router, user]);
 
   // Pre-load deduplicated quota so summary KPI strip works immediately on any active tab
