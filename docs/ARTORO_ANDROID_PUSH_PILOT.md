@@ -337,3 +337,21 @@ late completion, and only retries fresh after a settled failure.
 Device facts now carry `gms_status` and `gms_version_code`, accepted by
 the server allowlist in `web/src/lib/native-push-device.ts`, so any
 further timeout identifies the Play services state/version.
+
+## Gradle-built diagnostic proved FCM works (1.1.5, versionCode 17)
+
+A same-package diagnostic build (1.1.5-diagnostic/versionCode 16) built
+with a full Gradle release build was tested on the owner's device on
+2026-12-23: `INSTALLATION_ID: OK (227 ms)`,
+`INSTALLATION_AUTH: OK (12 ms)`, `FCM_TOKEN: OK (3360 ms)`. Firebase
+configuration, Play services, network and the device are therefore
+sound; the token timeouts in 1.0.3-1.1.4 were an artifact of the manual
+APK assembly used for those releases, not of the enrollment code.
+
+1.1.5/versionCode 17 is the normal enrollment release on that
+Gradle-built base (diagnostic screen disabled), signed with the
+original release certificate, published to the HF CDN with download
+`v=115`. Notifications are not considered fixed until a device links
+(`token_received` + linked device + fresh `seen_at`) and a visible
+push is confirmed on a real device. Future releases must be built with
+Gradle, never by manual APK assembly.

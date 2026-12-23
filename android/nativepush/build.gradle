@@ -18,4 +18,8 @@ dependencies {
     implementation 'androidx.browser:browser:1.8.0'
     // Pinned; this release supports the existing APK's minSdk 24.
     implementation 'com.google.firebase:firebase-messaging:26.0.0'
+    // Explicit: already Messaging transitive deps; the diagnostic probe and
+    // NativePushLink use them directly, do not rely on transitive resolution.
+    implementation 'com.google.firebase:firebase-installations:20.0.0'
+    implementation 'com.google.android.gms:play-services-base:18.9.0'
 }
