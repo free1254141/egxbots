@@ -15,6 +15,8 @@ export type PushDeviceInfo = {
   android_sdk?: number;
   manufacturer?: string;
   model?: string;
+  gms_status?: number;
+  gms_version_code?: number;
 };
 
 const APP_VERSION = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$/;
@@ -61,5 +63,9 @@ export function sanitizeDeviceInfo(input: unknown): PushDeviceInfo | undefined {
   if (manufacturer) device.manufacturer = manufacturer;
   const model = cleanText(raw.model, DEVICE_TEXT, 64);
   if (model) device.model = model;
+  const gmsStatus = cleanInt(raw.gms_status, 0, 100);
+  if (gmsStatus !== undefined) device.gms_status = gmsStatus;
+  const gmsVersionCode = cleanInt(raw.gms_version_code, 1, 9_999_999_999);
+  if (gmsVersionCode !== undefined) device.gms_version_code = gmsVersionCode;
   return Object.keys(device).length ? device : undefined;
 }

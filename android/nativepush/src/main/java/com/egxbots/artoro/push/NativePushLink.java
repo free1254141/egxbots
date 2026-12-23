@@ -224,6 +224,17 @@ public final class NativePushLink {
             if (truncate(Build.MANUFACTURER, 48) != null)
                 device.put("manufacturer", truncate(Build.MANUFACTURER, 48));
             if (truncate(Build.MODEL, 64) != null) device.put("model", truncate(Build.MODEL, 64));
+            // Play services state/version: a token timeout is otherwise
+            // indistinguishable between outdated GMS and a network stall.
+            try {
+                device.put("gms_status", com.google.android.gms.common.GoogleApiAvailability
+                        .getInstance().isGooglePlayServicesAvailable(ctx));
+                PackageInfo gms = ctx.getPackageManager()
+                        .getPackageInfo("com.google.android.gms", 0);
+                long gmsCode = Build.VERSION.SDK_INT >= 28
+                        ? gms.getLongVersionCode() : gms.versionCode;
+                if (gmsCode > 0) device.put("gms_version_code", gmsCode);
+            } catch (Throwable ignored) { /* GMS facts are best-effort */ }
         } catch (Exception ignored) { /* diagnostics must never break enrollment */ }
         return device;
     }
@@ -327,6 +338,21 @@ public final class NativePushLink {
             callback.onFailure(gmsFailure);
             return;
         }
+        if (gmsFailure != null) {
+            // GMS updating / version update required: calling getToken()
+            // now only parks another task inside a half-updated GMS.
+            // Report it (device facts carry gms_status/version) and
+            // re-check until the deadline instead of issuing the call.
+            reportJourney(app, "token_failed", gmsFailure);
+            if (System.currentTimeMillis() >= deadline.get()) {
+                callback.onFailure("TOKEN_TIMEOUT");
+                return;
+            }
+            TOKEN_WATCHDOG.schedule(
+                    () -> fetchTokenAsync(app, deadline, callback),
+                    15, TimeUnit.SECONDS);
+            return;
+        }
         // Manifest keeps auto-init off until enrollment; once the user
         // enrolls it must be turned on (persisted) or FCM neither
         // refreshes the token nor reliably delivers to this install.
@@ -355,9 +381,14 @@ public final class NativePushLink {
         // Watchdog first: even if getToken() itself hangs synchronously
         // on some OEM Play services build, the retry still happens.
         TOKEN_WATCHDOG.schedule(() -> {
-            if (delivered.get() || !attemptSettled.compareAndSet(false, true)) return;
+            if (delivered.get() || attemptSettled.get()) return;
             reportJourney(app, "token_failed", "TOKEN_TIMEOUT");
-            scheduleNextTokenAttempt(app, deadline, callback, delivered, attempt);
+            // Do NOT issue another getToken() while this one is still
+            // pending: stacked registration calls inside GMS can throttle
+            // (TOO_MANY_REGISTRATION) and bury the original task. Keep
+            // watching the same task; its late completion is accepted by
+            // the listener below, and only a settled failure retries fresh.
+            scheduleTokenRecheck(app, deadline, callback, delivered, attempt, attemptSettled);
         }, waitSeconds, TimeUnit.SECONDS);
         try {
             FirebaseMessaging.getInstance().getToken()
@@ -392,6 +423,23 @@ public final class NativePushLink {
                 scheduleNextTokenAttempt(app, deadline, callback, delivered, attempt);
             }
         }
+    }
+
+    private static void scheduleTokenRecheck(Context app, AtomicLong deadline,
+                                             TokenCallback callback,
+                                             AtomicBoolean delivered, int attempt,
+                                             AtomicBoolean attemptSettled) {
+        long[] waitsSeconds = {20, 30, 45, 60};
+        long waitSeconds = waitsSeconds[Math.min(attempt + 1, waitsSeconds.length - 1)];
+        TOKEN_WATCHDOG.schedule(() -> {
+            if (delivered.get() || attemptSettled.get()) return;
+            if (System.currentTimeMillis() >= deadline.get()) {
+                if (delivered.compareAndSet(false, true)) callback.onFailure("TOKEN_TIMEOUT");
+                return;
+            }
+            reportJourney(app, "token_failed", "TOKEN_TIMEOUT");
+            scheduleTokenRecheck(app, deadline, callback, delivered, attempt + 1, attemptSettled);
+        }, waitSeconds, TimeUnit.SECONDS);
     }
 
     private static void scheduleNextTokenAttempt(Context app, AtomicLong deadline,

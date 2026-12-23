@@ -6,7 +6,8 @@ The APK (`com.egxbots.artoro`; 1.0.8/versionCode 9 published 2026-12-22,
 1.1.0/versionCode 11 published with native device-code registration,
 1.1.1/versionCode 12 published 2026-12-23 with FCM token retry,
 1.1.2/versionCode 13 published 2026-12-23 with approval-race fix,
-1.1.3/versionCode 14 published 2026-12-23 with non-blocking token watchdog) uses native
+1.1.3/versionCode 14 published 2026-12-23 with non-blocking token watchdog,
+1.1.4/versionCode 15 published 2026-12-23 with Play services diagnostics) uses native
 Firebase Cloud Messaging and the existing Firebase project `saas-stocks`.
 Linking is automatic for an already-signed-in user: no logout/login and no
 manual code entry (first-time OS notification permission on Android 13+ is
@@ -315,3 +316,24 @@ inside `getToken()` cannot block the watchdog, and a late completion
 from an earlier attempt is still accepted. Play services state is
 checked via `GoogleApiAvailability` (updating/version-required retry
 as transient, missing/disabled/invalid report `PLAY_SERVICES_MISSING`).
+
+## Token timeout with approval complete (1.1.3, diagnosed in 1.1.4)
+
+On the owner's device approval completed and the 1.1.3 watchdog retried
+as designed, but FCM `getToken()` still timed out with no
+`token_received`. Firebase configuration was verified end to end
+(project `saas-stocks`, sender id, package `com.egxbots.artoro`, values
+embedded in the shipped APK matching `google-services.json` by hash,
+consistent library versions), so the stall is on the device side —
+Play services state or network — which the old diagnostics could not
+distinguish.
+
+1.1.4: transient Play services states (updating / version update
+required) are reported and re-checked every 15s instead of issuing
+`getToken()` over a half-updated GMS; the watchdog no longer stacks a
+fresh `getToken()` over a still-pending one (stacked registrations can
+throttle inside GMS) — it keeps watching the same task, accepts its
+late completion, and only retries fresh after a settled failure.
+Device facts now carry `gms_status` and `gms_version_code`, accepted by
+the server allowlist in `web/src/lib/native-push-device.ts`, so any
+further timeout identifies the Play services state/version.
