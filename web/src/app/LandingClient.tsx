@@ -82,7 +82,10 @@ const BARS_ALPHA = [
 export default function LandingClient() {
     const { user, signInWithGoogle } = useAuth();
     const { language } = useLanguage();
-    const { market, isSaudi, isQatar, isUae, currencyLabel } = useMarket();
+    const { market, isSaudi, isQatar, isUae, isGccChatOnly, currencyLabel } = useMarket();
+    const brandName = isSaudi ? "TASI BOTS" : isQatar ? "QSE BOTS" : isUae ? "UAE BOTS" : "EGX BOTS";
+    const gccMarketAr = isQatar ? "بورصة قطر (QSE)" : "أسواق الإمارات (دبي DFM وأبوظبي ADX)";
+    const gccMarketEn = isQatar ? "Qatar Stock Exchange (QSE)" : "UAE markets (Dubai DFM & Abu Dhabi ADX)";
     const { setIsOpen } = useChat();
     const isAr = language === "ar";
     const stats = isSaudi
@@ -93,12 +96,14 @@ export default function LandingClient() {
         : isQatar
             ? [
                 { value: "QSE", labelEn: "Qatar Exchange", labelAr: "بورصة قطر", colorClass: "neobrutal-bg-yellow" },
-                ...STATS.slice(1),
+                STATS[1], STATS[2],
+                { value: "Daily", labelEn: "Disclosure Summaries", labelAr: "إفصاحات يومية", colorClass: "neobrutal-bg-cyan" },
             ]
             : isUae
                 ? [
                     { value: "DFM", labelEn: "Dubai & Abu Dhabi", labelAr: "دبي وأبوظبي", colorClass: "neobrutal-bg-yellow" },
-                    ...STATS.slice(1),
+                    STATS[1], STATS[2],
+                    { value: "Daily", labelEn: "Disclosure Summaries", labelAr: "إفصاحات يومية", colorClass: "neobrutal-bg-cyan" },
                 ]
                 : STATS;
 
@@ -108,6 +113,8 @@ export default function LandingClient() {
     const [selectedSimStock, setSelectedSimStock] = useState<any>(null);
     const [simChartData, setSimChartData] = useState<any[]>([]);
     const [recentNews, setRecentNews] = useState<any[]>([]);
+    const [gccDisclosures, setGccDisclosures] = useState<any[]>([]);
+    const [gccDisclosuresLoading, setGccDisclosuresLoading] = useState(true);
     const [newsLoading, setNewsLoading] = useState(true);
     const [marketData, setMarketData] = useState<any>(null);
     const [marketLoading, setMarketLoading] = useState(true);
@@ -179,8 +186,23 @@ export default function LandingClient() {
             .finally(() => setNewsLoading(false));
     }, [market]);
 
+    // Qatar/UAE are chat + disclosures markets (no scanner/signals): the
+    // ranking section shows their latest real disclosures instead.
     useEffect(() => {
-        if (isSaudi) return;
+        if (!isGccChatOnly) return;
+        let cancelled = false;
+        setGccDisclosuresLoading(true);
+        fetchLandingCachedJson(`disclosures_3_${market}`, `/api/disclosures?limit=3&market=${market}`, 30 * 60 * 1000)
+            .then(data => {
+                if (!cancelled && Array.isArray(data?.data)) setGccDisclosures(data.data.slice(0, 3));
+            })
+            .catch(err => console.error("Error fetching homepage disclosures:", err))
+            .finally(() => { if (!cancelled) setGccDisclosuresLoading(false); });
+        return () => { cancelled = true; };
+    }, [isGccChatOnly, market]);
+
+    useEffect(() => {
+        if (isSaudi || isGccChatOnly) return;
         let cancelled = false;
         setSimilarityLoading(true);
         setSimilarityScans([]);
@@ -219,7 +241,7 @@ export default function LandingClient() {
             .catch(() => {})
             .finally(() => { if (!cancelled) setSimilarityLoading(false); });
         return () => { cancelled = true; };
-    }, [isSaudi]);
+    }, [isSaudi, isGccChatOnly]);
 
     const getMarketStats = (points: any[]) => {
         if (!points || points.length < 2) return { last: 0, change: 0, changePct: 0 };
@@ -232,6 +254,7 @@ export default function LandingClient() {
     };
 
     useEffect(() => {
+        if (isGccChatOnly) { setMarketLoading(false); return; }
         let cancelled = false;
         setMarketLoading(true);
         setMarketData(null);
@@ -247,11 +270,12 @@ export default function LandingClient() {
                 if (!cancelled) setMarketLoading(false);
             });
         return () => { cancelled = true; };
-    }, [market]);
+    }, [market, isGccChatOnly]);
 
     // Aggregate proof numbers (picks / closed / win rate / users). Served from
     // the Edge CDN and cached for 1h in sessionStorage.
     useEffect(() => {
+        if (isGccChatOnly) return;
         let cancelled = false;
         fetchLandingCachedJson(`market_proof_${market}`, `/api/market/proof?market=${market}`)
             .then(data => {
@@ -259,7 +283,7 @@ export default function LandingClient() {
             })
             .catch(() => {});
         return () => { cancelled = true; };
-    }, [market]);
+    }, [market, isGccChatOnly]);
 
     // Pricing teaser data. Served by the CDN-cached public config and cached in sessionStorage.
     useEffect(() => {
@@ -329,7 +353,7 @@ export default function LandingClient() {
                 if (!plan) return null;
                 const meta = PRO_PLAN_META[id];
                 const rawEgp = Number(plan.amount_egp || 0);
-                const displayAmt = toDisplayAmount(rawEgp, isSaudi);
+                const displayAmt = toDisplayAmount(rawEgp, market);
                 return {
                     id,
                     label: isAr ? meta.labelAr : meta.labelEn,
@@ -345,7 +369,11 @@ export default function LandingClient() {
         {
             n: 1,
             title: isAr ? "نحدّث بيانات السوق بعد الإغلاق" : "Data Refresh After the Close",
-            desc: isSaudi
+            desc: isGccChatOnly
+                ? (isAr
+                    ? `نجمع إفصاحات شركات ${gccMarketAr} وأخبارها ونلخصها بالذكاء الاصطناعي مع تحديث المؤشرات الفنية اليومية.`
+                    : `We collect ${gccMarketEn} company disclosures and news, summarize them with AI, and refresh daily technical indicators.`)
+                : isSaudi
                 ? (isAr
                     ? "بعد إغلاق جلسة السوق السعودي (تداول تاسي) نسحب أسعار الإغلاق والأحجام ونعيد حساب المؤشرات الفنية لكل الأسهم."
                     : "After the Saudi TASI session closes we pull closing prices and volumes, then recalculate technical indicators for every stock.")
@@ -356,8 +384,12 @@ export default function LandingClient() {
         },
         {
             n: 2,
-            title: isAr ? "النماذج ترتّب الفرص" : "Models Rank the Opportunities",
-            desc: isSaudi
+            title: isGccChatOnly ? (isAr ? "اسأل الشات عن أي سهم" : "Ask the Chat About Any Stock") : (isAr ? "النماذج ترتّب الفرص" : "Models Rank the Opportunities"),
+            desc: isGccChatOnly
+                ? (isAr
+                    ? `شات تحليلي يرد على أسئلتك عن أسهم ${gccMarketAr}: الدعم والمقاومة، المؤشرات الفنية، وملخص آخر الإفصاحات.`
+                    : `An analytical chat answers your ${gccMarketEn} stock questions: support and resistance, technical indicators, and the latest disclosure summaries.`)
+                : isSaudi
                 ? (isAr
                     ? "نماذج تعلّم آلي مدرَّبة على بيانات السوق السعودي (KING_TASI و TADAWUL) تمنح كل سهم تقييماً من 1 إلى 10، وتحدد مستويات الدخول والهدف ووقف الخسارة."
                     : "Machine-learning models trained on Saudi TASI data score every stock from 1 to 10 and set entry, target and stop levels.")
@@ -368,23 +400,56 @@ export default function LandingClient() {
         },
         {
             n: 3,
-            title: isAr ? "شوف التوصية حسب باقتك" : "See It on Your Plan",
-            desc: isAr
+            title: isGccChatOnly ? (isAr ? "الإفصاحات ملخصة أول بأول" : "Disclosures, Summarized") : (isAr ? "شوف التوصية حسب باقتك" : "See It on Your Plan"),
+            desc: isGccChatOnly
+                ? (isAr
+                    ? `أحدث إفصاحات ${gccMarketAr} ملخصة بالذكاء الاصطناعي مع اتجاه الخبر، بدل قراءة الإعلانات الطويلة بنفسك.`
+                    : `The latest ${gccMarketEn} disclosures summarized by AI with sentiment, instead of reading long announcements yourself.`)
+                : isAr
                 ? "توصيات اليوم تظهر لمشتركي Pro فوراً، وللباقة المجانية بعد 15 يوماً — مع فحص السعر العادل والتوافق الشرعي لكل سهم."
                 : "Today's picks appear for Pro immediately and for free accounts after 15 days, with fair-value and Sharia checks beside each one.",
             colorClass: "neobrutal-bg-green",
         },
         {
             n: 4,
-            title: isAr ? "تابع النتيجة لحد الإغلاق" : "Track the Outcome",
-            desc: isAr
+            title: isGccChatOnly ? (isAr ? "تابع سوقك من مكان واحد" : "Follow Your Market in One Place") : (isAr ? "تابع النتيجة لحد الإغلاق" : "Track the Outcome"),
+            desc: isGccChatOnly
+                ? (isAr
+                    ? `أخبار وإفصاحات ${gccMarketAr} والذهب والفضة في مكان واحد، واسأل الشات عن أي تحديث.`
+                    : `${gccMarketEn} news and disclosures plus gold and silver in one place — ask the chat about any update.`)
+                : isAr
                 ? "كل توصية تُقيَّم تلقائياً عند الوصول للهدف أو وقف الخسارة وتُسجَّل في سجل النتائج، والتنبيهات توصلك على تليجرام."
                 : "Each pick is evaluated automatically when it reaches its target or stop, logged in the results record, and pushed to Telegram.",
             colorClass: "neobrutal-bg-cyan",
         },
     ];
 
-    const features = [
+    const features = isGccChatOnly ? [
+        {
+            icon: Landmark,
+            title: isAr ? "إفصاحات ملخصة بالذكاء الاصطناعي" : "AI-Summarized Disclosures",
+            desc: isAr ? `أحدث إفصاحات شركات ${gccMarketAr} ملخصة مع اتجاه الخبر وتاريخه.` : `The latest ${gccMarketEn} company disclosures, summarized with sentiment and date.`,
+            colorClass: "neobrutal-bg-yellow",
+        },
+        {
+            icon: MessageSquare,
+            title: isAr ? "شات تحليلي 24/7" : "24/7 Analytical Chat",
+            desc: isAr ? `اسأل عن أي سهم في ${gccMarketAr}: الدعم والمقاومة والمؤشرات الفنية وآخر الإفصاحات.` : `Ask about any ${gccMarketEn} stock: support, resistance, technical indicators and latest disclosures.`,
+            colorClass: "neobrutal-bg-green",
+        },
+        {
+            icon: Activity,
+            title: isAr ? "مؤشرات فنية محدثة يومياً" : "Daily Technical Indicators",
+            desc: isAr ? `مستويات فنية محدثة يومياً لأسهم ${gccMarketAr} والذهب والفضة.` : `Daily updated technical levels for ${gccMarketEn} stocks plus gold and silver.`,
+            colorClass: "neobrutal-bg-pink",
+        },
+        {
+            icon: Gem,
+            title: isAr ? "الذهب والفضة" : "Gold & Silver",
+            desc: isAr ? "متابعة وتحليل الذهب والفضة جنب أسهم سوقك في نفس الشات." : "Gold and silver tracking and analysis beside your market stocks in the same chat.",
+            colorClass: "neobrutal-bg-cyan",
+        },
+    ] : [
         {
             icon: Gem,
             title: isAr ? "محدد السعر العادل ومؤشر الرخص" : "Fair Value & Cheapness",
@@ -573,7 +638,7 @@ export default function LandingClient() {
 
                     <div className="landing-fade-up landing-delay-4 mb-12 flex flex-wrap items-center justify-center gap-2.5 px-4 text-xs sm:text-sm font-black text-black">
                         <span className="landing-trust-chip"><span className="landing-status-dot" />{isAr ? "تحديث بيانات يومي" : "Daily data refresh"}</span>
-                        <span className="landing-trust-chip">{isAr ? "نتائج واختبارات تاريخية" : "Historical tests & results"}</span>
+                        <span className="landing-trust-chip">{isGccChatOnly ? (isAr ? "إفصاحات ملخصة بالذكاء الاصطناعي" : "AI-summarized disclosures") : (isAr ? "نتائج واختبارات تاريخية" : "Historical tests & results")}</span>
                         <span className="landing-trust-chip">{isAr ? "أداة تعليمية وليست توصية شخصية" : "Educational tool, not personal advice"}</span>
                     </div>
 
@@ -601,34 +666,36 @@ export default function LandingClient() {
                             </button>
                         )}
                         <Link
-                            href={user ? "/scanner/backtests" : "/signup"}
+                            href={user ? (isGccChatOnly ? `/disclosures?market=${market}` : "/scanner/backtests") : "/signup"}
                             onClick={() => trackEvent("hero_cta_click", { variant: "primary", signed_in: Boolean(user?.id) })}
                             className="h-16 px-8 border-4 border-black dark:border-white neobrutal-bg-yellow text-black font-black uppercase tracking-wider shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_rgba(0,0,0,1)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all duration-100 flex items-center justify-center gap-3 text-base sm:text-lg"
                             prefetch={false}
                         >
-                            {user ? (isAr ? "افتح أفضل الأسهم" : "Open Top Stocks") : (isAr ? "ابدأ مجاناً — بدون كارت" : "Start Free — No Card")}
+                            {user ? (isGccChatOnly ? (isAr ? "افتح أحدث الإفصاحات" : "Open Latest Disclosures") : (isAr ? "افتح أفضل الأسهم" : "Open Top Stocks")) : (isAr ? "ابدأ مجاناً — بدون كارت" : "Start Free — No Card")}
                             <ArrowRight className={`w-5 h-5 ${isAr ? "rotate-180" : ""}`} />
                         </Link>
                         <Link
-                            href="/scanner/backtests"
+                            href={isGccChatOnly ? `/disclosures?market=${market}` : "/scanner/backtests"}
                             onClick={() => trackEvent("hero_cta_click", { variant: "secondary" })}
                             aria-describedby="landing-scanner-access-note"
                             className="h-16 px-6 border-4 border-black dark:border-white bg-white dark:bg-zinc-900 text-black dark:text-white font-black uppercase tracking-wider text-sm shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] hover:translate-x-[-2px] hover:translate-y-[-2px] transition-all duration-100 flex items-center justify-center gap-2"
                             prefetch={false}
                         >
-                            {scannerCopy.label}
+                            {isGccChatOnly ? (isAr ? "شوف أحدث الإفصاحات" : "See Latest Disclosures") : scannerCopy.label}
                         </Link>
                     </div>
+                    {!isGccChatOnly && (
                     <p id="landing-scanner-access-note" className="mb-6 px-4 text-sm font-bold text-zinc-800 dark:text-zinc-200">
                         {scannerCopy.accessNote}
                     </p>
+                    )}
 
                     {googleError && (
                         <p className="mb-4 text-xs sm:text-sm font-black text-rose-600 dark:text-rose-400">{googleError}</p>
                     )}
 
                     <p className="landing-fade-up landing-delay-4 mb-10 text-xs sm:text-sm font-black text-black dark:text-white">
-                        {proof.win_rate != null && proof.closed != null
+                        {!isGccChatOnly && proof.win_rate != null && proof.closed != null
                             ? (isAr
                                 ? `معدل نجاح ${proof.win_rate}% على ${proof.closed.toLocaleString("en-US")} توصية مغلقة — بيانات حقيقية محدثة يومياً`
                                 : `${proof.win_rate}% win rate across ${proof.closed.toLocaleString("en-US")} closed picks — real, refreshed daily`)
@@ -659,7 +726,11 @@ export default function LandingClient() {
                                                 : (isAr ? "🤖 شات بوت تفاعلي حقيقي للبورصة المصرية (وليس إشارات جافة فقط)" : "🤖 Real Interactive AI Chatbot (Not Just Static Signals)")}
                                 </h3>
                                 <p className="text-sm sm:text-base font-bold text-zinc-900 leading-relaxed">
-                                    {isSaudi
+                                    {isGccChatOnly
+                                        ? (isAr
+                                            ? `شات بوت محادثة ذكي مخصص لـ${gccMarketAr}: تحدث معه بالعربية والإنجليزي، اسأله عن نقاط الدعم والمقاومة والمؤشرات الفنية، واطلب ملخص آخر إفصاحات أي شركة.`
+                                            : `A smart conversational chatbot dedicated to ${gccMarketEn}: chat in Arabic or English, ask about support, resistance and technical indicators, and get summaries of any company's latest disclosures.`)
+                                        : isSaudi
                                         ? (isAr
                                             ? "على عكس المنصات التي تكتفي بإرسال إشارات أوتوماتيكية جافة، يتيح لك TASI Bots شات بوت محادثة ذكي مخصص للسوق السعودي يمكنك التحدث معه بالعربية والإنجليزي، رفع صورة/سكرين شوت لمحفظتك لتحليلها بالرؤية الحسابية، وسؤاله عن نقاط الدعم والمقاومة والتوافق الشرعي لأسهم تداول."
                                             : "Unlike basic signal-only platforms, TASI Bots features a full interactive AI Chatbot dedicated to the Saudi market where you can chat naturally, upload portfolio screenshots for instant Vision AI analysis, and discuss key technical levels in real time.")
@@ -695,7 +766,8 @@ export default function LandingClient() {
                         </div>
                     </div>
 
-                    {/* AI Score Staircase (danelfin visual concept but neobrutalist) */}
+                    {/* AI Score Staircase — scanner markets only (EGX/TASI) */}
+                    {!isGccChatOnly && (
                     <div className="max-w-4xl mx-auto mb-16 px-4">
                         <div className="w-full overflow-x-auto py-6 -mx-4 px-4 scrollbar-thin scrollbar-thumb-zinc-700 flex justify-start md:justify-center">
                             <div className="flex items-end gap-1.5 min-w-[700px] md:min-w-0 md:w-full h-64 select-none">
@@ -727,6 +799,7 @@ export default function LandingClient() {
                             💡 {isAr ? "AI Score يساعد على ترتيب الفرص رقميًا من 1 إلى 10" : "AI Score helps rank opportunities numerically from 1 to 10."}
                         </div>
                     </div>
+                    )}
 
                     {/* Actions */}
                     <div className="flex flex-col sm:flex-row gap-6 justify-center items-stretch sm:items-center px-4 max-w-3xl mx-auto">
@@ -738,11 +811,11 @@ export default function LandingClient() {
                             {isAr ? "تحدث مع الشات بوت الذكي 🤖" : "Interactive AI Chatbot 🤖"}
                         </button>
                         <Link
-                            href={user ? "/scanner/backtests" : "/signup"}
+                            href={user ? (isGccChatOnly ? `/disclosures?market=${market}` : "/scanner/backtests") : "/signup"}
                             className="h-16 px-8 border-4 border-black dark:border-white bg-white dark:bg-zinc-900 text-black dark:text-white font-black uppercase tracking-wider shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_rgba(0,0,0,1)] dark:hover:shadow-[6px_6px_0px_rgba(255,255,255,1)] active:translate-x-[4px] active:translate-y-[4px] active:shadow-none transition-all duration-100 cursor-pointer flex items-center justify-center gap-3 text-base sm:text-xl"
                             prefetch={false}
                         >
-                            {user ? (isAr ? "أفضل الأسهم" : "View Top Stocks") : (isAr ? "أنشئ حساباً مجانياً" : "Create Free Account")}
+                            {user ? (isGccChatOnly ? (isAr ? "أحدث الإفصاحات" : "Latest Disclosures") : (isAr ? "أفضل الأسهم" : "View Top Stocks")) : (isAr ? "أنشئ حساباً مجانياً" : "Create Free Account")}
                             <ArrowRight className={`w-6 h-6 transition-transform ${isAr ? "rotate-180" : ""}`} />
                         </Link>
                     </div>
@@ -769,10 +842,12 @@ export default function LandingClient() {
                 <div className="max-w-6xl mx-auto">
                     <div className="text-center mb-10">
                         <div className="inline-block border-4 border-black dark:border-white px-3 py-1.5 neobrutal-bg-yellow text-black dark:text-black font-black text-xs uppercase tracking-widest rotate-[-1deg] mb-4">
-                            {isAr ? "ترتيب السوق اليوم" : "TODAY'S MARKET RANKING"}
+                            {isGccChatOnly ? (isAr ? "إفصاحات الشركات" : "COMPANY DISCLOSURES") : (isAr ? "ترتيب السوق اليوم" : "TODAY'S MARKET RANKING")}
                         </div>
                         <h2 className="text-3xl sm:text-5xl font-black text-black dark:text-white tracking-tight">
-                            {isAr
+                            {isGccChatOnly
+                                ? (isAr ? `أحدث إفصاحات ${gccMarketAr}` : `Latest ${gccMarketEn} Disclosures`)
+                                : isAr
                                 ? isSaudi
                                     ? "أفضل الأسهم السعودية"
                                     : "أفضل الأسهم المصرية"
@@ -798,6 +873,41 @@ export default function LandingClient() {
                         ))}
                     </div>
 
+                    {isGccChatOnly ? (
+                        <>
+                        {gccDisclosuresLoading ? (
+                            <div className="flex flex-col items-center justify-center p-16 border-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-950 gap-4 shadow-[6px_6px_0px_rgba(0,0,0,1)]">
+                                <Loader2 className="w-8 h-8 text-indigo-500 animate-spin" />
+                                <p className="text-xs font-black uppercase tracking-[0.2em] text-zinc-500">{isAr ? "جاري تحميل الإفصاحات..." : "Loading disclosures..."}</p>
+                            </div>
+                        ) : gccDisclosures.length > 0 ? (
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-8 mb-10">
+                                {gccDisclosures.map((item: any, i: number) => (
+                                    <div key={item.id || i} className="border-4 border-black dark:border-white p-6 bg-white dark:bg-zinc-950 flex flex-col justify-between shadow-[6px_6px_0px_rgba(0,0,0,1)] dark:shadow-[6px_6px_0px_rgba(255,255,255,1)]">
+                                        <div>
+                                            <div className="flex items-center justify-between gap-3 mb-4">
+                                                <span className="border-2 border-black dark:border-white px-2 py-0.5 neobrutal-bg-yellow text-[10px] font-black uppercase tracking-wider">{item.symbol || (isQatar ? "QSE" : "UAE")}</span>
+                                                <span className="text-[11px] font-bold text-zinc-500">{item.disclosure_date ? new Date(item.disclosure_date).toLocaleDateString(isAr ? "ar-EG" : "en-US", { month: "short", day: "numeric", year: "numeric" }) : ""}</span>
+                                            </div>
+                                            <h3 className="text-base sm:text-lg font-black text-black dark:text-white mb-2 leading-snug">{item.company_name || item.title}</h3>
+                                            <p className="text-sm font-bold text-zinc-600 dark:text-zinc-400 leading-relaxed line-clamp-4">{item.ai_summary || item.title}</p>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        ) : (
+                            <div className="text-center p-12 border-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-950 font-bold text-zinc-500 mb-10">
+                                {isAr ? "لا توجد إفصاحات متاحة حالياً." : "No disclosures available right now."}
+                            </div>
+                        )}
+                        <div className="flex justify-center">
+                            <Link href={`/disclosures?market=${market}`} className="inline-flex items-center gap-3 px-8 py-5 border-4 border-black dark:border-white bg-amber-300 dark:bg-amber-400 text-black font-black text-lg uppercase shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] hover:translate-x-[-2px] hover:translate-y-[-2px] transition-all duration-100 cursor-pointer" prefetch={false}>
+                                {isAr ? "عرض جميع الإفصاحات ←" : "View all disclosures →"}
+                            </Link>
+                        </div>
+                        </>
+                    ) : (
+                    <>
                     {!user && (
                         <div className="max-w-5xl mx-auto mb-10 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-4 border-black dark:border-white bg-amber-300 p-4 text-black font-bold text-xs shadow-[4px_4px_0px_rgba(0,0,0,1)]" dir={isAr ? "rtl" : "ltr"}>
                             <div className="flex items-center gap-2">
@@ -808,7 +918,7 @@ export default function LandingClient() {
                                         : "This is a 15-day delayed view. Some recent recommendations are hidden. Subscribe to Pro for all recommendations and live data."}
                                 </span>
                             </div>
-                            <Link href="/pricing" className="inline-flex shrink-0 items-center justify-center border-2 border-black bg-black px-4 py-2 text-white font-black uppercase tracking-wide hover:bg-zinc-800" prefetch={false}>
+                            <Link href={`/pricing?market=${market}`} className="inline-flex shrink-0 items-center justify-center border-2 border-black bg-black px-4 py-2 text-white font-black uppercase tracking-wide hover:bg-zinc-800" prefetch={false}>
                                 {isAr ? "اشترك في Pro" : "Subscribe to Pro"}
                             </Link>
                         </div>
@@ -829,11 +939,13 @@ export default function LandingClient() {
                             {isAr ? "عرض الترتيب الكامل للأسهم ←" : (isSaudi ? "See the full Saudi TASI Stocks ranking →" : "See the full EGX Stocks ranking →")}
                         </Link>
                     </div>
+                    </>
+                    )}
                 </div>
             </section>
 
             {/* ====== HISTORICAL SIMILARITY SECTION (EGX Only) ====== */}
-            {!isSaudi && (
+            {!isSaudi && !isGccChatOnly && (
             <section id="similarity" className="px-4 sm:px-6 lg:px-8 py-20 border-t-4 border-black dark:border-white bg-white dark:bg-zinc-950 dark:text-white">
                 <div className="max-w-6xl mx-auto">
 
@@ -1047,7 +1159,8 @@ export default function LandingClient() {
             </section>
             )}
 
-            {/* Use Cases & Performance Proof (danelfin inspired with pure neobrutalist CSS/SVG charts) */}
+            {/* Use Cases & Performance Proof — AI-score markets only (EGX/TASI) */}
+            {!isGccChatOnly && (
             <section className="px-4 sm:px-6 lg:px-8 py-20 border-t-4 border-black dark:border-white bg-white dark:bg-zinc-900">
                 <div className="max-w-6xl mx-auto">
                     <div className="text-center mb-16">
@@ -1188,6 +1301,7 @@ export default function LandingClient() {
                     </div>
                 </div>
             </section>
+            )}
 
             {/* AI News Section */}
             <section className="px-4 sm:px-6 lg:px-8 py-20 border-t-4 border-black dark:border-white bg-white dark:bg-zinc-900">
@@ -1200,7 +1314,11 @@ export default function LandingClient() {
                             {isAr ? "آخر أخبار وتحليلات الأسهم بالذكاء الاصطناعي" : "Latest AI Market Intelligence"}
                         </h2>
                         <p className="text-sm sm:text-base text-zinc-500 max-w-xl mx-auto font-bold">
-                            {isSaudi
+                            {isGccChatOnly
+                                ? (isAr
+                                    ? `تابع أهم الأخبار المالية وتحليلات الذكاء الاصطناعي لأسهم ${gccMarketAr}.`
+                                    : `Stay updated with AI-driven sentiment analytics and corporate news for ${gccMarketEn}.`)
+                                : isSaudi
                                 ? (isAr
                                     ? "تابع أهم الأخبار المالية وتحليلات معالجة اللغة الطبيعية والذكاء الاصطناعي لأسهم السوق السعودي (تداول)."
                                     : "Stay updated with NLP-driven sentiment analytics, corporate news, and AI-generated intelligence for Saudi Tadawul (TASI).")
@@ -1267,7 +1385,7 @@ export default function LandingClient() {
 
                     <div className="text-center mt-12">
                         <Link
-                            href="/news"
+                            href={`/news?market=${market}`}
                             className="h-12 px-6 border-4 border-black dark:border-white bg-black dark:bg-white text-white dark:text-black font-black text-sm uppercase tracking-wider shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_rgba(0,0,0,1)] dark:hover:shadow-[6px_6px_0px_rgba(255,255,255,1)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all duration-100 cursor-pointer inline-flex items-center justify-center gap-2"
                             prefetch={false}
                         >
@@ -1286,12 +1404,18 @@ export default function LandingClient() {
                             {isAr ? "اتجاه السوق والعملة" : "MARKET TREND & CURRENCY"}
                         </div>
                         <h2 className="text-3xl sm:text-5xl font-black text-black dark:text-white tracking-tight">
-                            {isSaudi
+                            {isGccChatOnly
+                                ? (isAr ? `متابعة ${gccMarketAr}` : `Follow ${gccMarketEn}`)
+                                : isSaudi
                                 ? (isAr ? "متابعة لحظية للسوق السعودي (تاسي)" : "Live Saudi Market Pulse (TASI)")
                                 : (isAr ? "متابعة لحظية للسوق المصرية" : "Live Egyptian Market Pulse")}
                         </h2>
                         <p className="text-sm sm:text-base text-zinc-500 max-w-xl mx-auto font-bold mt-4">
-                            {isSaudi
+                            {isGccChatOnly
+                                ? (isAr
+                                    ? `إفصاحات وأخبار ${gccMarketAr} ملخصة بالذكاء الاصطناعي، وشات تحليلي لأي سهم.`
+                                    : `${gccMarketEn} disclosures and news summarized by AI, plus an analytical chat for any stock.`)
+                                : isSaudi
                                 ? (isAr
                                     ? "تتبع مباشر لأداء مؤشر السوق السعودي العام (TASI - تداول) والاتجاه العام لحظة بلحظة."
                                     : "Live Saudi Tadawul (TASI) index tracking, SAR market data, and real-time regime analysis.")
@@ -1301,7 +1425,29 @@ export default function LandingClient() {
                         </p>
                     </div>
 
-                    {marketLoading ? (
+                    {isGccChatOnly ? (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="border-4 border-black dark:border-white bg-[#FFE600] text-black p-6 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] flex flex-col justify-center">
+                                <p className="text-sm font-black uppercase tracking-wider mb-2">{isAr ? `إفصاحات ${gccMarketAr}` : `${gccMarketEn} Disclosures`}</p>
+                                <p className="text-xs font-bold opacity-80 leading-relaxed mb-4">{isAr ? "أحدث إعلانات الشركات ملخصة بالذكاء الاصطناعي مع اتجاه الخبر وتاريخه." : "The latest company announcements summarized by AI with sentiment and date."}</p>
+                                <Link href={`/disclosures?market=${market}`} className="inline-flex items-center gap-2 px-6 py-3 bg-black text-white font-black text-[11px] uppercase tracking-widest border-2 border-black shadow-[3px_3px_0px_rgba(0,0,0,0.4)] hover:bg-zinc-800 transition-colors self-start" prefetch={false}>
+                                    {isAr ? "عرض الإفصاحات" : "Open Disclosures"}
+                                    <ArrowRight className={`w-4 h-4 ${isAr ? 'rotate-180' : ''}`} />
+                                </Link>
+                            </div>
+                            <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-6 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] flex flex-col justify-center">
+                                <p className="text-sm font-black uppercase tracking-wider mb-2 text-black dark:text-white">{isAr ? "العملة والسوق" : "Market & Currency"}</p>
+                                <div className="flex items-baseline gap-2 mb-4">
+                                    <span className="text-3xl font-black text-zinc-950 dark:text-white font-mono leading-none">{isQatar ? "QAR" : "AED"}</span>
+                                    <span className="text-xs text-zinc-600 dark:text-zinc-500 font-bold">{currencyLabel}</span>
+                                </div>
+                                <Link href={`/news?market=${market}`} className="inline-flex items-center gap-2 px-6 py-3 bg-black dark:bg-white text-white dark:text-black font-black text-[11px] uppercase tracking-widest border-2 border-black dark:border-white shadow-[3px_3px_0px_rgba(0,0,0,0.4)] hover:bg-zinc-800 dark:hover:bg-zinc-200 transition-colors self-start" prefetch={false}>
+                                    {isAr ? "عرض الأخبار" : "Open News"}
+                                    <ArrowRight className={`w-4 h-4 ${isAr ? 'rotate-180' : ''}`} />
+                                </Link>
+                            </div>
+                        </div>
+                    ) : marketLoading ? (
                         <div className="flex flex-col items-center justify-center p-12 border-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-950 gap-4 shadow-[6px_6px_0px_rgba(0,0,0,1)]">
                             <Loader2 className="w-8 h-8 text-indigo-500 animate-spin" />
                             <p className="text-xs font-black uppercase tracking-[0.2em] text-zinc-500">{isAr ? "جاري تحميل بيانات السوق..." : "Loading Market Intelligence..."}</p>
@@ -1465,7 +1611,8 @@ export default function LandingClient() {
                 </div>
             </section>
 
-            {/* Verified track record (replaces the unverifiable testimonial quotes) */}
+            {/* Verified track record — picks markets only (EGX/TASI) */}
+            {!isGccChatOnly && (
             <section className="px-4 sm:px-6 lg:px-8 py-20 border-t-4 border-black dark:border-white bg-white dark:bg-zinc-900">
                 <div className="max-w-5xl mx-auto">
                     <div className="text-center mb-14">
@@ -1495,6 +1642,7 @@ export default function LandingClient() {
                     </p>
                 </div>
             </section>
+            )}
 
             {/* How It Works Section */}
             <section className="px-4 sm:px-6 lg:px-8 py-20 border-t-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-950">
@@ -1598,7 +1746,7 @@ export default function LandingClient() {
                                         </div>
                                     )}
                                     <Link
-                                        href={`/pricing?plan=${plan.id}`}
+                                        href={`/pricing?plan=${plan.id}&market=${market}`}
                                         onClick={() => trackEvent("landing_pricing_click", { plan: plan.id })}
                                         className="mt-6 h-12 border-4 border-black dark:border-white neobrutal-bg-yellow text-black font-black uppercase tracking-wider text-xs sm:text-sm flex items-center justify-center gap-2 hover:translate-x-[-2px] hover:translate-y-[-2px] transition-transform duration-100"
                                         prefetch={false}
@@ -1612,7 +1760,7 @@ export default function LandingClient() {
 
                         <div className="mt-8 text-center space-y-3">
                             <Link
-                                href="/pricing"
+                                href={`/pricing?market=${market}`}
                                 onClick={() => trackEvent("landing_pricing_click", { plan: "all" })}
                                 className="inline-block text-sm font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-400 hover:underline"
                                 prefetch={false}
@@ -1638,7 +1786,7 @@ export default function LandingClient() {
                             100% FREE
                         </div>
                         <div className="absolute bottom-6 left-6 border-4 border-black px-4 py-1.5 neobrutal-bg-cyan font-black text-[11px] uppercase tracking-widest -rotate-6 hidden sm:block shadow-[3px_3px_0px_rgba(0,0,0,1)]">
-                            {isSaudi ? "TASI SIGNALS" : "EGX SIGNALS"}
+                            {isSaudi ? "TASI SIGNALS" : isQatar ? "QSE DISCLOSURES" : isUae ? "UAE DISCLOSURES" : "EGX SIGNALS"}
                         </div>
 
                         <div className="w-16 h-16 border-4 border-black neobrutal-bg-yellow flex items-center justify-center mx-auto mb-6 shadow-[4px_4px_0px_rgba(0,0,0,1)]">
@@ -1650,14 +1798,18 @@ export default function LandingClient() {
                         </h2>
                         
                         <p className="text-sm sm:text-lg text-black font-extrabold mb-10 max-w-xl mx-auto leading-relaxed">
-                            {isAr
-                                ? `انضم الآن إلى منصة ${isSaudi ? "TASI BOTS" : "EGX BOTS"} واستفد من التقييمات الفنية وإشارات الذكاء الاصطناعي مجاناً.`
-                                : `Join ${isSaudi ? "TASI BOTS" : "EGX BOTS"} platform now and leverage technical scanners and AI-powered signals for free today.`}
+                            {isGccChatOnly
+                                ? (isAr
+                                    ? `انضم الآن إلى منصة ${brandName} وتابع إفصاحات ${gccMarketAr} ملخصة بالذكاء الاصطناعي مع شات تحليلي مجاناً.`
+                                    : `Join ${brandName} now and follow ${gccMarketEn} disclosures summarized by AI with a free analytical chat.`)
+                                : isAr
+                                ? `انضم الآن إلى منصة ${brandName} واستفد من التقييمات الفنية وإشارات الذكاء الاصطناعي مجاناً.`
+                                : `Join ${brandName} platform now and leverage technical scanners and AI-powered signals for free today.`}
                         </p>
 
                         <div className="flex flex-col sm:flex-row gap-4 justify-center items-center">
                             <Link
-                                href={user ? "/scanner/backtests" : "/signup"}
+                                href={user ? (isGccChatOnly ? `/disclosures?market=${market}` : "/scanner/backtests") : "/signup"}
                                 className="h-16 px-10 border-4 border-black bg-black text-white font-black text-base sm:text-lg shadow-[4px_4px_0px_rgba(0,0,0,1)] hover:translate-x-[-2px] hover:translate-y-[-2px] hover:shadow-[6px_6px_0px_rgba(0,0,0,1)] active:translate-x-[4px] active:translate-y-[4px] active:shadow-none transition-all duration-100 cursor-pointer inline-flex items-center justify-center gap-3"
                                 prefetch={false}
                             >
@@ -1705,12 +1857,12 @@ export default function LandingClient() {
                             </button>
                         )}
                         <Link
-                            href={user ? "/scanner/backtests" : "/signup"}
+                            href={user ? (isGccChatOnly ? `/disclosures?market=${market}` : "/scanner/backtests") : "/signup"}
                             onClick={() => trackEvent("sticky_cta_click", { signed_in: Boolean(user?.id) })}
                             className="flex-1 h-12 border-4 border-black dark:border-white neobrutal-bg-yellow text-black font-black uppercase tracking-wider text-xs sm:text-sm flex items-center justify-center gap-2"
                             prefetch={false}
                         >
-                            {user ? (isAr ? "افتح أفضل الأسهم" : "Open Top Stocks") : (isAr ? "ابدأ مجاناً — بدون كارت" : "Start Free — No Card")}
+                            {user ? (isGccChatOnly ? (isAr ? "افتح أحدث الإفصاحات" : "Open Latest Disclosures") : (isAr ? "افتح أفضل الأسهم" : "Open Top Stocks")) : (isAr ? "ابدأ مجاناً — بدون كارت" : "Start Free — No Card")}
                             <ArrowRight className={`w-4 h-4 ${isAr ? "rotate-180" : ""}`} />
                         </Link>
                     </div>
