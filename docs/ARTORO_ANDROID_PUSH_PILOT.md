@@ -5,7 +5,8 @@ The APK (`com.egxbots.artoro`; 1.0.8/versionCode 9 published 2026-12-22,
 1.0.9/versionCode 10 published with full bridge diagnostics,
 1.1.0/versionCode 11 published with native device-code registration,
 1.1.1/versionCode 12 published 2026-12-23 with FCM token retry,
-1.1.2/versionCode 13 published 2026-12-23 with approval-race fix) uses native
+1.1.2/versionCode 13 published 2026-12-23 with approval-race fix,
+1.1.3/versionCode 14 published 2026-12-23 with non-blocking token watchdog) uses native
 Firebase Cloud Messaging and the existing Firebase project `saas-stocks`.
 Linking is automatic for an already-signed-in user: no logout/login and no
 manual code entry (first-time OS notification permission on Android 13+ is
@@ -20,7 +21,7 @@ the only prompt).
   `use_as_origin`, release certificate SHA-256 starting `04510bd4`). The APK
   is served from the Hugging Face CDN (`artoro.apk` in Space
   `weeasdwee/AI_BOT`) because Vercel protection blocks mobile downloads; the
-  site download link carries a `v=NNN` cache-buster (currently `v=112`).
+  site download link carries a `v=NNN` cache-buster (currently `v=113`).
 - **Web bridge:** `web/src/components/ArtoroNativeBridge.tsx`, mounted
   globally in `providers.tsx`. It receives the native ready announcement,
   acknowledges it (`artoro.ready.ack`), and drives enrollment for the
@@ -293,3 +294,24 @@ Fix (server only, no new APK): every approval branch records
 `/profile/android-push?approve_code=…`, which refreshes the session in
 the browser and posts `device_approve` with a Bearer token. Opt-out is
 shown to the user, never overridden silently.
+
+## Token fetch hang (1.1.2, fixed in 1.1.3)
+
+After approval completed, `token_requested` fired but neither
+`token_received` nor `token_failed` arrived for 8+ minutes, past the
+20/30/45/60s `Tasks.await` waits. That await is a CountDownLatch with
+a timeout and is sound in isolation (verified in the shipped
+play-services-tasks 18.4.0 bytecode), and `getToken()` itself is
+non-blocking, so the hang was the single blocked TOKEN_IO thread
+owning registration — stuck before/inside the call or frozen with the
+background process on TECNO/HiOS — plus a Play services check that
+only verified the GMS package exists and is enabled.
+
+1.1.3 makes token fetch non-blocking: completion listener plus an
+independent watchdog executor. If the FCM task never completes, the
+watchdog reports `token_failed`/`TOKEN_TIMEOUT` and issues the next
+attempt anyway; attempts run on a cached pool so a synchronous hang
+inside `getToken()` cannot block the watchdog, and a late completion
+from an earlier attempt is still accepted. Play services state is
+checked via `GoogleApiAvailability` (updating/version-required retry
+as transient, missing/disabled/invalid report `PLAY_SERVICES_MISSING`).

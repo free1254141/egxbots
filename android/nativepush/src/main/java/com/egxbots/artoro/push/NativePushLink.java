@@ -26,6 +26,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledExecutorService;
 
 /**
  * Enrollment link between this device and the signed-in account.
@@ -47,7 +50,13 @@ public final class NativePushLink {
     // them never arrived — registration_started/token_requested were
     // invisible exactly while registration was stuck.
     private static final Executor DIAGNOSTICS = Executors.newSingleThreadExecutor();
-    private static final Executor TOKEN_IO = Executors.newSingleThreadExecutor();
+    // Token watchdog: fires even if the FCM task never completes, so a
+    // hung getToken() can no longer hold registration hostage.
+    private static final ScheduledExecutorService TOKEN_WATCHDOG =
+            Executors.newSingleThreadScheduledExecutor();
+    // Attempts run here, never on the watchdog thread: a synchronous hang
+    // inside getToken() must not be able to block the watchdog itself.
+    private static final Executor TOKEN_ATTEMPTS = Executors.newCachedThreadPool();
     private static final long DAY = 86_400_000L;
     private static final String JOURNEY_PREFS = "artoro_native_push_journey";
     private static boolean maintenanceQueued;
@@ -261,60 +270,164 @@ public final class NativePushLink {
         }
     }
 
-    /** Fetches the FCM token, classifying every failure instead of hiding it. */
-    private static String fetchToken(Context ctx, String[] failureCode) {
-        if (!playServicesAvailable(ctx)) {
-            failureCode[0] = "PLAY_SERVICES_MISSING";
-            reportJourney(ctx, "token_failed", failureCode[0]);
-            return null;
+    /**
+     * Real Play services state, not just "package present and enabled":
+     * a disabled/outdated/updating GMS leaves getToken() pending forever
+     * with no failure, which is exactly the 1.1.2 hang (token_requested,
+     * then silence past every await timeout). Returns null when usable,
+     * else a failure code; transient states keep retrying.
+     */
+    private static String playServicesFailure(Context ctx) {
+        try {
+            int status = com.google.android.gms.common.GoogleApiAvailability
+                    .getInstance().isGooglePlayServicesAvailable(ctx);
+            if (status == com.google.android.gms.common.ConnectionResult.SUCCESS) return null;
+            if (status == com.google.android.gms.common.ConnectionResult.SERVICE_UPDATING
+                    || status == com.google.android.gms.common.ConnectionResult
+                            .SERVICE_VERSION_UPDATE_REQUIRED) {
+                return "TOKEN_FETCH_FAILED"; // transient: retry
+            }
+            return "PLAY_SERVICES_MISSING";
+        } catch (Throwable unavailable) {
+            return playServicesAvailable(ctx) ? null : "PLAY_SERVICES_MISSING";
         }
-        reportJourney(ctx, "token_requested", null);
+    }
+
+    interface TokenCallback {
+        void onToken(String token);
+        void onFailure(String code);
+    }
+
+    /**
+     * Non-blocking token fetch with an independent watchdog.
+     *
+     * The old fetch blocked one thread in Tasks.await(task, timeout).
+     * That timeout is a CountDownLatch await and is sound in isolation,
+     * but on the user's device no token_failed ever arrived past 8
+     * minutes of 20/30/45/60s waits: either the single TOKEN_IO thread
+     * was stuck before/inside the call, or the process was frozen in
+     * the background (TECNO/HiOS) with the latch clock stopped. Either
+     * way one blocked thread owned the whole registration.
+     *
+     * Here nothing blocks: each attempt registers a completion
+     * listener and arms the watchdog. If the task never completes,
+     * the watchdog fires, reports token_failed/TOKEN_TIMEOUT, and the
+     * next attempt is issued anyway. A late completion from an earlier
+     * attempt is still accepted. Cycles repeat until the deadline
+     * (which approval polling may extend) or a terminal failure.
+     */
+    private static void fetchTokenAsync(Context ctx, AtomicLong deadline,
+                                        TokenCallback callback) {
+        final Context app = ctx.getApplicationContext();
+        final AtomicBoolean delivered = new AtomicBoolean(false);
+        reportJourney(app, "token_requested", null);
+        String gmsFailure = playServicesFailure(app);
+        if ("PLAY_SERVICES_MISSING".equals(gmsFailure)) {
+            reportJourney(app, "token_failed", gmsFailure);
+            callback.onFailure(gmsFailure);
+            return;
+        }
         // Manifest keeps auto-init off until enrollment; once the user
         // enrolls it must be turned on (persisted) or FCM neither
         // refreshes the token nor reliably delivers to this install.
         try { FirebaseMessaging.getInstance().setAutoInitEnabled(true); }
         catch (Exception ignored) { /* getToken below classifies the failure */ }
-        // First token generation on slow devices / old Play services
-        // (Android 10) routinely exceeds a single short wait, and a
-        // TOKEN_TIMEOUT here used to kill registration outright. Retry
-        // with growing waits and backoff; the underlying FCM task keeps
-        // running across attempts, so a late token is picked up by the
-        // next await instead of being abandoned.
+        tokenAttempt(app, deadline, callback, delivered, 0);
+    }
+
+    private static void tokenAttempt(Context app, AtomicLong deadline,
+                                     TokenCallback callback,
+                                     AtomicBoolean delivered, int attempt) {
+        TOKEN_ATTEMPTS.execute(() -> tokenAttemptBody(app, deadline, callback, delivered, attempt));
+    }
+
+    private static void tokenAttemptBody(Context app, AtomicLong deadline,
+                                         TokenCallback callback,
+                                         AtomicBoolean delivered, int attempt) {
+        if (delivered.get()) return;
+        if (System.currentTimeMillis() >= deadline.get()) {
+            if (delivered.compareAndSet(false, true)) callback.onFailure("TOKEN_TIMEOUT");
+            return;
+        }
         long[] waitsSeconds = {20, 30, 45, 60};
-        long[] backoffMillis = {2_000, 5_000, 10_000};
-        for (int attempt = 0; attempt < waitsSeconds.length; attempt++) {
-            try {
-                String token = com.google.android.gms.tasks.Tasks.await(
-                        FirebaseMessaging.getInstance().getToken(),
-                        waitsSeconds[attempt], TimeUnit.SECONDS);
-                if (token != null && !token.isEmpty()) {
-                    reportJourney(ctx, "token_received", null);
-                    return token;
-                }
-                failureCode[0] = "TOKEN_FETCH_FAILED";
-            } catch (TimeoutException timeout) {
-                failureCode[0] = "TOKEN_TIMEOUT";
-            } catch (ExecutionException failed) {
-                failureCode[0] = classifyTokenFailure(failed.getCause());
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                failureCode[0] = "TOKEN_FETCH_FAILED";
-                break;
-            } catch (Exception unexpected) {
-                // Includes IllegalStateException when the Firebase client
-                // config (google-services.json / default FirebaseApp) is missing.
-                failureCode[0] = classifyTokenFailure(unexpected);
-            }
-            boolean transientFailure = "TOKEN_TIMEOUT".equals(failureCode[0])
-                    || "TOKEN_FETCH_FAILED".equals(failureCode[0]);
-            if (!transientFailure || attempt == waitsSeconds.length - 1) break;
-            try { Thread.sleep(backoffMillis[attempt]); }
-            catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                break;
+        long waitSeconds = waitsSeconds[Math.min(attempt, waitsSeconds.length - 1)];
+        final AtomicBoolean attemptSettled = new AtomicBoolean(false);
+        // Watchdog first: even if getToken() itself hangs synchronously
+        // on some OEM Play services build, the retry still happens.
+        TOKEN_WATCHDOG.schedule(() -> {
+            if (delivered.get() || !attemptSettled.compareAndSet(false, true)) return;
+            reportJourney(app, "token_failed", "TOKEN_TIMEOUT");
+            scheduleNextTokenAttempt(app, deadline, callback, delivered, attempt);
+        }, waitSeconds, TimeUnit.SECONDS);
+        try {
+            FirebaseMessaging.getInstance().getToken()
+                    .addOnCompleteListener(TOKEN_ATTEMPTS, task -> {
+                        boolean success = task.isSuccessful()
+                                && task.getResult() != null && !task.getResult().isEmpty();
+                        if (success) {
+                            if (delivered.compareAndSet(false, true)) {
+                                attemptSettled.set(true);
+                                reportJourney(app, "token_received", null);
+                                callback.onToken(task.getResult());
+                            }
+                            return;
+                        }
+                        if (!attemptSettled.compareAndSet(false, true) || delivered.get()) return;
+                        String code = task.isSuccessful()
+                                ? "TOKEN_FETCH_FAILED"
+                                : classifyTokenFailure(task.getException());
+                        reportJourney(app, "token_failed", code);
+                        boolean transientFailure = "TOKEN_TIMEOUT".equals(code)
+                                || "TOKEN_FETCH_FAILED".equals(code);
+                        if (!transientFailure) {
+                            if (delivered.compareAndSet(false, true)) callback.onFailure(code);
+                            return;
+                        }
+                        scheduleNextTokenAttempt(app, deadline, callback, delivered, attempt);
+                    });
+        } catch (Throwable syncFailure) {
+            if (attemptSettled.compareAndSet(false, true) && !delivered.get()) {
+                String code = classifyTokenFailure(syncFailure);
+                reportJourney(app, "token_failed", code);
+                scheduleNextTokenAttempt(app, deadline, callback, delivered, attempt);
             }
         }
-        reportJourney(ctx, "token_failed", failureCode[0]);
+    }
+
+    private static void scheduleNextTokenAttempt(Context app, AtomicLong deadline,
+                                                 TokenCallback callback,
+                                                 AtomicBoolean delivered, int attempt) {
+        long[] backoffMillis = {2_000, 5_000, 10_000, 15_000};
+        long backoff = backoffMillis[Math.min(attempt, backoffMillis.length - 1)];
+        TOKEN_WATCHDOG.schedule(
+                () -> tokenAttempt(app, deadline, callback, delivered, attempt + 1),
+                backoff, TimeUnit.MILLISECONDS);
+    }
+
+    /** Blocking wrapper for the legacy bridge pair() path, hard-capped. */
+    private static String fetchToken(Context ctx, String[] failureCode) {
+        AtomicLong deadline = new AtomicLong(System.currentTimeMillis() + 180_000L);
+        AtomicReference<String> tokenRef = new AtomicReference<>();
+        AtomicReference<String> failureRef = new AtomicReference<>();
+        CountDownLatch done = new CountDownLatch(1);
+        fetchTokenAsync(ctx, deadline, new TokenCallback() {
+            @Override public void onToken(String token) {
+                tokenRef.set(token); done.countDown();
+            }
+            @Override public void onFailure(String code) {
+                failureRef.set(code); done.countDown();
+            }
+        });
+        try {
+            if (!done.await(185, TimeUnit.SECONDS)) failureCode[0] = "TOKEN_TIMEOUT";
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            failureCode[0] = "TOKEN_FETCH_FAILED";
+        }
+        if (tokenRef.get() != null) return tokenRef.get();
+        if (failureCode[0] == null) {
+            failureCode[0] = failureRef.get() != null ? failureRef.get() : "TOKEN_TIMEOUT";
+        }
         return null;
     }
 
@@ -489,17 +602,9 @@ public final class NativePushLink {
                 // the token lands; an approved-but-tokenless poll extends
                 // the server window via a merging device_start.
                 AtomicReference<String> tokenRef = new AtomicReference<>();
-                TOKEN_IO.execute(() -> {
-                    String[] failureCode = new String[1];
-                    while (tokenRef.get() == null
-                            && System.currentTimeMillis() < deadline.get()) {
-                        String token = fetchToken(app, failureCode);
-                        if (token != null) { tokenRef.set(token); return; }
-                        try { Thread.sleep(15_000L); }
-                        catch (InterruptedException interrupted) {
-                            Thread.currentThread().interrupt(); return;
-                        }
-                    }
+                fetchTokenAsync(app, deadline, new TokenCallback() {
+                    @Override public void onToken(String token) { tokenRef.set(token); }
+                    @Override public void onFailure(String code) { /* already reported */ }
                 });
                 long lastExtend = System.currentTimeMillis();
                 while (System.currentTimeMillis() < deadline.get()) {
