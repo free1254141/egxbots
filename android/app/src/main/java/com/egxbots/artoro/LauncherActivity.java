@@ -150,7 +150,7 @@ public class LauncherActivity
         if ("daily_report".equals(sub) || "daily_report".equals(kind)) return "/reports";
         if ("update".equals(sub)) return "/profile/android-push";
         if ("short_swing".equals(sub)) return "/scanner/backtests?tab=short_swings";
-        if ("scanner_alert".equals(sub)) return "/scanner/technical";
+        if ("scanner_alert".equals(sub)) return "/scanner/backtests?tab=fast_scanner";
         if ("no_buy".equals(sub) || "market_outlook".equals(sub)) return "/chat";
         if ("weekly_report".equals(sub) || "recommendation_new".equals(sub)
                 || "recommendation_update".equals(sub) || "recommendation_exit".equals(sub)

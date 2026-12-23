@@ -46,39 +46,28 @@ MESSAGES: Dict[str, Tuple[str, str]] = {
 TELEGRAM_RULES: List[Tuple[str, Tuple[str, str, str, str, str]]] = [
     ("daily_recommendations", ("signal", "recommendation_new", "توصيات جديدة",
         "صدرت توصيات جديدة — افتح سجل الصفقات لمتابعة التفاصيل المتاحة لحسابك.",
-        "/scanner/backtests?tab=active")),
+        "/scanner/backtests?tab=bots")),
     ("recommendation_adjustment", ("signal", "recommendation_update", "تحديث توصية",
         "فيه تحديث جديد على توصية قائمة — راجع التفاصيل في ARTORO.",
-        "/scanner/backtests?tab=all")),
+        "/scanner/backtests?tab=bots")),
     ("recommendation_exit", ("signal", "recommendation_exit", "إغلاق صفقة",
         "تم إغلاق صفقة في سجل التداول — راجع التفاصيل في ARTORO.",
-        "/scanner/backtests?tab=closed")),
-    ("short_swings_vip_exit", ("signal", "short_swing", "إغلاق صفقة قصيرة",
-        "تم تحديث نتائج الصفقات القصيرة — راجع سجل الصفقات المغلقة.",
-        "/scanner/backtests?tab=short_swings&view=closed")),
-    ("short_swings_free_exit", ("signal", "short_swing", "إغلاق صفقة قصيرة",
-        "تم تحديث نتائج الصفقات القصيرة — راجع النتائج المتاحة لحسابك.",
-        "/scanner/backtests?tab=short_swings&view=closed")),
-    ("short_swings_vip_entry", ("signal", "short_swing", "صفقات قصيرة جديدة",
-        "فيه صفقات قصيرة جديدة — راجع الصفقات المفتوحة.",
-        "/scanner/backtests?tab=short_swings&view=active")),
-    ("short_swings_free_teaser", ("signal", "short_swing", "صفقات قصيرة",
-        "فيه تحديث جديد في الصفقات القصيرة — راجع ما هو متاح لحسابك.",
-        "/scanner/backtests?tab=short_swings&view=all")),
+        "/scanner/backtests?tab=bots")),
     ("short_swings_", ("signal", "short_swing", "صفقات قصيرة",
         "فيه تحديث جديد في الصفقات القصيرة — افتح ARTORO للمتابعة.",
-        "/scanner/backtests?tab=short_swings&view=all")),
+        "/scanner/backtests?tab=short_swings")),
     ("market_buy_hold", ("signal", "no_buy", "امتناع عن الشراء",
-        "لا توجد توصيات شراء جديدة اليوم — راجع حالة السوق في ARTORO.", "/scanner/market")),
+        "لا توجد توصيات شراء جديدة اليوم — اعرف السبب في ARTORO.", "/chat")),
     ("daily_market_outlook", ("signal", "market_outlook", "نظرة السوق",
-        "نظرة السوق اليومية جاهزة — تابع حالة السوق في ARTORO.", "/scanner/market")),
+        "نظرة السوق اليومية جاهزة — افتح ARTORO لقراءتها.", "/chat")),
     ("weekly_performance_report", ("signal", "weekly_report", "التقرير الأسبوعي",
         "التقرير الأسبوعي للأداء جاهز — راجع النتائج في ARTORO.",
-        "/scanner/backtests?tab=analytics")),
+        "/scanner/backtests?tab=bots")),
     ("daily_report", ("daily_report", "daily_report", "التقرير اليومي",
-        "صدر ملخص السوق اليومي — راجع أرشيف التقارير المتاحة في ARTORO.", "/reports?market=egx")),
+        "تقرير إغلاق السوق اليومي جاهز — افتح ARTORO لقراءته.", "/reports")),
     ("scanner_alert", ("signal", "scanner_alert", "تنبيه سكانر",
-        "فيه تنبيه جديد من السكانر — افتح سجل إشارات السكانر للمتابعة.", "/scanner/backtests?tab=fast_scanner&view=all&market=egx")),
+        "فيه تنبيه جديد من السكانر — افتح ARTORO للمتابعة.",
+        "/scanner/backtests?tab=fast_scanner")),
 ]
 SKIPPED_SERVICE_TYPES = {"central", "system_log", "vip", "free_summary"}
 
@@ -548,6 +537,29 @@ def _iter_candidate_batches(db: Any, audience: str, user_id: Optional[str], owne
         yield batch
 
 
+def _scanner_alert_copy(message: str) -> Tuple[str, str]:
+    """Title/body naming the symbol and event from our own Telegram alert text.
+
+    Symbols are emitted as ``#SYMBOL`` by scanner_alerts_engine. Falls back to
+    the generic copy when no symbol is present.
+    """
+    text = re.sub(r"<[^>]+>", " ", message or "")
+    match = re.search(r"#([A-Z][A-Z0-9]{1,9})\b", text)
+    if not match:
+        return ("تنبيه سكانر", "فيه تنبيه جديد من السكانر — افتح ARTORO للمتابعة.")
+    symbol = match.group(1)
+    if "وقف الخسارة" in text or "تفعيل وقف" in text:
+        event = "تفعيل وقف الخسارة"
+    elif "خروج آمن" in text or "وقف التعادل" in text or "تأمين الأرباح" in text:
+        event = "خروج آمن وتأمين الأرباح"
+    elif "حقق" in text or "تحقيق" in text or "المستهدف" in text or "الهدف الأول بنجاح" in text:
+        event = "تحقيق الهدف"
+    else:
+        event = "إشارة لحظية جديدة"
+    return (f"{symbol} — {event}",
+            f"{event} على سهم {symbol} من السكانر اللحظي — افتح الفرص لمتابعة التفاصيل.")
+
+
 def notify_from_telegram_delivery(db: Any, message: str, service_type: str,
                                   channel_label: str) -> Dict[str, Any]:
     """Mirror a successful Telegram channel delivery to the matching app audience."""
@@ -568,6 +580,8 @@ def notify_from_telegram_delivery(db: Any, message: str, service_type: str,
         else:
             return {"status": "skipped"}
         kind, subkind, title, body, href = rule
+        if subkind == "scanner_alert":
+            title, body = _scanner_alert_copy(message)
         digest = hashlib.sha256((message or "").encode("utf-8")).hexdigest()[:16]
         event_key = f"tg:{service}:{_cairo_date()}:{digest}"[:160]
         return dispatch_event(db, kind, event_key, audience=audience, subkind=subkind,
@@ -577,74 +591,14 @@ def notify_from_telegram_delivery(db: Any, message: str, service_type: str,
         return {"status": "failed"}
 
 
-def _ready_market_report_href(db: Any, day: str) -> str:
-    """Only deep-link to a real ready report backed by an eligible completed run."""
-    fallback = "/reports?market=egx"
-    try:
-        from api.daily_job_outcome import effective_daily_steps
-        from api.perf_utils import get_cairo_date_str
-        from api.price_sync_policy import price_sync_usable
-
-        if not isinstance(day, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
-            return fallback
-        if datetime.strptime(day, "%Y-%m-%d").date().isoformat() != day or day < "2026-10-04":
-            return fallback
-        reports = (
-            db.table("daily_social_reports").select("session_date,kind,job_run_id,content")
-            .eq("session_date", day).eq("kind", "market").eq("status", "ready")
-            .eq("validation->>ok", "true").limit(1).execute()
-        )
-        rows = getattr(reports, "data", None) or []
-        if len(rows) != 1 or not rows[0].get("job_run_id") or not str(rows[0].get("content") or "").strip():
-            return fallback
-        row = rows[0]
-        if row.get("session_date") != day or row.get("kind") != "market":
-            return fallback
-        jobs = (
-            db.table("daily_job_runs").select("id,status,job_type,started_at,steps")
-            .eq("id", row["job_run_id"]).limit(1).execute()
-        )
-        job_rows = getattr(jobs, "data", None) or []
-        if len(job_rows) != 1:
-            return fallback
-        job = job_rows[0]
-        if job.get("status") != "completed" or job.get("job_type") != "daily_bot":
-            return fallback
-        started = datetime.fromisoformat(str(job.get("started_at") or "").replace("Z", "+00:00"))
-        if started.tzinfo is None or get_cairo_date_str(started) != day:
-            return fallback
-        raw = job.get("steps") or []
-        steps = effective_daily_steps(json.loads(raw) if isinstance(raw, str) else raw)
-        by_name = {step.get("step"): step for step in steps}
-        sync = by_name.get("sync_prices", {})
-        # Keep parity with the public archive's stricter partial-sync criterion.
-        prices_ok = sync.get("status") == "success"
-        if not prices_ok and sync.get("status") in ("failed", "partial"):
-            coverage = re.search(r"(?:Synced|Recovered)\s+(\d+)\s*/\s*(\d+)", str(sync.get("details") or ""))
-            prices_ok = bool(coverage and int(coverage.group(2)) > 0 and
-                             int(coverage.group(1)) / int(coverage.group(2)) >= 0.8)
-        if (prices_ok and price_sync_usable(sync)
-                and by_name.get("calculate_indicators", {}).get("status") == "success"
-                and by_name.get("refresh_market_status", {}).get("status") == "success"):
-            return f"/reports/{day}/market?market=egx"
-    except Exception as exc:
-        logger.warning("ARTORO daily report destination unavailable (%s)", type(exc).__name__)
-    return fallback
-
-
 def notify_daily_report(db: Any, day: str, dry_run: bool = False) -> Dict[str, Any]:
     if dry_run:
         return {"status": "skipped"}
-    href = _ready_market_report_href(db, day)
-    body = (
-        "تقرير إغلاق السوق اليومي جاهز — افتح ARTORO لقراءته."
-        if href.startswith("/reports/")
-        else "صدر ملخص السوق اليومي — راجع أرشيف التقارير المتاحة في ARTORO."
-    )
     return dispatch_event(
         db, "daily_report", f"daily_report:{day}", audience="all",
         subkind="daily_report", title="التقرير اليومي",
-        body=body, href=href, source="daily_report",
+        body="تقرير إغلاق السوق اليومي جاهز — افتح ARTORO لقراءته.",
+        href="/reports", source="daily_report",
     )
 
 
@@ -672,22 +626,13 @@ def automation_device(user_id: Any) -> bool:
         return False
 
 
-def automation_finished(user_id: Any, event_key: str, *,
-                        session_id: str, message_id: str) -> bool:
+def automation_finished(user_id: Any, event_key: str) -> bool:
     try:
-        # Opaque locators, not credentials: the report route checks both owners.
-        session_path = str(UUID(str(session_id)))
-        saved_id = str(message_id)
-        if re.fullmatch(r"[1-9][0-9]{0,18}", saved_id):
-            pass  # Older schemas used a bigserial message primary key.
-        else:
-            saved_id = str(UUID(saved_id))
-        owner_id = str(UUID(str(user_id)))
         result = dispatch_event(
-            _database(), "automation", event_key, user_id=owner_id,
+            _database(), "automation", event_key, user_id=user_id,
             subkind="automation", title="الأتمتة المجدولة",
             body="الأتمتة الشخصية خلصت — افتح ARTORO لمراجعة النتيجة.",
-            href=f"/chat/automation/{session_path}/{saved_id}", source="automation",
+            href="/chat", source="automation",
         )
         return bool(result.get("accepted"))
     except Exception as exc:
