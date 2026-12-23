@@ -12,7 +12,7 @@
  * prefers the explicit market choice (`egxbots_market`) as it stands at
  * signup/first login, and marks `market_source: "default"` when the visitor
  * never chose a market (the EGX default must not be read as "Egyptian user"),
- * or `"geo"` when the Saudi geo default (see lib/geo-market) set the market.
+ * or `"geo"` when the geo default (see lib/geo-market) set the market.
  */
 
 import { readGeoMarketCookie } from "@/lib/geo-market";

@@ -223,11 +223,12 @@ export function MarketProvider({ children }: { children: ReactNode }) {
       readMarketFromSearch(window.location.search) ??
       readMarketFromStorage() ??
       readMarketFromCookie();
-    // Geo default (Saudi visitor, no saved choice): middleware set the
-    // egxbots_geo_market cookie from Vercel's country header. It is a
-    // default, not a choice — hasChosenMarket stays false and the welcome
-    // dialog can still ask — but it is persisted so every subsystem that
-    // reads egxbots_market (chat, API header, scanners) agrees on TASI.
+    // Geo default (Saudi/Qatari/Emirati visitor, no saved choice):
+    // middleware set the egxbots_geo_market cookie from Vercel's country
+    // header. It is a default, not a choice — hasChosenMarket stays false
+    // and the welcome dialog can still ask — but it is persisted so every
+    // subsystem that reads egxbots_market (chat, API header, scanners)
+    // agrees on the visitor's home market.
     const geoDefault =
       explicitOrSaved === null
         ? readGeoMarketCookie(document.cookie)

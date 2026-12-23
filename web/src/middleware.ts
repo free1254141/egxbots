@@ -9,9 +9,10 @@ import {
 // Locale redirects (/ar/*, /en/*) are handled at zero CPU cost by
 // next.config.js redirects, and the x-admin-key header is injected
 // server-side by /api/admin/[...path]/route.ts. The only middleware job is
-// the geo default market: a first-time visitor from Saudi Arabia (Vercel's
-// x-vercel-ip-country header) with no saved market choice gets a
-// `egxbots_geo_market=tasi` cookie so the client opens on TASI. An explicit
+// the geo default market: a first-time visitor from Saudi Arabia, Qatar, or
+// the UAE (Vercel's x-vercel-ip-country header) with no saved market choice
+// gets a `egxbots_geo_market=<market>` cookie so the client opens on their
+// home market (TASI / QSE / DFM-ADX). An explicit
 // saved choice (egxbots_market cookie) is always respected, and only the
 // derived market is stored — never the country or IP.
 export function middleware(request: NextRequest) {
