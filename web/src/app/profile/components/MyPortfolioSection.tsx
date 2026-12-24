@@ -391,8 +391,8 @@ export default function MyPortfolioSection({
 
             {/* Add form — Multi-stock bulk add */}
             {showAdd && (
-                <div ref={addFormRef} className="border-4 border-dashed border-black/50 dark:border-white/40 bg-emerald-50 dark:bg-emerald-950/20 p-4 sm:p-5 space-y-4">
-                    <div className="flex items-center justify-between border-b-2 border-emerald-200 dark:border-emerald-800 pb-2">
+                <div ref={addFormRef} role="dialog" aria-label={isAr ? "إضافة حيازة" : "Add holding"} className="max-sm:fixed max-sm:inset-0 max-sm:z-[95] max-sm:h-[100dvh] max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:bg-emerald-50 max-sm:dark:bg-zinc-950 border-4 border-dashed border-black/50 dark:border-white/40 bg-emerald-50 dark:bg-emerald-950/20 p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between border-b-2 border-emerald-200 dark:border-emerald-800 pb-2">
                         <span className="font-black text-xs uppercase tracking-widest text-emerald-800 dark:text-emerald-300">
                             {isAr ? "إضافة حيازاتك الحالية" : "Import current holdings"}
                         </span>
@@ -419,7 +419,7 @@ export default function MyPortfolioSection({
                                         onBlur={() => setTimeout(() => updateRow(row.id, "menuOpen", false), 150)}
                                         placeholder={isAr ? "رمز السهم (مثلاً COMI)" : "Symbol (e.g. COMI)"}
                                         autoComplete="off"
-                                        className="h-11 w-full border-4 border-black dark:border-white bg-white dark:bg-zinc-950 px-3 text-sm font-black font-mono text-black dark:text-white outline-none shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:shadow-[2px_2px_0px_rgba(255,255,255,1)]"
+                                        className="h-12 sm:h-11 w-full border-4 border-black dark:border-white bg-white dark:bg-zinc-950 px-3 text-sm font-black font-mono text-black dark:text-white outline-none shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:shadow-[2px_2px_0px_rgba(255,255,255,1)]"
                                     />
                                     {row.menuOpen && (() => {
                                         const list = (snapshot?.market_symbols || []);
@@ -454,14 +454,14 @@ export default function MyPortfolioSection({
                                     onChange={(e) => updateRow(row.id, "quantity", numericOnly(e.target.value))}
                                     inputMode="decimal"
                                     placeholder={isAr ? "الكمية / عدد الأسهم" : "Quantity"}
-                                    className="h-11 flex-1 min-w-[110px] border-4 border-black dark:border-white bg-white dark:bg-zinc-950 px-3 text-sm font-black font-mono text-black dark:text-white outline-none shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:shadow-[2px_2px_0px_rgba(255,255,255,1)]"
+                                    className="h-12 sm:h-11 flex-1 min-w-[110px] border-4 border-black dark:border-white bg-white dark:bg-zinc-950 px-3 text-sm font-black font-mono text-black dark:text-white outline-none shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:shadow-[2px_2px_0px_rgba(255,255,255,1)]"
                                 />
                                 <input
                                     value={row.price}
                                     onChange={(e) => updateRow(row.id, "price", numericOnly(e.target.value))}
                                     inputMode="decimal"
                                     placeholder={isAr ? "سعر الشراء (اختياري)" : "Entry price (optional)"}
-                                    className="h-11 flex-1 min-w-[130px] border-4 border-black dark:border-white bg-white dark:bg-zinc-950 px-3 text-sm font-black font-mono text-black dark:text-white outline-none shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:shadow-[2px_2px_0px_rgba(255,255,255,1)]"
+                                    className="h-12 sm:h-11 flex-1 min-w-[130px] border-4 border-black dark:border-white bg-white dark:bg-zinc-950 px-3 text-sm font-black font-mono text-black dark:text-white outline-none shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:shadow-[2px_2px_0px_rgba(255,255,255,1)]"
                                 />
                                 {addRows.length > 1 && (
                                     <button
@@ -477,11 +477,11 @@ export default function MyPortfolioSection({
                         ))}
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                    <div className="max-sm:sticky max-sm:bottom-0 max-sm:-mx-4 max-sm:px-4 max-sm:py-3 max-sm:bg-emerald-50 max-sm:dark:bg-zinc-950 flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 pt-2">
                         <button
                             type="button"
                             onClick={addRow}
-                            className="h-10 px-3 flex items-center gap-1.5 border-2 border-black dark:border-white bg-white dark:bg-zinc-800 text-black dark:text-white font-black text-xs uppercase shadow-[2px_2px_0px_rgba(0,0,0,1)] active:translate-x-[1px] active:translate-y-[1px]"
+                            className="h-11 sm:h-10 px-3 flex items-center justify-center sm:justify-start gap-1.5 border-2 border-black dark:border-white bg-white dark:bg-zinc-800 text-black dark:text-white font-black text-xs uppercase shadow-[2px_2px_0px_rgba(0,0,0,1)] active:translate-x-[1px] active:translate-y-[1px]"
                         >
                             <Plus className="h-4 w-4" />
                             {isAr ? "إضافة سهم آخر للقائمة" : "Add Another Stock"}
@@ -491,7 +491,7 @@ export default function MyPortfolioSection({
                             <button
                                 type="button"
                                 onClick={() => setShowAdd(false)}
-                                className="h-10 px-4 border-2 border-black dark:border-white bg-zinc-200 dark:bg-zinc-700 text-black dark:text-white font-black text-xs uppercase shadow-[2px_2px_0px_rgba(0,0,0,1)]"
+                                className="h-12 sm:h-10 flex-1 sm:flex-none px-4 border-2 border-black dark:border-white bg-zinc-200 dark:bg-zinc-700 text-black dark:text-white font-black text-xs uppercase shadow-[2px_2px_0px_rgba(0,0,0,1)]"
                             >
                                 {isAr ? "إلغاء" : "Cancel"}
                             </button>
@@ -499,7 +499,7 @@ export default function MyPortfolioSection({
                                 type="button"
                                 onClick={() => void handleBulkSave()}
                                 disabled={busy}
-                                className="h-10 px-5 flex items-center gap-2 border-4 border-black dark:border-white bg-emerald-400 text-black font-black text-xs uppercase tracking-widest shadow-[3px_3px_0px_rgba(0,0,0,1)] active:translate-x-[1px] active:translate-y-[1px] disabled:opacity-50"
+                                className="h-12 sm:h-10 flex-[2] sm:flex-none px-5 flex items-center justify-center gap-2 border-4 border-black dark:border-white bg-emerald-400 text-black font-black text-xs uppercase tracking-widest shadow-[3px_3px_0px_rgba(0,0,0,1)] active:translate-x-[1px] active:translate-y-[1px] disabled:opacity-50"
                             >
                                 {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                                 {isAr ? "حفظ وإضافة كل الأسهم دفعة واحدة" : "Save All Stocks"}

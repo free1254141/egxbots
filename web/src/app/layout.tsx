@@ -22,6 +22,9 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 5,
   viewportFit: "cover",
+  // Shrink the layout viewport when the on-screen keyboard opens so
+  // full-screen mobile forms (add holding) keep fields + save visible.
+  interactiveWidget: "resizes-content",
 };
 
 export const metadata: Metadata = {

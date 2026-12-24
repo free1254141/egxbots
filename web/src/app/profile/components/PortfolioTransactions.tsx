@@ -118,7 +118,7 @@ export default function PortfolioTransactions({
       };
   const visibleEvents = showAll ? events : events.slice(0, 4);
   const input =
-    "mt-1 min-h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm text-black dark:border-zinc-700 dark:bg-zinc-950 dark:text-white";
+    "mt-1 min-h-12 sm:min-h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm text-black dark:border-zinc-700 dark:bg-zinc-950 dark:text-white";
   return (
     <section ref={sectionRef} className="scroll-mt-24 space-y-3 rounded-2xl border border-zinc-200 dark:border-zinc-700 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -143,7 +143,9 @@ export default function PortfolioTransactions({
       {open && (
         <form
           onSubmit={save}
-          className="space-y-3 border-t border-zinc-200 dark:border-zinc-800 pt-3"
+          role="dialog"
+          aria-label={isAr ? "تسجيل عملية" : "Record transaction"}
+          className="max-sm:fixed max-sm:inset-0 max-sm:z-[95] max-sm:h-[100dvh] max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:bg-white max-sm:dark:bg-zinc-950 max-sm:p-4 space-y-3 border-t border-zinc-200 dark:border-zinc-800 pt-3"
         >
           <p className="text-xs leading-relaxed text-zinc-500">
             {isAr
@@ -261,11 +263,11 @@ export default function PortfolioTransactions({
               {error}
             </p>
           )}
-          <div className="flex flex-wrap gap-2">
+          <div className="max-sm:sticky max-sm:bottom-0 max-sm:-mx-4 max-sm:px-4 max-sm:py-3 max-sm:bg-white max-sm:dark:bg-zinc-950 flex flex-row-reverse flex-wrap gap-2">
             <button
               type="submit"
               disabled={busy}
-              className="min-h-11 rounded-lg bg-emerald-600 px-4 text-sm font-bold text-white disabled:opacity-50"
+              className="min-h-12 sm:min-h-11 flex-[2] sm:flex-none rounded-lg bg-emerald-600 px-4 text-sm font-bold text-white disabled:opacity-50"
             >
               {busy
                 ? isAr
@@ -279,7 +281,7 @@ export default function PortfolioTransactions({
               type="button"
               disabled={busy}
               onClick={() => setOpen(false)}
-              className="min-h-11 rounded-lg border border-zinc-300 dark:border-zinc-700 px-4 text-sm"
+              className="min-h-12 sm:min-h-11 flex-1 sm:flex-none rounded-lg border border-zinc-300 dark:border-zinc-700 px-4 text-sm"
             >
               {isAr ? "إلغاء" : "Cancel"}
             </button>

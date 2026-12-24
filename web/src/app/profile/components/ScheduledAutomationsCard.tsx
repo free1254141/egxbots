@@ -466,7 +466,7 @@ export default function ScheduledAutomationsCard({
 
       {/* Add / Edit Form Modal / Inline */}
       {showAddForm && (
-        <form ref={formRef} onSubmit={handleSave} className="min-w-0 p-3 sm:p-5 border-2 sm:border-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-800/80 rounded-xl space-y-4 shadow-[4px_4px_0px_rgba(0,0,0,1)]">
+        <form ref={formRef} onSubmit={handleSave} role="dialog" aria-label={isAr ? "إضافة أتمتة" : "Add automation"} className="max-sm:fixed max-sm:inset-0 max-sm:z-[95] max-sm:h-[100dvh] max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:bg-zinc-50 max-sm:dark:bg-zinc-950 max-sm:rounded-none min-w-0 p-4 sm:p-5 border-2 sm:border-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-800/80 rounded-xl space-y-4 shadow-[4px_4px_0px_rgba(0,0,0,1)]">
           <div className="flex items-center justify-between border-b-2 border-black dark:border-white pb-3">
             <h3 className="font-black text-base flex items-center gap-2 text-black dark:text-white">
               <Bot className="w-5 h-5 text-sky-500" />
@@ -475,7 +475,7 @@ export default function ScheduledAutomationsCard({
             <button
               type="button"
               onClick={resetForm}
-              className="p-1 border border-black bg-zinc-200 hover:bg-zinc-300 text-black font-bold"
+              className="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 grid place-items-center p-1 border border-black bg-zinc-200 hover:bg-zinc-300 text-black font-bold"
             >
               <X className="w-4 h-4" />
             </button>
@@ -515,7 +515,7 @@ export default function ScheduledAutomationsCard({
                 value={formName}
                 onChange={(e) => setFormName(e.target.value)}
                 placeholder={isAr ? "مثال: تقرير قبل الجلسة" : "e.g. Pre-Market Brief"}
-                className="w-full p-2.5 border-2 border-black dark:border-white bg-white dark:bg-zinc-900 text-black dark:text-white font-bold text-sm shadow-[2px_2px_0px_rgba(0,0,0,1)]"
+                className="w-full min-h-12 sm:min-h-0 p-3 sm:p-2.5 border-2 border-black dark:border-white bg-white dark:bg-zinc-900 text-black dark:text-white font-bold text-sm shadow-[2px_2px_0px_rgba(0,0,0,1)]"
               />
             </div>
 
@@ -529,7 +529,7 @@ export default function ScheduledAutomationsCard({
                 required
                 value={formTime}
                 onChange={(e) => setFormTime(e.target.value)}
-                className="w-full p-2.5 border-2 border-black dark:border-white bg-white dark:bg-zinc-900 text-black dark:text-white font-mono font-bold text-sm shadow-[2px_2px_0px_rgba(0,0,0,1)]"
+                className="w-full min-h-12 sm:min-h-0 p-3 sm:p-2.5 border-2 border-black dark:border-white bg-white dark:bg-zinc-900 text-black dark:text-white font-mono font-bold text-sm shadow-[2px_2px_0px_rgba(0,0,0,1)]"
               />
             </div>
           </div>
@@ -543,7 +543,7 @@ export default function ScheduledAutomationsCard({
               <select
                 value={formDays}
                 onChange={(e) => setFormDays(e.target.value)}
-                className="w-full p-2.5 border-2 border-black dark:border-white bg-white dark:bg-zinc-900 text-black dark:text-white font-bold text-sm shadow-[2px_2px_0px_rgba(0,0,0,1)]"
+                className="w-full min-h-12 sm:min-h-0 p-3 sm:p-2.5 border-2 border-black dark:border-white bg-white dark:bg-zinc-900 text-black dark:text-white font-bold text-sm shadow-[2px_2px_0px_rgba(0,0,0,1)]"
               >
                 <option value="trading_days">{isAr ? "أيام جلسات التداول فقط (الأحد - الخميس)" : "Trading Days Only (Sun - Thu)"}</option>
                 <option value="all_days">{isAr ? "كل الأيام طوال الأسبوع (طوال الـ 7 أيام)" : "All Days (Daily)"}</option>
@@ -560,7 +560,7 @@ export default function ScheduledAutomationsCard({
                 value={formCustomChatId}
                 onChange={(e) => setFormCustomChatId(e.target.value)}
                 placeholder={isAr ? "اتركه فارغاً لاستخدام شاتك الأساسي المسجل" : "Leave empty to use linked Telegram profile"}
-                className="w-full p-2.5 border-2 border-black dark:border-white bg-white dark:bg-zinc-900 text-black dark:text-white font-mono font-bold text-xs shadow-[2px_2px_0px_rgba(0,0,0,1)]"
+                className="w-full min-h-12 sm:min-h-0 p-3 sm:p-2.5 border-2 border-black dark:border-white bg-white dark:bg-zinc-900 text-black dark:text-white font-mono font-bold text-xs shadow-[2px_2px_0px_rgba(0,0,0,1)]"
               />
             </div>
           </div>
@@ -576,23 +576,23 @@ export default function ScheduledAutomationsCard({
               value={formPrompt}
               onChange={(e) => setFormPrompt(e.target.value)}
               placeholder={isAr ? "اكتب السؤال الذي ترغب في أن يحلله لك البوت كل يوم ويرسله لقناتك..." : "Write the stock analysis question the AI should answer daily..."}
-              className="w-full p-3 border-2 border-black dark:border-white bg-white dark:bg-zinc-900 text-black dark:text-white font-medium text-sm shadow-[2px_2px_0px_rgba(0,0,0,1)]"
+              className="w-full min-h-24 p-3 border-2 border-black dark:border-white bg-white dark:bg-zinc-900 text-black dark:text-white font-medium text-sm shadow-[2px_2px_0px_rgba(0,0,0,1)]"
             />
           </div>
 
           {/* Form Actions */}
-          <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
+          <div className="max-sm:sticky max-sm:bottom-0 max-sm:-mx-4 max-sm:px-4 max-sm:py-3 max-sm:bg-zinc-50 max-sm:dark:bg-zinc-950 flex flex-row-reverse sm:flex-wrap sm:items-center sm:justify-end gap-3 pt-2">
             <button
               type="button"
               onClick={resetForm}
-              className="px-4 py-2 border-2 border-black bg-zinc-200 text-black font-bold text-xs uppercase"
+              className="min-h-12 sm:min-h-0 flex-1 sm:flex-none px-4 py-2 border-2 border-black bg-zinc-200 text-black font-bold text-xs uppercase"
             >
               {isAr ? "إلغاء" : "Cancel"}
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="px-6 py-2 border-2 sm:border-4 border-black dark:border-white bg-[#FFE600] text-black font-black text-xs uppercase tracking-wider shadow-[3px_3px_0px_rgba(0,0,0,1)] cursor-pointer hover:bg-yellow-400 disabled:opacity-50"
+              className="min-h-12 sm:min-h-0 flex-[2] sm:flex-none px-6 py-2 border-2 sm:border-4 border-black dark:border-white bg-[#FFE600] text-black font-black text-xs uppercase tracking-wider shadow-[3px_3px_0px_rgba(0,0,0,1)] cursor-pointer hover:bg-yellow-400 disabled:opacity-50"
             >
               {saving ? (isAr ? "جاري الحفظ..." : "Saving...") : (editingId ? (isAr ? "تحديث المهمة" : "Update") : (isAr ? "حفظ وتفعيل الأتمتة" : "Save & Activate"))}
             </button>
