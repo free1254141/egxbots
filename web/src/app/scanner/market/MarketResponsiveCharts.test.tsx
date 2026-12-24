@@ -33,21 +33,18 @@ test("phone explore layout has search and top tabs, filters show top-10 results,
     }
     expect(source).toContain("الأكثر سيولة");
     // Prices refresh once a day, so no long price list on the phone: each
-    // filter shows only its top 10. The default is smarter than raw
-    // liquidity: accumulation (CMF) + moderate momentum + tradable
-    // liquidity, with entitled buy signals only (never gated ones).
-    expect(source).toContain('useState<"smart" | "liquid" | "gainers" | "losers" | "watchlist">("smart")');
-    expect(source).toContain("الأقوى تحليليًا");
-    expect(source).toContain("smartScore");
-    expect(source).toContain("smartReason");
-    expect(source).toContain("تجميع سيولة");
-    expect(source).toContain("مش توصية شراء");
-    expect(source).toContain("if (!aiSignalsGated)");
+    // filter shows only its top 10. The default chip is the bear/bull
+    // trap detector, not a ranked "smart picks" list.
+    expect(source).toContain('useState<"traps" | "liquid" | "gainers" | "losers" | "watchlist">("traps")');
+    expect(source).toContain("مصائد الدببة والثيران");
+    expect(source).not.toContain("الأقوى تحليليًا");
+    expect(source).not.toContain("smartScore");
+    expect(source).toContain('mobileTab === "stocks" ? <TrapDetector /> : null');
     expect(source).toContain("topMobileStocks");
     expect(source).toContain(".slice(0, 10)");
     expect(source).toContain("نتيجة الفلتر");
     expect(source).toContain("filteredMobileStocks");
-    expect(source).toContain('stocks={stockFilter === "smart" ? mobileStocks : filteredMobileStocks}');
+    expect(source).toContain('stocks={stockFilter === "traps" ? mobileStocks : filteredMobileStocks}');
     expect(source).toContain("بتتحدث مرة يوميًا");
     // Clear delayed-prices notice under the phone search.
     expect(source).toContain("الأسعار متأخرة");
