@@ -9,17 +9,16 @@ export default function robots(): MetadataRoute.Robots {
         disallow: ['/admin', '/api', '/profile'],
       },
       {
+        // Search/answer crawlers only (bring visits/citations). Training crawlers
+        // (GPTBot, ClaudeBot, Google-Extended, Applebot-Extended) are in the
+        // disallow list below and denied in the Vercel firewall (2026-12-24 quota).
         userAgent: [
-          'GPTBot',
           'ChatGPT-User',
           'OAI-SearchBot',
           'PerplexityBot',
           'Perplexity-User',
-          'ClaudeBot',
           'Claude-Web',
           'MistralAI-User',
-          'Google-Extended',
-          'Applebot-Extended',
           'Bravebot',
           'DuckAssistBot',
           'YouBot'
@@ -53,6 +52,10 @@ export default function robots(): MetadataRoute.Robots {
         // SEO-tool / bulk AI-training & scraper crawlers: no search or AI-answer visibility,
         // but heavy crawling across 600+ /stocks/* pages burns ISR Reads & Origin Transfer.
         userAgent: [
+          'GPTBot',
+          'ClaudeBot',
+          'Google-Extended',
+          'Applebot-Extended',
           'AhrefsBot',
           'SemrushBot',
           'MJ12bot',

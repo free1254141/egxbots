@@ -303,6 +303,24 @@ compress: true,
   async headers() {
     return [
       {
+        // Digital Asset Links for the ARTORO TWA. Chrome/Android re-verify
+        // this file on app launch; without a long max-age every check hits
+        // the network and burns CDN quota (20K requests/12h from one device
+        // on 2026-12-24 with the default max-age=0, must-revalidate).
+        source: '/.well-known/assetlinks.json',
+        headers: [
+          { key: 'Content-Type', value: 'application/json' },
+          {
+            key: 'Cache-Control',
+            value: 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800',
+          },
+          {
+            key: 'Vercel-CDN-Cache-Control',
+            value: 'public, s-maxage=86400, stale-while-revalidate=604800, stale-if-error=604800',
+          },
+        ],
+      },
+      {
         source: '/artoro.apk',
         headers: [
           { key: 'Content-Type', value: 'application/vnd.android.package-archive' },
