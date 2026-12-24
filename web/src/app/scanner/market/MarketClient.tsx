@@ -12,7 +12,7 @@ import {
     Loader2, RefreshCw, Landmark,
     ArrowUpRight, ArrowDownRight, AlertTriangle, AlertCircle,
     DollarSign, Activity, Layers, Search, ChevronDown, Check, X,
-    Cpu, Sparkles, Star, Newspaper, BellRing, FileText
+    Cpu, Sparkles, Newspaper, BellRing, FileText
 } from "lucide-react";
 import {
     ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid, Bar, ComposedChart
@@ -1181,6 +1181,150 @@ const MoneyFlowTimeline = ({ data, loading, error, isAr, t, onRefresh, dailyFram
     );
 };
 
+type MobileStock = { symbol: string; name: string; close: number; changePct: number; moneyFlow: number };
+
+// Arabic-insensitive matching: hamza/taa-marbuta/alef-maqsura variants and
+// diacritics should not hide a stock ("الاسكندريه" must find "الإسكندرية").
+const normalizeSearchText = (value: string) =>
+    value
+        .toLowerCase()
+        .replace(/[ً-ٰٟ]/g, "")
+        .replace(/[إأآ]/g, "ا")
+        .replace(/ة/g, "ه")
+        .replace(/ى/g, "ي")
+        .replace(/ؤ/g, "و")
+        .replace(/ئ/g, "ي")
+        .replace(/\s+/g, " ")
+        .trim();
+
+/**
+ * Phone stock search with a live dropdown. Owns its query state so each
+ * keystroke re-renders only this small component, never the whole market
+ * page (charts, heatmap, lists) underneath it.
+ */
+const MobileStockSearch = React.memo(function MobileStockSearch({
+    stocks,
+    loading,
+    isAr,
+    market,
+}: {
+    stocks: MobileStock[];
+    loading: boolean;
+    isAr: boolean;
+    market: string;
+}) {
+    const [query, setQuery] = useState("");
+    const [open, setOpen] = useState(false);
+    const q = normalizeSearchText(query);
+
+    const { results, total } = useMemo(() => {
+        if (!q) return { results: [] as MobileStock[], total: 0 };
+        const ranked: { stock: MobileStock; rank: number }[] = [];
+        for (const stock of stocks) {
+            const symbol = stock.symbol.toLowerCase();
+            const name = normalizeSearchText(stock.name);
+            let rank = -1;
+            if (symbol === q) rank = 0;
+            else if (symbol.startsWith(q)) rank = 1;
+            else if (name.startsWith(q)) rank = 2;
+            else if (name.split(" ").some((word) => word.startsWith(q))) rank = 3;
+            else if (symbol.includes(q) || name.includes(q)) rank = 4;
+            if (rank >= 0) ranked.push({ stock, rank });
+        }
+        ranked.sort((a, b) => a.rank - b.rank || b.stock.moneyFlow - a.stock.moneyFlow);
+        return { results: ranked.slice(0, 8).map((entry) => entry.stock), total: ranked.length };
+    }, [stocks, q]);
+
+    const showDropdown = open && q.length > 0;
+
+    return (
+        <div
+            className="relative mb-3"
+            onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
+            }}
+        >
+            <Search className="pointer-events-none absolute start-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-zinc-500" />
+            <input
+                type="text"
+                inputMode="search"
+                autoComplete="off"
+                enterKeyHint="search"
+                value={query}
+                onChange={(event) => { setQuery(event.target.value); setOpen(true); }}
+                onFocus={() => setOpen(true)}
+                onKeyDown={(event) => { if (event.key === "Escape") setOpen(false); }}
+                placeholder={isAr ? "ابحث باسم السهم أو الرمز" : "Search by stock name or symbol"}
+                aria-label={isAr ? "ابحث باسم السهم أو الرمز" : "Search by stock name or symbol"}
+                role="combobox"
+                aria-expanded={showDropdown}
+                aria-controls="market-stock-search-results"
+                className="h-12 w-full rounded-2xl border-2 border-black bg-white ps-11 pe-11 text-sm font-bold text-black outline-none placeholder:text-zinc-500 focus:shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-zinc-900 dark:text-white dark:focus:shadow-[3px_3px_0px_rgba(255,255,255,0.35)]"
+            />
+            {query && (
+                <button
+                    type="button"
+                    aria-label={isAr ? "مسح البحث" : "Clear search"}
+                    onClick={() => setQuery("")}
+                    className="absolute end-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-zinc-500"
+                >
+                    <X className="h-4 w-4" />
+                </button>
+            )}
+            {showDropdown && (
+                <div
+                    id="market-stock-search-results"
+                    role="listbox"
+                    aria-label={isAr ? "نتائج البحث" : "Search results"}
+                    className="absolute inset-x-0 top-full z-40 mt-2 overflow-hidden rounded-2xl border-2 border-black bg-white shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-zinc-950 dark:shadow-[4px_4px_0px_rgba(255,255,255,0.25)]"
+                >
+                    {results.length === 0 ? (
+                        <p className="px-4 py-4 text-center text-sm font-black text-zinc-500">
+                            {loading
+                                ? (isAr ? "جاري تحميل الأسهم..." : "Loading stocks...")
+                                : (isAr ? "لا يوجد سهم مطابق لبحثك" : "No stock matches your search")}
+                        </p>
+                    ) : (
+                        <>
+                            <ul className="max-h-[46vh] divide-y divide-zinc-100 overflow-y-auto overscroll-contain dark:divide-zinc-800">
+                                {results.map((stock) => (
+                                    <li key={stock.symbol} role="option" aria-selected={false}>
+                                        <Link
+                                            prefetch={false}
+                                            href={getStockHref(stock.symbol, { market })}
+                                            onClick={() => setOpen(false)}
+                                            className="flex items-center gap-3 px-3 py-2.5 active:bg-[#FFE600]/40"
+                                        >
+                                            <StockLogo symbol={stock.symbol} size="sm" className="shrink-0 rounded-xl border-2 border-black dark:border-white" />
+                                            <span className="min-w-0 flex-1">
+                                                <span className="block truncate text-sm font-black text-zinc-950 dark:text-white">{stock.name}</span>
+                                                <span className="block font-mono text-[11px] font-bold text-zinc-500" dir="ltr">{stock.symbol}</span>
+                                            </span>
+                                            <span className="shrink-0 text-end" dir="ltr">
+                                                <span className="block font-mono text-sm font-black text-zinc-950 dark:text-white">
+                                                    {stock.close.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                </span>
+                                                <span className={`block font-mono text-[11px] font-black ${stock.changePct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                                                    {stock.changePct >= 0 ? "+" : ""}{stock.changePct.toFixed(2)}%
+                                                </span>
+                                            </span>
+                                        </Link>
+                                    </li>
+                                ))}
+                            </ul>
+                            {total > results.length && (
+                                <p className="border-t-2 border-black bg-[#FFE600] px-4 py-1.5 text-center text-[11px] font-black text-black dark:border-white">
+                                    {isAr ? `${total} نتيجة — اكتب أكثر لتضييق البحث` : `${total} results — type more to narrow down`}
+                                </p>
+                            )}
+                        </>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+});
+
 export default function MarketClient() {
     const { t, language } = useLanguage();
     const { market, isSaudi, isUae, isQatar, isGccChatOnly, country, currencyCode, currencyLabel } = useMarket();
@@ -1277,10 +1421,30 @@ export default function MarketClient() {
     const [recommendationsByDate, setRecommendationsByDate] = useState<Record<string, number>>({});
     // Phone layout: explore-style tabs on top (stocks / our analysis / our tools / pulse / news).
     const [mobileTab, setMobileTab] = useState<"stocks" | "analysis" | "tools" | "pulse" | "news">("stocks");
-    const [stockQuery, setStockQuery] = useState("");
-    const [stockFilter, setStockFilter] = useState<"all" | "liquid" | "gainers" | "losers">("all");
-    const [showAllStocks, setShowAllStocks] = useState(false);
-    const { isSaved, saveSymbol, removeSymbolBySymbol } = useWatchlist();
+    const [stockFilter, setStockFilter] = useState<"all" | "liquid" | "gainers" | "losers" | "watchlist">("all");
+    const { isSaved } = useWatchlist();
+
+    // Phone stock search: flatten the sector heatmap payload already loaded above.
+    // Memoized so the search dropdown keeps a stable array between renders.
+    const mobileStocks = useMemo<MobileStock[]>(() => {
+        const bySymbol = new Map<string, MobileStock>();
+        for (const sector of heatmapData?.sectors || []) {
+            for (const stock of sector?.stocks || []) {
+                const symbol = String(stock?.symbol || "").trim().toUpperCase();
+                const close = Number(stock?.close || 0);
+                if (!symbol || !close) continue;
+                const moneyFlow = Number(stock?.money_flow || 0);
+                const existing = bySymbol.get(symbol);
+                if (existing && existing.moneyFlow >= moneyFlow) continue;
+                const canonical = getCanonicalStockName(symbol);
+                const name = isAr
+                    ? (canonical.name_ar && canonical.name_ar !== symbol ? canonical.name_ar : String(stock?.name || symbol))
+                    : (canonical.name_en && canonical.name_en !== symbol ? canonical.name_en : String(stock?.name || symbol));
+                bySymbol.set(symbol, { symbol, name, close, changePct: Number(stock?.change_pct || 0), moneyFlow });
+            }
+        }
+        return Array.from(bySymbol.values());
+    }, [heatmapData, isAr]);
 
     const fetchMarketStatus = async (reqMarket = market) => {
         setLoading(true);
@@ -1780,36 +1944,24 @@ export default function MarketClient() {
 
     const activeRegime = getRegimeDetails(regime);
 
-    // Phone stock list: flatten the sector heatmap payload already loaded above.
-    const mobileStocks = (() => {
-        const bySymbol = new Map<string, { symbol: string; name: string; close: number; changePct: number; moneyFlow: number }>();
-        for (const sector of heatmapData?.sectors || []) {
-            for (const stock of sector?.stocks || []) {
-                const symbol = String(stock?.symbol || "").trim().toUpperCase();
-                const close = Number(stock?.close || 0);
-                if (!symbol || !close) continue;
-                const moneyFlow = Number(stock?.money_flow || 0);
-                const existing = bySymbol.get(symbol);
-                if (existing && existing.moneyFlow >= moneyFlow) continue;
-                const canonical = getCanonicalStockName(symbol);
-                const name = isAr
-                    ? (canonical.name_ar && canonical.name_ar !== symbol ? canonical.name_ar : String(stock?.name || symbol))
-                    : (canonical.name_en && canonical.name_en !== symbol ? canonical.name_en : String(stock?.name || symbol));
-                bySymbol.set(symbol, { symbol, name, close, changePct: Number(stock?.change_pct || 0), moneyFlow });
-            }
-        }
-        return Array.from(bySymbol.values());
-    })();
-    const visibleMobileStocks = (() => {
-        const q = stockQuery.trim().toLowerCase();
-        const filtered = mobileStocks.filter((stock) =>
-            !q || stock.symbol.toLowerCase().includes(q) || stock.name.toLowerCase().includes(q));
-        const sorted = [...filtered].sort((a, b) =>
-            stockFilter === "gainers" ? b.changePct - a.changePct
-            : stockFilter === "losers" ? a.changePct - b.changePct
-            : b.moneyFlow - a.moneyFlow);
-        return showAllStocks || q ? sorted : sorted.slice(0, 30);
-    })();
+    // No long stock list on the phone: prices refresh once a day, so the
+    // filters scope the search dropdown instead of feeding a price list.
+    const filteredMobileStocks = mobileStocks.filter((stock) =>
+        stockFilter === "gainers" ? stock.changePct > 0
+        : stockFilter === "losers" ? stock.changePct < 0
+        : stockFilter === "watchlist" ? isSaved(stock.symbol)
+        : true);
+    const mobileFilterSummary = stockFilter === "gainers"
+        ? (isAr ? `${filteredMobileStocks.length} سهمًا صاعدًا في آخر جلسة` : `${filteredMobileStocks.length} gainers in the last session`)
+        : stockFilter === "losers"
+        ? (isAr ? `${filteredMobileStocks.length} سهمًا هابطًا في آخر جلسة` : `${filteredMobileStocks.length} losers in the last session`)
+        : stockFilter === "watchlist"
+        ? (filteredMobileStocks.length > 0
+            ? (isAr ? `${filteredMobileStocks.length} سهمًا في قائمة متابعتك` : `${filteredMobileStocks.length} stocks on your watchlist`)
+            : (isAr ? "قائمة متابعتك فاضية لسه" : "Your watchlist is still empty"))
+        : stockFilter === "liquid"
+        ? (isAr ? "نتائج البحث مرتبة بالأكثر سيولة" : "Search results ranked by liquidity")
+        : (isAr ? `${filteredMobileStocks.length} سهمًا متاحًا للبحث والتحليل` : `${filteredMobileStocks.length} stocks available to search and analyze`);
     // Mobile tab visibility: hidden on phones unless its tab is active; desktop always shows everything.
     const tabVis = (tab: typeof mobileTab) => (mobileTab === tab ? "" : "hidden md:block");
     const mobileTabs = [
@@ -1869,21 +2021,24 @@ export default function MarketClient() {
 
             {/* Phone explore layout: title, stock search, and top tabs holding
                 stocks, our analysis, our tools, market pulse, and news. */}
-            <div className="md:hidden">
+            {/* zIndex inline: .app-page-shell > * forces z-index 1 on every
+                child, so the search dropdown needs its wrapper lifted above
+                the stock list section that follows it. */}
+            <div className="md:hidden" style={{ zIndex: 40 }}>
                 <h1 className="mb-3 text-2xl font-black text-zinc-950 dark:text-white">
                     {isAr ? "استكشف السوق" : "Explore the market"}
                 </h1>
-                <label className="relative mb-3 block">
-                    <Search className="pointer-events-none absolute start-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-zinc-500" />
-                    <input
-                        type="search"
-                        value={stockQuery}
-                        onChange={(event) => { setStockQuery(event.target.value); setMobileTab("stocks"); }}
-                        placeholder={isAr ? "ابحث باسم السهم أو الرمز" : "Search by stock name or symbol"}
-                        aria-label={isAr ? "ابحث باسم السهم أو الرمز" : "Search by stock name or symbol"}
-                        className="h-12 w-full rounded-2xl border-2 border-black bg-white ps-11 pe-4 text-sm font-bold text-black outline-none placeholder:text-zinc-500 focus:bg-[#FFE600] dark:border-white dark:bg-zinc-900 dark:text-white dark:focus:text-black"
-                    />
-                </label>
+                <MobileStockSearch stocks={filteredMobileStocks} loading={heatmapLoading} isAr={isAr} market={market} />
+                {/* Delayed-prices notice: prices refresh once a day after the
+                    session close, so nothing here is a live quote. */}
+                <p role="note" className="mb-3 flex items-start gap-2 rounded-xl border-2 border-black bg-amber-100 px-3 py-2 text-xs font-black leading-relaxed text-zinc-900 shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-amber-400/15 dark:text-amber-100 dark:shadow-[2px_2px_0px_rgba(255,255,255,0.25)]">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>
+                        {isAr
+                            ? `تنبيه: الأسعار متأخرة وبتتحدث مرة واحدة يوميًا بعد إغلاق الجلسة، ومش أسعار لحظية${heatmapDate ? ` — آخر جلسة: ${heatmapDate}` : ""}.`
+                            : `Note: prices are delayed and refresh once a day after the session close; they are not live quotes${heatmapDate ? ` — last session: ${heatmapDate}` : ""}.`}
+                    </span>
+                </p>
                 <nav aria-label={isAr ? "أقسام السوق" : "Market sections"} className="no-scrollbar sticky top-[calc(var(--header-offset,68px)+4px)] z-30 mb-4 -mx-1 flex gap-1 overflow-x-auto rounded-2xl border-2 border-black bg-white p-1.5 shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-zinc-950 dark:shadow-[3px_3px_0px_rgba(255,255,255,0.25)]">
                     {mobileTabs.map((tab) => (
                         <button
@@ -1930,7 +2085,7 @@ export default function MarketClient() {
 
             {/* Metrics Cards Grid */}
             {isSaudi ? (
-                <div className={`${mobileTab === "stocks" ? "grid" : "hidden md:grid"} grid-cols-2 gap-3 mb-3 md:gap-6 md:mb-10 font-sans font-medium`}>
+                <div className={`hidden md:grid grid-cols-2 gap-3 mb-3 md:gap-6 md:mb-10 font-sans font-medium`}>
                     {/* TASI Index Card */}
                     <div
                         onClick={() => setActiveTab("tasi")}
@@ -1979,7 +2134,7 @@ export default function MarketClient() {
                     </div>
                 </div>
             ) : isUae ? (
-                <div className={`${mobileTab === "stocks" ? "grid" : "hidden md:grid"} grid-cols-2 gap-3 mb-3 md:gap-6 md:mb-10 font-sans font-medium`}>
+                <div className={`hidden md:grid grid-cols-2 gap-3 mb-3 md:gap-6 md:mb-10 font-sans font-medium`}>
                     {/* DFM Index Card */}
                     <div
                         onClick={() => setActiveTab("dfm")}
@@ -2041,7 +2196,7 @@ export default function MarketClient() {
                     </div>
                 </div>
             ) : isQatar ? (
-                <div className={`${mobileTab === "stocks" ? "grid" : "hidden md:grid"} grid-cols-2 gap-3 mb-3 md:gap-6 md:mb-10 font-sans font-medium`}>
+                <div className={`hidden md:grid grid-cols-2 gap-3 mb-3 md:gap-6 md:mb-10 font-sans font-medium`}>
                     {/* QSE Index Card */}
                     <div
                         onClick={() => setActiveTab("qse")}
@@ -2090,7 +2245,7 @@ export default function MarketClient() {
                     </div>
                 </div>
             ) : (
-            <div className={`${mobileTab === "stocks" ? "grid" : "hidden md:grid"} grid-cols-2 gap-3 mb-3 md:grid-cols-3 md:gap-6 md:mb-10 font-sans font-medium`}>
+            <div className={`hidden md:grid grid-cols-2 gap-3 mb-3 md:grid-cols-3 md:gap-6 md:mb-10 font-sans font-medium`}>
                 {/* EGX 30 Card */}
                 <div
                     onClick={() => setActiveTab("egx30")}
@@ -2177,14 +2332,16 @@ export default function MarketClient() {
             </div>
             )}
 
-            {/* Phone stock list: filter chips + price/change rows from loaded heatmap data. */}
-            <section aria-label={isAr ? "قائمة الأسهم" : "Stock list"} className={`mb-6 md:hidden ${mobileTab === "stocks" ? "" : "hidden"}`}>
+            {/* Phone stocks tab: filter chips scope the search above; no long
+                price list, since prices refresh once a day. */}
+            <section aria-label={isAr ? "فلاتر الأسهم" : "Stock filters"} className={`mb-6 md:hidden ${mobileTab === "stocks" ? "" : "hidden"}`}>
                 <div className="no-scrollbar -mx-1 mb-3 flex gap-2 overflow-x-auto px-1 py-1">
                     {([
                         { id: "all" as const, ar: "الكل", en: "All" },
                         { id: "liquid" as const, ar: "الأكثر سيولة", en: "Most liquid" },
-                        { id: "gainers" as const, ar: "الأكثر ارتفاعًا", en: "Top gainers" },
-                        { id: "losers" as const, ar: "الأكثر انخفاضًا", en: "Top losers" },
+                        { id: "gainers" as const, ar: "الصاعدة", en: "Gainers" },
+                        { id: "losers" as const, ar: "الهابطة", en: "Losers" },
+                        { id: "watchlist" as const, ar: "متابعتي", en: "My watchlist" },
                     ]).map((chip) => (
                         <button
                             key={chip.id}
@@ -2197,73 +2354,23 @@ export default function MarketClient() {
                         </button>
                     ))}
                 </div>
-                <div className="mb-2 flex items-center justify-between">
-                    <h2 className="text-base font-black text-zinc-950 dark:text-white">
-                        {isSaudi ? (isAr ? "أسهم سعودية" : "Saudi stocks")
-                            : isUae ? (isAr ? "أسهم إماراتية" : "UAE stocks")
-                            : isQatar ? (isAr ? "أسهم قطرية" : "Qatar stocks")
-                            : (isAr ? "أسهم مصرية" : "Egyptian stocks")}
-                    </h2>
-                    <span className="text-[11px] font-bold text-zinc-500">
-                        {isAr ? `الأسعار بـ${currencyLabel}` : `Prices in ${currencyCode}`}
-                        {heatmapDate ? ` · ${heatmapDate}` : ""}
-                    </span>
+                <div className="rounded-2xl border-2 border-black bg-white p-4 shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-zinc-900 dark:shadow-[3px_3px_0px_rgba(255,255,255,0.25)]">
+                    {heatmapLoading ? (
+                        <p className="flex items-center gap-2 text-sm font-bold text-zinc-500">
+                            <Loader2 className="h-5 w-5 animate-spin" />
+                            {isAr ? "جاري تحميل بيانات آخر جلسة..." : "Loading last session data..."}
+                        </p>
+                    ) : (
+                        <>
+                            <p className="text-base font-black text-zinc-950 dark:text-white">{mobileFilterSummary}</p>
+                            <p className="mt-1.5 text-xs font-semibold leading-relaxed text-zinc-500">
+                                {isAr
+                                    ? `الفلتر بيطبق على البحث فوق. الأسعار من آخر جلسة${heatmapDate ? ` (${heatmapDate})` : ""} وبتتحدث مرة يوميًا، فابحث بالاسم أو الرمز للوصول لتحليل أي سهم.`
+                                    : `The filter applies to the search above. Prices are from the last session${heatmapDate ? ` (${heatmapDate})` : ""} and refresh once a day, so search by name or symbol to open any stock analysis.`}
+                            </p>
+                        </>
+                    )}
                 </div>
-                {heatmapLoading ? (
-                    <div className="flex items-center justify-center gap-2 py-10 text-sm font-bold text-zinc-500">
-                        <Loader2 className="h-5 w-5 animate-spin" />
-                        {isAr ? "جاري تحميل الأسهم..." : "Loading stocks..."}
-                    </div>
-                ) : visibleMobileStocks.length === 0 ? (
-                    <p className="border-2 border-dashed border-zinc-300 py-10 text-center text-sm font-black text-zinc-500 dark:border-zinc-700">
-                        {stockQuery.trim()
-                            ? (isAr ? "لا يوجد سهم مطابق لبحثك" : "No stock matches your search")
-                            : (isAr ? "لا توجد بيانات أسهم متاحة حاليًا" : "No stock data available right now")}
-                    </p>
-                ) : (
-                    <ul className="divide-y divide-zinc-200 border-y-2 border-black dark:divide-zinc-800 dark:border-white">
-                        {visibleMobileStocks.map((stock) => {
-                            const saved = isSaved(stock.symbol);
-                            return (
-                                <li key={stock.symbol} className="flex items-center gap-3 py-3">
-                                    <Link prefetch={false} href={getStockHref(stock.symbol, { market })} className="flex min-w-0 flex-1 items-center gap-3">
-                                        <StockLogo symbol={stock.symbol} size="sm" className="shrink-0 rounded-xl border-2 border-black dark:border-white" />
-                                        <span className="min-w-0">
-                                            <span className="block truncate text-sm font-black text-zinc-950 dark:text-white">{stock.name}</span>
-                                            <span className="block font-mono text-[11px] font-bold text-zinc-500" dir="ltr">{stock.symbol}</span>
-                                        </span>
-                                    </Link>
-                                    <span className="shrink-0 text-end" dir="ltr">
-                                        <span className="block font-mono text-base font-black text-zinc-950 dark:text-white">
-                                            {stock.close.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                        </span>
-                                        <span className={`block font-mono text-xs font-black ${stock.changePct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                                            {stock.changePct >= 0 ? "+" : ""}{stock.changePct.toFixed(2)}%
-                                        </span>
-                                    </span>
-                                    <button
-                                        type="button"
-                                        aria-pressed={saved}
-                                        aria-label={saved ? (isAr ? `إزالة ${stock.symbol} من المتابعة` : `Remove ${stock.symbol} from watchlist`) : (isAr ? `متابعة ${stock.symbol}` : `Watch ${stock.symbol}`)}
-                                        onClick={() => saved ? removeSymbolBySymbol(stock.symbol) : saveSymbol({ symbol: stock.symbol, name: stock.name, source: "home", metadata: {} })}
-                                        className="shrink-0 p-1.5"
-                                    >
-                                        <Star className={`h-5 w-5 ${saved ? "fill-[#FFE600] text-black dark:text-[#FFE600]" : "text-zinc-400"}`} />
-                                    </button>
-                                </li>
-                            );
-                        })}
-                    </ul>
-                )}
-                {!showAllStocks && !stockQuery.trim() && mobileStocks.length > 30 && (
-                    <button
-                        type="button"
-                        onClick={() => setShowAllStocks(true)}
-                        className="mt-4 w-full border-2 border-black bg-[#FFE600] py-2.5 text-sm font-black text-black shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:border-white dark:shadow-[3px_3px_0px_rgba(255,255,255,0.35)]"
-                    >
-                        {isAr ? `عرض كل الأسهم (${mobileStocks.length})` : `Show all stocks (${mobileStocks.length})`}
-                    </button>
-                )}
             </section>
 
             {/* Phone news tab: news, disclosures, and reports entry points. */}
