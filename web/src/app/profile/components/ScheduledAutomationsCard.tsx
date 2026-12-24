@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useAuth } from "@/contexts/AuthContext";
+import PhoneFormPortal from "./PhoneFormPortal";
 
 interface Automation {
   id: string;
@@ -466,7 +467,8 @@ export default function ScheduledAutomationsCard({
 
       {/* Add / Edit Form Modal / Inline */}
       {showAddForm && (
-        <form ref={formRef} onSubmit={handleSave} role="dialog" aria-label={isAr ? "إضافة أتمتة" : "Add automation"} className="max-sm:fixed max-sm:inset-0 max-sm:z-[95] max-sm:h-[100dvh] max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:bg-zinc-50 max-sm:dark:bg-zinc-950 max-sm:rounded-none min-w-0 p-4 sm:p-5 border-2 sm:border-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-800/80 rounded-xl space-y-4 shadow-[4px_4px_0px_rgba(0,0,0,1)]">
+        <PhoneFormPortal>
+        <form ref={formRef} onSubmit={handleSave} role="dialog" aria-modal="true" dir={isAr ? "rtl" : "ltr"} aria-label={isAr ? "إضافة أتمتة" : "Add automation"} className="max-sm:fixed max-sm:inset-0 max-sm:z-[10020] max-sm:h-[100dvh] max-sm:flex max-sm:flex-col max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:bg-zinc-50 max-sm:dark:bg-zinc-950 max-sm:rounded-none max-sm:border-0 max-sm:shadow-none min-w-0 p-4 sm:p-5 border-2 sm:border-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-800/80 rounded-xl space-y-4 shadow-[4px_4px_0px_rgba(0,0,0,1)]">
           <div className="flex items-center justify-between border-b-2 border-black dark:border-white pb-3">
             <h3 className="font-black text-base flex items-center gap-2 text-black dark:text-white">
               <Bot className="w-5 h-5 text-sky-500" />
@@ -581,7 +583,7 @@ export default function ScheduledAutomationsCard({
           </div>
 
           {/* Form Actions */}
-          <div className="max-sm:sticky max-sm:bottom-0 max-sm:-mx-4 max-sm:px-4 max-sm:py-3 max-sm:bg-zinc-50 max-sm:dark:bg-zinc-950 flex flex-row-reverse sm:flex-wrap sm:items-center sm:justify-end gap-3 pt-2">
+          <div className="max-sm:sticky max-sm:bottom-0 max-sm:mt-auto max-sm:-mx-4 max-sm:px-4 max-sm:py-3 max-sm:bg-zinc-50 max-sm:dark:bg-zinc-950 flex flex-row-reverse sm:flex-wrap sm:items-center sm:justify-end gap-3 pt-2">
             <button
               type="button"
               onClick={resetForm}
@@ -598,6 +600,7 @@ export default function ScheduledAutomationsCard({
             </button>
           </div>
         </form>
+        </PhoneFormPortal>
       )}
 
       {/* List of Automations */}

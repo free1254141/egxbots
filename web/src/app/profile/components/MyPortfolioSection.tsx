@@ -14,6 +14,7 @@ import { usePortfolio, type PortfolioRow, type PortfolioSnapshot } from "@/conte
 import PortfolioPerformanceDashboard from "./PortfolioPerformanceDashboard";
 import PortfolioOverview from "./PortfolioOverview";
 import PortfolioTransactions from "./PortfolioTransactions";
+import PhoneFormPortal from "./PhoneFormPortal";
 import PortfolioRebalancerModal from "./PortfolioRebalancerModal";
 import PortfolioDividendsCard from "@/components/dividends/PortfolioDividendsCard";
 import { usePortfolioReport } from "./usePortfolioReport";
@@ -391,7 +392,8 @@ export default function MyPortfolioSection({
 
             {/* Add form — Multi-stock bulk add */}
             {showAdd && (
-                <div ref={addFormRef} role="dialog" aria-label={isAr ? "إضافة حيازة" : "Add holding"} className="max-sm:fixed max-sm:inset-0 max-sm:z-[95] max-sm:h-[100dvh] max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:bg-emerald-50 max-sm:dark:bg-zinc-950 border-4 border-dashed border-black/50 dark:border-white/40 bg-emerald-50 dark:bg-emerald-950/20 p-4 sm:p-5 space-y-4">
+              <PhoneFormPortal>
+                <div ref={addFormRef} role="dialog" aria-modal="true" dir={isAr ? "rtl" : "ltr"} aria-label={isAr ? "إضافة حيازة" : "Add holding"} className="max-sm:fixed max-sm:inset-0 max-sm:z-[10020] max-sm:h-[100dvh] max-sm:flex max-sm:flex-col max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:bg-emerald-50 max-sm:dark:bg-zinc-950 max-sm:border-0 border-4 border-dashed border-black/50 dark:border-white/40 bg-emerald-50 dark:bg-emerald-950/20 p-4 sm:p-5 space-y-4">
                     <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between border-b-2 border-emerald-200 dark:border-emerald-800 pb-2">
                         <span className="font-black text-xs uppercase tracking-widest text-emerald-800 dark:text-emerald-300">
                             {isAr ? "إضافة حيازاتك الحالية" : "Import current holdings"}
@@ -477,7 +479,7 @@ export default function MyPortfolioSection({
                         ))}
                     </div>
 
-                    <div className="max-sm:sticky max-sm:bottom-0 max-sm:-mx-4 max-sm:px-4 max-sm:py-3 max-sm:bg-emerald-50 max-sm:dark:bg-zinc-950 flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 pt-2">
+                    <div className="max-sm:sticky max-sm:bottom-0 max-sm:mt-auto max-sm:-mx-4 max-sm:px-4 max-sm:py-3 max-sm:bg-emerald-50 max-sm:dark:bg-zinc-950 flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 pt-2">
                         <button
                             type="button"
                             onClick={addRow}
@@ -507,6 +509,7 @@ export default function MyPortfolioSection({
                         </div>
                     </div>
                 </div>
+              </PhoneFormPortal>
             )}
 
             {/* Summary tiles: on mobile retain the cash editor and holding count;

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { PortfolioSnapshot } from "@/contexts/PortfolioContext";
 import type { PortfolioSaleEvent } from "@/lib/portfolio-performance";
 import { hfAuthFetch } from "@/lib/hf-browser-client";
+import PhoneFormPortal from "./PhoneFormPortal";
 const money = (v: unknown) =>
   v === null || v === undefined || !Number.isFinite(Number(v))
     ? "—"
@@ -141,11 +142,14 @@ export default function PortfolioTransactions({
         </button>
       </div>
       {open && (
+        <PhoneFormPortal>
         <form
           onSubmit={save}
           role="dialog"
+          aria-modal="true"
+          dir={isAr ? "rtl" : "ltr"}
           aria-label={isAr ? "تسجيل عملية" : "Record transaction"}
-          className="max-sm:fixed max-sm:inset-0 max-sm:z-[95] max-sm:h-[100dvh] max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:bg-white max-sm:dark:bg-zinc-950 max-sm:p-4 space-y-3 border-t border-zinc-200 dark:border-zinc-800 pt-3"
+          className="max-sm:fixed max-sm:inset-0 max-sm:z-[10020] max-sm:h-[100dvh] max-sm:flex max-sm:flex-col max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:bg-white max-sm:dark:bg-zinc-950 max-sm:p-4 max-sm:border-t-0 space-y-3 border-t border-zinc-200 dark:border-zinc-800 pt-3"
         >
           <p className="text-xs leading-relaxed text-zinc-500">
             {isAr
@@ -263,7 +267,7 @@ export default function PortfolioTransactions({
               {error}
             </p>
           )}
-          <div className="max-sm:sticky max-sm:bottom-0 max-sm:-mx-4 max-sm:px-4 max-sm:py-3 max-sm:bg-white max-sm:dark:bg-zinc-950 flex flex-row-reverse flex-wrap gap-2">
+          <div className="max-sm:sticky max-sm:bottom-0 max-sm:mt-auto max-sm:-mx-4 max-sm:px-4 max-sm:py-3 max-sm:bg-white max-sm:dark:bg-zinc-950 flex flex-row-reverse flex-wrap gap-2">
             <button
               type="submit"
               disabled={busy}
@@ -287,6 +291,7 @@ export default function PortfolioTransactions({
             </button>
           </div>
         </form>
+        </PhoneFormPortal>
       )}
       <div className={`space-y-2 ${showAll ? "max-h-[380px] overflow-y-auto pe-1" : ""}`}>
         {events.length === 0 ? (
