@@ -59,6 +59,116 @@ function setCachedResponse(key: string, entry: CacheEntry): void {
   }
 }
 
+/**
+ * Persistent localStorage cache for public daily data (server-cached 24h),
+ * phone only, so repeat visits paint instantly without re-downloading.
+ * An entry is valid only on the Cairo calendar day it was stored and for at
+ * most its TTL, so yesterday's session data never survives past midnight.
+ * Opt-in per call via `persistTtlMs`; never use for private/authenticated data.
+ */
+const PERSIST_PREFIX = "artoro:ls-cache:v1:";
+/** Intraday/live signal payloads must never enter localStorage (owner rule),
+ * even if a caller mistakenly passes persistTtlMs for them. */
+const NEVER_PERSIST_PATTERN = /(scanner-alerts|ai-signals|intraday|fast-scanner|live-signals)/i;
+export function isPersistablePath(pathAndQuery: string): boolean {
+  return !NEVER_PERSIST_PATTERN.test(pathAndQuery);
+}
+const PERSIST_MAX_BODY_CHARS = 1_500_000;
+
+type PersistEntry = {
+  day: string;
+  expiresAt: number;
+  body: string;
+  contentType: string;
+};
+
+function cairoDayKey(now = Date.now()): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Africa/Cairo",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(now));
+  } catch {
+    return new Date(now).toISOString().slice(0, 10);
+  }
+}
+
+function isPhoneViewport(): boolean {
+  try {
+    return (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 767px)").matches
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readPersistedResponse(targetPath: string): CacheEntry | null {
+  try {
+    const raw = window.localStorage.getItem(PERSIST_PREFIX + targetPath);
+    if (!raw) return null;
+    const entry = JSON.parse(raw) as PersistEntry;
+    if (
+      !entry ||
+      entry.day !== cairoDayKey() ||
+      typeof entry.body !== "string" ||
+      !entry.body ||
+      entry.expiresAt <= Date.now()
+    ) {
+      window.localStorage.removeItem(PERSIST_PREFIX + targetPath);
+      return null;
+    }
+    return { expiresAt: entry.expiresAt, body: entry.body, contentType: entry.contentType || "application/json" };
+  } catch {
+    return null;
+  }
+}
+
+function prunePersistedResponses(): void {
+  try {
+    const today = cairoDayKey();
+    const stale: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (!key || !key.startsWith(PERSIST_PREFIX)) continue;
+      try {
+        const entry = JSON.parse(window.localStorage.getItem(key) || "") as PersistEntry;
+        if (!entry || entry.day !== today || entry.expiresAt <= Date.now()) stale.push(key);
+      } catch {
+        stale.push(key);
+      }
+    }
+    stale.forEach((key) => window.localStorage.removeItem(key));
+  } catch {
+    // localStorage unavailable; persistence is best-effort only.
+  }
+}
+
+function writePersistedResponse(targetPath: string, body: string, contentType: string, ttlMs: number): void {
+  if (!body || body.length > PERSIST_MAX_BODY_CHARS) return;
+  const entry: PersistEntry = {
+    day: cairoDayKey(),
+    expiresAt: Date.now() + ttlMs,
+    body,
+    contentType,
+  };
+  try {
+    window.localStorage.setItem(PERSIST_PREFIX + targetPath, JSON.stringify(entry));
+  } catch {
+    // Quota full: drop stale daily entries and retry once.
+    prunePersistedResponses();
+    try {
+      window.localStorage.setItem(PERSIST_PREFIX + targetPath, JSON.stringify(entry));
+    } catch {
+      // Best-effort only; the in-memory cache still applies.
+    }
+  }
+}
+
 function buildJsonResponse(body: string, status = 200, contentType = "application/json"): Response {
   if (typeof Response !== "undefined") {
     return new Response(body, {
@@ -121,12 +231,14 @@ async function fetchTarget(
 export async function hfPublicFetch(
   pathAndQuery: string,
   init?: RequestInit,
-  options?: { cacheTtlMs?: number }
+  options?: { cacheTtlMs?: number; persistTtlMs?: number }
 ): Promise<Response> {
   const targetPath = normalizePath(pathAndQuery);
   const method = String(init?.method || "GET").toUpperCase();
   const cacheTtlMs = Number(options?.cacheTtlMs || 0);
+  const persistTtlMs = Number(options?.persistTtlMs || 0);
   const canCache = method === "GET" && cacheTtlMs > 0;
+  const canPersist = method === "GET" && persistTtlMs > 0 && isPhoneViewport() && isPersistablePath(targetPath);
   const useDirect = shouldUseDirectHf();
 
   if (canCache) {
@@ -136,6 +248,18 @@ export async function hfPublicFetch(
     }
     if (cached) {
       responseCache.delete(targetPath);
+    }
+
+    if (canPersist) {
+      const persisted = readPersistedResponse(targetPath);
+      if (persisted) {
+        setCachedResponse(targetPath, {
+          expiresAt: Date.now() + cacheTtlMs,
+          body: persisted.body,
+          contentType: persisted.contentType,
+        });
+        return buildJsonResponse(persisted.body, 200, persisted.contentType);
+      }
     }
 
     const existingFlight = inFlightRequests.get(targetPath);
@@ -153,6 +277,7 @@ export async function hfPublicFetch(
           const ct = "application/json";
           if (res.ok && body) {
             setCachedResponse(targetPath, { expiresAt: Date.now() + cacheTtlMs, body, contentType: ct });
+            if (canPersist) writePersistedResponse(targetPath, body, ct, persistTtlMs);
           }
           return { status: res.status || (res.ok ? 200 : 500), body, contentType: ct, ok: Boolean(res.ok) };
         }
@@ -160,6 +285,7 @@ export async function hfPublicFetch(
         const ct = res.headers?.get?.("content-type") || "application/json";
         if (res.ok) {
           setCachedResponse(targetPath, { expiresAt: Date.now() + cacheTtlMs, body, contentType: ct });
+          if (canPersist) writePersistedResponse(targetPath, body, ct, persistTtlMs);
         }
         return { status: res.status, body, contentType: ct, ok: res.ok };
       })().finally(() => {
@@ -176,6 +302,7 @@ export async function hfPublicFetch(
     const body = await res.text();
     const ct = res.headers?.get?.("content-type") || "application/json";
     setCachedResponse(targetPath, { expiresAt: Date.now() + cacheTtlMs, body, contentType: ct });
+    if (canPersist) writePersistedResponse(targetPath, body, ct, persistTtlMs);
     return buildJsonResponse(body, res.status, ct);
   }
   return res;

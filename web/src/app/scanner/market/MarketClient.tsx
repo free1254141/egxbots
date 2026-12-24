@@ -21,6 +21,8 @@ import { MarketHealthScore, MarketBreadthStrip, DailyLiquidityUpdateCard, TopMov
 import { ActiveAISignals, DailyAnalysisSummary } from "@/components/ActiveAISignals";
 import BrandedPageHeader from "@/components/BrandedPageHeader";
 import GlobalMetalsCharts from "@/components/GlobalMetalsCharts";
+import UnusualActivity from "@/components/UnusualActivity";
+import TrapDetector from "@/components/TrapDetector";
 import StockLogo from "@/components/StockLogo";
 import { useWatchlist } from "@/contexts/WatchlistContext";
 import { getCanonicalStockName } from "@/lib/ai/stock-names";
@@ -1181,7 +1183,7 @@ const MoneyFlowTimeline = ({ data, loading, error, isAr, t, onRefresh, dailyFram
     );
 };
 
-type MobileStock = { symbol: string; name: string; close: number; changePct: number; moneyFlow: number };
+type MobileStock = { symbol: string; name: string; close: number; changePct: number; moneyFlow: number; cmf: number };
 
 // Arabic-insensitive matching: hamza/taa-marbuta/alef-maqsura variants and
 // diacritics should not hide a stock ("الاسكندريه" must find "الإسكندرية").
@@ -1421,7 +1423,7 @@ export default function MarketClient() {
     const [recommendationsByDate, setRecommendationsByDate] = useState<Record<string, number>>({});
     // Phone layout: explore-style tabs on top (stocks / our analysis / our tools / pulse / news).
     const [mobileTab, setMobileTab] = useState<"stocks" | "analysis" | "tools" | "pulse" | "news">("stocks");
-    const [stockFilter, setStockFilter] = useState<"all" | "liquid" | "gainers" | "losers" | "watchlist">("all");
+    const [stockFilter, setStockFilter] = useState<"smart" | "liquid" | "gainers" | "losers" | "watchlist">("smart");
     const { isSaved } = useWatchlist();
 
     // Phone stock search: flatten the sector heatmap payload already loaded above.
@@ -1440,7 +1442,7 @@ export default function MarketClient() {
                 const name = isAr
                     ? (canonical.name_ar && canonical.name_ar !== symbol ? canonical.name_ar : String(stock?.name || symbol))
                     : (canonical.name_en && canonical.name_en !== symbol ? canonical.name_en : String(stock?.name || symbol));
-                bySymbol.set(symbol, { symbol, name, close, changePct: Number(stock?.change_pct || 0), moneyFlow });
+                bySymbol.set(symbol, { symbol, name, close, changePct: Number(stock?.change_pct || 0), moneyFlow, cmf: Number(stock?.cmf ?? stock?.cmf_20 ?? 0) });
             }
         }
         return Array.from(bySymbol.values());
@@ -1467,7 +1469,7 @@ export default function MarketClient() {
     const fetchBreadthData = async (reqMarket = market) => {
         setBreadthLoading(true);
         try {
-            const res = await hfPublicFetch(`/api/market/breadth?market=${reqMarket}`, undefined, { cacheTtlMs: 60_000 });
+            const res = await hfPublicFetch(`/api/market/breadth?market=${reqMarket}`, undefined, { cacheTtlMs: 60_000, persistTtlMs: 24 * 60 * 60_000 });
             if (res.ok) {
                 const data = await res.json();
                 if (activeMarketRef.current === reqMarket) setBreadthData(data);
@@ -1520,7 +1522,7 @@ export default function MarketClient() {
                 params.set("single_date", date);
                 params.set("date", date);
             }
-            const res = await hfPublicFetch(`/api/scan/sectors/heatmap?${params.toString()}`, undefined, { cacheTtlMs: 120_000 });
+            const res = await hfPublicFetch(`/api/scan/sectors/heatmap?${params.toString()}`, undefined, { cacheTtlMs: 120_000, persistTtlMs: 24 * 60 * 60_000 });
             if (!res.ok) {
                 throw new Error(`Failed to load heatmap data (Status ${res.status})`);
             }
@@ -1596,7 +1598,7 @@ export default function MarketClient() {
             const dates = [...availableHeatmapDates].sort().slice(-30);
             if (dates.length < 2) return;
             const params = new URLSearchParams({ country: reqCountry, market: reqMarket, start_date: dates[0], end_date: dates[dates.length - 1] });
-            const res = await hfPublicFetch(`/api/scan/sectors/heatmap?${params}`, undefined, { cacheTtlMs: 120_000 });
+            const res = await hfPublicFetch(`/api/scan/sectors/heatmap?${params}`, undefined, { cacheTtlMs: 120_000, persistTtlMs: 24 * 60 * 60_000 });
             if (!res.ok) return;
             const payload = await res.json();
             if (activeMarketRef.current !== reqMarket) return;
@@ -1944,24 +1946,69 @@ export default function MarketClient() {
 
     const activeRegime = getRegimeDetails(regime);
 
-    // No long stock list on the phone: prices refresh once a day, so the
-    // filters scope the search dropdown instead of feeding a price list.
+    // Phone filters show a short ranked result (top 10), never the long
+    // list: prices refresh once a day. The default is smarter than raw
+    // liquidity: money-flow accumulation (CMF) + moderate momentum +
+    // tradable liquidity, boosted by an active BUY signal when the viewer
+    // is entitled to see signals (never leaked to gated viewers). Search
+    // above stays the precise way to any stock.
+    const buySignalScore = new Map<string, number>();
+    if (!aiSignalsGated) {
+        for (const signal of aiSignals || []) {
+            if (String(signal?.signal || "").toUpperCase() !== "BUY") continue;
+            const symbol = String(signal?.symbol || "").trim().toUpperCase();
+            if (!symbol) continue;
+            const strength = Math.max(Number(signal?.council_score || 0), Number(signal?.precision || 0));
+            buySignalScore.set(symbol, Math.max(buySignalScore.get(symbol) || 0, strength));
+        }
+    }
+    const maxLogFlow = Math.max(1, ...mobileStocks.map((s) => Math.log10(1 + Math.max(0, s.moneyFlow))));
+    const smartScore = (stock: MobileStock) => {
+        const accumulation = Math.max(-1, Math.min(1, stock.cmf / 0.3)) * 35;
+        // Sweet spot is a moderate green session; chasing a vertical move
+        // or catching a falling knife both score worse.
+        const momentum = stock.changePct >= 0
+            ? Math.min(stock.changePct, 4) * 5 - Math.max(0, stock.changePct - 6) * 4
+            : stock.changePct * 6;
+        const liquidity = (Math.log10(1 + Math.max(0, stock.moneyFlow)) / maxLogFlow) * 25;
+        const signal = ((buySignalScore.get(stock.symbol) || 0) / 100) * 30;
+        return accumulation + momentum + liquidity + signal;
+    };
+    const smartReason = (stock: MobileStock) => {
+        const parts: string[] = [];
+        if (buySignalScore.has(stock.symbol)) parts.push(isAr ? "إشارة شراء نشطة" : "Active buy signal");
+        if (stock.cmf >= 0.1) parts.push(isAr ? "تجميع سيولة قوي" : "Strong accumulation");
+        else if (stock.cmf > 0.02) parts.push(isAr ? "تجميع سيولة" : "Accumulation");
+        if (stock.changePct >= 1 && stock.changePct <= 6) parts.push(isAr ? "زخم إيجابي" : "Positive momentum");
+        if (parts.length === 0) parts.push(isAr ? "سيولة قابلة للتنفيذ" : "Tradable liquidity");
+        return parts.slice(0, 2).join(" • ");
+    };
+    const smartCandidates = mobileStocks.filter((stock) =>
+        stock.moneyFlow > 0 && stock.changePct > -2 && (stock.cmf > 0.02 || buySignalScore.has(stock.symbol)));
     const filteredMobileStocks = mobileStocks.filter((stock) =>
         stockFilter === "gainers" ? stock.changePct > 0
         : stockFilter === "losers" ? stock.changePct < 0
         : stockFilter === "watchlist" ? isSaved(stock.symbol)
+        : stockFilter === "smart" ? (smartCandidates.length >= 5 ? smartCandidates.includes(stock) : stock.moneyFlow > 0)
         : true);
-    const mobileFilterSummary = stockFilter === "gainers"
-        ? (isAr ? `${filteredMobileStocks.length} سهمًا صاعدًا في آخر جلسة` : `${filteredMobileStocks.length} gainers in the last session`)
+    const topMobileStocks = [...filteredMobileStocks]
+        .sort((a, b) =>
+            stockFilter === "gainers" ? b.changePct - a.changePct || b.moneyFlow - a.moneyFlow
+            : stockFilter === "losers" ? a.changePct - b.changePct || b.moneyFlow - a.moneyFlow
+            : stockFilter === "smart" ? smartScore(b) - smartScore(a) || b.moneyFlow - a.moneyFlow
+            : b.moneyFlow - a.moneyFlow)
+        .slice(0, 10);
+    const mobileFilterSummary = stockFilter === "smart"
+        ? (isAr ? "الأقوى تحليليًا في آخر جلسة" : "Analytically strongest in the last session")
+        : stockFilter === "gainers"
+        ? (isAr ? `أعلى الأسهم الصاعدة في آخر جلسة (${filteredMobileStocks.length} صاعدًا)` : `Top gainers in the last session (${filteredMobileStocks.length} gainers)`)
         : stockFilter === "losers"
-        ? (isAr ? `${filteredMobileStocks.length} سهمًا هابطًا في آخر جلسة` : `${filteredMobileStocks.length} losers in the last session`)
+        ? (isAr ? `أعلى الأسهم الهابطة في آخر جلسة (${filteredMobileStocks.length} هابطًا)` : `Top losers in the last session (${filteredMobileStocks.length} losers)`)
         : stockFilter === "watchlist"
         ? (filteredMobileStocks.length > 0
             ? (isAr ? `${filteredMobileStocks.length} سهمًا في قائمة متابعتك` : `${filteredMobileStocks.length} stocks on your watchlist`)
             : (isAr ? "قائمة متابعتك فاضية لسه" : "Your watchlist is still empty"))
-        : stockFilter === "liquid"
-        ? (isAr ? "نتائج البحث مرتبة بالأكثر سيولة" : "Search results ranked by liquidity")
-        : (isAr ? `${filteredMobileStocks.length} سهمًا متاحًا للبحث والتحليل` : `${filteredMobileStocks.length} stocks available to search and analyze`);
+        : (isAr ? "الأكثر سيولة في آخر جلسة" : "Most liquid in the last session");
     // Mobile tab visibility: hidden on phones unless its tab is active; desktop always shows everything.
     const tabVis = (tab: typeof mobileTab) => (mobileTab === tab ? "" : "hidden md:block");
     const mobileTabs = [
@@ -2028,7 +2075,7 @@ export default function MarketClient() {
                 <h1 className="mb-3 text-2xl font-black text-zinc-950 dark:text-white">
                     {isAr ? "استكشف السوق" : "Explore the market"}
                 </h1>
-                <MobileStockSearch stocks={filteredMobileStocks} loading={heatmapLoading} isAr={isAr} market={market} />
+                <MobileStockSearch stocks={stockFilter === "smart" ? mobileStocks : filteredMobileStocks} loading={heatmapLoading} isAr={isAr} market={market} />
                 {/* Delayed-prices notice: prices refresh once a day after the
                     session close, so nothing here is a live quote. */}
                 <p role="note" className="mb-3 flex items-start gap-2 rounded-xl border-2 border-black bg-amber-100 px-3 py-2 text-xs font-black leading-relaxed text-zinc-900 shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-amber-400/15 dark:text-amber-100 dark:shadow-[2px_2px_0px_rgba(255,255,255,0.25)]">
@@ -2332,12 +2379,12 @@ export default function MarketClient() {
             </div>
             )}
 
-            {/* Phone stocks tab: filter chips scope the search above; no long
-                price list, since prices refresh once a day. */}
+            {/* Phone stocks tab: each filter shows its top 10; default is
+                most liquid. No long price list, prices refresh once a day. */}
             <section aria-label={isAr ? "فلاتر الأسهم" : "Stock filters"} className={`mb-6 md:hidden ${mobileTab === "stocks" ? "" : "hidden"}`}>
                 <div className="no-scrollbar -mx-1 mb-3 flex gap-2 overflow-x-auto px-1 py-1">
                     {([
-                        { id: "all" as const, ar: "الكل", en: "All" },
+                        { id: "smart" as const, ar: "الأقوى تحليليًا", en: "Smart picks" },
                         { id: "liquid" as const, ar: "الأكثر سيولة", en: "Most liquid" },
                         { id: "gainers" as const, ar: "الصاعدة", en: "Gainers" },
                         { id: "losers" as const, ar: "الهابطة", en: "Losers" },
@@ -2354,20 +2401,70 @@ export default function MarketClient() {
                         </button>
                     ))}
                 </div>
-                <div className="rounded-2xl border-2 border-black bg-white p-4 shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-zinc-900 dark:shadow-[3px_3px_0px_rgba(255,255,255,0.25)]">
+                <div className="overflow-hidden rounded-2xl border-2 border-black bg-white shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-zinc-900 dark:shadow-[3px_3px_0px_rgba(255,255,255,0.25)]">
                     {heatmapLoading ? (
-                        <p className="flex items-center gap-2 text-sm font-bold text-zinc-500">
+                        <p className="flex items-center gap-2 p-4 text-sm font-bold text-zinc-500">
                             <Loader2 className="h-5 w-5 animate-spin" />
                             {isAr ? "جاري تحميل بيانات آخر جلسة..." : "Loading last session data..."}
                         </p>
                     ) : (
                         <>
-                            <p className="text-base font-black text-zinc-950 dark:text-white">{mobileFilterSummary}</p>
-                            <p className="mt-1.5 text-xs font-semibold leading-relaxed text-zinc-500">
-                                {isAr
-                                    ? `الفلتر بيطبق على البحث فوق. الأسعار من آخر جلسة${heatmapDate ? ` (${heatmapDate})` : ""} وبتتحدث مرة يوميًا، فابحث بالاسم أو الرمز للوصول لتحليل أي سهم.`
-                                    : `The filter applies to the search above. Prices are from the last session${heatmapDate ? ` (${heatmapDate})` : ""} and refresh once a day, so search by name or symbol to open any stock analysis.`}
-                            </p>
+                            <div className="p-4 pb-2">
+                                <p className="text-base font-black text-zinc-950 dark:text-white">{mobileFilterSummary}</p>
+                                <p className="mt-1 text-xs font-semibold leading-relaxed text-zinc-500">
+                                    {stockFilter === "smart"
+                                        ? (isAr
+                                            ? `مرتبة بتجميع السيولة والزخم المعتدل والسيولة القابلة للتنفيذ${buySignalScore.size > 0 ? " وإشارات الشراء النشطة" : ""} من آخر جلسة${heatmapDate ? ` (${heatmapDate})` : ""}. ترتيب بحثي استرشادي، مش توصية شراء.`
+                                            : `Ranked by money-flow accumulation, moderate momentum and tradable liquidity${buySignalScore.size > 0 ? ", plus active buy signals" : ""} from the last session${heatmapDate ? ` (${heatmapDate})` : ""}. A research ranking, not a buy recommendation.`)
+                                        : isAr
+                                        ? `الأسعار من آخر جلسة${heatmapDate ? ` (${heatmapDate})` : ""} وبتتحدث مرة يوميًا. ابحث فوق بالاسم أو الرمز للوصول لتحليل أي سهم.`
+                                        : `Prices are from the last session${heatmapDate ? ` (${heatmapDate})` : ""} and refresh once a day. Search above by name or symbol to open any stock analysis.`}
+                                </p>
+                            </div>
+                            {topMobileStocks.length === 0 ? (
+                                <p className="px-4 pb-4 text-center text-sm font-black text-zinc-500">
+                                    {stockFilter === "watchlist"
+                                        ? (isAr ? "ضيف أسهم لقائمة متابعتك وهتظهر هنا" : "Add stocks to your watchlist and they will appear here")
+                                        : (isAr ? "لا توجد أسهم في هذا الفلتر في آخر جلسة" : "No stocks in this filter in the last session")}
+                                </p>
+                            ) : (
+                                <ul aria-label={isAr ? "نتيجة الفلتر" : "Filter results"} className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                                    {topMobileStocks.map((stock, index) => (
+                                        <li key={stock.symbol}>
+                                            <Link
+                                                prefetch={false}
+                                                href={getStockHref(stock.symbol, { market })}
+                                                className="flex items-center gap-3 px-3 py-2.5 active:bg-[#FFE600]/40"
+                                            >
+                                                <span className="w-5 shrink-0 text-center font-mono text-xs font-black text-zinc-400">{index + 1}</span>
+                                                <StockLogo symbol={stock.symbol} size="sm" className="shrink-0 rounded-xl border-2 border-black dark:border-white" />
+                                                <span className="min-w-0 flex-1">
+                                                    <span className="block truncate text-sm font-black text-zinc-950 dark:text-white">{stock.name}</span>
+                                                    <span className="block font-mono text-[11px] font-bold text-zinc-500" dir="ltr">{stock.symbol}</span>
+                                                    {stockFilter === "smart" && (
+                                                        <span className="mt-0.5 inline-block rounded-full bg-[#FFE600] px-2 py-0.5 text-[10px] font-black text-black">{smartReason(stock)}</span>
+                                                    )}
+                                                </span>
+                                                <span className="shrink-0 text-end" dir="ltr">
+                                                    <span className="block font-mono text-sm font-black text-zinc-950 dark:text-white">
+                                                        {stock.close.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                    </span>
+                                                    <span className={`block font-mono text-[11px] font-black ${stock.changePct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                                                        {stock.changePct >= 0 ? "+" : ""}{stock.changePct.toFixed(2)}%
+                                                    </span>
+                                                </span>
+                                            </Link>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                            {filteredMobileStocks.length > topMobileStocks.length && (
+                                <p className="border-t-2 border-black bg-[#FFE600] px-4 py-1.5 text-center text-[11px] font-black text-black dark:border-white">
+                                    {isAr
+                                        ? `عرض أعلى ${topMobileStocks.length} من ${filteredMobileStocks.length} — ابحث بالاسم أو الرمز لأي سهم تاني`
+                                        : `Showing top ${topMobileStocks.length} of ${filteredMobileStocks.length} — search by name or symbol for any other stock`}
+                                </p>
+                            )}
                         </>
                     )}
                 </div>
@@ -2488,6 +2585,17 @@ export default function MarketClient() {
                     )}
                 </div>
             </div>
+
+            {/* Scanner tools on the phone, first inside "our tools": the same
+                unusual-activity and trap-detector pair that tops the web
+                technical scanner. Rendered only when the tools tab is open
+                so other tabs and desktop never fetch them. */}
+            {mobileTab === "tools" && (
+                <section aria-label={isAr ? "أدوات السكانر" : "Scanner tools"} className="mb-6 space-y-4 md:hidden">
+                    <UnusualActivity />
+                    <TrapDetector />
+                </section>
+            )}
 
             {/* Pinned Global Gold & Silver (XAUUSD & XAGUSD) Charts — Fixed Across All 4 Markets */}
             <details open className={`market-tools mb-6 sm:mb-10 ${tabVis("tools")}`}>

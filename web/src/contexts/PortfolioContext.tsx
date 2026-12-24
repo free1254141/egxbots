@@ -53,19 +53,37 @@ type PortfolioContextValue = {
 
 const PortfolioContext = createContext<PortfolioContextValue | null>(null);
 const PORTFOLIO_CACHE_PREFIX = "egxbots_portfolio_snapshot_v1:";
-const PORTFOLIO_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const PROFILE_REVALIDATE_AFTER_MS = 60 * 1000;
+/**
+ * Owner rule: the portfolio snapshot stays in the local cache until the user
+ * changes it (portfolio-updated / force refresh overwrites it). There is no
+ * TTL expiry. The only automatic refresh is once per Cairo day, so the
+ * daily price update flows into the cached holdings' values.
+ */
+function cairoDayKey(now = Date.now()): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Africa/Cairo",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(now));
+  } catch {
+    return new Date(now).toISOString().slice(0, 10);
+  }
+}
 
-function readCachedPortfolioEntry(cacheKey: string): { ts: number; data: PortfolioSnapshot } | null {
+type CachedPortfolioEntry = { ts: number; day?: string; data: PortfolioSnapshot };
+
+function readCachedPortfolioEntry(cacheKey: string): CachedPortfolioEntry | null {
   if (typeof window === "undefined") return null;
-  for (const storage of [window.sessionStorage, window.localStorage]) {
+  for (const storage of [window.localStorage, window.sessionStorage]) {
     try {
       const raw = storage.getItem(cacheKey);
       if (raw) {
-        const parsed = JSON.parse(raw) as { ts: number; data: PortfolioSnapshot };
-        if (parsed?.ts && Date.now() - parsed.ts < PORTFOLIO_CACHE_TTL_MS && parsed.data?.ok) {
-          return parsed;
-        }
+        const parsed = JSON.parse(raw) as CachedPortfolioEntry;
+        // No TTL: kept until the user changes the portfolio. Legacy entries
+        // without a day stamp derive it from their timestamp.
+        if (parsed?.ts && parsed.data?.ok) return { ...parsed, day: parsed.day || cairoDayKey(parsed.ts) };
       }
     } catch {
       // ignore storage errors
@@ -76,7 +94,7 @@ function readCachedPortfolioEntry(cacheKey: string): { ts: number; data: Portfol
 
 function writeCachedPortfolioSnapshot(cacheKey: string, data: PortfolioSnapshot): void {
   if (typeof window === "undefined" || !data?.ok) return;
-  const serialized = JSON.stringify({ ts: Date.now(), data });
+  const serialized = JSON.stringify({ ts: Date.now(), day: cairoDayKey(), data });
   for (const storage of [window.sessionStorage, window.localStorage]) {
     try {
       storage.setItem(cacheKey, serialized);
@@ -86,16 +104,6 @@ function writeCachedPortfolioSnapshot(cacheKey: string, data: PortfolioSnapshot)
   }
 }
 
-function removeCachedPortfolioSnapshot(cacheKey: string): void {
-  if (typeof window === "undefined") return;
-  for (const storage of [window.sessionStorage, window.localStorage]) {
-    try {
-      storage.removeItem(cacheKey);
-    } catch {
-      // ignore storage errors
-    }
-  }
-}
 
 export function PortfolioProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
@@ -122,11 +130,10 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         const cachedEntry = readCachedPortfolioEntry(cacheKey);
         if (cachedEntry) {
           setStored({ owner: user.id, snapshot: cachedEntry.data });
-          const isStaleOnProfile =
-            pathname !== null &&
-            pathname.startsWith("/profile") &&
-            Date.now() - cachedEntry.ts >= PROFILE_REVALIDATE_AFTER_MS;
-          if (!isStaleOnProfile) {
+          // Same Cairo day: holdings and prices are current, serve from
+          // cache with no network. A new day means new daily prices, so
+          // revalidate once in the background and overwrite the cache.
+          if (cachedEntry.day === cairoDayKey()) {
             setLoading(false);
             return;
           }
@@ -141,9 +148,9 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
           setLoading(false);
           return;
         }
-      } else {
-        removeCachedPortfolioSnapshot(cacheKey);
       }
+      // Force (user changed the portfolio): keep showing the cached snapshot
+      // until fresh data arrives, then overwrite it. Never drop it first.
       if (!backgroundRevalidate) setLoading(true);
       try {
         const response = await hfAuthFetch("/api/portfolio", (force || backgroundRevalidate) ? { cache: "no-store" } : undefined, { requireToken: true });

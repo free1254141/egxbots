@@ -51,3 +51,26 @@ describe('homepage does not request private portfolio data',()=>{
   expect(global.fetch).not.toHaveBeenCalled();
  });
 });
+
+describe('portfolio local cache lifetime',()=>{
+ beforeEach(()=>{localStorage.clear();sessionStorage.clear();mockUser={id:'A'};mockPath='/profile';
+  global.fetch=jest.fn().mockResolvedValue({ok:true,json:async()=>({ok:true,positions:[{symbol:'FRESH'}],cash_balance:1,totals:{positions_count:1,equity:2}})});
+ });
+ const cairoToday=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+ it('keeps a same-day cached portfolio indefinitely without fetching',async()=>{
+  const old=Date.now()-30*24*3600*1000;
+  localStorage.setItem('egxbots_portfolio_snapshot_v1:A',JSON.stringify({ts:old,day:cairoToday(),data:{ok:true,positions:[{symbol:'KEPT'}],cash_balance:5,totals:{positions_count:1,equity:9}}}));
+  render(<PortfolioProvider><Probe/></PortfolioProvider>);
+  await waitFor(()=>expect(screen.getByText('KEPT')).toBeTruthy());
+  await act(async()=>{}); expect(global.fetch).not.toHaveBeenCalled();
+ });
+ it('refreshes prices once on a new Cairo day and overwrites the cache',async()=>{
+  localStorage.setItem('egxbots_portfolio_snapshot_v1:A',JSON.stringify({ts:Date.now()-86400000,day:'2020-01-01',data:{ok:true,positions:[{symbol:'STALE'}],cash_balance:5,totals:{positions_count:1,equity:9}}}));
+  render(<PortfolioProvider><Probe/></PortfolioProvider>);
+  await waitFor(()=>expect(screen.getByText('FRESH')).toBeTruthy());
+  expect(global.fetch).toHaveBeenCalledTimes(1);
+  const saved=JSON.parse(localStorage.getItem('egxbots_portfolio_snapshot_v1:A')||'{}');
+  expect(saved.day).toBe(cairoToday());
+  expect(saved.data.positions[0].symbol).toBe('FRESH');
+ });
+});

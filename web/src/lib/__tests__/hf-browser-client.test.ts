@@ -223,4 +223,92 @@ describe("hf-browser-client", () => {
     (global as any).window = { location: { hostname: "localhost" } };
     expect(resolveHfAssetUrl("/api/disclosures/pdf/abc-123")).toBe("/api/disclosures/pdf/abc-123");
   });
+
+  function mockPhoneWindow(isPhone: boolean) {
+    const store = new Map<string, string>();
+    (global as any).window = {
+      location: { hostname: "localhost" },
+      matchMedia: (query: string) => ({ matches: isPhone && query.includes("max-width"), media: query }),
+      localStorage: {
+        getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+        setItem: (k: string, v: string) => void store.set(k, v),
+        removeItem: (k: string) => void store.delete(k),
+        key: (i: number) => Array.from(store.keys())[i] ?? null,
+        get length() {
+          return store.size;
+        },
+      },
+    };
+    return store;
+  }
+
+  it("persists daily data in localStorage on phone and serves it after reload", async () => {
+    const store = mockPhoneWindow(true);
+    const fetchMock = jest.fn().mockResolvedValue(
+      new Response(JSON.stringify({ stocks: [1, 2, 3] }), { status: 200 })
+    );
+    global.fetch = fetchMock as any;
+
+    const opts = { cacheTtlMs: 120_000, persistTtlMs: 24 * 60 * 60_000 };
+    const first = await hfPublicFetch("/api/scan/sectors/heatmap?market=egx", undefined, opts);
+    expect(await first.json()).toEqual({ stocks: [1, 2, 3] });
+    expect(store.size).toBe(1);
+
+    // Simulate a fresh page load: in-memory cache gone, localStorage kept.
+    resetHfBrowserClientForTests();
+    const second = await hfPublicFetch("/api/scan/sectors/heatmap?market=egx", undefined, opts);
+    expect(await second.json()).toEqual({ stocks: [1, 2, 3] });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not persist to localStorage on desktop", async () => {
+    const store = mockPhoneWindow(false);
+    const fetchMock = jest.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200 })
+    );
+    global.fetch = fetchMock as any;
+
+    await hfPublicFetch("/api/scan/sectors/heatmap?market=egx", undefined, {
+      cacheTtlMs: 120_000,
+      persistTtlMs: 24 * 60 * 60_000,
+    });
+    expect(store.size).toBe(0);
+  });
+
+  it("ignores a persisted entry from a previous Cairo day", async () => {
+    const store = mockPhoneWindow(true);
+    store.set(
+      "artoro:ls-cache:v1:/api/scan/sectors/heatmap?market=egx",
+      JSON.stringify({
+        day: "2000-01-01",
+        expiresAt: Date.now() + 24 * 60 * 60_000,
+        body: JSON.stringify({ stocks: ["stale"] }),
+        contentType: "application/json",
+      })
+    );
+    const fetchMock = jest.fn().mockResolvedValue(
+      new Response(JSON.stringify({ stocks: ["fresh"] }), { status: 200 })
+    );
+    global.fetch = fetchMock as any;
+
+    const res = await hfPublicFetch("/api/scan/sectors/heatmap?market=egx", undefined, {
+      cacheTtlMs: 120_000,
+      persistTtlMs: 24 * 60 * 60_000,
+    });
+    expect(await res.json()).toEqual({ stocks: ["fresh"] });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("never persists intraday signals to localStorage even if asked", async () => {
+    const store = mockPhoneWindow(true);
+    const fetchMock = jest.fn().mockImplementation(async () =>
+      new Response(JSON.stringify({ active_signals: [{ symbol: "ABUK" }] }), { status: 200 })
+    );
+    global.fetch = fetchMock as any;
+    for (const path of ["/api/user/scanner-alerts?market=egx", "/api/scan/ai-signals", "/api/intraday/signals"]) {
+      resetHfBrowserClientForTests();
+      await hfPublicFetch(path, undefined, { cacheTtlMs: 120_000, persistTtlMs: 24 * 60 * 60_000 });
+    }
+    expect(store.size).toBe(0);
+  });
 });

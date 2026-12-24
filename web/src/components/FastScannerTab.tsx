@@ -49,11 +49,12 @@ interface FastScannerTabProps {
   initialView?: TradeView;
 }
 
-const SCANNER_ALERTS_CACHE_KEY = "egx_scanner_alerts_cache_v2";
+// Intraday signals are never kept in localStorage (owner rule).
+const LEGACY_SCANNER_ALERTS_CACHE_KEY = "egx_scanner_alerts_cache_v2";
 
 export default function FastScannerTab({ isAr = true, isPro = false, initialView = "active" }: FastScannerTabProps) {
   const { market, currencyLabel } = useMarket();
-  const cacheKey = `${SCANNER_ALERTS_CACHE_KEY}_${market}`;
+  const legacyCacheKey = `${LEGACY_SCANNER_ALERTS_CACHE_KEY}_${market}`;
   const [viewMode, setViewMode] = useState<TradeView>(initialView);
   useEffect(() => { setViewMode(initialView); }, [initialView]);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
@@ -150,21 +151,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
     if (isRefresh) {
       setRefreshing(true);
     } else {
-      try {
-        const cachedRaw = localStorage.getItem(cacheKey);
-        if (cachedRaw) {
-          const cached = JSON.parse(cachedRaw);
-          if (cached && cached.ok) {
-            if (typeof cached.is_pro === "boolean") setUserHasPro(cached.is_pro);
-            if (Array.isArray(cached.active_signals)) setActiveSignals(cached.active_signals);
-            if (Array.isArray(cached.closed_signals)) setClosedSignals(cached.closed_signals);
-            if (cached.signals_kpis) setSignalsKpis(cached.signals_kpis);
-            setLoading(false);
-          }
-        }
-      } catch {
-        // ignore cache read error
-      }
+      try { localStorage.removeItem(legacyCacheKey); } catch {}
     }
 
     try {
@@ -178,11 +165,6 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
           if (Array.isArray(data.active_signals)) setActiveSignals(data.active_signals);
           if (Array.isArray(data.closed_signals)) setClosedSignals(data.closed_signals);
           if (data.signals_kpis) setSignalsKpis(data.signals_kpis);
-          try {
-            localStorage.setItem(cacheKey, JSON.stringify(data));
-          } catch {
-            // ignore quota errors
-          }
         }
       }
     } catch (err) {
@@ -191,7 +173,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
       setLoading(false);
       setRefreshing(false);
     }
-  }, [market, cacheKey]);
+  }, [market, legacyCacheKey]);
 
   useEffect(() => {
     setActiveSignals([]);

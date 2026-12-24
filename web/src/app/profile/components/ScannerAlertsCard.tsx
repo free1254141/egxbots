@@ -46,8 +46,9 @@ interface ScannerAlertsCardProps {
 export default function ScannerAlertsCard({ initialTelegramLinked = false }: ScannerAlertsCardProps) {
   const { language } = useLanguage();
   const { market, isSaudi } = useMarket();
-  const SCANNER_ALERTS_CACHE_KEY = "egx_scanner_alerts_cache_v2";
-  const cacheKey = `${SCANNER_ALERTS_CACHE_KEY}_${market}`;
+  // Intraday signals are never kept in localStorage (owner rule): they go
+  // stale within the session. Legacy cached copies are purged on mount.
+  const legacyCacheKey = `egx_scanner_alerts_cache_v2_${market}`;
   const { invite: proInvite, loading: proInviteLoading, refresh: refreshProInvite } = useTelegramPro();
   const isAr = language === "ar";
 
@@ -110,22 +111,7 @@ export default function ScannerAlertsCard({ initialTelegramLinked = false }: Sca
   useEffect(() => {
     let active = true;
 
-    try {
-      const cachedRaw = localStorage.getItem(cacheKey);
-      if (cachedRaw) {
-        const cached = JSON.parse(cachedRaw);
-        if (cached && cached.ok && active) {
-          setIsPro(Boolean(cached.is_pro));
-          if (cached.telegram_linked) setTelegramLinked(true);
-          if (cached.preferences) setPrefs({ ...DEFAULT_PREFS, ...cached.preferences });
-          if (Array.isArray(cached.active_signals)) setActiveSignals(cached.active_signals);
-          if (Array.isArray(cached.closed_signals)) setClosedSignals(cached.closed_signals);
-          if (cached.signals_kpis) setSignalsKpis(cached.signals_kpis);
-        }
-      }
-    } catch {
-      // ignore cache errors
-    }
+    try { localStorage.removeItem(legacyCacheKey); } catch {}
 
     async function fetchPrefs() {
       try {
@@ -144,9 +130,6 @@ export default function ScannerAlertsCard({ initialTelegramLinked = false }: Sca
             if (Array.isArray(data.active_signals)) setActiveSignals(data.active_signals);
             if (Array.isArray(data.closed_signals)) setClosedSignals(data.closed_signals);
             if (data.signals_kpis) setSignalsKpis(data.signals_kpis);
-            try {
-              localStorage.setItem(cacheKey, JSON.stringify(data));
-            } catch {}
           }
         }
       } catch (err) {
@@ -163,7 +146,7 @@ export default function ScannerAlertsCard({ initialTelegramLinked = false }: Sca
       window.removeEventListener("egx:entitlements-updated", handleUpdated);
       window.removeEventListener("storage", handleUpdated);
     };
-  }, [market, cacheKey]);
+  }, [market, legacyCacheKey]);
 
   const handleToggle = async (key: keyof ScannerPreferences) => {
     if (!isPro) {

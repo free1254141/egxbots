@@ -25,17 +25,29 @@ test("liquidity treemap fits a phone viewport without horizontal overflow", () =
     expect(source).toContain("touch-manipulation");
 });
 
-test("phone explore layout has search and top tabs, filters scope search, no long stock list", () => {
+test("phone explore layout has search and top tabs, filters show top-10 results, no long stock list", () => {
     expect(source).toContain("استكشف السوق");
     expect(source).toContain("ابحث باسم السهم أو الرمز");
     for (const tab of ["الأسهم", "تحليلاتنا", "أدواتنا", "نبض السوق", "الأخبار"]) {
         expect(source).toContain(tab);
     }
     expect(source).toContain("الأكثر سيولة");
-    // Prices refresh once a day, so no long price list on the phone: the
-    // filter chips scope the search dropdown instead.
+    // Prices refresh once a day, so no long price list on the phone: each
+    // filter shows only its top 10. The default is smarter than raw
+    // liquidity: accumulation (CMF) + moderate momentum + tradable
+    // liquidity, with entitled buy signals only (never gated ones).
+    expect(source).toContain('useState<"smart" | "liquid" | "gainers" | "losers" | "watchlist">("smart")');
+    expect(source).toContain("الأقوى تحليليًا");
+    expect(source).toContain("smartScore");
+    expect(source).toContain("smartReason");
+    expect(source).toContain("تجميع سيولة");
+    expect(source).toContain("مش توصية شراء");
+    expect(source).toContain("if (!aiSignalsGated)");
+    expect(source).toContain("topMobileStocks");
+    expect(source).toContain(".slice(0, 10)");
+    expect(source).toContain("نتيجة الفلتر");
     expect(source).toContain("filteredMobileStocks");
-    expect(source).toContain("stocks={filteredMobileStocks}");
+    expect(source).toContain('stocks={stockFilter === "smart" ? mobileStocks : filteredMobileStocks}');
     expect(source).toContain("بتتحدث مرة يوميًا");
     // Clear delayed-prices notice under the phone search.
     expect(source).toContain("الأسعار متأخرة");
@@ -55,4 +67,15 @@ test("phone explore layout has search and top tabs, filters scope search, no lon
     expect(source).toContain("متابعتي");
     // Desktop keeps every section visible regardless of the phone tab.
     expect(source).toContain('mobileTab === tab ? "" : "hidden md:block"');
+});
+
+test("phone tools tab leads with the web scanner pair: unusual activity and trap detector", () => {
+    expect(source).toContain('import UnusualActivity from "@/components/UnusualActivity"');
+    expect(source).toContain('import TrapDetector from "@/components/TrapDetector"');
+    // Rendered only when the tools tab is open, phone-only, so other tabs
+    // and desktop never fetch them.
+    expect(source).toContain('{mobileTab === "tools" && (');
+    expect(source).toContain('aria-label={isAr ? "أدوات السكانر" : "Scanner tools"}');
+    expect(source).toContain("<UnusualActivity />");
+    expect(source).toContain("<TrapDetector />");
 });

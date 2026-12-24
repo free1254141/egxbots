@@ -93,7 +93,7 @@ export default function TrapDetector() {
     setShowReview(false);
 
     const requests: Promise<unknown>[] = [
-      hfPublicFetch(`/api/scan/traps?market=${market}`, { signal: controller.signal }, { cacheTtlMs: 120_000 })
+      hfPublicFetch(`/api/scan/traps?market=${market}`, { signal: controller.signal }, { cacheTtlMs: 120_000, persistTtlMs: 24 * 60 * 60_000 })
         .then((res) => {
           if (!res.ok) throw new Error("Failed");
           return res.json();
@@ -108,7 +108,7 @@ export default function TrapDetector() {
       setPerf(null);
     } else {
       requests.push(
-        hfPublicFetch("/api/scan/signal-performance", { signal: controller.signal }, { cacheTtlMs: 300_000 })
+        hfPublicFetch("/api/scan/signal-performance", { signal: controller.signal }, { cacheTtlMs: 300_000, persistTtlMs: 24 * 60 * 60_000 })
           .then((res) => (res.ok ? res.json() : null))
           .then((data) => {
             if (data?.ok) setPerf(data);
