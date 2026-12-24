@@ -214,3 +214,34 @@ it("bypasses viewer auth and serves 7-day CDN cache when scope=public even if au
   const rows = await getRows(response);
   expect(rows.find((r: any) => r.id === "fresh").symbol).toBeUndefined();
 });
+
+it("loads exactly the closed notification record and preserves Free redaction", async () => {
+  const { GET } = await import("@/app/api/ai_bot/recommendations/route");
+  Object.assign(FETCH_ROWS.find(row => row.id === "recent-loss")!, { id: 123 });
+  Object.assign(FETCH_ROWS.find(row => row.id === "fresh")!, { id: 124 });
+  const pro = await GET(request("u-pro", "&market=egx&closed_id=123"));
+  expect(pro.headers.get("cache-control")).toContain("no-store");
+  const visible = await getRows(pro);
+  expect(visible).toHaveLength(1);
+  expect(visible[0]).toMatchObject({ id: 123, symbol: "RECENT", status: "loss" });
+  const free = await getRows(await GET(request("u-free", "&market=egx&closed_id=123")));
+  expect(free).toHaveLength(1);
+  expect(free[0]).toMatchObject({ id: 123, identity_locked: true });
+  expect(free[0].symbol).toBeUndefined();
+  expect(free[0].entry_price).toBeUndefined();
+  expect(await getRows(await GET(request("u-pro", "&market=egx&closed_id=124")))).toEqual([]);
+  expect((await GET(request("u-pro", "&closed_id=0"))).status).toBe(400);
+});
+
+it("loads an exact update record without revealing fresh open details to Free", async () => {
+  const {GET} = await import("@/app/api/ai_bot/recommendations/route");
+  Object.assign(FETCH_ROWS.find(row => row.id === "fresh")!, {id: 124});
+  const pro = await getRows(await GET(request("u-pro", "&recommendation_id=124")));
+  expect(pro).toHaveLength(1);
+  expect(pro[0]).toMatchObject({id:124, status:"open", symbol:"FRESH"});
+  const free = await getRows(await GET(request("u-free", "&recommendation_id=124")));
+  expect(free[0]).toMatchObject({id:124, locked:true});
+  expect(free[0].symbol).toBeUndefined();
+  expect(free[0].entry_price).toBeUndefined();
+  expect((await GET(request("u-pro", "&closed_id=124&recommendation_id=123"))).status).toBe(400);
+});

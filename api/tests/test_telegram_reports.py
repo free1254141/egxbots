@@ -21,13 +21,14 @@ def test_save_rejects_unknown_kind_and_bad_date():
 
 
 def _href(service, message):
-    with patch("api.artoro_native_push.dispatch_event", return_value={"status": "ok"}) as dispatch:
+    with patch("api.artoro_native_push.dispatch_event", return_value={"status": "ok"}) as dispatch, \
+         patch("api.artoro_native_push.report_notification_href", side_effect=lambda db, day, kind: f"/reports/{day}/{kind}?market=egx"):
         notify_from_telegram_delivery(MagicMock(), message, service, "VIP_NOTIFY")
     return dispatch.call_args.kwargs["href"]
 
 
 def test_notification_hrefs_open_report_pages():
-    assert _href("daily_market_outlook_vip", "نظرة السوق").endswith("/outlook")
-    assert _href("market_buy_hold", "امتناع — 2026-12-23") == "/reports/2026-12-23/no_buy"
+    assert _href("daily_market_outlook_vip", "نظرة السوق").endswith("/outlook?market=egx")
+    assert _href("market_buy_hold", "امتناع — 2026-12-23") == "/reports/2026-12-23/no_buy?market=egx"
     weekly = "الفترة: من 2026-12-16 إلى 2026-12-23 الصفقات المغلقة: 3"
-    assert _href("weekly_performance_report", weekly) == "/reports/2026-12-23/weekly"
+    assert _href("weekly_performance_report", weekly) == "/reports/2026-12-23/weekly?market=egx"

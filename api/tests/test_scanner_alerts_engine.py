@@ -566,7 +566,7 @@ def test_scanner_holds_stale_prior_day_entries_and_filters_runaway_live_gap(monk
         "time_str": "10:15", "date_str": "2026-12-01",
     })
     sent_texts = []
-    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt: sent_texts.append(txt) or True)
+    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt, **kwargs: sent_texts.append(txt) or True)
     monkeypatch.setattr(eng, "acquire_dispatch_slot", lambda **_kw: (True, "lock-1"))
     monkeypatch.setattr(eng, "confirm_dispatch_slot", lambda *_a: None)
     monkeypatch.setattr(eng, "supabase_upsert", lambda *_a, **_kw: True)
@@ -719,7 +719,7 @@ def test_execute_scanner_uses_live_overlay_to_unblock_morning_and_filter_stale_u
     })
     sent_texts = []
     saved_states = []
-    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt: sent_texts.append(txt) or True)
+    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt, **kwargs: sent_texts.append(txt) or True)
     monkeypatch.setattr(eng, "acquire_dispatch_slot", lambda **_kw: (True, "lock-live-1"))
     monkeypatch.setattr(eng, "confirm_dispatch_slot", lambda *_a: None)
     monkeypatch.setattr(
@@ -827,7 +827,7 @@ def test_live_overlay_still_blocks_runaway_open_spike(monkeypatch):
         "time_str": "10:30", "date_str": "2026-12-08",
     })
     sent_texts = []
-    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt: sent_texts.append(txt) or True)
+    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt, **kwargs: sent_texts.append(txt) or True)
     monkeypatch.setattr(eng, "acquire_dispatch_slot", lambda **_kw: (True, "lock-spike-1"))
     monkeypatch.setattr(eng, "confirm_dispatch_slot", lambda *_a: None)
     monkeypatch.setattr(eng, "supabase_upsert", lambda *_a, **_kw: True)

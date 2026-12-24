@@ -4,7 +4,8 @@ import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense } fr
 import { createPortal } from "react-dom";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { hfPublicFetch } from "@/lib/hf-browser-client";
+import { validClosedRecommendationId, selectExactClosedRecommendation } from "@/lib/closed-recommendation-link";
+import { hfAuthFetch, hfPublicFetch } from "@/lib/hf-browser-client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useMarket } from "@/contexts/MarketContext";
@@ -292,6 +293,10 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
     const router = useRouter();
     const searchParams = useSearchParams();
     const tabParam = searchParams.get("tab");
+    const closeOnly = searchParams.has("closed_id");
+    const closedLinkId = closeOnly ? searchParams.get("closed_id") : searchParams.get("recommendation_id");
+    const linkedTab = closeOnly ? "closed" : "all";
+    const closedLinkMarket = searchParams.get("market");
     const isAr = language === "ar";
 
     const isRowSaudi = useCallback((row: any): boolean => {
@@ -319,6 +324,54 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
     // Detail dialog state
     const [selectedRow, setSelectedRow] = useState<any>(null);
+    const [closureNotice, setClosureNotice] = useState<{ kind: "loading" | "locked" | "missing" | "error"; row?: any } | null>(null);
+    const closeRecommendation = useCallback(() => {
+        setSelectedRow(null);
+        setClosureNotice(null);
+        if (closedLinkId !== null) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete("closed_id");
+            url.searchParams.delete("recommendation_id");
+            window.history.replaceState(window.history.state, "", url);
+        }
+    }, [closedLinkId]);
+    useEffect(() => {
+        if (isLandingPage || tabParam !== linkedTab || closedLinkId === null) {
+            setClosureNotice(null);
+            setSelectedRow((current: any) => current?._closedLinkViewer !== undefined ? null : current);
+            return;
+        }
+        setSelectedRow(null);
+        setClosureNotice({ kind: "loading" });
+        if (authLoading) return;
+        if (!validClosedRecommendationId(closedLinkId) || (closedLinkMarket !== "egx" && closedLinkMarket !== "tasi")) {
+            setClosureNotice({ kind: "missing" });
+            return;
+        }
+        if (market !== closedLinkMarket) return; // wait for MarketContext to apply the URL
+        const controller = new AbortController();
+        const viewer = user?.id ?? "anonymous";
+        const query = new URLSearchParams({ [closeOnly ? "closed_id" : "recommendation_id"]: closedLinkId, market: closedLinkMarket, scope: user ? "user" : "public", limit: "1" });
+        void (async () => {
+            try {
+                const response = await hfAuthFetch(`/api/ai_bot/recommendations?${query}`, {
+                    cache: "no-store", signal: controller.signal,
+                }, { requireToken: Boolean(user) });
+                if (!response.ok) throw new Error("Closure unavailable");
+                const row = selectExactClosedRecommendation(await response.json(), closedLinkId, closedLinkMarket, closeOnly);
+                if (controller.signal.aborted) return;
+                if (!row) setClosureNotice({ kind: "missing" });
+                else if (row.identity_locked === true) setClosureNotice({ kind: "locked", row });
+                else {
+                    setClosureNotice(null);
+                    setSelectedRow({ ...row, _closedLinkViewer: viewer, _closedLinkMarket: closedLinkMarket });
+                }
+            } catch {
+                if (!controller.signal.aborted) setClosureNotice({ kind: "error" });
+            }
+        })();
+        return () => controller.abort();
+    }, [isLandingPage, authLoading, user?.id, market, closedLinkId, closedLinkMarket, tabParam, closeOnly, linkedTab]);
     const [modalCandles, setModalCandles] = useState<Candle[]>([]);
     const [mounted, setMounted] = useState(false);
 
@@ -540,11 +593,11 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
     // Close dialog on ESC key
     useEffect(() => {
         const handleEsc = (e: KeyboardEvent) => {
-            if (e.key === "Escape") setSelectedRow(null);
+            if (e.key === "Escape") closeRecommendation();
         };
         window.addEventListener("keydown", handleEsc);
         return () => window.removeEventListener("keydown", handleEsc);
-    }, []);
+    }, [closeRecommendation]);
 
     // Fetch candles for sharing
     useEffect(() => {
@@ -1250,6 +1303,10 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
     // ─── Details Dialog ───────────────────────────────────────────────────────
     const renderDialog = () => {
         if (!selectedRow) return null;
+        if (selectedRow._closedLinkViewer !== undefined &&
+            (authLoading || selectedRow._closedLinkViewer !== (user?.id ?? "anonymous") ||
+             selectedRow._closedLinkMarket !== market || String(selectedRow.id) !== closedLinkId ||
+             tabParam !== linkedTab)) return null;
         const row = selectedRow;
         const isDark = theme === "dark";
         const d = (dk: string, lt: string) => isDark ? dk : lt;
@@ -1331,7 +1388,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         if (!mounted) return null;
 
         return createPortal(
-            <div className={`fixed inset-0 z-[2147483647] flex flex-col ${d("bg-zinc-950/95", "bg-zinc-100/90")} backdrop-blur-md animate-in fade-in duration-200`} dir={isAr ? "rtl" : "ltr"} onClick={() => setSelectedRow(null)}>
+            <div role="dialog" aria-modal="true" aria-label={isAr ? "تفاصيل التوصية" : "Recommendation details"} className={`fixed inset-0 z-[2147483647] flex flex-col ${d("bg-zinc-950/95", "bg-zinc-100/90")} backdrop-blur-md animate-in fade-in duration-200`} dir={isAr ? "rtl" : "ltr"} onClick={closeRecommendation}>
                 {/* Top floating control bar */}
                 <div className={`flex items-center justify-between gap-4 px-4 sm:px-8 py-4 border-b-2 ${d("border-white/10", "border-zinc-300")} ${d("bg-zinc-950/90", "bg-white/90")} backdrop-blur-md flex-shrink-0`} onClick={e => e.stopPropagation()}>
                     <div className="flex items-center gap-3 min-w-0">
@@ -1386,7 +1443,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                             <span className="hidden sm:inline">{isAr ? "الشارت" : "Chart"}</span>
                         </button>
                         <button
-                            onClick={() => setSelectedRow(null)}
+                            onClick={closeRecommendation}
                             className="h-9 px-2 sm:px-3 flex items-center gap-1.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-black transition-colors active:scale-95 border-2 border-black"
                             aria-label={isAr ? "إغلاق" : "Close"}
                         >
@@ -1821,7 +1878,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                         {/* ── Bottom close button ── */}
                         <div className="flex justify-center pt-4 pb-8">
                             <button
-                                onClick={() => setSelectedRow(null)}
+                                onClick={closeRecommendation}
                                 className="h-12 px-8 bg-rose-600 hover:bg-rose-500 text-white text-sm font-black flex items-center gap-2 transition-colors active:scale-95"
                             >
                                 <X className="w-5 h-5" />
@@ -2352,6 +2409,27 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         >
             {/* Dialog */}
             {renderDialog()}
+            {mounted && tabParam === linkedTab && closedLinkId !== null && closureNotice && createPortal(
+                <div role="dialog" aria-modal="true" aria-label={isAr ? (closeOnly ? "تفاصيل إغلاق التوصية" : "تفاصيل تحديث التوصية") : (closeOnly ? "Closed recommendation details" : "Recommendation update")} dir={isAr ? "rtl" : "ltr"} className="fixed inset-0 z-[2147483647] grid place-items-center bg-black/80 p-4">
+                    <div className="w-full max-w-md rounded-2xl bg-white p-6 text-zinc-950 dark:bg-zinc-900 dark:text-white">
+                        <div className="flex items-center justify-between gap-3 mb-4">
+                            <h2 className="font-black">{isAr ? (closeOnly ? "تفاصيل التوصية المغلقة" : "تفاصيل تحديث التوصية") : (closeOnly ? "Closed recommendation details" : "Recommendation update")}</h2>
+                            <button type="button" aria-label={isAr ? "إغلاق" : "Close"} onClick={closeRecommendation} className="p-2"><X size={20} /></button>
+                        </div>
+                        {closureNotice.kind === "loading" ? (
+                            <p role="status">{isAr ? "جار تحميل التوصية المحددة..." : "Loading the selected recommendation..."}</p>
+                        ) : closureNotice.kind === "locked" ? (
+                            <>
+                                <p className="font-bold">{closureNotice.row?.status === "open" ? (isAr ? "تحديث توصية قائمة" : "Open recommendation update") : closureNotice.row?.status === "win" ? (isAr ? "إغلاق بربح" : "Closed with profit") : (isAr ? "إغلاق بخسارة" : "Closed with loss")}{closureNotice.row?.profit_loss_pct != null ? ` · ${closureNotice.row.profit_loss_pct.toFixed(2)}%` : ""}</p>
+                                <p className="my-3">{isAr ? "التفاصيل محجوبة طبقًا لباقتك الحالية." : "Full details are restricted by your current plan."}</p>
+                                <Link prefetch={false} href={user ? "/pricing" : `/login?redirect=${encodeURIComponent("/scanner/backtests?tab=" + linkedTab + "&market=" + closedLinkMarket + (closeOnly ? "&closed_id=" : "&recommendation_id=") + closedLinkId)}`} className="font-bold text-amber-600">{user ? (isAr ? "عرض الباقات" : "View plans") : (isAr ? "تسجيل الدخول" : "Sign in")}</Link>
+                            </>
+                        ) : (
+                            <p role="alert">{closureNotice.kind === "missing" ? (isAr ? "هذه التوصية المحددة غير متاحة." : "This specific recommendation is no longer available.") : (isAr ? "تعذر تحميل التوصية. جرّب مرة أخرى لاحقًا." : "Could not load this recommendation. Try again later.")}</p>
+                        )}
+                    </div>
+                </div>, document.body
+            )}
 
             {renderLockedUpsellModal()}
 

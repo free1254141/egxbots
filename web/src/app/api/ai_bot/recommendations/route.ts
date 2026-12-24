@@ -9,6 +9,7 @@ import {
 import { DAILY_CACHE_TAGS, dailyCacheHeaders } from "@/lib/cache/daily";
 import { getViewerContext } from "@/lib/supabase/viewer-context";
 import { paymentsEnabled } from "@/lib/ai/plan-gate";
+import { validClosedRecommendationId } from "@/lib/closed-recommendation-link";
 import { applyRecommendationQuotes } from "@/lib/recommendation-quotes";
 
 const FREE_ENCRYPTED_OPEN_RETURN_PCT = 50;
@@ -21,6 +22,13 @@ export const preferredRegion = "fra1"; // Prevent multi-region cold starts
 
 export async function GET(req: NextRequest) {
   const url = new URL(req.url);
+  const closeOnly = url.searchParams.has("closed_id");
+  const updateId = url.searchParams.get("recommendation_id");
+  const closedId = closeOnly ? url.searchParams.get("closed_id") : updateId;
+  const exactStatuses = closeOnly ? ["win", "loss"] : ["open", "win", "loss"];
+  if ((closeOnly && updateId !== null) || (closedId !== null && !validClosedRecommendationId(closedId))) {
+    return NextResponse.json({ error: "Invalid closed recommendation id" }, { status: 400 });
+  }
   const requestedLimit = Number(url.searchParams.get("limit") || 50);
   const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
       ? Math.min(Math.floor(requestedLimit), 200)
@@ -44,8 +52,8 @@ export async function GET(req: NextRequest) {
     const currency = market === "tasi" ? "SAR" : "EGP";
     const supabase =
       typeof getMarketSupabaseServiceClient === "function"
-        ? getMarketSupabaseServiceClient(market, { cacheMarketData: true })
-        : getSupabaseServiceClient({ cacheMarketData: true });
+        ? getMarketSupabaseServiceClient(market, { cacheMarketData: closedId === null })
+        : getSupabaseServiceClient({ cacheMarketData: closedId === null });
     const scope = url.searchParams.get("scope");
     const isPublicScope = scope === "public";
     const explicitMarketParam =
@@ -58,7 +66,7 @@ export async function GET(req: NextRequest) {
       ? { authenticated: false, pro: false }
       : await getViewerContext(req);
     const canUsePublicCdnCache =
-      (!authenticated || isPublicScope) && (market === "egx" || explicitMarketParam);
+      closedId === null && (!authenticated || isPublicScope) && (market === "egx" || explicitMarketParam);
     const payments = paymentsEnabled();
     const delayedVisibility = !authenticated || (payments && !pro);
     const delayDays = Number(process.env.FREE_SIGNAL_DELAY_DAYS || 15) || 15;
@@ -73,14 +81,18 @@ export async function GET(req: NextRequest) {
       .select(recommendationFields)
       .eq("is_public", true)
       .eq("exchange", exchange);
-    const { data, error } = await (market === "tasi"
-      ? recommendationsQuery.order("created_at", { ascending: false }).order("precision", { ascending: false }).limit(limit + 10)
-      : recommendationsQuery.order("created_at", { ascending: false }).limit(limit + 10));
+    const { data, error } = await (closedId !== null
+      ? recommendationsQuery.eq("id", closedId).in("status", exactStatuses).limit(1)
+      : market === "tasi"
+        ? recommendationsQuery.order("created_at", { ascending: false }).order("precision", { ascending: false }).limit(limit + 10)
+        : recommendationsQuery.order("created_at", { ascending: false }).limit(limit + 10));
     if (error) throw error;
 
     let visibleData: any[] = (data || [])
-      .filter((row: any) => String(row.status || "").toLowerCase() !== "cancelled")
-      .slice(0, limit);
+      .filter((row: any) => closedId !== null
+        ? String(row.id) === closedId && row.exchange === exchange && row.is_public === true && exactStatuses.includes(row.status)
+        : String(row.status || "").toLowerCase() !== "cancelled")
+      .slice(0, closedId !== null ? 1 : limit);
     // Quote refresh is independent of trade evaluation. Never replace closed
     // exit prices, and never infer a current quote from an old recommendation.
     const openSymbols = [...new Set(visibleData.filter(row => row.status === "open").map(row => row.symbol))];

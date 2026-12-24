@@ -833,6 +833,7 @@ def _send_telegram_adjustment(
     event_id: Optional[str] = None,
     claim_token: Optional[str] = None,
     event_client: Any = None,
+    recommendation_id: Any = None,
 ):
     """Send the complete adjustment to VIP and a masked material teaser to Free."""
     if not _telegram_recommendation_writes_enabled():
@@ -910,9 +911,11 @@ def _send_telegram_adjustment(
         msg += f"━━━━━━━━━━━━━━━━━━━━\n"
         msg += f"🔗 رابط المنصة: {web_origin}/scanner/backtests?tab=bots\n"
 
+        push_context = ({"recommendation_id": recommendation_id, "recommendation_exchange": exchange}
+                        if recommendation_id is not None else {})
         if adj_type == "corporate_action_rebase":
-            free_outcome = _notify_free_telegram(msg, "recommendation_adjustment")
-            vip_outcome = _notify_central_telegram(msg, "recommendation_adjustment")
+            free_outcome = _notify_free_telegram(msg, "recommendation_adjustment", **push_context)
+            vip_outcome = _notify_central_telegram(msg, "recommendation_adjustment", **push_context)
             combined_receipts = list(getattr(vip_outcome, "receipts", []) or []) + list(
                 getattr(free_outcome, "receipts", []) or []
             )
@@ -921,7 +924,7 @@ def _send_telegram_adjustment(
                 receipts=combined_receipts,
             )
 
-        return _notify_central_telegram(msg, "recommendation_adjustment")
+        return _notify_central_telegram(msg, "recommendation_adjustment", **push_context)
 
     except Exception as e:
         print(f"[SMART_EVAL] Telegram notification failed: {e}")
@@ -985,6 +988,7 @@ def _send_telegram_exit(
     event_id: Optional[str] = None,
     claim_token: Optional[str] = None,
     event_client: Any = None,
+    recommendation_id: Any = None,
 ):
     """Send recommendation closures to both VIP and the Free channel."""
     if not _telegram_recommendation_writes_enabled():
@@ -1082,7 +1086,11 @@ def _send_telegram_exit(
             f"{promo_hook}"
         )
 
-        return _notify_central_telegram(msg, "recommendation_exit")
+        push_context = (
+            {"recommendation_id": recommendation_id, "recommendation_exchange": exchange}
+            if recommendation_id is not None and status in {"win", "loss"} else {}
+        )
+        return _notify_central_telegram(msg, "recommendation_exit", **push_context)
 
     except Exception as e:
         print(f"[SMART_EVAL] Telegram exit notification failed for {symbol}: {e}")
@@ -1117,6 +1125,7 @@ def retry_pending_recommendation_telegram_events(limit: int = 10) -> int:
                 closed_on=((new_values.get("rich_details") or {}).get("evaluation") or {}).get("closed_on"),
                 corporate_action=((new_values.get("rich_details") or {}).get("evaluation") or {}).get("corporate_action"),
                 event_id=event_id, claim_token=claim_token, event_client=supabase,
+                recommendation_id=event.get("recommendation_id"),
             )
         elif event_type == "target_or_stop_adjusted":
             adjustment_type = str((event.get("new_values") or {}).get("adjustment_type") or "target_raised")
@@ -1141,6 +1150,7 @@ def retry_pending_recommendation_telegram_events(limit: int = 10) -> int:
             delivered = _send_telegram_adjustment(
                 symbol, exchange, adjustment,
                 event_id=event_id, claim_token=claim_token, event_client=supabase,
+                recommendation_id=event.get("recommendation_id"),
             )
         else:
             update_telegram_delivery(supabase, event_id, success=False, error=f"Unsupported event type: {event_type}", attempts_already_claimed=True, claim_token=claim_token)
@@ -1342,7 +1352,7 @@ def _format_telegram_delivery_error(bot: Any) -> str:
     return f"error_code={code} description={desc}"
 
 
-def _deliver_telegram_message(message: str, chat_id: str, service_type: str, channel_label: str, *, managed_delivery: bool = False) -> TelegramNotificationOutcome:
+def _deliver_telegram_message(message: str, chat_id: str, service_type: str, channel_label: str, *, managed_delivery: bool = False, recommendation_id: Any = None, recommendation_exchange: Optional[str] = None) -> TelegramNotificationOutcome:
     if not chat_id:
         print(f"[{channel_label}] Missing chat target for {service_type}.")
         return TelegramNotificationOutcome(False, error={"error_code": 400, "description": "Missing target"})
@@ -1362,7 +1372,9 @@ def _deliver_telegram_message(message: str, chat_id: str, service_type: str, cha
             print(f"[{channel_label}] Delivered {service_type} to {chat_id} receipts={receipts}")
             try:
                 from api.artoro_native_push import notify_from_telegram_delivery
-                notify_from_telegram_delivery(supabase, message, service_type, channel_label)
+                context = ({"recommendation_id": recommendation_id, "recommendation_exchange": recommendation_exchange}
+                           if recommendation_id is not None else {})
+                notify_from_telegram_delivery(supabase, message, service_type, channel_label, **context)
             except Exception as push_exc:
                 print(f"[{channel_label}] Android push mirror failed ({type(push_exc).__name__})")
         else:
@@ -1376,7 +1388,7 @@ def _deliver_telegram_message(message: str, chat_id: str, service_type: str, cha
         return TelegramNotificationOutcome(False, error={"description": type(exc).__name__})
 
 
-def _notify_free_telegram(message: str, service_type: str = "free_summary", *, managed_delivery: bool = False):
+def _notify_free_telegram(message: str, service_type: str = "free_summary", *, managed_delivery: bool = False, recommendation_id: Any = None, recommendation_exchange: Optional[str] = None):
     """Send the allowed free-channel content with the VIP upgrade footer."""
     from api.plan_limits import telegram_free_channel_target
 
@@ -1398,11 +1410,13 @@ def _notify_free_telegram(message: str, service_type: str = "free_summary", *, m
         service_type,
         "TELEGRAM_FREE",
         managed_delivery=managed_delivery,
+        **({"recommendation_id": recommendation_id, "recommendation_exchange": recommendation_exchange}
+           if recommendation_id is not None else {}),
     )
     return outcome
 
 
-def _notify_vip_telegram(message: str, service_type: str = "vip", *, managed_delivery: bool = False) -> TelegramNotificationOutcome:
+def _notify_vip_telegram(message: str, service_type: str = "vip", *, managed_delivery: bool = False, recommendation_id: Any = None, recommendation_exchange: Optional[str] = None) -> TelegramNotificationOutcome:
     """Send complete recommendations, updates, closures, and reports to VIP."""
     return _deliver_telegram_message(
         message,
@@ -1410,6 +1424,8 @@ def _notify_vip_telegram(message: str, service_type: str = "vip", *, managed_del
         service_type,
         "VIP_NOTIFY",
         managed_delivery=managed_delivery,
+        **({"recommendation_id": recommendation_id, "recommendation_exchange": recommendation_exchange}
+           if recommendation_id is not None else {}),
     )
 
 
@@ -1423,7 +1439,7 @@ def _notify_service_subscribers(service_type: str, message: str):
     _notify_central_telegram(message, service_type)
 
 
-def _notify_central_telegram(message: str, service_type: str = "central"):
+def _notify_central_telegram(message: str, service_type: str = "central", *, recommendation_id: Any = None, recommendation_exchange: Optional[str] = None):
     """Route Telegram notifications to VIP or free channels by service type."""
     if not _telegram_recommendation_writes_enabled():
         print(f"[CENTRAL_NOTIFY] Blocked {service_type} while recommendation delivery is read-only.")
@@ -1435,8 +1451,10 @@ def _notify_central_telegram(message: str, service_type: str = "central"):
         return False
 
     if service_type == "recommendation_exit":
-        vip_outcome = _notify_vip_telegram(message, "recommendation_exit_vip")
-        free_outcome = _notify_free_telegram(message, service_type)
+        context = ({"recommendation_id": recommendation_id, "recommendation_exchange": recommendation_exchange}
+                   if recommendation_id is not None else {})
+        vip_outcome = _notify_vip_telegram(message, "recommendation_exit_vip", **context)
+        free_outcome = _notify_free_telegram(message, service_type, **context)
         combined_receipts = list(getattr(vip_outcome, "receipts", []) or []) + list(
             getattr(free_outcome, "receipts", []) or []
         )
@@ -1456,11 +1474,13 @@ def _notify_central_telegram(message: str, service_type: str = "central"):
             receipts=combined_receipts,
         )
 
+    context = ({"recommendation_id": recommendation_id, "recommendation_exchange": recommendation_exchange}
+               if service_type == "recommendation_adjustment" and recommendation_id is not None else {})
     if service_type in _FREE_TELEGRAM_SERVICE_TYPES:
-        return _notify_free_telegram(message, service_type)
+        return _notify_free_telegram(message, service_type, **context)
 
     if service_type in _VIP_TELEGRAM_SERVICE_TYPES:
-        return _notify_vip_telegram(message, service_type)
+        return _notify_vip_telegram(message, service_type, **context)
 
     # Legacy callers without an explicit route default to VIP for recommendation content.
     return _notify_vip_telegram(message, service_type)
@@ -2293,6 +2313,7 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                                 closed_on=outcome["closed_on"],
                                 created_at=created_at_date, event_id=event_rec["id"],
                                 claim_token=claim_token, event_client=supabase,
+                                recommendation_id=rec["id"],
                             )
                             update_telegram_delivery(supabase, event_rec["id"], success=delivered, claim_token=claim_token)
             except Exception as upd_err:
@@ -2329,6 +2350,7 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                     delivered = _send_telegram_adjustment(
                         symbol, exchange, adj, event_id=event_rec["id"],
                         claim_token=claim_token, event_client=supabase,
+                        recommendation_id=rec["id"],
                     )
                     update_telegram_delivery(supabase, event_rec["id"], success=delivered, claim_token=claim_token)
 

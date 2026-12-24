@@ -314,7 +314,7 @@ def release_dispatch_slot(dispatch_id: Optional[str]):
         logger.warning(f"[SCANNER_LOCK] release_dispatch_slot error: {e}")
 
 
-def _mirror_scanner_alert_push(chat_id: str, text: str) -> None:
+def _mirror_scanner_alert_push(chat_id: str, text: str, service_type: str = "scanner_alert") -> None:
     try:
         from api.artoro_native_push import _database, _settings, notify_from_telegram_delivery
         if not _settings():
@@ -328,12 +328,12 @@ def _mirror_scanner_alert_push(chat_id: str, text: str) -> None:
             label = "TELEGRAM_FREE"
         else:
             return
-        notify_from_telegram_delivery(_database(), text, "scanner_alert", label)
+        notify_from_telegram_delivery(_database(), text, service_type, label)
     except Exception:
         pass
 
 
-def send_telegram_alert(chat_id: str, text: str, timeout: int = 15) -> Any:
+def send_telegram_alert(chat_id: str, text: str, timeout: int = 15, *, push_service_type: str = "scanner_alert") -> Any:
     """Send a Telegram message. Returns True on success, the real message id when the
     provider returns one, and False on failure. Callers must use `_message_id_of`."""
     if not chat_id:
@@ -360,7 +360,7 @@ def send_telegram_alert(chat_id: str, text: str, timeout: int = 15) -> Any:
                 wait_for_delivery=True,
             )
             if sent:
-                _mirror_scanner_alert_push(chat_id, text)
+                _mirror_scanner_alert_push(chat_id, text, push_service_type)
                 return True
     except Exception as e:
         logger.warning(f"[SCANNER_PY] get_telegram_bot delivery failed: {e}")
@@ -402,7 +402,7 @@ def send_telegram_alert(chat_id: str, text: str, timeout: int = 15) -> Any:
 
             if resp.status_code == 200 and res_json.get("ok"):
                 msg_id = res_json.get("result", {}).get("message_id")
-                _mirror_scanner_alert_push(chat_id, text)
+                _mirror_scanner_alert_push(chat_id, text, push_service_type)
                 return msg_id if msg_id else True
 
             # If HTML parse error or rejected, retry without parse_mode
@@ -414,6 +414,7 @@ def send_telegram_alert(chat_id: str, text: str, timeout: int = 15) -> Any:
                 resp2 = requests.post(url, json=plain_payload, timeout=timeout)
                 if resp2.status_code == 200 and resp2.json().get("ok"):
                     msg_id = resp2.json().get("result", {}).get("message_id")
+                    _mirror_scanner_alert_push(chat_id, text, push_service_type)
                     return msg_id if msg_id else True
         except Exception as e:
             logger.warning(f"[SCANNER_PY] Telegram send failed from {base}: {e}")
@@ -2175,7 +2176,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             hit_lines.append("━━━━━━━━━━━━━━━━━━━━")
             hit_lines.append("💡 <i>إدارة المحفظة: متابعة المستهدفات الفنية وتأمين نقطة الدخول سر استدامة النمو.</i>")
             hit_lines.append("📲 <a href=\"https://egxbots.com/scanner/backtests?tab=fast_scanner\">عرض الشارت التفاعلي للإشارات المغلقة بلوحة الرصد اللحظي</a>")
-            sent_hits_res = send_telegram_alert(vip_channel, "\n".join(hit_lines))
+            sent_hits_res = send_telegram_alert(vip_channel, "\n".join(hit_lines), push_service_type="scanner_alert_exit")
             if sent_hits_res:
                 confirm_dispatch_slot(lock_hits_id, _message_id_of(sent_hits_res))
             else:
@@ -2210,7 +2211,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             free_lines.append("⚡ <i>تم رصد هذه الإشارة الفنية الخوارزمية لحظياً لمشتركي VIP وقت انطلاق السهم بمستويات الرصد والوقف المحسوبة آلياً.</i>\n")
             free_lines.append(format_pro_cta_sentence(is_html=True))
             free_lines.append("👉 <b>اشترك الآن وفعل اشتراكك الفوري:</b> https://egxbots.com/pricing")
-            send_telegram_alert(free_channel, "\n".join(free_lines))
+            send_telegram_alert(free_channel, "\n".join(free_lines), push_service_type="scanner_alert_exit")
 
     if dedup_stops:
         stop_symbols = [s["symbol"] for s in dedup_stops]
@@ -2239,7 +2240,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             sl_lines.append("━━━━━━━━━━━━━━━━━━━━")
             sl_lines.append("⚖️ <i>قاعدة ذهبية: قطع الخسارة مبكراً عند -2.5% / -3.0% يحمي المحفظة من أي تصحيح عنيف.</i>")
             sl_lines.append("📲 <a href=\"https://egxbots.com/scanner/backtests?tab=fast_scanner\">مراجعة سجل الإشارات والشارت اللحظي بلوحة الرصد</a>")
-            sent_stops_res = send_telegram_alert(vip_channel, "\n".join(sl_lines))
+            sent_stops_res = send_telegram_alert(vip_channel, "\n".join(sl_lines), push_service_type="scanner_alert_exit")
             if sent_stops_res:
                 confirm_dispatch_slot(lock_stops_id, _message_id_of(sent_stops_res))
             else:

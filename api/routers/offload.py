@@ -833,11 +833,12 @@ def _apply_quotes(rows: List[Dict[str, Any]], quotes: List[Dict[str, Any]]) -> L
     return out
 
 
-def _load_recommendations_bundle(market: str, exchange: str, limit: int) -> Dict[str, Any]:
+def _load_recommendations_bundle(market: str, exchange: str, limit: int, closed_id: Optional[int] = None, *, include_open: bool = False) -> Dict[str, Any]:
     cache_key = f"{market}:{exchange}:{limit}"
-    found, cached = _RECS_CACHE.get(cache_key)
-    if found:
-        return cached
+    if closed_id is None:
+        found, cached = _RECS_CACHE.get(cache_key)
+        if found:
+            return cached
 
     def _fetch() -> Dict[str, Any]:
         sb = get_market_supabase(market)
@@ -849,11 +850,18 @@ def _load_recommendations_bundle(market: str, exchange: str, limit: int) -> Dict
             "exit_price,profit_loss_pct,top_reasons,rich_details,adjustments"
         )
         qb = sb.table("scan_results").select(rec_fields).eq("is_public", True).eq("exchange", exchange)
-        qb = qb.order("created_at", desc=True)
-        if market == "tasi":
-            qb = qb.order("precision", desc=True)
-        rows = getattr(qb.limit(min(limit + 10, 250)).execute(), "data", None) or []
-        rows = [r for r in rows if str(r.get("status") or "").lower() != "cancelled"][:limit]
+        if closed_id is not None:
+            statuses = ["open", "win", "loss"] if include_open else ["win", "loss"]
+            qb = qb.eq("id", closed_id).in_("status", statuses)
+            rows = getattr(qb.limit(1).execute(), "data", None) or []
+            rows = [r for r in rows if str(r.get("id")) == str(closed_id) and r.get("status") in statuses
+                    and r.get("is_public") is True and r.get("exchange") == exchange]
+        else:
+            qb = qb.order("created_at", desc=True)
+            if market == "tasi":
+                qb = qb.order("precision", desc=True)
+            rows = getattr(qb.limit(min(limit + 10, 250)).execute(), "data", None) or []
+            rows = [r for r in rows if str(r.get("status") or "").lower() != "cancelled"][:limit]
 
         open_syms = sorted({str(r.get("symbol") or "") for r in rows if r.get("status") == "open" and r.get("symbol")})
         all_syms = sorted({str(r.get("symbol") or "") for r in rows if r.get("symbol")})
@@ -949,6 +957,10 @@ def _load_recommendations_bundle(market: str, exchange: str, limit: int) -> Dict
         meta_map = {str(m["symbol"]): m for m in stock_meta if m.get("symbol")}
         return {"rows": rows_with_quotes, "sector_map": sector_map, "meta_map": meta_map}
 
+    # A push click needs the persisted closure, even outside the first 200
+    # records or when the list cache still contains the former open state.
+    if closed_id is not None:
+        return _fetch()
     bundle = _RECS_SF.do(cache_key, _fetch)
     _RECS_CACHE.set(cache_key, bundle)
     return bundle
@@ -959,8 +971,14 @@ async def api_ai_bot_recommendations(
     request: Request,
     limit: int = Query(default=50),
     scope: Optional[str] = Query(default=None),
+    closed_id: Optional[str] = None,
+    recommendation_id: Optional[str] = None,
 ):
     """Serve public/Pro recommendations using 10m shared cache + per-user masking."""
+    exact_id = closed_id if closed_id is not None else recommendation_id
+    if ((closed_id is not None and recommendation_id is not None) or
+            (exact_id is not None and (not re.fullmatch(r"[1-9][0-9]{0,18}", exact_id) or int(exact_id) > 9223372036854775807))):
+        raise HTTPException(status_code=400, detail="Invalid recommendation id")
     eff_limit = min(max(int(limit), 1), 200) if limit > 0 else 50
     market = resolve_request_market(request)
     exchange = get_market_exchange(market)
@@ -974,7 +992,7 @@ async def api_ai_bot_recommendations(
         viewer = resolve_verified_viewer(request)
         authenticated, pro = viewer["authenticated"], viewer["pro"]
 
-    can_cdn_cache = is_public_scope and explicit_market_param
+    can_cdn_cache = exact_id is None and is_public_scope and explicit_market_param
     delayed_visibility = (not authenticated) or (is_payments_enabled() and not pro)
     delay_days = int(os.getenv("FREE_SIGNAL_DELAY_DAYS", "15") or "15")
     now_ms = datetime.now(timezone.utc).timestamp() * 1000.0
@@ -982,7 +1000,8 @@ async def api_ai_bot_recommendations(
     cutoff_iso = datetime.fromtimestamp(int(cutoff_ms // _DAY_MS) * 86400, tz=timezone.utc).isoformat().replace("+00:00", "Z")
 
     try:
-        bundle = _load_recommendations_bundle(market, exchange, eff_limit)
+        bundle = (_load_recommendations_bundle(market, exchange, 1, int(exact_id), include_open=recommendation_id is not None)
+                  if exact_id is not None else _load_recommendations_bundle(market, exchange, eff_limit))
     except Exception as exc:
         print(f"ai_bot recommendations error: {exc}")
         return JSONResponse({"error": "Recommendations temporarily unavailable"}, status_code=503)

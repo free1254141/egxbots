@@ -1164,11 +1164,11 @@ async def api_public_fair_value(request: Request):
 
 # ── Reports Archive & Blog Sitemap Posts ────────────────────────────────────
 
-def _load_reports_archive() -> List[Dict[str, Any]]:
+def _load_reports_archive(session_date: Optional[str] = None, kind: Optional[str] = None) -> List[Dict[str, Any]]:
     sb = get_primary_supabase()
     if sb is None:
         return []
-    res = (
+    query = (
         sb.table("daily_social_reports")
         .select("session_date,kind,content,created_at,updated_at,evidence,job_run_id")
         .in_("kind", ["market", "accumulation", "stock", "follow_up",
@@ -1176,11 +1176,15 @@ def _load_reports_archive() -> List[Dict[str, Any]]:
         .eq("status", "ready")
         .eq("validation->>ok", "true")
         .gte("session_date", "2026-10-04")
-        .order("session_date", desc=True)
-        .limit(2000)
-        .execute()
     )
+    if session_date is not None and kind is not None:
+        query = query.eq("session_date", session_date).eq("kind", kind).limit(1)
+    else:
+        query = query.order("session_date", desc=True).limit(2000)
+    res = query.execute()
     rows = getattr(res, "data", None) or []
+    if session_date is not None and kind is not None:
+        rows = [r for r in rows if r.get("session_date") == session_date and r.get("kind") == kind]
     if not rows:
         return []
     job_ids = list({r.get("job_run_id") for r in rows if r.get("job_run_id")})
@@ -1190,7 +1194,7 @@ def _load_reports_archive() -> List[Dict[str, Any]]:
             sb.table("daily_job_runs")
             .select("id,status,job_type,started_at,steps")
             .in_("id", job_ids[:2000])
-            .limit(2000)
+            .limit(1 if session_date is not None and kind is not None else 2000)
             .execute()
         )
         jobs_by_id = {j.get("id"): j for j in (getattr(jobs_res, "data", None) or []) if j.get("id")}
@@ -1247,7 +1251,20 @@ def _load_reports_archive() -> List[Dict[str, Any]]:
 
 
 @router.get("/api/public/reports-archive")
-async def api_public_reports_archive():
+async def api_public_reports_archive(session_date: Optional[str] = None, kind: Optional[str] = None):
+    if session_date is not None or kind is not None:
+        # Notification misses must never refetch the entire cached archive.
+        # Apply the identical ready/job validation on a single indexed date/kind.
+        from datetime import date
+        try:
+            valid_date = bool(session_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", session_date)
+                              and date.fromisoformat(session_date) >= date(2026, 10, 4))
+        except ValueError:
+            valid_date = False
+        if not valid_date or kind not in {"market", "accumulation", "stock", "follow_up", "outlook", "weekly", "no_buy"}:
+            return JSONResponse({"error": "Invalid report selection"}, status_code=400)
+        return JSONResponse({"reports": _load_reports_archive(session_date, kind)},
+                            headers={"Cache-Control": "public, s-maxage=1, max-age=0"})
     found, cached = _REPORTS_ARCHIVE_CACHE.get("all")
     if found:
         return JSONResponse({"reports": cached}, headers=_daily_headers("daily-public-reports"))

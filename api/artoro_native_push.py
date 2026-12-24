@@ -601,8 +601,74 @@ def _signal_copy(subkind: str, title: str, body: str, message: str) -> Tuple[str
     return (title, body)
 
 
+def recommendation_exit_href(recommendation_id: Any, exchange: Any, *, closed: bool = True) -> str:
+    """Only a typed, persisted scan_results id may select a specific closure."""
+    value = str(recommendation_id or "")
+    market = {"EGX": "egx", "TADAWUL": "tasi", "TASI": "tasi", "SA": "tasi", "SR": "tasi"}.get(str(exchange or "").upper())
+    fallback = "/scanner/backtests?tab=closed" if closed else "/scanner/backtests?tab=all"
+    if market is None:
+        return fallback
+    fallback += f"&market={market}"
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", value) or int(value) > 9223372036854775807:
+        return fallback
+    return f"{fallback}&{'closed_id' if closed else 'recommendation_id'}={value}"
+
+
+def report_notification_href(db: Any, day: str, kind: str) -> str:
+    """Match the archive publication contract without querying the full archive."""
+    fallback = "/reports?market=egx"
+    if kind not in {"market", "outlook", "no_buy", "weekly"}:
+        return fallback
+    try:
+        from datetime import date
+        from zoneinfo import ZoneInfo
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or date.fromisoformat(day) < date(2026, 10, 4):
+            return fallback
+        records = (db.table("daily_social_reports")
+                   .select("session_date,kind,content,status,validation,job_run_id")
+                   .eq("session_date", day).eq("kind", kind).eq("status", "ready")
+                   .eq("validation->>ok", "true").limit(1).execute().data or [])
+        row = records[0] if len(records) == 1 else None
+        if (not row or row.get("session_date") != day or row.get("kind") != kind
+                or row.get("status") != "ready" or not str(row.get("content") or "").strip()
+                or not isinstance(row.get("validation"), dict) or row["validation"].get("ok") is not True):
+            return fallback
+        if kind == "market":
+            from api.daily_job_outcome import effective_daily_steps
+            if not row.get("job_run_id"):
+                return fallback
+            jobs = (db.table("daily_job_runs").select("id,status,job_type,started_at,steps")
+                    .eq("id", row["job_run_id"]).limit(1).execute().data or [])
+            job = jobs[0] if len(jobs) == 1 else None
+            if (not job or job.get("id") != row["job_run_id"]
+                    or job.get("status") != "completed" or job.get("job_type") != "daily_bot"):
+                return fallback
+            job_day = datetime.fromisoformat(str(job.get("started_at") or "").replace("Z", "+00:00")).astimezone(ZoneInfo("Africa/Cairo")).date().isoformat()
+            raw_steps = job.get("steps")
+            if isinstance(raw_steps, str):
+                raw_steps = json.loads(raw_steps)
+            if not isinstance(raw_steps, list):
+                return fallback
+            steps = effective_daily_steps(raw_steps)
+            statuses = {step.get("step"): step.get("status") for step in steps}
+            sync = next((step for step in steps if step.get("step") == "sync_prices"), {})
+            prices_ok = sync.get("status") == "success"
+            if not prices_ok and sync.get("status") in {"failed", "partial"}:
+                coverage = re.search(r"(?:Synced|Recovered)\s+(\d+)\s*/\s*(\d+)", str(sync.get("details") or ""))
+                prices_ok = bool(coverage and int(coverage.group(2)) > 0
+                                 and int(coverage.group(1)) / int(coverage.group(2)) >= 0.8)
+            if (job_day != day or not prices_ok
+                    or statuses.get("calculate_indicators") != "success"
+                    or statuses.get("refresh_market_status") != "success"):
+                return fallback
+        return f"/reports/{day}/{kind}?market=egx"
+    except Exception:
+        return fallback
+
+
 def notify_from_telegram_delivery(db: Any, message: str, service_type: str,
-                                  channel_label: str) -> Dict[str, Any]:
+                                  channel_label: str, *, recommendation_id: Any = None,
+                                  recommendation_exchange: Any = None) -> Dict[str, Any]:
     """Mirror a successful Telegram channel delivery to the matching app audience."""
     try:
         service = (service_type or "").strip()
@@ -621,9 +687,19 @@ def notify_from_telegram_delivery(db: Any, message: str, service_type: str,
         else:
             return {"status": "skipped"}
         kind, subkind, title, body, href = rule
+        if subkind == "recommendation_exit":
+            href = recommendation_exit_href(recommendation_id, recommendation_exchange)
+        elif subkind == "recommendation_update":
+            href = recommendation_exit_href(recommendation_id, recommendation_exchange, closed=False)
+        elif subkind == "short_swing":
+            view = "closed" if service.endswith("_exit") else "all" if service.endswith("_update") else "active"
+            href = f"/scanner/backtests?tab=short_swings&view={view}&market=egx"
+        elif subkind == "scanner_alert":
+            view = "closed" if service == "scanner_alert_exit" else "active"
+            href = f"/scanner/backtests?tab=fast_scanner&view={view}&market=egx"
         if subkind == "scanner_alert":
             title, body = _scanner_alert_copy(message)
-        else:
+        elif not (subkind in {"recommendation_exit", "recommendation_update"} and audience == "free"):
             title, body = _signal_copy(subkind, title, body, message)
         report_kind = {"market_outlook": "outlook", "daily_report": "market",
                        "no_buy": "no_buy", "weekly_report": "weekly"}.get(subkind)
@@ -639,11 +715,16 @@ def notify_from_telegram_delivery(db: Any, message: str, service_type: str,
             dates = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", message or "")
             if dates and subkind in {"no_buy", "weekly_report"}:
                 day = dates[-1]
-            href = f"/reports/{day}/{report_kind}"
-            if subkind == "daily_report":
+            href = report_notification_href(db, day, report_kind)
+            if href == "/reports?market=egx":
+                body = "افتح أرشيف تقارير السوق في ARTORO لمراجعة التقارير المتاحة."
+            elif subkind == "daily_report":
                 title = f"التقرير اليومي — {day}"
                 body = f"تقرير إغلاق السوق لجلسة {day} جاهز — افتح ARTORO لقراءته."
-        digest = hashlib.sha256((message or "").encode("utf-8")).hexdigest()[:16]
+        # Two recommendations on the same stock can have identical text.
+        # Distinguish exact close records without exposing their ids in the event key.
+        digest_input = (message or "") + (f"\n{href}" if subkind in {"recommendation_exit", "recommendation_update"} and ("&closed_id=" in href or "&recommendation_id=" in href) else "")
+        digest = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()[:16]
         event_key = f"tg:{service}:{_cairo_date()}:{digest}"[:160]
         return dispatch_event(db, kind, event_key, audience=audience, subkind=subkind,
                               title=title, body=body, href=href, source="telegram")
@@ -655,11 +736,13 @@ def notify_from_telegram_delivery(db: Any, message: str, service_type: str,
 def notify_daily_report(db: Any, day: str, dry_run: bool = False) -> Dict[str, Any]:
     if dry_run:
         return {"status": "skipped"}
+    href = report_notification_href(db, str(day), "market")
     return dispatch_event(
         db, "daily_report", f"daily_report:{day}", audience="all",
         subkind="daily_report", title=f"التقرير اليومي — {day}",
-        body=f"تقرير إغلاق السوق لجلسة {day} جاهز — افتح ARTORO لقراءته.",
-        href=f"/reports/{day}/market" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(day)) else "/reports",
+        body=(f"تقرير إغلاق السوق لجلسة {day} جاهز — افتح ARTORO لقراءته."
+              if href != "/reports?market=egx" else "افتح أرشيف تقارير السوق في ARTORO لمراجعة التقارير المتاحة."),
+        href=href,
         source="daily_report",
     )
 
