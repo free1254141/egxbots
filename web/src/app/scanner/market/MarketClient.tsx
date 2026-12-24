@@ -12,7 +12,7 @@ import {
     Loader2, RefreshCw, Landmark,
     ArrowUpRight, ArrowDownRight, AlertTriangle, AlertCircle,
     DollarSign, Activity, Layers, Search, ChevronDown, Check, X,
-    Cpu, Sparkles
+    Cpu, Sparkles, Star, Newspaper, BellRing, FileText
 } from "lucide-react";
 import {
     ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid, Bar, ComposedChart
@@ -21,6 +21,9 @@ import { MarketHealthScore, MarketBreadthStrip, DailyLiquidityUpdateCard, TopMov
 import { ActiveAISignals, DailyAnalysisSummary } from "@/components/ActiveAISignals";
 import BrandedPageHeader from "@/components/BrandedPageHeader";
 import GlobalMetalsCharts from "@/components/GlobalMetalsCharts";
+import StockLogo from "@/components/StockLogo";
+import { useWatchlist } from "@/contexts/WatchlistContext";
+import { getCanonicalStockName } from "@/lib/ai/stock-names";
 
 interface MarketDataPoint {
     date: string;
@@ -1272,6 +1275,12 @@ export default function MarketClient() {
     const [aiSignalsGated, setAiSignalsGated] = useState<boolean>(false);
     const [aiSignalsTotal, setAiSignalsTotal] = useState<number>(0);
     const [recommendationsByDate, setRecommendationsByDate] = useState<Record<string, number>>({});
+    // Phone layout: explore-style tabs on top (stocks / our analysis / our tools / pulse / news).
+    const [mobileTab, setMobileTab] = useState<"stocks" | "analysis" | "tools" | "pulse" | "news">("stocks");
+    const [stockQuery, setStockQuery] = useState("");
+    const [stockFilter, setStockFilter] = useState<"all" | "liquid" | "gainers" | "losers">("all");
+    const [showAllStocks, setShowAllStocks] = useState(false);
+    const { isSaved, saveSymbol, removeSymbolBySymbol } = useWatchlist();
 
     const fetchMarketStatus = async (reqMarket = market) => {
         setLoading(true);
@@ -1771,11 +1780,52 @@ export default function MarketClient() {
 
     const activeRegime = getRegimeDetails(regime);
 
+    // Phone stock list: flatten the sector heatmap payload already loaded above.
+    const mobileStocks = (() => {
+        const bySymbol = new Map<string, { symbol: string; name: string; close: number; changePct: number; moneyFlow: number }>();
+        for (const sector of heatmapData?.sectors || []) {
+            for (const stock of sector?.stocks || []) {
+                const symbol = String(stock?.symbol || "").trim().toUpperCase();
+                const close = Number(stock?.close || 0);
+                if (!symbol || !close) continue;
+                const moneyFlow = Number(stock?.money_flow || 0);
+                const existing = bySymbol.get(symbol);
+                if (existing && existing.moneyFlow >= moneyFlow) continue;
+                const canonical = getCanonicalStockName(symbol);
+                const name = isAr
+                    ? (canonical.name_ar && canonical.name_ar !== symbol ? canonical.name_ar : String(stock?.name || symbol))
+                    : (canonical.name_en && canonical.name_en !== symbol ? canonical.name_en : String(stock?.name || symbol));
+                bySymbol.set(symbol, { symbol, name, close, changePct: Number(stock?.change_pct || 0), moneyFlow });
+            }
+        }
+        return Array.from(bySymbol.values());
+    })();
+    const visibleMobileStocks = (() => {
+        const q = stockQuery.trim().toLowerCase();
+        const filtered = mobileStocks.filter((stock) =>
+            !q || stock.symbol.toLowerCase().includes(q) || stock.name.toLowerCase().includes(q));
+        const sorted = [...filtered].sort((a, b) =>
+            stockFilter === "gainers" ? b.changePct - a.changePct
+            : stockFilter === "losers" ? a.changePct - b.changePct
+            : b.moneyFlow - a.moneyFlow);
+        return showAllStocks || q ? sorted : sorted.slice(0, 30);
+    })();
+    // Mobile tab visibility: hidden on phones unless its tab is active; desktop always shows everything.
+    const tabVis = (tab: typeof mobileTab) => (mobileTab === tab ? "" : "hidden md:block");
+    const mobileTabs = [
+        { id: "stocks" as const, ar: "الأسهم", en: "Stocks" },
+        { id: "analysis" as const, ar: "تحليلاتنا", en: "Our analysis" },
+        { id: "tools" as const, ar: "أدواتنا", en: "Our tools" },
+        { id: "pulse" as const, ar: "نبض السوق", en: "Market pulse" },
+        { id: "news" as const, ar: "الأخبار", en: "News" },
+    ];
+
     return (
         <div
             className="market-shell app-page-shell mx-auto max-w-[1600px] w-full px-4 py-4 md:px-6 md:py-12 mt-2 min-h-[calc(100vh-200px)]"
             dir={isAr ? "rtl" : "ltr"}
         >
+            <div className="hidden md:block">
             <BrandedPageHeader
                 eyebrow={isAr ? "تحليل السوق" : "MARKET ANALYSIS"}
                 title={marketPageTitle}
@@ -1815,28 +1865,43 @@ export default function MarketClient() {
                     </div>
                 }
             />
+            </div>
 
-            {/* Fast access to the actual market sections on narrow phones. These
-                are links to existing pages; no extra market-data request is made. */}
-            <nav aria-label={isAr ? "أقسام السوق" : "Market sections"} className="no-scrollbar sticky top-[calc(var(--header-offset,68px)+4px)] z-30 mb-4 -mx-1 flex gap-2 overflow-x-auto rounded-2xl border border-zinc-200 bg-white/95 px-2 py-2 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-950/95 md:hidden">
-                {[
-                    { href: "#market-chart", ar: "المؤشرات والشارت", en: "Indices & chart" },
-                    { href: "#market-opportunities", ar: "الفرص", en: "Opportunities" },
-                    { href: "#market-tools", ar: "أدوات السوق", en: "Market tools" },
-                    { href: "/stocks", ar: "دليل الأسهم والبحث", en: "Stocks & search" },
-                    { href: "/profile#watchlist", ar: "قائمة متابعتي", en: "My watchlist" },
-                    { href: "/news", ar: "الأخبار", en: "News" },
-                    { href: "/disclosures", ar: "الإفصاحات", en: "Disclosures" },
-                ].map((item) => (
-                    <Link key={item.href} prefetch={false} href={item.href} className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-full border border-zinc-300 bg-white px-3.5 text-xs font-black text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 transition-colors hover:border-emerald-500 hover:bg-zinc-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400">
-                        {isAr ? item.ar : item.en}
-                    </Link>
-                ))}
-            </nav>
+            {/* Phone explore layout: title, stock search, and top tabs holding
+                stocks, our analysis, our tools, market pulse, and news. */}
+            <div className="md:hidden">
+                <h1 className="mb-3 text-2xl font-black text-zinc-950 dark:text-white">
+                    {isAr ? "استكشف السوق" : "Explore the market"}
+                </h1>
+                <label className="relative mb-3 block">
+                    <Search className="pointer-events-none absolute start-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-zinc-500" />
+                    <input
+                        type="search"
+                        value={stockQuery}
+                        onChange={(event) => { setStockQuery(event.target.value); setMobileTab("stocks"); }}
+                        placeholder={isAr ? "ابحث باسم السهم أو الرمز" : "Search by stock name or symbol"}
+                        aria-label={isAr ? "ابحث باسم السهم أو الرمز" : "Search by stock name or symbol"}
+                        className="h-12 w-full rounded-2xl border-2 border-black bg-white ps-11 pe-4 text-sm font-bold text-black outline-none placeholder:text-zinc-500 focus:bg-[#FFE600] dark:border-white dark:bg-zinc-900 dark:text-white dark:focus:text-black"
+                    />
+                </label>
+                <nav aria-label={isAr ? "أقسام السوق" : "Market sections"} className="no-scrollbar sticky top-[calc(var(--header-offset,68px)+4px)] z-30 mb-4 -mx-1 flex gap-1 overflow-x-auto rounded-2xl border-2 border-black bg-white p-1.5 shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-zinc-950 dark:shadow-[3px_3px_0px_rgba(255,255,255,0.25)]">
+                    {mobileTabs.map((tab) => (
+                        <button
+                            key={tab.id}
+                            type="button"
+                            aria-pressed={mobileTab === tab.id}
+                            onClick={() => setMobileTab(tab.id)}
+                            className={`min-h-10 shrink-0 rounded-xl px-3.5 text-sm font-black transition-colors ${mobileTab === tab.id ? "bg-[#FFE600] text-black" : "text-zinc-600 dark:text-zinc-300"}`}
+                        >
+                            {isAr ? tab.ar : tab.en}
+                        </button>
+                    ))}
+                </nav>
+            </div>
 
             {/* Market Breadth & Health Dashboard */}
             {breadthLoading && (
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8 animate-pulse">
+                <div className={`${mobileTab === "pulse" ? "grid" : "hidden md:grid"} grid-cols-1 lg:grid-cols-3 gap-6 mb-8 animate-pulse`}>
                     <div className="h-32 border-2 border-black dark:border-zinc-800 bg-zinc-900/50" />
                     <div className="lg:col-span-2 grid grid-cols-2 md:grid-cols-4 gap-2">
                         <div className="h-24 border-2 border-black dark:border-zinc-800 bg-zinc-900/50" />
@@ -1847,8 +1912,8 @@ export default function MarketClient() {
                 </div>
             )}
             {!breadthLoading && breadthData && (
-                <details className="mobile-collapse mb-4 md:mb-8">
-                    <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
+                <details open className={`mobile-collapse mb-4 md:mb-8 ${tabVis("pulse")}`}>
+                    <summary className="hidden">
                         {isAr ? "نبض السوق والصحة" : "Market pulse & health"}
                         <span aria-hidden="true">▾</span>
                     </summary>
@@ -1865,11 +1930,11 @@ export default function MarketClient() {
 
             {/* Metrics Cards Grid */}
             {isSaudi ? (
-                <div className="grid grid-cols-2 gap-3 mb-6 md:gap-6 md:mb-10 font-sans font-medium">
+                <div className={`${mobileTab === "stocks" ? "grid" : "hidden md:grid"} grid-cols-2 gap-3 mb-3 md:gap-6 md:mb-10 font-sans font-medium`}>
                     {/* TASI Index Card */}
                     <div
                         onClick={() => setActiveTab("tasi")}
-                        className={`relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-white p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 border-emerald-400 ring-2 ring-emerald-500/10 dark:border-emerald-400/60`}
+                        className={`relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-white p-4 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 border-emerald-400 ring-2 ring-emerald-500/10 dark:border-emerald-400/60`}
                     >
                         <div className={`flex items-center justify-between ${isAr ? "flex-row-reverse" : "flex-row"} mb-3`}>
                             <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
@@ -1895,7 +1960,7 @@ export default function MarketClient() {
                     </div>
 
                     {/* Saudi Currency & Exchange Card */}
-                    <div className="relative flex flex-col justify-between overflow-hidden rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-zinc-950/70 sm:p-6">
+                    <div className="relative flex flex-col justify-between overflow-hidden rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-zinc-950/70 sm:p-6">
                         <div className={`flex items-center justify-between ${isAr ? "flex-row-reverse" : "flex-row"} mb-3`}>
                             <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
                                 {isAr ? "السوق والعملة المعتمدة" : "Exchange & Currency"}
@@ -1914,11 +1979,11 @@ export default function MarketClient() {
                     </div>
                 </div>
             ) : isUae ? (
-                <div className="grid grid-cols-2 gap-3 mb-6 md:gap-6 md:mb-10 font-sans font-medium">
+                <div className={`${mobileTab === "stocks" ? "grid" : "hidden md:grid"} grid-cols-2 gap-3 mb-3 md:gap-6 md:mb-10 font-sans font-medium`}>
                     {/* DFM Index Card */}
                     <div
                         onClick={() => setActiveTab("dfm")}
-                        className={`relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-white p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 ${
+                        className={`relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-white p-4 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 ${
                             effectiveTab === "dfm" ? "border-sky-400 ring-2 ring-sky-500/10 dark:border-sky-400/60" : "border-zinc-200 hover:border-sky-200 dark:border-white/10 dark:hover:border-white/20"
                         }`}
                     >
@@ -1948,7 +2013,7 @@ export default function MarketClient() {
                     {/* ADX Index Card */}
                     <div
                         onClick={() => setActiveTab("adx")}
-                        className={`relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-white p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 ${
+                        className={`relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-white p-4 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 ${
                             effectiveTab === "adx" ? "border-teal-400 ring-2 ring-teal-500/10 dark:border-teal-400/60" : "border-zinc-200 hover:border-teal-200 dark:border-white/10 dark:hover:border-white/20"
                         }`}
                     >
@@ -1976,11 +2041,11 @@ export default function MarketClient() {
                     </div>
                 </div>
             ) : isQatar ? (
-                <div className="grid grid-cols-2 gap-3 mb-6 md:gap-6 md:mb-10 font-sans font-medium">
+                <div className={`${mobileTab === "stocks" ? "grid" : "hidden md:grid"} grid-cols-2 gap-3 mb-3 md:gap-6 md:mb-10 font-sans font-medium`}>
                     {/* QSE Index Card */}
                     <div
                         onClick={() => setActiveTab("qse")}
-                        className="relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-white p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 border-purple-400 ring-2 ring-purple-500/10 dark:border-purple-400/60"
+                        className="relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-white p-4 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 border-purple-400 ring-2 ring-purple-500/10 dark:border-purple-400/60"
                     >
                         <div className={`flex items-center justify-between ${isAr ? "flex-row-reverse" : "flex-row"} mb-3`}>
                             <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
@@ -2006,7 +2071,7 @@ export default function MarketClient() {
                     </div>
 
                     {/* Qatar Currency & Exchange Card */}
-                    <div className="relative flex flex-col justify-between overflow-hidden rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-zinc-950/70 sm:p-6">
+                    <div className="relative flex flex-col justify-between overflow-hidden rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-zinc-950/70 sm:p-6">
                         <div className={`flex items-center justify-between ${isAr ? "flex-row-reverse" : "flex-row"} mb-3`}>
                             <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
                                 {isAr ? "السوق والعملة المعتمدة" : "Exchange & Currency"}
@@ -2025,11 +2090,11 @@ export default function MarketClient() {
                     </div>
                 </div>
             ) : (
-            <div className="grid grid-cols-2 gap-3 mb-6 md:grid-cols-3 md:gap-6 md:mb-10 font-sans font-medium">
+            <div className={`${mobileTab === "stocks" ? "grid" : "hidden md:grid"} grid-cols-2 gap-3 mb-3 md:grid-cols-3 md:gap-6 md:mb-10 font-sans font-medium`}>
                 {/* EGX 30 Card */}
                 <div
                     onClick={() => setActiveTab("egx30")}
-                    className={`relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-white p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 ${
+                    className={`relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-white p-4 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 ${
                         effectiveTab === "egx30" ? "border-indigo-400 ring-2 ring-indigo-500/10 dark:border-indigo-400/60" : "border-zinc-200 hover:border-indigo-200 dark:border-white/10 dark:hover:border-white/20"
                     }`}
                 >
@@ -2057,7 +2122,7 @@ export default function MarketClient() {
                 {/* EGX 100 Card */}
                 <div
                     onClick={() => setActiveTab("egx100")}
-                    className={`relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-white p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 ${
+                    className={`relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-white p-4 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 ${
                         effectiveTab === "egx100" ? "border-blue-400 ring-2 ring-blue-500/10 dark:border-blue-400/60" : "border-zinc-200 hover:border-blue-200 dark:border-white/10 dark:hover:border-white/20"
                     }`}
                 >
@@ -2085,7 +2150,7 @@ export default function MarketClient() {
                 {/* USD/EGP Forex Card */}
                 <div
                     onClick={() => void setActiveTab("usdegp")}
-                    className={`relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border bg-white p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 ${
+                    className={`relative col-span-2 hidden cursor-pointer md:flex flex-col justify-between overflow-hidden rounded-2xl border bg-white p-4 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-950/70 sm:p-6 md:col-span-1 ${
                         effectiveTab === "usdegp" ? "border-purple-400 ring-2 ring-purple-500/10 dark:border-purple-400/60" : "border-zinc-200 hover:border-purple-200 dark:border-white/10 dark:hover:border-white/20"
                     }`}
                 >
@@ -2112,8 +2177,118 @@ export default function MarketClient() {
             </div>
             )}
 
+            {/* Phone stock list: filter chips + price/change rows from loaded heatmap data. */}
+            <section aria-label={isAr ? "قائمة الأسهم" : "Stock list"} className={`mb-6 md:hidden ${mobileTab === "stocks" ? "" : "hidden"}`}>
+                <div className="no-scrollbar -mx-1 mb-3 flex gap-2 overflow-x-auto px-1 py-1">
+                    {([
+                        { id: "all" as const, ar: "الكل", en: "All" },
+                        { id: "liquid" as const, ar: "الأكثر سيولة", en: "Most liquid" },
+                        { id: "gainers" as const, ar: "الأكثر ارتفاعًا", en: "Top gainers" },
+                        { id: "losers" as const, ar: "الأكثر انخفاضًا", en: "Top losers" },
+                    ]).map((chip) => (
+                        <button
+                            key={chip.id}
+                            type="button"
+                            aria-pressed={stockFilter === chip.id}
+                            onClick={() => setStockFilter(chip.id)}
+                            className={`min-h-10 shrink-0 rounded-full border-2 border-black px-4 text-sm font-black dark:border-white ${stockFilter === chip.id ? "bg-[#FFE600] text-black shadow-[2px_2px_0px_rgba(0,0,0,1)] dark:shadow-[2px_2px_0px_rgba(255,255,255,0.35)]" : "bg-white text-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"}`}
+                        >
+                            {isAr ? chip.ar : chip.en}
+                        </button>
+                    ))}
+                </div>
+                <div className="mb-2 flex items-center justify-between">
+                    <h2 className="text-base font-black text-zinc-950 dark:text-white">
+                        {isSaudi ? (isAr ? "أسهم سعودية" : "Saudi stocks")
+                            : isUae ? (isAr ? "أسهم إماراتية" : "UAE stocks")
+                            : isQatar ? (isAr ? "أسهم قطرية" : "Qatar stocks")
+                            : (isAr ? "أسهم مصرية" : "Egyptian stocks")}
+                    </h2>
+                    <span className="text-[11px] font-bold text-zinc-500">
+                        {isAr ? `الأسعار بـ${currencyLabel}` : `Prices in ${currencyCode}`}
+                        {heatmapDate ? ` · ${heatmapDate}` : ""}
+                    </span>
+                </div>
+                {heatmapLoading ? (
+                    <div className="flex items-center justify-center gap-2 py-10 text-sm font-bold text-zinc-500">
+                        <Loader2 className="h-5 w-5 animate-spin" />
+                        {isAr ? "جاري تحميل الأسهم..." : "Loading stocks..."}
+                    </div>
+                ) : visibleMobileStocks.length === 0 ? (
+                    <p className="border-2 border-dashed border-zinc-300 py-10 text-center text-sm font-black text-zinc-500 dark:border-zinc-700">
+                        {stockQuery.trim()
+                            ? (isAr ? "لا يوجد سهم مطابق لبحثك" : "No stock matches your search")
+                            : (isAr ? "لا توجد بيانات أسهم متاحة حاليًا" : "No stock data available right now")}
+                    </p>
+                ) : (
+                    <ul className="divide-y divide-zinc-200 border-y-2 border-black dark:divide-zinc-800 dark:border-white">
+                        {visibleMobileStocks.map((stock) => {
+                            const saved = isSaved(stock.symbol);
+                            return (
+                                <li key={stock.symbol} className="flex items-center gap-3 py-3">
+                                    <Link prefetch={false} href={getStockHref(stock.symbol, { market })} className="flex min-w-0 flex-1 items-center gap-3">
+                                        <StockLogo symbol={stock.symbol} size="sm" className="shrink-0 rounded-xl border-2 border-black dark:border-white" />
+                                        <span className="min-w-0">
+                                            <span className="block truncate text-sm font-black text-zinc-950 dark:text-white">{stock.name}</span>
+                                            <span className="block font-mono text-[11px] font-bold text-zinc-500" dir="ltr">{stock.symbol}</span>
+                                        </span>
+                                    </Link>
+                                    <span className="shrink-0 text-end" dir="ltr">
+                                        <span className="block font-mono text-base font-black text-zinc-950 dark:text-white">
+                                            {stock.close.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        </span>
+                                        <span className={`block font-mono text-xs font-black ${stock.changePct >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                                            {stock.changePct >= 0 ? "+" : ""}{stock.changePct.toFixed(2)}%
+                                        </span>
+                                    </span>
+                                    <button
+                                        type="button"
+                                        aria-pressed={saved}
+                                        aria-label={saved ? (isAr ? `إزالة ${stock.symbol} من المتابعة` : `Remove ${stock.symbol} from watchlist`) : (isAr ? `متابعة ${stock.symbol}` : `Watch ${stock.symbol}`)}
+                                        onClick={() => saved ? removeSymbolBySymbol(stock.symbol) : saveSymbol({ symbol: stock.symbol, name: stock.name, source: "home", metadata: {} })}
+                                        className="shrink-0 p-1.5"
+                                    >
+                                        <Star className={`h-5 w-5 ${saved ? "fill-[#FFE600] text-black dark:text-[#FFE600]" : "text-zinc-400"}`} />
+                                    </button>
+                                </li>
+                            );
+                        })}
+                    </ul>
+                )}
+                {!showAllStocks && !stockQuery.trim() && mobileStocks.length > 30 && (
+                    <button
+                        type="button"
+                        onClick={() => setShowAllStocks(true)}
+                        className="mt-4 w-full border-2 border-black bg-[#FFE600] py-2.5 text-sm font-black text-black shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:border-white dark:shadow-[3px_3px_0px_rgba(255,255,255,0.35)]"
+                    >
+                        {isAr ? `عرض كل الأسهم (${mobileStocks.length})` : `Show all stocks (${mobileStocks.length})`}
+                    </button>
+                )}
+            </section>
+
+            {/* Phone news tab: news, disclosures, and reports entry points. */}
+            <section aria-label={isAr ? "الأخبار والإفصاحات" : "News and disclosures"} className={`mb-6 md:hidden ${mobileTab === "news" ? "" : "hidden"}`}>
+                <div className="grid gap-3">
+                    {[
+                        { href: "/news", icon: Newspaper, ar: "أخبار السوق", en: "Market news", descAr: "آخر أخبار الأسهم والشركات", descEn: "Latest stock and company news" },
+                        { href: "/disclosures", icon: BellRing, ar: "الإفصاحات", en: "Disclosures", descAr: "إفصاحات الشركات ملخصة ومصنفة", descEn: "Summarized, classified company disclosures" },
+                        { href: "/reports", icon: FileText, ar: "تقارير السوق", en: "Market reports", descAr: "نظرة السوق والتقارير اليومية والأسبوعية", descEn: "Market outlook and daily/weekly reports" },
+                    ].map((item) => (
+                        <Link key={item.href} prefetch={false} href={item.href} className="flex items-center gap-3 rounded-2xl border-2 border-black bg-white p-4 shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-zinc-900 dark:shadow-[3px_3px_0px_rgba(255,255,255,0.25)]">
+                            <span className="flex h-10 w-10 shrink-0 items-center justify-center border-2 border-black bg-[#FFE600] text-black">
+                                <item.icon className="h-5 w-5" />
+                            </span>
+                            <span>
+                                <span className="block text-sm font-black text-zinc-950 dark:text-white">{isAr ? item.ar : item.en}</span>
+                                <span className="block text-xs font-semibold text-zinc-500">{isAr ? item.descAr : item.descEn}</span>
+                            </span>
+                        </Link>
+                    ))}
+                </div>
+            </section>
+
             {/* Current Market Regime Status */}
-            <div className={`rounded-3xl border sm:border-4 sm:border-black dark:sm:border-white bg-white dark:bg-zinc-950 p-4 sm:p-6 shadow-sm sm:shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] sm:dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.15)] mb-6 sm:mb-10 font-sans ${activeRegime.border}`}>
+            <div className={`${tabVis("analysis")} rounded-3xl border sm:border-4 sm:border-black dark:sm:border-white bg-white dark:bg-zinc-950 p-4 sm:p-6 shadow-sm sm:shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] sm:dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.15)] mb-6 sm:mb-10 font-sans ${activeRegime.border}`}>
                 <div className={`flex flex-col md:flex-row md:items-center justify-between gap-4`}>
                     <div className={`flex items-start gap-3.5 ${isAr ? "flex-row-reverse" : "flex-row"}`}>
                         <AlertCircle className={`w-5 h-5 mt-0.5 flex-shrink-0 ${activeRegime.icon}`} />
@@ -2135,7 +2310,7 @@ export default function MarketClient() {
             </div>
 
             {/* Main Chart Card */}
-            <div id="market-chart" className="market-chart-card scroll-mt-36 rounded-3xl border border-zinc-200 sm:border-4 sm:border-black dark:border-zinc-800 sm:dark:border-white bg-white dark:bg-zinc-950 p-3 sm:p-6 shadow-sm sm:shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] sm:dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.15)] mb-6 sm:mb-10 sm:rounded-none">
+            <div id="market-chart" className={`market-chart-card scroll-mt-36 ${tabVis("analysis")} rounded-3xl border border-zinc-200 sm:border-4 sm:border-black dark:border-zinc-800 sm:dark:border-white bg-white dark:bg-zinc-950 p-3 sm:p-6 shadow-sm sm:shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] sm:dark:shadow-[4px_4px_0px_0px_rgba(255,255,255,0.15)] mb-6 sm:mb-10 sm:rounded-none`}>
                 <div className={`flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between mb-4 sm:mb-6 ${isAr ? "sm:flex-row-reverse" : "sm:flex-row"}`}>
                     <div className="space-y-1">
                         <span className="text-xs font-black text-zinc-700 dark:text-zinc-400 uppercase tracking-wider">
@@ -2208,8 +2383,8 @@ export default function MarketClient() {
             </div>
 
             {/* Pinned Global Gold & Silver (XAUUSD & XAGUSD) Charts — Fixed Across All 4 Markets */}
-            <details className="market-tools mb-6 sm:mb-10">
-                <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
+            <details open className={`market-tools mb-6 sm:mb-10 ${tabVis("tools")}`}>
+                <summary className="hidden">
                     {isAr ? "الذهب والفضة" : "Gold & silver"}
                     <span aria-hidden="true">▾</span>
                 </summary>
@@ -2219,7 +2394,7 @@ export default function MarketClient() {
             </details>
 
             {/* Today's Opportunities Section */}
-            <div id="market-opportunities" className={`grid scroll-mt-36 grid-cols-1 ${isGccChatOnly ? "" : "lg:grid-cols-3"} gap-6 mb-10`}>
+            <div id="market-opportunities" className={`${mobileTab === "analysis" ? "grid" : "hidden md:grid"} scroll-mt-36 grid-cols-1 ${isGccChatOnly ? "" : "lg:grid-cols-3"} gap-6 mb-10`}>
                 {!isGccChatOnly && (
                 <div className="lg:col-span-2">
                     {aiSignalsLoading && (
@@ -2258,8 +2433,8 @@ export default function MarketClient() {
             </div>
 
             {/* Secondary market tools: collapsed on phones, always open on desktop (see .market-tools in globals.css) */}
-            <details id="market-tools" className="market-tools scroll-mt-36">
-                <summary className="mb-4 flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
+            <details open id="market-tools" className={`market-tools scroll-mt-36 ${tabVis("tools")}`}>
+                <summary className="hidden">
                     {isAr ? "أدوات السوق: السيولة وخريطة الأموال والارتباطات" : "Market tools: liquidity, money map & correlations"}
                     <span aria-hidden="true">▾</span>
                 </summary>

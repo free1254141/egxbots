@@ -24,3 +24,15 @@ test("liquidity treemap fits a phone viewport without horizontal overflow", () =
     expect(source).toContain('h-[300px] sm:h-[400px] w-full min-w-0 overflow-hidden');
     expect(source).toContain("touch-manipulation");
 });
+
+test("phone explore layout has search, top tabs, and a price/change stock list", () => {
+    expect(source).toContain("استكشف السوق");
+    expect(source).toContain("ابحث باسم السهم أو الرمز");
+    for (const tab of ["الأسهم", "تحليلاتنا", "أدواتنا", "نبض السوق", "الأخبار"]) {
+        expect(source).toContain(tab);
+    }
+    expect(source).toContain("الأكثر سيولة");
+    expect(source).toContain("visibleMobileStocks");
+    // Desktop keeps every section visible regardless of the phone tab.
+    expect(source).toContain('mobileTab === tab ? "" : "hidden md:block"');
+});
