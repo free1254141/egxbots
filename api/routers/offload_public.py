@@ -1307,7 +1307,14 @@ def _fetch_technical_dataset(market: str) -> Dict[str, List[Dict[str, Any]]]:
         return {"stocks": [], "indicators": [], "fundamentals": [], "scanResults": []}
 
     def _q_stocks():
-        for fields in ("symbol, name, name_ar, sector, industry", "symbol, name, name_ar, sector", "symbol, name, sector", "symbol"):
+        # EGX stocks view has no sector/industry columns; probing them logs
+        # a Postgres error per attempt. Gulf stocks tables do carry sector.
+        field_options = (
+            ("symbol, name, name_ar", "symbol, name", "symbol")
+            if market == "egx"
+            else ("symbol, name, name_ar, sector, industry", "symbol, name, name_ar, sector", "symbol, name, sector", "symbol")
+        )
+        for fields in field_options:
             try:
                 res = sb.table("stocks").select(fields).in_("exchange", exchanges).eq("is_active", True).limit(1000).execute()
                 return getattr(res, "data", None) or []

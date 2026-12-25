@@ -176,15 +176,19 @@ export async function GET(req: NextRequest) {
       }
 
       try {
+        // EGX stocks view has no sector column (sector comes from
+        // market_heatmap/fundamentals); only Gulf stocks tables carry it.
+        const stockCols = market === "egx" ? "symbol,name,name_ar" : "symbol,name,name_ar,sector";
+        const stockColsFallback = market === "egx" ? "symbol,name" : "symbol,name,sector";
         let { data: stockRows, error: stockErr } = await supabase
           .from("stocks")
-          .select("symbol,name,name_ar,sector")
+          .select(stockCols)
           .in("exchange", exchanges)
           .in("symbol", chunk);
         if (stockErr) {
           ({ data: stockRows } = await supabase
             .from("stocks")
-            .select("symbol,name,sector")
+            .select(stockColsFallback)
             .in("exchange", exchanges)
             .in("symbol", chunk));
         }

@@ -2028,12 +2028,14 @@ def post_portfolio_rebalance(request: Request):
             except Exception:
                 _resolve_sector_ar = None
             try:
+                # EGX stocks view has no sector column; market_heatmap does.
                 sec_res = (
-                    sb.table("stocks")
+                    sb.table("market_heatmap")
                     .select("symbol,sector")
                     .eq("exchange", "EGX")
                     .in_("symbol", or_syms)
-                    .limit(len(or_syms) * 2)
+                    .order("captured_at", desc=True)
+                    .limit(len(or_syms) * 4)
                     .execute()
                 )
                 for srow in getattr(sec_res, "data", None) or []:

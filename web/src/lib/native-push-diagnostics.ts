@@ -110,6 +110,24 @@ export const ATTEMPT_DEDUPE_WINDOW_MINUTES = 15;
 const JOURNEY_KEY_PREFIX = "artoro_push_journey_";
 const VISITOR_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
+/**
+ * Routine success stages the APK/web bridge re-report on every page load.
+ * They flooded the DB (~7.9k RPC calls/day from 5 installs, each event =
+ * market_cache upsert + attempt RPC), so repeats from the same install
+ * inside the dedupe window are throttled server-side: the first report is
+ * stored, repeats write nothing. Failure stages are never throttled --
+ * their attempt counts are the diagnostic signal. In-memory per server
+ * instance; across instances the RPC dedupe window still folds repeats.
+ */
+export const ROUTINE_JOURNEY_EVENTS: ReadonlySet<JourneyEvent> = new Set([
+  "bridge_validation_ok",
+  "bridge_channel_ready",
+  "bridge_port_captured",
+  "bridge_ready_acked",
+  "already_linked",
+]);
+const routineLastRecorded = new Map<string, number>();
+
 const failureCodes = new Set<string>(PUSH_FAILURE_CODES);
 const journeyEvents = new Set<string>(JOURNEY_EVENTS);
 
@@ -188,6 +206,21 @@ export async function recordJourneyEvent(
   if (input.code !== undefined && input.code !== null && !isPushFailureCode(input.code)) return false;
   const visitor = sha(input.visitorId).slice(0, 24);
   const code = isPushFailureCode(input.code) ? input.code : undefined;
+  let throttleKey: string | null = null;
+  if (!code && ROUTINE_JOURNEY_EVENTS.has(input.event)) {
+    throttleKey = `${visitor}|${input.event}`;
+    const last = routineLastRecorded.get(throttleKey) || 0;
+    const nowMs = Date.now();
+    if (nowMs - last < ATTEMPT_DEDUPE_WINDOW_MINUTES * 60_000) return true;
+    routineLastRecorded.set(throttleKey, nowMs);
+    if (routineLastRecorded.size > 5000) {
+      for (const [key, at] of routineLastRecorded) {
+        if (nowMs - at >= ATTEMPT_DEDUPE_WINDOW_MINUTES * 60_000) {
+          routineLastRecorded.delete(key);
+        }
+      }
+    }
+  }
   const device = sanitizeDeviceInfo(input.device);
   const now = new Date().toISOString();
   const payload: JourneyRecord = {
@@ -203,7 +236,11 @@ export async function recordJourneyEvent(
     payload,
     computed_at: now,
   }, { onConflict: "cache_key,country" });
-  if (error) return false;
+  if (error) {
+    // A failed write must not throttle the next retry.
+    if (throttleKey) routineLastRecorded.delete(throttleKey);
+    return false;
+  }
   await recordAttempt(db, visitor, input.event, code, device);
   return true;
 }

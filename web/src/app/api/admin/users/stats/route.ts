@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
       supabase.from("ai_chat_messages").select("id,user_id,role,created_at", { count: "exact" }).gte("created_at", oneEightyDaysAgo).lte("created_at", snapshotAt).order("created_at", { ascending: false }).order("id", { ascending: false }).range(0, 999),
       supabase.from("ai_chat_sessions").select("id,user_id,created_at,updated_at").limit(100000),
       supabase.from("local_payment_orders").select("id,user_id,plan_id,amount_egp,status,provider,payment_review_status,customer_note,created_at").order("created_at", { ascending: false }).limit(500),
-      supabase.from("kashier_payments").select("order_id,user_id,amount_paid,status,created_at").order("created_at", { ascending: false }).limit(500),
+      supabase.from("kashier_payments").select("id,order_ref,user_id,amount_paid,status,created_at").order("created_at", { ascending: false }).limit(500),
       supabase.from("positions").select("user_id,symbol,status").eq("status", "open").limit(10000),
       supabase.from("stock_prices").select("date,close").eq("symbol", "EGX30").order("date", { ascending: true }).limit(1000),
       supabase.from("scan_results").select("id,created_at").limit(50000),
@@ -461,7 +461,7 @@ export async function GET(req: NextRequest) {
           const gross = Number(p.amount_paid || 0);
           const net = Math.round(gross * (1 - GATEWAY_FEE_RATE) * 100) / 100;
           return {
-            id: String(p.order_id || p.id || ""),
+            id: String(p.order_ref || p.id || ""),
             user_id: String(p.user_id || ""),
             plan_id: "pro",
             amount_egp: gross,

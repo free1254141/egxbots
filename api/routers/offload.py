@@ -410,11 +410,21 @@ def _load_market_symbols_dataset(market: str, country: Optional[str], exchange: 
             if rows and isinstance(rows[0].get("payload"), list):
                 return _enrich_and_filter_symbol_items(rows[0]["payload"], market)
 
-        for cols in (
-            "symbol, exchange, name, name_ar, country, currency",
-            "symbol, exchange, name, name_ar, country",
-            "symbol, exchange, name, country",
-        ):
+        # EGX stocks view has no currency column; probing it logs a
+        # Postgres error before the fallback succeeds.
+        cols_options = (
+            (
+                "symbol, exchange, name, name_ar, country",
+                "symbol, exchange, name, country",
+            )
+            if market == "egx"
+            else (
+                "symbol, exchange, name, name_ar, country, currency",
+                "symbol, exchange, name, name_ar, country",
+                "symbol, exchange, name, country",
+            )
+        )
+        for cols in cols_options:
             try:
                 q_builder = sb.table("stocks").select(cols).eq("is_active", True).limit(5000)
                 if market == "tasi":

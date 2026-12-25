@@ -306,7 +306,7 @@ export async function executePriceTrapsTool(
     try {
       const cacheQuery = db
         .from("market_cache")
-        .select("payload, updated_at, computed_at");
+        .select("payload, computed_at");
       if (typeof cacheQuery.in === "function") {
         const inQuery = cacheQuery.in("cache_key", ["scanner_traps_EGX", "daily_traps_snapshot"]);
         const ordered = typeof inQuery.order === "function" ? inQuery.order("computed_at", { ascending: false }) : inQuery;
@@ -316,7 +316,7 @@ export async function executePriceTrapsTool(
         }
       }
       if (!cacheRow) {
-        const eqQuery = db.from("market_cache").select("payload, updated_at").eq("cache_key", "scanner_traps_EGX");
+        const eqQuery = db.from("market_cache").select("payload, computed_at").eq("cache_key", "scanner_traps_EGX");
         const res = typeof eqQuery.maybeSingle === "function" ? await eqQuery.maybeSingle() : await eqQuery.limit(1);
         cacheRow = res?.data;
       }

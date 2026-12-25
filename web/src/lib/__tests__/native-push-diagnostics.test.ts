@@ -230,3 +230,30 @@ test("listRecentAttempts maps history rows and reports a missing table safely", 
   };
   await expect(listRecentAttempts(missingDb)).resolves.toEqual({ available: false, recent: [] });
 });
+
+test("routine bridge events are throttled per install inside the window", async () => {
+  const { db, upsert, rpc } = mockDb();
+  const input = { visitorId: "install-throttle-1", event: "bridge_channel_ready" };
+  await expect(recordJourneyEvent(db, input)).resolves.toBe(true);
+  await expect(recordJourneyEvent(db, input)).resolves.toBe(true);
+  await expect(recordJourneyEvent(db, {
+    visitorId: "install-throttle-1", event: "bridge_validation_ok",
+  })).resolves.toBe(true);
+  await expect(recordJourneyEvent(db, {
+    visitorId: "install-throttle-2", event: "bridge_channel_ready",
+  })).resolves.toBe(true);
+  // 3 stored (first per install/event), the repeat wrote nothing.
+  expect(upsert).toHaveBeenCalledTimes(3);
+  expect(rpc).toHaveBeenCalledTimes(3);
+});
+
+test("failure stages are never throttled", async () => {
+  const { db, upsert, rpc } = mockDb();
+  const input = {
+    visitorId: "install-throttle-1", event: "bridge_channel_refused", code: "CHANNEL_REFUSED",
+  };
+  await expect(recordJourneyEvent(db, input)).resolves.toBe(true);
+  await expect(recordJourneyEvent(db, input)).resolves.toBe(true);
+  expect(upsert).toHaveBeenCalledTimes(2);
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
