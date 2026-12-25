@@ -38,7 +38,7 @@ import {
 import StockLogo from "./StockLogo";
 import type { TradeView } from "./TradeStrategyTabs";
 import { isShariaCompliant } from "@/lib/shariaStocks";
-import { TrackedScannerSignal, ScannerSignalsKPIs, ScannerType } from "@/lib/scannerTradePlan";
+import { TrackedScannerSignal, ScannerSignalsKPIs, ScannerType, isCountedScannerOutcome, scannerOutcomeLabel, scannerNetRecordedReturn } from "@/lib/scannerTradePlan";
 import ScannerDefinitionsGuide from "@/app/profile/components/ScannerDefinitionsGuide";
 import ScannerIntradayChartModal, { prefetchIntradaySession } from "@/app/profile/components/ScannerIntradayChartModal";
 import { useMarket } from "@/contexts/MarketContext";
@@ -60,6 +60,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
   const [isGuideOpen, setIsGuideOpen] = useState(false);
 
   const [loading, setLoading] = useState(true);
+  const [dataAvailable, setDataAvailable] = useState<boolean | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [userHasPro, setUserHasPro] = useState(isPro);
 
@@ -161,13 +162,15 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
       if (res.ok) {
         const data = await res.json();
         if (data.ok) {
+          setDataAvailable(data.status !== "unavailable");
           if (typeof data.is_pro === "boolean") setUserHasPro(data.is_pro);
           if (Array.isArray(data.active_signals)) setActiveSignals(data.active_signals);
           if (Array.isArray(data.closed_signals)) setClosedSignals(data.closed_signals);
-          if (data.signals_kpis) setSignalsKpis(data.signals_kpis);
-        }
-      }
+          setSignalsKpis(data.signals_kpis || null);
+        } else setDataAvailable(false);
+      } else setDataAvailable(false);
     } catch (err) {
+      setDataAvailable(false);
       console.error("Failed to fetch fast scanner signals:", err);
     } finally {
       setLoading(false);
@@ -176,6 +179,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
   }, [market, legacyCacheKey]);
 
   useEffect(() => {
+    setDataAvailable(null);
     setActiveSignals([]);
     setClosedSignals([]);
     setSignalsKpis(null);
@@ -324,8 +328,8 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
         if (d < cutoffStr) return false;
       }
       const ret = getSignalReturn(s);
-      if (resultFilter === "win" && ret <= 0 && s.status !== "target_hit") return false;
-      if (resultFilter === "loss" && (ret >= 0 || s.status === "target_hit")) return false;
+      if (resultFilter === "win" && (!isCountedScannerOutcome(s) || ret <= 0)) return false;
+      if (resultFilter === "loss" && (!isCountedScannerOutcome(s) || ret >= 0)) return false;
       if (searchTerm.trim()) {
         const q = searchTerm.trim().toLowerCase();
         if (!s.symbol.toLowerCase().includes(q)) return false;
@@ -352,8 +356,8 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
         if (d < cutoffStr) return false;
       }
       const ret = getSignalReturn(s);
-      if (resultFilter === "win" && (s._isActive || (ret <= 0 && s.status !== "target_hit"))) return false;
-      if (resultFilter === "loss" && (s._isActive || ret >= 0 || s.status === "target_hit")) return false;
+      if (resultFilter === "win" && (s._isActive || !isCountedScannerOutcome(s) || ret <= 0)) return false;
+      if (resultFilter === "loss" && (s._isActive || !isCountedScannerOutcome(s) || ret >= 0)) return false;
       if (searchTerm.trim()) {
         const q = searchTerm.trim().toLowerCase();
         if (!s.symbol.toLowerCase().includes(q)) return false;
@@ -365,7 +369,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
 
   // Summary Stats matching Medium Swings & Short Swings:
   const summaryStats = useMemo(() => {
-    const counted = cleanClosedSignals.filter((s) => s.delivered !== false && !s.is_unverified);
+    const counted = cleanClosedSignals.filter(isCountedScannerOutcome);
     const totalClosed = counted.length;
     const wins = counted.filter((s) => getSignalReturn(s) > 0);
     const losses = counted.filter((s) => getSignalReturn(s) < 0);
@@ -373,18 +377,17 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
     const winRate = decidedCount > 0 ? (wins.length / decidedCount) * 100 : 0;
     const grossWin = wins.reduce((sum, s) => sum + Math.max(0, getSignalReturn(s)), 0);
     const grossLoss = Math.abs(losses.reduce((sum, s) => sum + Math.min(0, getSignalReturn(s)), 0));
-    const profitFactor = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? grossWin : 0);
+    const profitFactor = grossLoss > 0 ? grossWin / grossLoss : null;
 
     // Net of a realistic 0.5% round-trip slippage.
-    const netReturnOf = (s: TrackedScannerSignal) =>
-      typeof s.net_return_pct === "number" ? s.net_return_pct : getSignalReturn(s) - 0.5;
+    const netReturnOf = scannerNetRecordedReturn;
     const netWins = counted.filter((s) => netReturnOf(s) > 0);
     const netLosses = counted.filter((s) => netReturnOf(s) < 0);
     const netDecided = netWins.length + netLosses.length;
     const netWinRate = netDecided > 0 ? (netWins.length / netDecided) * 100 : 0;
     const netWinSum = netWins.reduce((sum, s) => sum + Math.max(0, netReturnOf(s)), 0);
     const netLossSum = Math.abs(netLosses.reduce((sum, s) => sum + Math.min(0, netReturnOf(s)), 0));
-    const netProfitFactor = netLossSum > 0 ? netWinSum / netLossSum : (netWinSum > 0 ? netWinSum : 0);
+    const netProfitFactor = netLossSum > 0 ? netWinSum / netLossSum : null;
     const netAvgReturn = totalClosed > 0
       ? counted.reduce((sum, s) => sum + netReturnOf(s), 0) / totalClosed
       : 0;
@@ -406,22 +409,24 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
       ? counted.reduce((sum, s) => sum + Number(s.sessions_count || 1), 0) / totalClosed
       : 0;
 
+    const canonical = signalsKpis && typeof signalsKpis.counted_closed === "number";
+    const totalCount = canonical ? signalsKpis.counted_closed! : totalClosed;
     return {
-      activeCount: cleanActiveSignals.length,
-      closedCount: totalClosed,
-      unverifiedExcluded: cleanClosedSignals.length - totalClosed,
-      winRate,
-      profitFactor,
+      activeCount: canonical ? signalsKpis.total_active : cleanActiveSignals.length,
+      closedCount: totalCount,
+      unverifiedExcluded: canonical ? Math.max(0, signalsKpis.total_closed - totalCount) : cleanClosedSignals.length - totalClosed,
+      winRate: canonical ? signalsKpis.win_rate_pct : winRate,
+      profitFactor: canonical ? signalsKpis.profit_factor : profitFactor,
       avgHoldingSessions: avgHolding,
-      topWin,
-      topSymbol,
-      grossAvgReturn,
-      netWinRate,
-      netProfitFactor,
-      netAvgReturn,
+      topWin: canonical ? signalsKpis.top_win_pct : topWin,
+      topSymbol: canonical && Math.abs(signalsKpis.top_win_pct-topWin) > 0.001 ? "" : topSymbol,
+      grossAvgReturn: canonical ? (signalsKpis.avg_return_pct ?? grossAvgReturn) : grossAvgReturn,
+      netWinRate: canonical ? (signalsKpis.net_win_rate_pct ?? netWinRate) : netWinRate,
+      netProfitFactor: canonical ? (signalsKpis.net_profit_factor ?? null) : netProfitFactor,
+      netAvgReturn: canonical ? (signalsKpis.net_avg_return_pct ?? netAvgReturn) : netAvgReturn,
       slippagePct: 0.5,
     };
-  }, [cleanActiveSignals, cleanClosedSignals, getSignalReturn]);
+  }, [cleanActiveSignals, cleanClosedSignals, getSignalReturn, signalsKpis]);
 
   // Closed signals grouped by exit_date (when they actually finished)
   const closedByExitDate = useMemo(() => {
@@ -479,14 +484,15 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
   }, [cleanActiveSignals, currentMonthStr, filterPreset]);
 
   const monthStats = useMemo(() => {
-    const total = viewedClosedSignals.length;
+    const counted = viewedClosedSignals.filter(isCountedScannerOutcome);
+    const total = counted.length;
     if (total === 0) return { total: 0, wins: 0, losses: 0, winRate: 0, netReturn: 0, bestSignal: null };
 
-    const wins = viewedClosedSignals.filter((s) => getSignalReturn(s) > 0 || s.status === "target_hit").length;
-    const losses = total - wins;
-    const winRate = (wins / total) * 100;
-    const netReturn = viewedClosedSignals.reduce((acc, s) => acc + getSignalReturn(s), 0);
-    const bestSignal = [...viewedClosedSignals].sort((a, b) => getSignalReturn(b) - getSignalReturn(a))[0] || null;
+    const wins = counted.filter((s) => scannerNetRecordedReturn(s) > 0).length;
+    const losses = counted.filter((s) => scannerNetRecordedReturn(s) < 0).length;
+    const winRate = wins + losses > 0 ? (wins / (wins + losses)) * 100 : 0;
+    const netReturn = counted.reduce((acc, s) => acc + scannerNetRecordedReturn(s), 0);
+    const bestSignal = [...counted].sort((a, b) => scannerNetRecordedReturn(b) - scannerNetRecordedReturn(a))[0] || null;
     return { total, wins, losses, winRate, netReturn, bestSignal };
   }, [viewedClosedSignals, getSignalReturn]);
 
@@ -568,7 +574,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
   const handleCopyShareCard = (sig: TrackedScannerSignal) => {
     const badge = getScannerBadge(sig.scanner_type);
     const ret = getSignalReturn(sig);
-    const retStr = ret >= 0 ? `+${ret.toFixed(2)}%` : `${ret.toFixed(2)}%`;
+    const retStr = scannerOutcomeLabel(sig, isAr) || `${ret >= 0 ? "+" : ""}${ret.toFixed(2)}%`;
     const text = [
       `🎯 إشارة رصد فني — EGX BOTS AI`,
       `💎 السهم: #${sig.symbol} (${badge.label})`,
@@ -593,13 +599,18 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
       {!loading && (
         <section aria-label={isAr ? "خلاصة النظام اللحظي" : "intraday system summary"} className="rounded-2xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950 md:hidden" dir={isAr ? "rtl" : "ltr"}>
           <p className="text-sm font-black text-black dark:text-white">
-            {activeSignals.length === 0
+            {dataAvailable === false
+              ? (isAr ? "بيانات الإشارات الحالية غير متاحة؛ لا يمكن تأكيد العدد" : "Current signal data unavailable")
+              : activeSignals.length === 0
               ? (isAr ? "لا توجد توصية نشطة حاليًا في النظام اللحظي" : "No active recommendation in the intraday system right now")
               : (isAr ? `${activeSignals.length} توصية نشطة في النظام اللحظي` : `${activeSignals.length} active intraday-system recommendations`)}
           </p>
         </section>
       )}
-            {/* ── 1. TOP NEO-BRUTALIST HEADER BANNER & COLLAPSIBLE METHODOLOGY GUIDE ── */}
+            {dataAvailable === false && <p className="text-sm font-bold text-amber-600" role="status">
+        {isAr ? "تعذر تحميل الحالة الحالية. البيانات السابقة - إن ظهرت - ليست تحديثًا مؤكدًا." : "Current state unavailable; any retained data is not a verified refresh."}
+      </p>}
+      {/* ── 1. TOP NEO-BRUTALIST HEADER BANNER & COLLAPSIBLE METHODOLOGY GUIDE ── */}
       <div className="strategy-banner border-4 border-black dark:border-white bg-[#FFE600] text-black shadow-[6px_6px_0px_#000] dark:shadow-[6px_6px_0px_#fff] overflow-hidden">
         <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-2">
@@ -798,15 +809,15 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-black dark:text-white">
-              {summaryStats.closedCount > 0 ? summaryStats.profitFactor.toFixed(2) : "—"}
+              {dataAvailable !== false && summaryStats.closedCount > 0 && summaryStats.profitFactor !== null ? summaryStats.profitFactor.toFixed(2) : "—"}
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
               {isAr ? "إجمالي أرباح الصفقات ÷ إجمالي الخسائر" : "Gross Profits ÷ Gross Losses"}
             </p>
             <p className="text-[10px] font-bold text-zinc-400 mt-0.5">
               {isAr
-                ? `صافي بعد ${summaryStats.slippagePct}% انزلاق: ${summaryStats.closedCount > 0 ? summaryStats.netProfitFactor.toFixed(2) : "—"}`
-                : `Net of ${summaryStats.slippagePct}% slippage: ${summaryStats.closedCount > 0 ? summaryStats.netProfitFactor.toFixed(2) : "—"}`}
+                ? `صافي بعد ${summaryStats.slippagePct}% انزلاق: ${dataAvailable !== false && summaryStats.closedCount > 0 && summaryStats.netProfitFactor !== null ? summaryStats.netProfitFactor.toFixed(2) : "—"}`
+                : `Net of ${summaryStats.slippagePct}% slippage: ${dataAvailable !== false && summaryStats.closedCount > 0 && summaryStats.netProfitFactor !== null ? summaryStats.netProfitFactor.toFixed(2) : "—"}`}
             </p>
           </div>
 
@@ -821,23 +832,30 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-              {summaryStats.closedCount > 0 ? `${summaryStats.winRate.toFixed(1)}%` : "—"}
+              {dataAvailable !== false && summaryStats.closedCount > 0 ? `${summaryStats.winRate.toFixed(1)}%` : "—"}
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
               {isAr
-                ? `مبني على ${summaryStats.closedCount.toLocaleString("en-US")} صفقة مُسلَّمة فعلياً`
-                : `Based on ${summaryStats.closedCount} actually delivered signals`}
+                ? `مبني على ${summaryStats.closedCount.toLocaleString("en-US")} إشارة مُسلَّمة بنتيجة مسجلة`
+                : `Based on ${summaryStats.closedCount} delivered signals with recorded outcomes`}
             </p>
             <p className="text-[10px] font-bold text-zinc-400 mt-0.5">
               {isAr
-                ? `صافي: ${summaryStats.closedCount > 0 ? `${summaryStats.netWinRate.toFixed(1)}%` : "—"} · متوسط صافي ${summaryStats.closedCount > 0 ? `${summaryStats.netAvgReturn >= 0 ? "+" : ""}${summaryStats.netAvgReturn.toFixed(2)}%` : "—"}`
-                : `Net: ${summaryStats.closedCount > 0 ? `${summaryStats.netWinRate.toFixed(1)}%` : "—"} · net avg ${summaryStats.closedCount > 0 ? `${summaryStats.netAvgReturn >= 0 ? "+" : ""}${summaryStats.netAvgReturn.toFixed(2)}%` : "—"}`}
+                ? `صافي: ${dataAvailable !== false && summaryStats.closedCount > 0 ? `${summaryStats.netWinRate.toFixed(1)}%` : "—"} · متوسط صافي ${dataAvailable !== false && summaryStats.closedCount > 0 ? `${summaryStats.netAvgReturn >= 0 ? "+" : ""}${summaryStats.netAvgReturn.toFixed(2)}%` : "—"}`
+                : `Net: ${dataAvailable !== false && summaryStats.closedCount > 0 ? `${summaryStats.netWinRate.toFixed(1)}%` : "—"} · net avg ${dataAvailable !== false && summaryStats.closedCount > 0 ? `${summaryStats.netAvgReturn >= 0 ? "+" : ""}${summaryStats.netAvgReturn.toFixed(2)}%` : "—"}`}
             </p>
+            {typeof signalsKpis?.legacy_recorded_unverified_closed === "number" && (
+              <p className="text-[10px] font-bold text-zinc-500 mt-0.5">
+                {isAr
+                  ? `رصد موثق: ${signalsKpis.verified_observed_model_closed || 0} · نتائج قديمة غير مؤكدة: ${signalsKpis.legacy_recorded_unverified_closed}. لا تمثل تنفيذًا فعليًا للعملاء.`
+                  : `Observed model outcomes: ${signalsKpis.verified_observed_model_closed || 0}; legacy unverified: ${signalsKpis.legacy_recorded_unverified_closed}. Not customer fills.`}
+              </p>
+            )}
             {summaryStats.unverifiedExcluded > 0 && (
               <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 mt-0.5">
                 {isAr
-                  ? `مستثنى: ${summaryStats.unverifiedExcluded} إشارة بلا سجل خروج مؤكد`
-                  : `Excluded: ${summaryStats.unverifiedExcluded} signals without a confirmed exit`}
+                  ? `مستثنى: ${summaryStats.unverifiedExcluded} إشارة بتسليم أو نتيجة غير مؤكدين`
+                  : `Excluded: ${summaryStats.unverifiedExcluded} signals without confirmed delivery or a countable outcome`}
               </p>
             )}
           </div>
@@ -871,7 +889,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-              {summaryStats.closedCount > 0 ? `+${summaryStats.topWin.toFixed(1)}%` : "—"}
+              {dataAvailable !== false && summaryStats.closedCount > 0 && summaryStats.topWin > 0 ? `+${summaryStats.topWin.toFixed(1)}%` : "—"}
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
               {isAr
@@ -1026,11 +1044,12 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                 <div className="md:hidden divide-y-2 divide-black dark:divide-white">
                   {currentList.map((sig: any, idx) => {
                     const isRowActive = Boolean(sig._isActive || sig.status === "active");
-                    const isLocked = isRowActive && Boolean(sig.is_locked || !userHasPro);
+                    const isLocked = Boolean(sig.is_locked || (isRowActive && !userHasPro));
                     const badge = getScannerBadge(sig.scanner_type);
                     const ret = getSignalReturn(sig);
-                    const isWin = ret > 0 || sig.status === "target_hit";
-                    const isBreakeven = ret === 0;
+                    const outcomeLabel = scannerOutcomeLabel(sig, isAr);
+                    const isWin = !outcomeLabel && ret > 0;
+                    const isBreakeven = ret === 0 || !!outcomeLabel;
 
                     const openChart = () => {
                       if (isLocked) {
@@ -1073,7 +1092,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                                 </span>
                                 {isRowActive && (
                                   <span className="px-1.5 py-0.5 border border-black bg-[#FFE600] text-black text-[9px] font-black animate-pulse">
-                                    ⚡ رصد حي
+                                    {outcomeLabel || "⚡ رصد حي"}
                                   </span>
                                 )}
                                 {!isLocked && isShariaCompliant(sig.symbol) && (
@@ -1105,7 +1124,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                                     : "bg-rose-300 text-rose-950 dark:bg-rose-500 dark:text-black"
                                 }`}
                               >
-                                {ret >= 0 ? "+" : ""}{ret.toFixed(1)}%
+                                {outcomeLabel || `${ret >= 0 ? "+" : ""}${ret.toFixed(1)}%`}
                               </span>
                             )}
                           </div>
@@ -1121,7 +1140,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                           </div>
                           <div>
                             <span className="text-[10px] text-zinc-500 block">
-                              {sig.status === "active" ? "السعر الحالي:" : "سعر الإغلاق:"}
+                              {sig.current_price_basis === "verified_daily_close_reference_not_fill" ? `إغلاق ${sig.current_price_date} (مرجعي):` : sig.status === "active" ? "السعر الحالي:" : "سعر الإغلاق:"}
                             </span>
                             <span className="font-mono font-black text-black dark:text-white">
                               {isLocked ? "•••" : `${(sig.exit_price ?? sig.current_price)?.toFixed(2)} ${currencyLabel}`}
@@ -1263,11 +1282,12 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                     <tbody className="divide-y-2 divide-black dark:divide-white">
                       {currentList.map((sig: any, idx) => {
                         const isRowActive = Boolean(sig._isActive || sig.status === "active");
-                        const isLocked = isRowActive && Boolean(sig.is_locked || !userHasPro);
+                        const isLocked = Boolean(sig.is_locked || (isRowActive && !userHasPro));
                         const badge = getScannerBadge(sig.scanner_type);
                         const ret = getSignalReturn(sig);
-                        const isWin = ret > 0 || sig.status === "target_hit";
-                        const isBreakeven = ret === 0;
+                        const outcomeLabel = scannerOutcomeLabel(sig, isAr);
+                        const isWin = !outcomeLabel && ret > 0;
+                        const isBreakeven = ret === 0 || !!outcomeLabel;
 
                         const openChart = () => {
                           if (isLocked) {
@@ -1322,7 +1342,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                                     </span>
                                     {isRowActive && (
                                       <span className="px-1.5 py-0.5 border border-black bg-[#FFE600] text-black text-[9px] font-black animate-pulse">
-                                        ⚡ رصد حي
+                                        {outcomeLabel || "⚡ رصد حي"}
                                       </span>
                                     )}
                                     {!isLocked && isShariaCompliant(sig.symbol) && (
@@ -1390,6 +1410,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                               {isLocked ? "•••" : (
                                 <>
                                   <span>{(sig.exit_price || sig.current_price)?.toFixed(2)} {currencyLabel}</span>
+                                  {sig.current_price_basis === "verified_daily_close_reference_not_fill" && <span className="block text-[10px] text-zinc-500">{sig.current_price_date} · إغلاق مرجعي</span>}
                                   {sig.exit_date && (
                                     <span className="block text-[10px] text-zinc-500 font-bold">
                                       {sig.exit_date} ({sig.exit_time || "14:15"})
@@ -1410,7 +1431,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                                     : "bg-rose-400 border-black"
                                 }`}
                               >
-                                {ret >= 0 ? `+${ret.toFixed(2)}%` : `${ret.toFixed(2)}%`}
+                                {outcomeLabel || `${ret >= 0 ? "+" : ""}${ret.toFixed(2)}%`}
                               </span>
                             </td>
 
@@ -1418,7 +1439,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                             <td className="px-4 py-4 text-center border-r border-zinc-200 dark:border-zinc-800">
                               {isRowActive ? (
                                 <span className="px-2 py-0.5 text-[10px] font-black border bg-emerald-100 text-emerald-800 border-emerald-500">
-                                  {isAr ? "إشارة نشطة 🟢" : "Active 🟢"}
+                                  {outcomeLabel || (isAr ? "إشارة نشطة 🟢" : "Active 🟢")}
                                 </span>
                               ) : (
                                 <span
@@ -1430,7 +1451,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                                       : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-400"
                                   }`}
                                 >
-                                  {sig.exit_reason || (isWin ? "تحقق المستهدف 🎯" : "إغلاق الإشارة")}
+                                  {outcomeLabel || sig.exit_reason || (isWin ? "تحقق المستهدف 🎯" : "إغلاق الإشارة")}
                                 </span>
                               )}
                             </td>
@@ -1454,7 +1475,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                                     <Link
                                       prefetch={false}
                                       href={`/stocks/${sig.symbol.toLowerCase()}`}
-                                      onClick={(e) => e.stopPropagation()}
+                                      onClick={(e: React.MouseEvent) => e.stopPropagation()}
                                       className="p-1.5 bg-zinc-100 hover:bg-zinc-200 text-black border border-black shadow-[1px_1px_0px_#000]"
                                       title={isAr ? "تحليل السهم" : "Stock"}
                                     >
@@ -1674,20 +1695,20 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
               </span>
             </div>
             <div>
-              <span className="text-[10px] font-bold text-zinc-500 uppercase block">صافي العائد المحقق</span>
+              <span className="text-[10px] font-bold text-zinc-500 uppercase block">مجموع عوائد الإشارات الصافية</span>
               <span
                 className={`text-sm sm:text-xl font-black font-mono block ${
                   monthStats.netReturn >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
                 }`}
               >
-                {monthStats.netReturn >= 0 ? "+" : ""}{monthStats.netReturn.toFixed(1)}%
+                {monthStats.total > 0 ? `${monthStats.netReturn >= 0 ? "+" : ""}${monthStats.netReturn.toFixed(1)}%` : "—"}
               </span>
             </div>
             <div>
               <span className="text-[10px] font-bold text-zinc-500 uppercase block">أفضل إشارة في الشهر</span>
               <span className="text-xs sm:text-lg font-black font-mono text-indigo-600 dark:text-indigo-400 truncate block">
                 {monthStats.bestSignal
-                  ? `${monthStats.bestSignal.symbol} (+${getSignalReturn(monthStats.bestSignal).toFixed(1)}%)`
+                  ? `${monthStats.bestSignal.symbol} (${scannerNetRecordedReturn(monthStats.bestSignal) >= 0 ? "+" : ""}${scannerNetRecordedReturn(monthStats.bestSignal).toFixed(1)}%)`
                   : "—"}
               </span>
             </div>
@@ -1719,7 +1740,8 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                   const dayCreated = allByEntryDate.get(cell.dateStr) || [];
                   const hasClosed = dayClosed.length > 0;
                   const hasCreated = dayCreated.length > 0;
-                  const netDailyPct = dayClosed.reduce((acc, s) => acc + getSignalReturn(s), 0);
+                  const netDailyPct = dayClosed.reduce((acc, s) => acc + scannerNetRecordedReturn(s), 0);
+                  const hasCounted = dayClosed.some(isCountedScannerOutcome);
                   const isToday = cell.dateStr === todayDateStr;
 
                   return (
@@ -1782,7 +1804,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                                   : "bg-rose-200 text-rose-900"
                               }`}
                             >
-                              {netDailyPct >= 0 ? "+" : ""}{netDailyPct.toFixed(1)}%
+                              {hasCounted ? `${netDailyPct >= 0 ? "+" : ""}${netDailyPct.toFixed(1)}%` : "—"}
                             </span>
                           </div>
                         ) : hasCreated ? (
@@ -1828,7 +1850,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                                   : "bg-rose-200 text-rose-950"
                               }`}
                             >
-                              {netDailyPct >= 0 ? "+" : ""}{netDailyPct.toFixed(0)}%
+                              {hasCounted ? `${netDailyPct >= 0 ? "+" : ""}${netDailyPct.toFixed(0)}%` : "—"}
                             </span>
                           </div>
                         ) : hasCreated ? (
@@ -1885,7 +1907,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                         getSignalReturn(sig) >= 0 ? "bg-emerald-300 text-black" : "bg-rose-300 text-black"
                       }`}
                     >
-                      {getSignalReturn(sig) >= 0 ? "+" : ""}{getSignalReturn(sig).toFixed(1)}%
+                      {scannerOutcomeLabel(sig, isAr) || `${getSignalReturn(sig) >= 0 ? "+" : ""}${getSignalReturn(sig).toFixed(1)}%`}
                     </span>
                   </div>
                 </div>
@@ -1978,9 +2000,10 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                     <span>{isAr ? "صفقات أُغلقت في هذه الجلسة" : "Trades Closed in this Session"}</span>
                     <span className="font-mono text-[11px] text-zinc-500">
                       {isAr ? "الصافي:" : "Net:"}{" "}
-                      <strong className={selectedDaySignals.closedSignals.reduce((acc, s) => acc + getSignalReturn(s), 0) >= 0 ? "text-emerald-600" : "text-rose-600"}>
-                        {selectedDaySignals.closedSignals.reduce((acc, s) => acc + getSignalReturn(s), 0) >= 0 ? "+" : ""}
-                        {selectedDaySignals.closedSignals.reduce((acc, s) => acc + getSignalReturn(s), 0).toFixed(2)}%
+                      <strong className={selectedDaySignals.closedSignals.reduce((acc, s) => acc + scannerNetRecordedReturn(s), 0) >= 0 ? "text-emerald-600" : "text-rose-600"}>
+                        {selectedDaySignals.closedSignals.some(isCountedScannerOutcome)
+                          ? `${selectedDaySignals.closedSignals.reduce((acc, s) => acc + scannerNetRecordedReturn(s), 0) >= 0 ? "+" : ""}${selectedDaySignals.closedSignals.reduce((acc, s) => acc + scannerNetRecordedReturn(s), 0).toFixed(2)}%`
+                          : "—"}
                       </strong>
                     </span>
                   </div>
@@ -1988,7 +2011,8 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                   <div className="space-y-2.5">
                     {selectedDaySignals.closedSignals.map((s, idx) => {
                       const ret = getSignalReturn(s);
-                      const isGain = ret > 0 || s.status === "target_hit";
+                      const outcomeLabel = scannerOutcomeLabel(s, isAr);
+                      const isGain = !outcomeLabel && ret > 0;
                       const isBreakeven = ret === 0;
                       const badge = getScannerBadge(s.scanner_type);
 
@@ -2027,7 +2051,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                                   isGain ? "bg-emerald-300 text-black" : isBreakeven ? "bg-amber-300 text-black" : "bg-rose-300 text-black"
                                 }`}
                               >
-                                {ret >= 0 ? "+" : ""}{ret.toFixed(2)}%
+                                {outcomeLabel || `${ret >= 0 ? "+" : ""}${ret.toFixed(2)}%`}
                               </span>
                               <button
                                 type="button"
@@ -2081,7 +2105,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                             <div>
                               <span className="text-[10px] text-zinc-500 block">سبب الإغلاق</span>
                               <span className="text-black dark:text-white text-[11px]">
-                                {s.exit_reason || (isGain ? "تحقق الهدف الأول 🎯" : "ضرب وقف الخسارة 🛑")}
+                                {outcomeLabel || s.exit_reason || (isGain ? "تحقق الهدف الأول 🎯" : "إغلاق الإشارة")}
                               </span>
                             </div>
                           </div>
@@ -2105,7 +2129,8 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                   <div className="space-y-2.5">
                     {selectedDaySignals.createdSignals.map((s, idx) => {
                       const ret = getSignalReturn(s);
-                      const isGain = ret > 0 || s.status === "target_hit";
+                      const outcomeLabel = scannerOutcomeLabel(s, isAr);
+                      const isGain = !outcomeLabel && ret > 0;
                       const badge = getScannerBadge(s.scanner_type);
                       const isStillActive = s.status === "active";
 
@@ -2146,7 +2171,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                                   isGain ? "bg-emerald-300 text-black" : "bg-rose-300 text-black"
                                 }`}
                               >
-                                {ret >= 0 ? "+" : ""}{ret.toFixed(2)}%
+                                {outcomeLabel || `${ret >= 0 ? "+" : ""}${ret.toFixed(2)}%`}
                               </span>
                               <button
                                 type="button"
@@ -2194,7 +2219,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                             <div>
                               <span className="text-[10px] text-zinc-500 block">الحالة الحالية</span>
                               <span className="text-black dark:text-white text-[11px]">
-                                {isStillActive ? "نشطة بالجلسة" : s.exit_reason || "أُغلقت لاحقاً"}
+                                {outcomeLabel || (isStillActive ? "نشطة بالجلسة" : s.exit_reason || "أُغلقت لاحقاً")}
                               </span>
                             </div>
                           </div>

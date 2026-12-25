@@ -2806,6 +2806,27 @@ def _load_scanner_alerts_state(market: str) -> Optional[Dict[str, Any]]:
                 return False, None
             st_row = _select_one(sb.table("bot_states").select("state").eq("bot_id", "scanner_alerts")) or {}
             st = st_row.get("state")
+            if isinstance(st, dict) and isinstance(st.get("closed_signals"), list):
+                # Correct legacy KPIs once per shared state refresh, not once per
+                # visitor. Deduplicate the same keys as the customer route.
+                from api.scanner_alerts_engine import compute_scanner_signals_kpis
+                from api.scanner_history_evidence import apply_reviewed_scanner_evidence, project_reviewed_reference_marks
+                reviewed_active, reviewed_closed = apply_reviewed_scanner_evidence(st.get("active_signals") or [], st["closed_signals"])
+                closed = {}
+                for signal in reviewed_closed:
+                    if isinstance(signal, dict) and signal.get("symbol"):
+                        key = signal.get("id") or f"{signal['symbol']}_{signal.get('entry_date')}_{signal.get('scanner_type')}_{signal.get('exit_date', '')}"
+                        closed.setdefault(key, signal)
+                closed_keys = {f"{signal['symbol']}_{signal.get('entry_date')}_{signal.get('scanner_type')}" for signal in closed.values()}
+                active = {}
+                for signal in reviewed_active:
+                    if not isinstance(signal, dict) or not signal.get("symbol") or signal.get("status") != "active":
+                        continue
+                    identity = f"{signal['symbol']}_{signal.get('entry_date')}_{signal.get('scanner_type')}"
+                    if identity not in closed_keys:
+                        active.setdefault(signal.get("id") or identity, signal)
+                st = {**st, "active_signals": project_reviewed_reference_marks(list(active.values())), "closed_signals": list(closed.values()),
+                      "signals_kpis": compute_scanner_signals_kpis(list(closed.values()), list(active.values()))}
             return True, st if isinstance(st, dict) else None
         except Exception:
             return False, None
@@ -2842,7 +2863,11 @@ def get_user_scanner_alerts(request: Request):
         except Exception:
             pass
 
-    state_data = _load_scanner_alerts_state(market) or {}
+    state_data = _load_scanner_alerts_state(market)
+    if state_data is None:
+        return JSONResponse({"ok": False, "status": "unavailable", "is_pro": is_pro,
+                             "error": "تعذر تحميل بيانات الإشارات؛ لا يمكن اعتبارها فترة بلا إشارات."},
+                            status_code=503, headers=_PRIVATE_NO_STORE)
     history = state_data.get("history") or []
     last_scan = state_data.get("last_scan")
     if isinstance(state_data.get("active_signals"), list) and (
@@ -2875,53 +2900,79 @@ def get_user_scanner_alerts(request: Request):
             active_map[k] = s
     active_signals = list(active_map.values())
 
-    cutoff_str = (datetime.now(timezone.utc) - timedelta(days=15)).strftime("%Y-%m-%d")
+    # A candidate whose publication is unconfirmed is not a customer signal.
+    # Retain it in bot_states for operations; the KPI exclusion remains visible.
+    closed_signals = [s for s in closed_signals if s.get("status") != "delivery_unconfirmed"]
 
-    if is_pro:
-        san_active = [{**s, "is_locked": False} for s in active_signals]
-        san_history = [{**h, "is_locked": False} for h in history if isinstance(h, dict)]
-    else:
-        san_active = [
-            {
-                **s,
-                "name_ar": s.get("name_ar") or s["symbol"],
-                "name_en": s.get("name_en") or s["symbol"],
-                "sector": s.get("sector") or None,
-                "entry_price": None,
-                "current_price": None,
-                "target_1": None,
-                "target_1_pct": None,
-                "target_2": None,
-                "target_2_pct": None,
-                "stop_loss": None,
-                "stop_loss_pct": None,
-                "highest_price": None,
-                "lowest_price": None,
-                "is_locked": True,
-            }
-            for s in active_signals
+    from zoneinfo import ZoneInfo
+    cutoff_str = (datetime.now(ZoneInfo("Africa/Cairo")) - timedelta(days=15)).date().isoformat()
+    def old_date(value):
+        try:
+            return datetime.fromisoformat(str(value).replace("Z", "+00:00")).date().isoformat() < cutoff_str
+        except (TypeError, ValueError):
+            return False
+
+    def public_record(s):
+        # Explicit user-facing field set: new nested operational objects (e.g.
+        # exit_dispatch, claims, recipient IDs, original audit payloads) cannot leak.
+        safe = {"id","symbol","name_ar","name_en","sector","scanner_type","entry_date","entry_time",
+                "entry_price","signal_price","max_entry_price","max_entry_pct","target_1","target_1_pct",
+                "target_2","target_2_pct","stop_loss","stop_loss_pct","current_price","highest_price",
+                "lowest_price","return_pct","net_return_pct","max_gain_pct","status","exit_price",
+                "exit_date","exit_time","exit_reason","sessions_count","max_sessions","updated_at",
+                "delivered","delivered_at","data_delay_seconds","price_as_of","price_source",
+                "distance_from_open_pct","is_extended_from_open","is_late_session","session_note",
+                "exit_mode","t1_reached","is_unverified","kpi_counted","entry_state","entry_evidence",
+                "outcome_evidence","entry_observed_at","exit_observed_at","entry_observation_price",
+                "current_price_date","current_price_basis"}
+        return {k: v for k, v in s.items() if k in safe}
+
+    def locked_record(s, index, group):
+        # Explicit allowlist: identifiers embed genuine ticker and nested fields
+        # include reference prices. Never spread the source row into free JSON.
+        return {
+            "id": f"locked_{group}_{index}", "symbol": "**", "name_ar": "إشارة متاحة لـ PRO",
+            "name_en": "PRO Signal", "scanner_type": s.get("scanner_type"),
+            "entry_date": s.get("entry_date"), "exit_date": s.get("exit_date"),
+            "status": s.get("status"), "entry_state": s.get("entry_state"),
+            "is_unverified": s.get("is_unverified"), "kpi_counted": s.get("kpi_counted"),
+            "delivered": s.get("delivered"), "return_pct": None, "net_return_pct": None,
+            "entry_price": None, "current_price": None, "exit_price": None,
+            "target_1": None, "target_2": None, "stop_loss": None,
+            "is_locked": True,
+        }
+
+    def sanitize_scan(h, index):
+        if not isinstance(h, dict):
+            return None
+        visible = is_pro or old_date(h.get("timestamp"))
+        sr = h.get("stage_results") or {}
+        result = {k: h.get(k) for k in ("timestamp", "duration_ms", "total_symbols_scanned", "alerts_dispatched",
+                    "volume_count", "breakout_count", "oversold_count", "disclosures_count", "data_delay_seconds",
+                    "provider", "price_as_of", "update_mode", "data_source")}
+        result["is_locked"] = not visible
+        safe_candidate = {"symbol","name_ar","name_en","sector","close","change_pct","r_vol","rsi_14",
+                          "price_as_of","data_delay_seconds","price_source","scanner_type"}
+        result["stage_results"] = {
+            key: [({k: v for k, v in x.items() if k in safe_candidate} if visible else
+                   locked_record(x, i, f"scan_{index}_{key}"))
+                  for i, x in enumerate(sr.get(key) or []) if isinstance(x, dict)]
+            for key in ("volume_surge", "breakout", "rsi_oversold")
+        }
+        result["stage_results"]["disclosures"] = [
+            {k:v for k,v in row.items() if k in {"id","title","symbol","published_at","source_url"}}
+            for row in sr.get("disclosures") or [] if isinstance(row, dict)
         ]
-        san_history = []
-        for h in history:
-            if not isinstance(h, dict):
-                continue
-            item_date = str(h.get("timestamp") or "").split("T")[0]
-            if item_date and item_date < cutoff_str:
-                san_history.append({**h, "is_locked": False})
-                continue
-            sr = h.get("stage_results")
-            if not sr:
-                san_history.append({**h, "is_locked": True})
-                continue
-            san_sr: Dict[str, Any] = {"disclosures": sr.get("disclosures") or []}
-            for st_key in ("volume_surge", "breakout", "rsi_oversold"):
-                san_sr[st_key] = [
-                    {**s, "name_ar": s.get("name_ar") or s.get("symbol"), "name_en": s.get("name_en") or s.get("symbol"), "sector": s.get("sector") or None, "close": None, "is_locked": True}
-                    for s in (sr.get(st_key) or [])
-                    if isinstance(s, dict)
-                ]
-            san_history.append({**h, "is_locked": True, "stage_results": san_sr})
+        return result
 
+    san_active = [dict(public_record(s), is_locked=False) if is_pro else locked_record(s, i, "active")
+                  for i, s in enumerate(active_signals)]
+    san_closed = [dict(public_record(s), is_locked=False)
+                  if is_pro or (old_date(s.get("entry_date")) and old_date(s.get("exit_date") or s.get("entry_date")))
+                  else locked_record(s, i, "closed") for i, s in enumerate(closed_signals)]
+    san_history = [v for i, h in enumerate(history) if (v := sanitize_scan(h, i)) is not None]
+    san_last_scan = sanitize_scan(last_scan, "last")
+    
     return JSONResponse(
         {
             "ok": True,
@@ -2930,9 +2981,9 @@ def get_user_scanner_alerts(request: Request):
             "telegram_chat_id": tg_chat_id,
             "preferences": prefs,
             "history": san_history,
-            "last_scan": last_scan,
+            "last_scan": san_last_scan,
             "active_signals": san_active,
-            "closed_signals": closed_signals,
+            "closed_signals": san_closed,
             "signals_kpis": signals_kpis,
         },
         headers=_PRIVATE_NO_STORE,

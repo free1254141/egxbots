@@ -90,7 +90,11 @@ def market_context(egx30_rows, egx100_rows, breadth: Dict[str, Any] | None = Non
         and not egx30.get("above_sma20")
         and metric(egx30, "return_20d_pct") <= -1.0
     )
-    advancing_pct = breadth.get("advancing_pct")
+    # Heatmap capture time alone is not evidence of breadth for today's bar.
+    # Ignore a known mismatched session instead of letting old breadth veto BUYs.
+    if breadth.get("date") and breadth.get("date") != egx30.get("date"):
+        breadth["stale"] = True
+    advancing_pct = None if breadth.get("stale") else breadth.get("advancing_pct")
     weak_breadth = advancing_pct is not None and _number(advancing_pct, 100.0) < 35.0
     breadth_confirmed_selloff = weak_breadth and same_session and (
         metric(egx30, "return_5d_pct") <= -1.5 and metric(egx100, "return_5d_pct") <= -2.0

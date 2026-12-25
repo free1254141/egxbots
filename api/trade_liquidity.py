@@ -58,7 +58,11 @@ def assess_entry_liquidity(rows, session):
 
 def candidate_liquidity(client, symbols, session):
     """Bounded current-window reads, reused across the candidate batch."""
-    symbols = list(dict.fromkeys(symbols))[:200]
+    symbols = list(dict.fromkeys(symbols))
+    # The daily scan covers the entire EGX universe; silently truncating the
+    # eligible candidate set at 200 would recreate a false negative.
+    if len(symbols) > 500:
+        raise ValueError("EGX candidate liquidity universe exceeds bounded 500-symbol limit")
     sessions = recent_sessions(session)
     history = {symbol: [] for symbol in symbols}
     for offset in range(0, len(symbols), 20):

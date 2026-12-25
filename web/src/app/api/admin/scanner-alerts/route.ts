@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { requireAdmin } from "@/lib/admin-auth";
+import { resolveHfBackendUrl } from "@/lib/hf-public-read";
 import { getSupabaseServiceClient } from "@/lib/supabase/route-data";
 import {
   getAdminConfig,
-  saveAdminConfig,
-  executeScannerEngine,
   AdminScannerConfig,
 } from "@/lib/scannerAlertsEngine";
 
@@ -13,18 +12,10 @@ export const dynamic = "force-dynamic";
 export const preferredRegion = "fra1"; // Prevent multi-region cold starts
 
 // ── GET Handler: Fetch current admin scanner config & stats ──
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
-    const supabase = await createSupabaseServerClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    // Verify session
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdmin(req);
+    if (auth instanceof Response) return auth;
 
     const serviceClient = getSupabaseServiceClient();
     const config = await getAdminConfig(serviceClient);
@@ -61,15 +52,10 @@ export async function GET() {
 // ── POST Handler: Save settings or trigger live scan now ──
 export async function POST(req: NextRequest) {
   try {
-    const supabase = await createSupabaseServerClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdmin(req);
+    if (auth instanceof Response) return auth;
+    const adminKey = process.env.ADMIN_SECRET_KEY;
+    if (!adminKey) return NextResponse.json({error: "Scanner backend credentials unavailable"}, {status: 503});
 
     const body = await req.json();
     const { action } = body;
@@ -88,27 +74,30 @@ export async function POST(req: NextRequest) {
         },
       };
 
-      await saveAdminConfig(updatedConfig, serviceClient);
-      return NextResponse.json({ ok: true, config: updatedConfig });
+      const response = await fetch(new URL("/admin/scanner/settings", resolveHfBackendUrl()), {
+        method: "POST", headers: {"Content-Type": "application/json", "x-admin-key": adminKey},
+        body: JSON.stringify({ is_active: updatedConfig.is_active, interval_minutes: updatedConfig.interval_minutes,
+          market_hours_only: updatedConfig.market_hours_only, scanners_enabled: updatedConfig.scanners_enabled }),
+        cache: "no-store", signal: AbortSignal.timeout(18000), redirect: "error",
+      });
+      if (!response.ok) return NextResponse.json({error:"Scanner settings not saved"}, {status:response.status});
+      return NextResponse.json({ok:true, config: await getAdminConfig(serviceClient)});
     }
 
     if (action === "run_scan_now") {
-      const engineResult = await executeScannerEngine({
-        trigger: `Manual (${user.email || "Admin"})`,
-        forceMarketHours: true, // Allow manual test run anytime from Admin UI
-        forceDispatch: body.force_dispatch !== undefined ? Boolean(body.force_dispatch) : true,
-      });
-
+      const target = new URL("/admin/scanner/trigger-now", resolveHfBackendUrl());
+      target.searchParams.set("force", "true");
+      target.searchParams.set("force_dispatch", String(body.force_dispatch === true));
+      const response = await fetch(target, {method:"POST", headers:{"x-admin-key":adminKey},
+        cache:"no-store", signal:AbortSignal.timeout(55000), redirect:"error"});
+      const result = await response.json();
+      if (!response.ok || !result.ok || result.skipped) {
+        return NextResponse.json({error:result.reason || result.error || "Scan did not run"}, {status:409});
+      }
+      const engineResult = result.data || result;
       const updated = await getAdminConfig(serviceClient);
-
-      return NextResponse.json({
-        ok: true,
-        scan_result: updated.last_scan,
-        duration_ms: engineResult.duration_ms,
-        symbols_scanned: engineResult.total_scanned,
-        alerts_dispatched: engineResult.alerts_dispatched,
-        fresh_matches: engineResult.fresh_matches,
-      });
+      return NextResponse.json({ok:true, scan_result:updated.last_scan, duration_ms:engineResult.duration_ms,
+        alerts_dispatched:engineResult.alerts_dispatched, fresh_matches:engineResult.matches});
     }
 
     return NextResponse.json({ error: "Invalid action" }, { status: 400 });

@@ -141,6 +141,7 @@ FILES_TO_SYNC = [
     "api/short_swings_daily.py",
     "api/short_swings_engine.py",
     "api/scanner_alerts_engine.py",
+    "api/scanner_history_evidence.py",
     "api/stock_scoring.py",
     "api/saudi_scanner_alerts_engine.py",
     "api/scanner_alerts_scheduler.py",

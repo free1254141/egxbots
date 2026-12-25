@@ -10,7 +10,7 @@ from api.perf_utils import (
     resolve_request_market,
     resolve_verified_viewer,
 )
-from api.short_swings_engine import get_cached_short_swings, compute_short_swings
+from api.short_swings_engine import get_cached_short_swings, compute_short_swings, classify_egx_display_snapshot
 
 router = APIRouter(prefix="/api/short-swings", tags=["Short Swings"])
 
@@ -107,8 +107,23 @@ def get_short_swings(
     if mkt_norm == "tasi":
         data = _get_saudi_short_swings(refresh=refresh)
     else:
-        data = compute_short_swings() if refresh else get_cached_short_swings()
-    cutoff_date = (dt.date.today() - dt.timedelta(days=15)).strftime("%Y-%m-%d")
+        data = classify_egx_display_snapshot(compute_short_swings(persist=False)) if refresh else get_cached_short_swings()
+    from zoneinfo import ZoneInfo
+    cutoff_date = (dt.datetime.now(ZoneInfo("Africa/Cairo")).date() - dt.timedelta(days=15)).isoformat()
+    metadata = {k: data.get(k) for k in ("display_freshness", "expected_session", "performance_basis",
+                "historical_simulation_kpis", "published_signal_kpis", "legacy_mixed_kpis")}
+    health = data.get("data_health")
+    if isinstance(health, dict):
+        metadata["data_health"] = {k: health.get(k) for k in ("policy","status","reason","tail_end",
+                                                              "calendar_sessions","current_live_symbols")}
+    def should_lock(entry_date, pending):
+        if pending:
+            return True
+        try:
+            parsed = dt.date.fromisoformat(str(entry_date))
+        except (TypeError, ValueError):
+            return True
+        return parsed.isoformat() >= cutoff_date
 
     if not is_pro:
         # Active trades: lock only the ones whose entry_date is within the last 15 days or is_pending_entry for tomorrow
@@ -116,14 +131,14 @@ def get_short_swings(
         for t in data.get("active_trades", []):
             entry_date = t.get("entry_date", "")
             is_pending = bool(t.get("is_pending_entry"))
-            is_recent = is_pending or bool(entry_date and entry_date >= cutoff_date)
+            is_recent = should_lock(entry_date, is_pending)
             if is_recent:
                 sym = t.get("symbol", "")
                 masked_active.append({
                     # signal_id is derived from the real ticker/date and is
                     # therefore sensitive just like the ticker itself.
                     "signal_id": None,
-                    "symbol": (sym[:2] + "**") if len(sym) > 2 else "**",
+                    "symbol": "**",
                     "name_ar": "سهم قيادي مشفر (متاح لـ PRO)",
                     "name_en": "PRO Signal",
                     "sector": t.get("sector", "عام"),
@@ -135,9 +150,10 @@ def get_short_swings(
                     "trailing_stop": None,
                     "stop_loss": None,
                     "ema10_trend": None,
-                    "return_pct": t.get("return_pct", 0.0),
+                    "return_pct": None,
                     "is_breakeven_protected": t.get("is_breakeven_protected", False),
-                    "max_gain_pct": t.get("max_gain_pct", 0.0),
+                    "max_gain_pct": None,
+                    "published": t.get("published") is True,
                     "trigger_type": "صفقة زخم وليدة مشفرة",
                     "status": t.get("status"),
                     "is_pending_entry": is_pending,
@@ -149,7 +165,8 @@ def get_short_swings(
         unmasked_closed = [{**t, "is_locked": False} for t in data.get("closed_trades", [])]
 
         return {
-            "status": data.get("status", "ok"),
+            **metadata,
+            "status": data.get("status", "unavailable"),
             "is_pro": False,
             "kpis": data.get("kpis", {}),
             "active_trades": masked_active,
@@ -169,7 +186,8 @@ def get_short_swings(
     unmasked_active = [{**t, "is_locked": False} for t in data.get("active_trades", [])]
 
     return {
-        "status": data.get("status", "ok"),
+        **metadata,
+        "status": data.get("status", "unavailable"),
         "is_pro": True,
         "kpis": data.get("kpis", {}),
         "active_trades": unmasked_active,

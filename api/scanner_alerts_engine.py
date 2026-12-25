@@ -18,6 +18,9 @@ from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from typing import Dict, Any, List, Optional, Tuple, Set
 import hashlib
+import uuid
+from copy import deepcopy
+from urllib.parse import urlencode
 
 from api.agentic_chat.intraday_volume import resolve_intraday_r_vol
 from api.recommendation_policy import (
@@ -49,6 +52,12 @@ DEFAULT_FREE_CHANNEL_CHAT_ID = "-1002083067817_153"
 TV_PROVIDER = "tradingview_screener"
 TV_DATA_DELAY_SECONDS = 900
 TV_PRICE_SOURCE = "tradingview_delayed_900"
+EGX_SESSION_OPEN_MIN = 10 * 60
+EGX_SESSION_CLOSE_MIN = 14 * 60 + 30
+# Drain the delayed closing feed with one extra scan interval.
+EGX_OBSERVATION_DRAIN_MIN = EGX_SESSION_CLOSE_MIN + 20
+MAX_OBSERVATION_EXTRA_LAG_SECONDS = 10 * 60
+OBSERVATION_EVIDENCE_VERSION = "egx_provider_observation_v1"
 
 # Execution realism: entries are published at the signal price but the user cannot
 # reliably fill there. 0.5% covers the observed bid/ask + reaction slippage, and it
@@ -148,9 +157,11 @@ def get_cairo_now():
     now_cairo = datetime.now(CAIRO_TZ)
     day = now_cairo.weekday()  # Mon=0, Tue=1, Wed=2, Thu=3, Fri=4, Sat=5, Sun=6
     # EGX trading days: Sun(6), Mon(0), Tue(1), Wed(2), Thu(3)
-    is_trading_day = day in {6, 0, 1, 2, 3}
+    from api.egx_trading_calendar import is_egx_session
+    is_trading_day = is_egx_session(now_cairo)
     total_min = now_cairo.hour * 60 + now_cairo.minute
-    is_trading_hours = is_trading_day and (600 <= total_min <= 875)  # 10:00 to 14:35
+    is_trading_hours = is_trading_day and (EGX_SESSION_OPEN_MIN <= total_min <= EGX_SESSION_CLOSE_MIN)
+    is_observation_window = is_trading_day and (EGX_SESSION_OPEN_MIN <= total_min <= EGX_OBSERVATION_DRAIN_MIN)
     time_str = now_cairo.strftime("%H:%M")
     date_str = now_cairo.strftime("%Y-%m-%d")
     return {
@@ -159,6 +170,7 @@ def get_cairo_now():
         "minute": now_cairo.minute,
         "is_trading_day": is_trading_day,
         "is_trading_hours": is_trading_hours,
+        "is_observation_window": is_observation_window,
         "time_str": time_str,
         "date_str": date_str,
     }
@@ -214,6 +226,93 @@ def supabase_upsert(table: str, payload: Dict[str, Any], on_conflict: str = "bot
         logger.warning(f"[SCANNER_PY] UPSERT {table} failed: {e}")
         return False
 
+# Same-row compare-and-set checkpoint: unlike an upsert, the write succeeds
+# only against the exact revision read, including cross-process contenders.
+# The lease is persisted beside scanner state so a crashed worker cannot
+# overwrite a newer owner's state or send a second claim.
+SCANNER_LEASE_SECONDS = 300
+SCANNER_LEASE_KEY = "_scanner_write_lease"
+
+def _cas_scanner_state(expected, state):
+    url, key = get_supabase_config()
+    if not url or not key:
+        return None
+    revision = datetime.now(timezone.utc).isoformat()
+    body = {"bot_id": BOT_STATE_KEY, "state": state, "updated_at": revision}
+    headers = {"apikey": key, "Authorization": f"Bearer {key}",
+               "Content-Type": "application/json", "Prefer": "return=representation"}
+    if expected is None:
+        method = "POST"
+        endpoint = "bot_states?on_conflict=bot_id"
+        headers["Prefer"] += ",resolution=ignore-duplicates"
+    else:
+        if "updated_at" not in expected:
+            return None
+        method = "PATCH"
+        old = expected["updated_at"]
+        endpoint = "bot_states?" + urlencode({"bot_id": f"eq.{BOT_STATE_KEY}",
+                                               "updated_at": f"eq.{old}" if old else "is.null"})
+    req = urllib.request.Request(f"{url}/rest/v1/{endpoint}",
+        data=json.dumps(body).encode("utf-8"), method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        if isinstance(rows, list) and len(rows) == 1:
+            returned = rows[0]
+            if returned.get("bot_id") == BOT_STATE_KEY and returned.get("state") == state and returned.get("updated_at"):
+                return returned
+    except Exception as exc:
+        logger.warning("[SCANNER_CAS] write unconfirmed: %s", type(exc).__name__)
+    return None
+
+
+class _ScannerStateLease:
+    def __init__(self, row):
+        self.row = row
+        self.owner = uuid.uuid4().hex
+        self.deadline = None
+        self.owned = False
+
+    def acquire(self):
+        state = dict((self.row or {}).get("state") or {})
+        current = state.get(SCANNER_LEASE_KEY)
+        now = datetime.now(timezone.utc)
+        if current:
+            deadline = _parse_observation_time(current.get("expires_at")) if isinstance(current, dict) else None
+            if not deadline or deadline > now:
+                return False
+        return self._write(state)
+
+    def _write(self, state, release=False):
+        now = datetime.now(timezone.utc)
+        if self.owned and (not self.deadline or now >= self.deadline):
+            self.owned = False
+            return False
+        candidate = dict(state)
+        expiry = now + timedelta(seconds=SCANNER_LEASE_SECONDS)
+        if release:
+            candidate.pop(SCANNER_LEASE_KEY, None)
+        else:
+            candidate[SCANNER_LEASE_KEY] = {"owner": self.owner, "expires_at": expiry.isoformat()}
+        saved = _cas_scanner_state(self.row, candidate)
+        if saved is None:
+            self.owned = False
+            return False
+        self.row = saved
+        self.deadline = expiry
+        self.owned = not release
+        return True
+
+    def save(self, state):
+        return self.owned and self._write(state)
+
+    def release(self):
+        # Use the last VERIFIED state, never a stale caller snapshot.
+        if self.owned:
+            return self._write(self.row.get("state") or {}, release=True)
+        return False
+
+
 def supabase_rpc(func_name: str, payload: Dict[str, Any], timeout: int = 15) -> Optional[Any]:
     url, key = get_supabase_config()
     if not url or not key:
@@ -245,18 +344,21 @@ def acquire_dispatch_slot(
     symbols: List[str],
     category: str = "intraday_scan",
     cooldown_seconds: int = 300,
-    force_bypass: bool = False
+    force_bypass: bool = False,
+    identity_keys: Optional[List[str]] = None,
+    require_lock: bool = False,
 ) -> Tuple[bool, Optional[str]]:
     """
     Guarantees idempotency and prevents duplicate alerts at database level.
     Rejects duplicate batch hashes and enforces a 5-minute cooldown.
     """
-    if force_bypass:
+    if force_bypass and not require_lock:
         return True, None
     try:
         clean_chat = str(chat_id).strip().split("_")[0]
         sorted_syms = sorted(list(set([str(s).upper() for s in symbols])))
-        batch_raw = f"{clean_chat}_{date_str}_{category}_{','.join(sorted_syms)}"
+        identity = sorted(set(str(x) for x in identity_keys)) if identity_keys else sorted_syms
+        batch_raw = f"{clean_chat}_{date_str}_{category}_{','.join(identity)}"
         batch_hash = hashlib.sha256(batch_raw.encode("utf-8")).hexdigest()[:16]
         res = supabase_rpc("acquire_scanner_dispatch_lock", {
             "p_chat_id": clean_chat,
@@ -269,13 +371,14 @@ def acquire_dispatch_slot(
         })
         if res and isinstance(res, dict):
             if res.get("allowed") is True:
-                return True, res.get("dispatch_id")
+                dispatch_id = res.get("dispatch_id")
+                return (bool(dispatch_id) or not require_lock), dispatch_id
             else:
                 logger.info(f"[SCANNER_LOCK] Blocked duplicate dispatch: {res.get('reason')} (cat={category}, syms={sorted_syms})")
                 return False, None
     except Exception as e:
         logger.warning(f"[SCANNER_LOCK] acquire_dispatch_slot error: {e}")
-    return True, None
+    return (False, None) if require_lock else (True, None)
 
 
 def confirm_dispatch_slot(dispatch_id: Optional[str], message_id: Optional[int]):
@@ -333,10 +436,50 @@ def _mirror_scanner_alert_push(chat_id: str, text: str, service_type: str = "sca
         pass
 
 
-def send_telegram_alert(chat_id: str, text: str, timeout: int = 15, *, push_service_type: str = "scanner_alert") -> Any:
+def send_telegram_alert(chat_id: str, text: str, timeout: int = 15, *, push_service_type: str = "scanner_alert", single_attempt: bool = False) -> Any:
     """Send a Telegram message. Returns True on success, the real message id when the
     provider returns one, and False on failure. Callers must use `_message_id_of`."""
     if not chat_id:
+        return False
+
+    if single_attempt:
+        # A timeout can occur after Telegram accepted a send. Never fall back
+        # to another relay in that case; the caller retains the exact ID claim.
+        token = os.getenv("ARTORO_AI_BOT") or os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN")
+        if not token:
+            return False
+        target = str(chat_id).strip()
+        thread_id = None
+        if "_" in target and not target.startswith("@"):
+            target, raw_thread = target.split("_", 1)
+            try:
+                thread_id = int(raw_thread)
+            except ValueError:
+                return False
+        base = (os.getenv("TELEGRAM_RELAY_URL") or "https://api.telegram.org").rstrip("/")
+        payload = {"chat_id": int(target) if target.lstrip("-").isdigit() else target,
+                   "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
+        if thread_id is not None:
+            payload["message_thread_id"] = thread_id
+        try:
+            response = requests.post(f"{base}/bot{token}/sendMessage", json=payload, timeout=timeout)
+            result = response.json()
+            # Only an explicit Telegram parse rejection permits a safe plain-text retry.
+            desc = str(result.get("description") or "").lower()
+            if response.status_code == 400 and result.get("ok") is False and (
+                "can't parse" in desc or "parse_mode" in desc or "entities" in desc
+            ):
+                payload.pop("parse_mode", None)
+                payload["text"] = re.sub(r"<[^>]+>", "", text)
+                response = requests.post(f"{base}/bot{token}/sendMessage", json=payload, timeout=timeout)
+                result = response.json()
+            if response.status_code == 200 and result.get("ok") is True:
+                msg_id = _message_id_of((result.get("result") or {}).get("message_id"))
+                if msg_id:
+                    _mirror_scanner_alert_push(chat_id, text, push_service_type)
+                    return msg_id
+        except Exception as exc:
+            logger.warning("[SCANNER_PY] Single-attempt delivery unconfirmed (%s); no fallback", type(exc).__name__)
         return False
 
     # 1. First attempt: use established TelegramBot singleton bridge with reliable Supabase Relay
@@ -809,6 +952,7 @@ def step_scanner_lifecycle(
     price_source: str = "unknown",
     assume_delivered: bool = False,
     late_signal_cutoff: str = LATE_SIGNAL_CUTOFF,
+    strict_observations: bool = False,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Advance tracked scanner signals using exchange-calibrated breakeven, target, stop, and expiry rules."""
     is_saudi = _is_saudi_exchange(exchange)
@@ -820,6 +964,120 @@ def step_scanner_lifecycle(
     for sig in current_active:
         sym = sig.get("symbol", "")
         p = latest_by_symbol.get(sym)
+        observation = None
+        cursor = None
+        new_observation_session = False
+        observed_event_time = action_time
+        if strict_observations:
+            clock = _parse_observation_time(now_iso)
+            observation = _valid_egx_observation(p or {}, clock) if clock else None
+            cursor = _parse_observation_time(sig.get("last_observation_at"))
+            if observation is None or sig.get("delivered") is not True or (cursor is not None and observation < cursor):
+                # No fresh provider evidence: do not change extrema, stops,
+                # sessions, prices, expire or issue an exit.
+                # No invented fill when the horizon is due: flag missing evidence.
+                if sig.get("delivered") is True and sig.get("entry_state") != "pending_observation" and clock:
+                    from api.egx_trading_calendar import is_egx_session
+                    try:
+                        day = datetime.fromisoformat(str(sig.get("entry_observation_session") or sig.get("entry_date"))).date()
+                        today = clock.astimezone(CAIRO_TZ).date()
+                        elapsed = sum(is_egx_session(day + timedelta(days=i)) for i in range(max(0,(today-day).days)+1))
+                        if elapsed >= int(sig.get("max_sessions", 5)) and clock.astimezone(CAIRO_TZ).hour*60+clock.astimezone(CAIRO_TZ).minute >= EGX_SESSION_CLOSE_MIN:
+                            sig = {**sig, "expiry_evidence": "pending_valid_terminal_observation"}
+                    except (TypeError, ValueError):
+                        pass
+                still_active_signals.append(sig)
+                continue
+            observed_event_time = observation.astimezone(CAIRO_TZ).strftime("%H:%M")
+            obs_session = observation.astimezone(CAIRO_TZ).date().isoformat()
+            try:
+                prior_entry_day = datetime.fromisoformat(str(sig.get("entry_date"))).date()
+                if prior_entry_day.isoformat() > obs_session:
+                    raise ValueError("future entry date")
+            except (TypeError, ValueError):
+                still_active_signals.append(sig)
+                continue
+            new_observation_session = bool(cursor and cursor.astimezone(CAIRO_TZ).date().isoformat() != obs_session)
+            repeated_observation = bool(cursor and cursor == observation)
+            if repeated_observation:
+                # A previously validated terminal quote can establish horizon
+                # expiration after the delay drain; don't re-evaluate extrema.
+                local_clock = clock.astimezone(CAIRO_TZ)
+                local_obs = observation.astimezone(CAIRO_TZ)
+                if (sig.get("entry_state") != "pending_observation"
+                    and int(sig.get("sessions_count", 1)) >= int(sig.get("max_sessions", TREND_MAX_SESSIONS if sig.get("exit_mode") == "runner" else 5))
+                    and _safe_finite_float(p.get("close")) == _safe_finite_float(sig.get("current_price"))
+                    and local_clock.hour * 60 + local_clock.minute >= EGX_SESSION_CLOSE_MIN + 15
+                    and local_obs.hour * 60 + local_obs.minute >= EGX_SESSION_CLOSE_MIN - 5):
+                    ref = float(sig.get("entry_price") or 0)
+                    quote = float(p["close"])
+                    ret = round((quote/ref-1)*100, 2)
+                    expired = {**sig, "status": "target_hit" if ret > 0 else "expired",
+                        "exit_date": obs_session, "exit_time": observed_event_time,
+                        "exit_price": quote, "return_pct": ret, "net_return_pct": round(ret-SLIPPAGE_PCT,2),
+                        "expiry_evidence": "observed_terminal_quote_after_delay_not_official_close",
+                        "exit_reason": "انتهاء مدة الاحتفاظ عند آخر سعر مرصود قرب الإغلاق",
+                        "outcome_evidence": "provider_observed_model_exit_not_actual_fill",
+                        "exit_observed_at": observation.isoformat(), "exit_recorded_at": now_iso,
+                        "exit_observation_quote": quote}
+                    if sig.get("entry_state") != "reference_eligible":
+                        expired["entry_evidence"] = "legacy_reference_entry_unverified"
+                    (hit_target_signals if ret > 0 else stopped_out_signals).append(expired)
+                    current_closed.insert(0, expired)
+                else:
+                    still_active_signals.append(sig)
+                continue
+            if sig.get("entry_state") == "pending_observation":
+                notified = _parse_observation_time(sig.get("delivered_at"))
+                if notified is None or observation <= notified or (
+                    sig.get("is_late_session") and obs_session <= str(sig.get("entry_date"))
+                ):
+                    still_active_signals.append(sig)
+                    continue
+                # The threshold is a reference price, not a brokerage fill.
+                # Do not consume extrema from before entry eligibility.
+                ref = float(sig.get("entry_price") or 0)
+                quote = float(p.get("close") or 0)
+                planned_session = str(sig.get("entry_date") or obs_session)
+                if sig.get("is_late_session"):
+                    from api.egx_trading_calendar import next_egx_session, EGX_SESSION_CLOSE
+                    signal_day = datetime.combine(datetime.fromisoformat(planned_session).date(), EGX_SESSION_CLOSE, tzinfo=CAIRO_TZ)
+                    planned_session = next_egx_session(signal_day).isoformat()
+                cap = float(sig.get("max_entry_price") or ref)
+                pending_result = dict(sig)
+                pending_result.update({
+                    "entry_observation_price": quote,
+                    "entry_observed_at": observation.isoformat(),
+                    "entry_observation_session": obs_session,
+                    "last_observation_at": observation.isoformat(),
+                    "last_observation_session": obs_session,
+                    "session_observed_high": float(p["high"]),
+                    "session_observed_low": float(p["low"]),
+                    "causal_highest_price": quote,
+                    "current_price": quote,
+                    "updated_at": now_iso,
+                })
+                if obs_session != planned_session or quote > cap or quote <= float(sig.get("stop_loss") or 0):
+                    pending_result.update({
+                        "status": "cancelled", "entry_state": "not_eligible",
+                        "exit_date": obs_session, "exit_time": observed_event_time,
+                        "exit_observed_at": observation.isoformat(), "exit_recorded_at": now_iso,
+                        "exit_price": None, "return_pct": None, "net_return_pct": None,
+                        "exit_reason": "لم يُرصد سعر دخول مؤهل بعد نشر الإشارة",
+                        "outcome_evidence": "no_eligible_entry_observed", "kpi_counted": False,
+                    })
+                    current_closed.insert(0, pending_result)
+                else:
+                    pending_result.update({
+                        "entry_state": "reference_eligible",
+                        "sessions_count": 1,
+                        "entry_evidence": "post_publication_provider_quote_not_actual_fill",
+                        "return_pct": round(((quote - ref) / ref)*100, 2),
+                        "net_return_pct": round(((quote - ref) / ref)*100 - SLIPPAGE_PCT, 2),
+                        "highest_price": max(ref, quote), "lowest_price": min(ref, quote),
+                    })
+                    still_active_signals.append(pending_result)
+                continue
         curr_price = (
             float(p.get("close", sig.get("current_price", sig.get("entry_price", 0.0))))
             if p
@@ -834,8 +1092,31 @@ def step_scanner_lifecycle(
         use_daily_ohlc = bool(p and is_price_current and not (intraday_live and same_entry_day))
         bar_high = max(float(p.get("high", curr_price)), curr_price) if use_daily_ohlc else curr_price
         bar_low = min(float(p.get("low", curr_price)), curr_price) if use_daily_ohlc else curr_price
+        if strict_observations:
+            # A daily snapshot's extrema include earlier observations. On first
+            # valid observation after rollout / eligibility only its close is usable.
+            # On a new observed session the entire elapsed session range is causal
+            # for a position already eligible in the previous session.
+            use_daily_ohlc = new_observation_session
+            bar_high = bar_low = curr_price
+            if new_observation_session:
+                bar_high = max(float(p["high"]), curr_price)
+                bar_low = min(float(p["low"]), curr_price)
+            elif cursor is not None:
+                old_h = _safe_finite_float(sig.get("session_observed_high"))
+                old_l = _safe_finite_float(sig.get("session_observed_low"))
+                if old_h is not None and float(p["high"]) > old_h:
+                    bar_high = max(float(p["high"]), curr_price)
+                if old_l is not None and float(p["low"]) < old_l:
+                    bar_low = min(float(p["low"]), curr_price)
 
         prev_highest = float(sig.get("highest_price") or sig.get("entry_price") or curr_price)
+        # Do not newly arm a stop using historical extrema lacking provenance.
+        causal_prev_highest = (
+            float(sig.get("causal_highest_price") or sig.get("entry_price") or curr_price)
+            if strict_observations else prev_highest
+        )
+        causal_highest = max(causal_prev_highest, bar_high)
         highest_price = max(prev_highest, bar_high)
         lowest_price = min(float(sig.get("lowest_price") or sig.get("entry_price") or curr_price), bar_low)
         entry_price = float(sig.get("entry_price") or curr_price or 1.0)
@@ -848,6 +1129,28 @@ def step_scanner_lifecycle(
             elapsed_sessions = count_elapsed_sessions(sig.get("entry_date", action_date), action_date)
             elapsed_sessions = max(int(sig.get("sessions_count", 1)), elapsed_sessions)
 
+        if strict_observations:
+            observed_local = observation.astimezone(CAIRO_TZ)
+            from api.egx_trading_calendar import is_egx_session
+            start_session = datetime.fromisoformat(str(sig.get("entry_observation_session") or entry_date or action_date)).date()
+            elapsed_sessions = sum(
+                is_egx_session(start_session + timedelta(days=d))
+                for d in range(max(0, (observed_local.date() - start_session).days) + 1)
+            ) or 1
+            max_sessions = int(sig.get("max_sessions", TREND_MAX_SESSIONS if sig.get("exit_mode") == "runner" else 5))
+            wall_local = clock.astimezone(CAIRO_TZ)
+            obs_minutes = observed_local.hour * 60 + observed_local.minute
+            wall_minutes = wall_local.hour * 60 + wall_local.minute
+            expiry_basis = None
+            if obs_minutes >= EGX_SESSION_CLOSE_MIN:
+                expiry_basis = "observed_session_close_quote"
+            elif obs_minutes >= EGX_SESSION_CLOSE_MIN - 5 and wall_minutes >= EGX_SESSION_CLOSE_MIN + 15:
+                expiry_basis = "observed_terminal_quote_after_delay_not_official_close"
+            elif elapsed_sessions > max_sessions:
+                expiry_basis = "first_valid_later_session_quote_after_missing_terminal_observation"
+            expiry_observed = bool(expiry_basis)
+        else:
+            expiry_observed = True
         updated_sig = dict(sig)
         updated_sig.update({
             "current_price": curr_price,
@@ -859,6 +1162,15 @@ def step_scanner_lifecycle(
             "sessions_count": elapsed_sessions,
             "updated_at": now_iso,
         })
+        if strict_observations:
+            updated_sig.update({
+                "last_observation_at": observation.isoformat(),
+                "last_observation_session": observation.astimezone(CAIRO_TZ).date().isoformat(),
+                "session_observed_high": max(float(p["high"]), float(sig.get("session_observed_high") or p["high"])) if cursor and not new_observation_session else float(p["high"]),
+                "session_observed_low": min(float(p["low"]), float(sig.get("session_observed_low") or p["low"])) if cursor and not new_observation_session else float(p["low"]),
+                "causal_highest_price": causal_highest,
+                "observation_evidence_version": OBSERVATION_EVIDENCE_VERSION,
+            })
 
         bar_open_raw = float(p.get("open") or 0.0) if (p and use_daily_ohlc) else 0.0
         prior_ref = float(sig.get("current_price") or entry_price)
@@ -897,6 +1209,10 @@ def step_scanner_lifecycle(
                 new_t2 = round(old_t2 * factor, decimals)
 
                 highest_price = max(prev_highest, bar_high)
+                causal_prev_highest = round(causal_prev_highest * factor, decimals)
+                causal_highest = max(causal_prev_highest, bar_high)
+                if strict_observations:
+                    updated_sig["causal_highest_price"] = causal_highest
                 lowest_price = min(lowest_prev, bar_low)
                 return_pct = round(((curr_price - entry_price) / entry_price) * 100, 2)
                 max_gain_pct = round(((highest_price - entry_price) / entry_price) * 100, 2)
@@ -933,13 +1249,13 @@ def step_scanner_lifecycle(
                 frozen["sessions_count"] = elapsed_sessions
                 frozen["updated_at"] = now_iso
                 frozen["unconfirmed_gap_date"] = action_date
-                if elapsed_sessions >= max_s:
+                if elapsed_sessions >= max_s and not strict_observations:
                     frozen.update({
                         "status": "expired",
                         "exit_price": curr_price,
                         "return_pct": return_pct,
                         "exit_date": action_date,
-                        "exit_time": action_time,
+                        "exit_time": observed_event_time,
                         "exit_reason": f"انتهاء مدة الاحتفاظ ({max_s} جلسات) بعد فجوة سعرية غير مؤكدة ⏱️",
                     })
                     current_closed.insert(0, frozen)
@@ -961,14 +1277,14 @@ def step_scanner_lifecycle(
             else entry_price
         )
         strict_causal_be = causal_be_prev_only or intraday_live
-        be_reference_high = prev_highest if strict_causal_be else highest_price
+        be_reference_high = causal_prev_highest if strict_causal_be else highest_price
         has_breakeven = be_reference_high >= entry_price * 1.025
         effective_stop = max(float(sig.get("stop_loss", 0.0)), be_stop_floor) if has_breakeven else float(sig.get("stop_loss", 0.0))
 
-        if highest_price >= entry_price * 1.025 and (not strict_causal_be or has_breakeven):
+        if causal_highest >= entry_price * 1.025 and (not strict_causal_be or has_breakeven):
             updated_sig["stop_loss"] = max(float(sig.get("stop_loss", 0.0)), be_stop_floor)
             updated_sig["stop_loss_pct"] = 0.0
-        elif strict_causal_be and highest_price >= entry_price * 1.025:
+        elif strict_causal_be and causal_highest >= entry_price * 1.025:
             # Arm for the next tick/session once today survives without stopping out
             updated_sig["be_armed_next"] = True
 
@@ -982,20 +1298,20 @@ def step_scanner_lifecycle(
             if use_daily_ohlc and bar_open > 0 and bar_open <= effective_stop:
                 exit_price = round(min(bar_open, effective_stop), 3 if entry_price < 20 else 2)
             else:
-                exit_price = effective_stop
+                exit_price = min(effective_stop, curr_price) if strict_observations else effective_stop
             realized_return = round(((exit_price - entry_price) / entry_price) * 100, 2)
-            is_be = has_breakeven and (exit_price >= entry_price)
+            is_be = (has_breakeven or (strict_observations and effective_stop >= entry_price)) and (exit_price >= entry_price)
             is_flat_be = is_be and (realized_return <= 0.0)
             sig_patch = {
                 "status": "breakeven" if is_flat_be else ("target_hit" if is_be else "stopped_out"),
                 "exit_price": exit_price,
                 "return_pct": realized_return,
                 "exit_date": action_date,
-                "exit_time": action_time,
+                "exit_time": observed_event_time,
                 "exit_reason": (
-                    "خروج آمن بتفعيل وقف التعادل 🛡️"
+                    "خروج مرجعي بتفعيل وقف التعادل 🛡️"
                     if is_flat_be
-                    else ("حماية الأرباح / تفعيل وقف التعادل 🛡️" if is_be else "ضرب وقف الخسارة 🛑")
+                    else ("حماية الأرباح / تفعيل وقف التعادل 🛡️" if is_be else ("رصد تجاوز وقف الخسارة 🛑" if strict_observations else "ضرب وقف الخسارة 🛑"))
                 ),
             }
             if is_be:
@@ -1009,9 +1325,11 @@ def step_scanner_lifecycle(
         elif is_runner:
             # Ride the trend: T1 is a capital-protection trigger, not an exit.
             ema_ref = 0.0
-            if p:
+            if p and (not strict_observations or p.get("has_prior_indicators") is not False):
                 ema_ref = float(p.get("ema_10") or 0.0) or float(p.get("ema_20") or 0.0)
-            t1_reached = bool(sig.get("t1_reached")) or highest_price >= target_1
+            if strict_observations:
+                updated_sig["ema_trail_evidence"] = "available" if ema_ref > 0 else "missing_valid_indicator_baseline"
+            t1_reached = bool(sig.get("t1_reached")) or causal_highest >= target_1
             if t1_reached:
                 updated_sig["t1_reached"] = True
                 updated_sig["stop_loss"] = max(float(updated_sig.get("stop_loss") or 0.0), entry_price)
@@ -1038,15 +1356,17 @@ def step_scanner_lifecycle(
                     "exit_price": exit_price,
                     "return_pct": realized_return,
                     "exit_date": action_date,
-                    "exit_time": action_time,
+                    "exit_time": observed_event_time,
                     "exit_reason": (
                         "إنهاء مطاردة الترند بكسر EMA10 بعد تأمين المركز 📉"
                         if realized_return > 0
                         else "كسر EMA10 قبل تحقيق ربح — إنهاء المطاردة 📉"
                     ),
                 })
+                if strict_observations:
+                    (hit_target_signals if realized_return > 0 else stopped_out_signals).append(updated_sig)
                 current_closed.insert(0, updated_sig)
-            elif updated_sig["sessions_count"] >= int(sig.get("max_sessions", TREND_MAX_SESSIONS)):
+            elif expiry_observed and updated_sig["sessions_count"] >= int(sig.get("max_sessions", TREND_MAX_SESSIONS)):
                 max_s = int(sig.get("max_sessions", TREND_MAX_SESSIONS))
                 exit_price = curr_price
                 realized_return = round(((exit_price - entry_price) / entry_price) * 100, 2)
@@ -1055,18 +1375,20 @@ def step_scanner_lifecycle(
                     "exit_price": exit_price,
                     "return_pct": realized_return,
                     "exit_date": action_date,
-                    "exit_time": action_time,
+                    "exit_time": observed_event_time,
                     "exit_reason": (
                         f"انتهاء أفق مطاردة الترند ({max_s} جلسة) بعائد {realized_return:+.1f}% ⏳"
                     ),
                 })
+                if strict_observations:
+                    (hit_target_signals if realized_return > 0 else stopped_out_signals).append(updated_sig)
                 current_closed.insert(0, updated_sig)
             else:
                 if (causal_be_prev_only or intraday_live) and updated_sig.pop("be_armed_next", False):
                     updated_sig["stop_loss"] = max(float(updated_sig.get("stop_loss", 0.0)), be_stop_floor)
                     updated_sig["stop_loss_pct"] = 0.0
                 still_active_signals.append(updated_sig)
-        elif highest_price >= target_1:
+        elif causal_highest >= target_1:
             exit_price = max(target_1, bar_open) if gapped_to_target else target_1
             realized_return = round(((exit_price - entry_price) / entry_price) * 100, 2)
             updated_sig.update({
@@ -1074,12 +1396,12 @@ def step_scanner_lifecycle(
                 "exit_price": exit_price,
                 "return_pct": realized_return,
                 "exit_date": action_date,
-                "exit_time": action_time,
+                "exit_time": observed_event_time,
                 "exit_reason": "تحقق الهدف الأول بنجاح 🎯",
             })
             hit_target_signals.append(updated_sig)
             current_closed.insert(0, updated_sig)
-        elif updated_sig["sessions_count"] >= int(sig.get("max_sessions", 5)):
+        elif expiry_observed and updated_sig["sessions_count"] >= int(sig.get("max_sessions", 5)):
             max_s = int(sig.get("max_sessions", 5))
             exit_price = curr_price
             realized_return = round(((exit_price - entry_price) / entry_price) * 100, 2)
@@ -1088,15 +1410,39 @@ def step_scanner_lifecycle(
                 "exit_price": exit_price,
                 "return_pct": realized_return,
                 "exit_date": action_date,
-                "exit_time": action_time,
+                "exit_time": observed_event_time,
                 "exit_reason": "تحقق هدف جزئي 🎯" if realized_return > 0 else f"انتهاء مدة الاحتفاظ ({max_s} جلسات) ⏱️",
             })
+            if strict_observations:
+                (hit_target_signals if realized_return > 0 else stopped_out_signals).append(updated_sig)
             current_closed.insert(0, updated_sig)
         else:
             if (causal_be_prev_only or intraday_live) and updated_sig.pop("be_armed_next", False):
                 updated_sig["stop_loss"] = max(float(updated_sig.get("stop_loss", 0.0)), be_stop_floor)
                 updated_sig["stop_loss_pct"] = 0.0
             still_active_signals.append(updated_sig)
+
+        if strict_observations and elapsed_sessions >= max_sessions:
+            if updated_sig.get("status") == "active" and not expiry_observed:
+                updated_sig["expiry_evidence"] = "pending_valid_terminal_observation"
+            elif updated_sig.get("status") in {"target_hit", "expired"} and expiry_observed and (
+                "انتهاء" in str(updated_sig.get("exit_reason") or "") or updated_sig.get("exit_reason") == "تحقق هدف جزئي 🎯"
+            ):
+                updated_sig["expiry_evidence"] = expiry_basis
+                if expiry_basis == "first_valid_later_session_quote_after_missing_terminal_observation":
+                    updated_sig["exit_reason"] = "انتهاء الأفق؛ الإغلاق المرجعي بأول سعر مرصود لاحقاً لغياب سعر نهاية الجلسة"
+        if strict_observations and updated_sig.get("status") in {"target_hit","stopped_out","breakeven","expired"}:
+            updated_sig.update({
+                "outcome_evidence": "provider_observed_model_exit_not_actual_fill",
+                "exit_observed_at": observation.isoformat(),
+                "exit_recorded_at": now_iso,
+                "exit_observation_quote": curr_price,
+                "exit_observation_open": bar_open if use_daily_ohlc else None,
+                "exit_observation_high": bar_high,
+                "exit_observation_low": bar_low,
+            })
+            if sig.get("entry_state") != "reference_eligible":
+                updated_sig["entry_evidence"] = "legacy_reference_entry_unverified"
 
     def _is_symbol_active_or_closed_today(symbol: str) -> bool:
         norm_sym = _norm_scanner_symbol(symbol)
@@ -1117,6 +1463,12 @@ def step_scanner_lifecycle(
                     continue
                 plan = calculate_trade_plan(cand["close"], scanner_type, exchange=exchange)
                 bar = latest_by_symbol.get(cand["symbol"]) or {}
+                entry_observation = None
+                if strict_observations:
+                    clock = _parse_observation_time(now_iso)
+                    entry_observation = _valid_egx_observation(bar, clock) if clock else None
+                    if entry_observation is None:
+                        continue
                 bar_open = float(bar.get("open") or 0.0)
                 close_px = float(cand["close"] or 0.0)
                 dist_from_open = (
@@ -1168,6 +1520,18 @@ def step_scanner_lifecycle(
                     "delivered_at": now_iso if assume_delivered else None,
                     "updated_at": now_iso,
                 }
+                if strict_observations:
+                    new_sig.update({
+                        "price_as_of": entry_observation.isoformat(),
+                        "data_delay_seconds": int(bar.get("data_delay_seconds") or data_delay_seconds),
+                        "price_source": TV_PRICE_SOURCE,
+                        "observation_evidence_version": OBSERVATION_EVIDENCE_VERSION,
+                        "entry_state": "pending_observation",
+                        "return_pct": None,
+                        "net_return_pct": None,
+                        "entry_evidence": "provider_signal_reference_not_actual_fill",
+                        "dispatch_state": "pending",
+                    })
                 if plan.get("be_lock_pct", 0.0) > 0:
                     new_sig["be_lock_pct"] = plan["be_lock_pct"]
                 still_active_signals.append(new_sig)
@@ -1175,7 +1539,9 @@ def step_scanner_lifecycle(
     # Net (post-slippage) return for every closed signal, including legacy rows.
     # Gross `return_pct` stays untouched for audit.
     for sig in current_closed:
-        if sig.get("return_pct") is not None:
+        if sig.get("return_pct") is not None and (
+            not strict_observations or sig.get("exit_recorded_at") == now_iso
+        ):
             sig["net_return_pct"] = round(float(sig.get("return_pct") or 0.0) - SLIPPAGE_PCT, 2)
 
     return still_active_signals, current_closed, hit_target_signals, stopped_out_signals
@@ -1191,20 +1557,30 @@ def compute_scanner_signals_kpis(
     - gross: raw signal price vs exit price (audit, comparable to the old UI);
     - net: gross minus `SLIPPAGE_PCT` on every round trip (what a user could keep).
 
-    Signals that provably never reached the channel (`delivered is False`) are not
-    counted, so the published performance is not inflated by invisible signals.
+    Only explicitly accepted delivery and numeric recorded outcomes count.
+    Legacy unverified observations are reported separately; no historical
+    customer brokerage fills are inferred.
     """
-    counted = [s for s in final_closed if s.get("delivered") is not False]
-    excluded_undelivered = len(final_closed) - len(counted)
-    legacy_unknown = sum(1 for s in counted if s.get("delivered") is None)
+    counted = [s for s in final_closed
+               if s.get("delivered") is True and s.get("kpi_counted") is not False
+               and s.get("is_unverified") is not True
+               and s.get("outcome_evidence") in (None, "", "provider_observed_model_exit_not_actual_fill")
+               and s.get("status") in (None, "target_hit", "stopped_out", "expired", "breakeven", "win", "loss")
+               and _safe_finite_float(s.get("return_pct")) is not None]
+    excluded_undelivered = sum(1 for s in final_closed if s.get("delivered") is False)
+    legacy_unknown = sum(1 for s in final_closed if s.get("delivered") is None)
+    excluded_without_outcome = len(final_closed) - len(counted) - excluded_undelivered - legacy_unknown
+    verified = [s for s in counted if
+                s.get("outcome_evidence") == "provider_observed_model_exit_not_actual_fill"
+                and s.get("entry_evidence") == "post_publication_provider_quote_not_actual_fill"]
 
     def _rets(signals: List[Dict[str, Any]], net: bool) -> List[float]:
         out: List[float] = []
         for s in signals:
             gross = float(s.get("return_pct") or 0.0)
             if net:
-                explicit = s.get("net_return_pct")
-                out.append(float(explicit) if explicit is not None else gross - SLIPPAGE_PCT)
+                explicit = _safe_finite_float(s.get("net_return_pct"))
+                out.append(explicit if explicit is not None else gross - SLIPPAGE_PCT)
             else:
                 out.append(gross)
         return out
@@ -1221,12 +1597,13 @@ def compute_scanner_signals_kpis(
             "avg_return_pct": round(sum(rets) / len(rets), 2) if rets else 0.0,
             "avg_win_pct": round(sum_wins / len(wins), 1) if wins else 0.0,
             "avg_loss_pct": round(sum_losses / len(losses), 1) if losses else 0.0,
-            "profit_factor": round(sum_wins / sum_losses, 2) if sum_losses > 0 else (round(sum_wins, 2) if sum_wins > 0 else 0.0),
-            "top_win_pct": max(rets, default=0.0),
+            "profit_factor": round(sum_wins / sum_losses, 2) if sum_losses > 0 else None,
+            "top_win_pct": max(wins, default=0.0),
         }
 
     gross = _summarize(_rets(counted, net=False))
     net = _summarize(_rets(counted, net=True))
+    verified_net = _summarize(_rets(verified, net=True))
     breakeven_count = sum(1 for s in counted if float(s.get("return_pct") or 0.0) == 0.0)
 
     return {
@@ -1246,6 +1623,13 @@ def compute_scanner_signals_kpis(
         "counted_closed": len(counted),
         "excluded_undelivered": excluded_undelivered,
         "legacy_unknown_delivery": legacy_unknown,
+        "excluded_without_outcome": excluded_without_outcome,
+        "net_fallback_missing_or_invalid": sum(1 for x in counted if _safe_finite_float(x.get("net_return_pct")) is None),
+        "verified_observed_model_closed": len(verified),
+        "legacy_recorded_unverified_closed": len(counted) - len(verified),
+        "verified_observed_model_net_avg_return_pct": verified_net["avg_return_pct"] if verified else None,
+        "verified_observed_model_net_profit_factor": verified_net["profit_factor"] if verified else None,
+        "performance_basis": "explicit_delivery_recorded_reference_returns_not_customer_fills",
         "net_win_rate_pct": net["win_rate_pct"],
         "net_strict_win_rate_pct": net["strict_win_rate_pct"],
         "net_avg_return_pct": net["avg_return_pct"],
@@ -1557,8 +1941,8 @@ def _tv_delay_seconds_from_update_mode(update_mode: Any) -> int:
     return TV_DATA_DELAY_SECONDS
 
 
-def _tv_price_as_of(lp_time: Any, now_dt: datetime, delay_seconds: int) -> datetime:
-    """Best-effort timestamp of the last provider price update (UTC)."""
+def _tv_price_as_of(lp_time: Any, now_dt: datetime, delay_seconds: int) -> Optional[datetime]:
+    """Last provider price update, or None. Delay is not an actual timestamp."""
     epoch = _safe_finite_float(lp_time)
     if epoch and epoch > 0:
         if epoch > 1e11:  # milliseconds
@@ -1570,7 +1954,45 @@ def _tv_price_as_of(lp_time: Any, now_dt: datetime, delay_seconds: int) -> datet
                 return candidate
         except (OverflowError, OSError, ValueError):
             pass
-    return now_dt - timedelta(seconds=delay_seconds)
+    return None
+
+
+def _parse_observation_time(value: Any) -> Optional[datetime]:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _valid_egx_observation(row: Dict[str, Any], now_dt: datetime) -> Optional[datetime]:
+    """Trust only a fresh, per-symbol provider timestamp inside this EGX session."""
+    if row.get("price_as_of_verified") is not True or row.get("ohlc_verified") is not True:
+        return None
+    observed = _parse_observation_time(row.get("price_as_of"))
+    if observed is None or now_dt.tzinfo is None:
+        return None
+    local = observed.astimezone(CAIRO_TZ)
+    now_local = now_dt.astimezone(CAIRO_TZ)
+    mins = local.hour * 60 + local.minute
+    if (local.date() != now_local.date() or not EGX_SESSION_OPEN_MIN <= mins <= EGX_SESSION_CLOSE_MIN):
+        return None
+    from api.egx_trading_calendar import is_egx_session
+    if not is_egx_session(local):
+        return None
+    age = (now_dt.astimezone(timezone.utc) - observed).total_seconds()
+    delay = _safe_finite_float(row.get("data_delay_seconds"), TV_DATA_DELAY_SECONDS) or TV_DATA_DELAY_SECONDS
+    if age < 0 or age > delay + MAX_OBSERVATION_EXTRA_LAG_SECONDS:
+        return None
+    close, opening, high, low = (_safe_finite_float(row.get(k)) for k in ("close","open","high","low"))
+    if not all(v is not None and v > 0 for v in (close, opening, high, low)):
+        return None
+    if high < max(opening, close) or low > min(opening, close) or high < low:
+        return None
+    volume = _safe_finite_float(row.get("volume"))
+    if volume is None or volume <= 0:
+        return None
+    return observed
 
 
 def _fetch_live_tv_market_snapshot(
@@ -1641,7 +2063,7 @@ def _fetch_live_tv_market_snapshot(
             "provider": TV_PROVIDER,
             "update_mode": update_mode or f"delayed_streaming_{delay_seconds}",
             "data_delay_seconds": delay_seconds,
-            "price_as_of": price_as_of.isoformat(),
+            "price_as_of": price_as_of.isoformat() if price_as_of else None,
             "delay_verified": used_meta_columns and update_mode is not None,
         })
 
@@ -1654,9 +2076,14 @@ def _fetch_live_tv_market_snapshot(
             close_px = _safe_finite_float(row.get("close"))
             if close_px is None or close_px <= 0:
                 continue
-            open_px = _safe_finite_float(row.get("open"), close_px)
-            high_px = _safe_finite_float(row.get("high"), close_px)
-            low_px = _safe_finite_float(row.get("low"), close_px)
+            raw_open = _safe_finite_float(row.get("open"))
+            raw_high = _safe_finite_float(row.get("high"))
+            raw_low = _safe_finite_float(row.get("low"))
+            ohlc_verified = bool(raw_open and raw_high and raw_low and raw_open > 0 and raw_low > 0
+                                 and raw_high >= max(raw_open, close_px) and raw_low <= min(raw_open, close_px))
+            open_px = raw_open if raw_open is not None else close_px
+            high_px = raw_high if raw_high is not None else close_px
+            low_px = raw_low if raw_low is not None else close_px
             if open_px is None or open_px <= 0:
                 open_px = close_px
             if high_px is None or high_px <= 0:
@@ -1667,7 +2094,13 @@ def _fetch_live_tv_market_snapshot(
             volume = _safe_finite_float(row.get("volume"), 0.0) or 0.0
             if volume < 0:
                 volume = 0.0
-            snap: Dict[str, float] = {
+            row_delay = _tv_delay_seconds_from_update_mode(row.get("update_mode")) if used_meta_columns else delay_seconds
+            row_observation = _tv_price_as_of(row.get("lp_time"), now_utc, row_delay) if used_meta_columns else None
+            snap: Dict[str, Any] = {
+                "price_as_of": row_observation.isoformat() if row_observation else None,
+                "price_as_of_verified": bool(row_observation is not None),
+                "ohlc_verified": ohlc_verified,
+                "data_delay_seconds": row_delay,
                 "close": close_px,
                 "open": open_px,
                 "high": max(high_px, close_px),
@@ -1712,8 +2145,9 @@ def _merge_live_tv_snapshot_into_latest(
     is_trading_hours: bool = False,
     data_delay_seconds: int = TV_DATA_DELAY_SECONDS,
     price_as_of: Optional[str] = None,
+    require_observation: bool = False,
 ) -> Tuple[Dict[str, Dict[str, Any]], int]:
-    """Overlay live TradingView quotes/volume onto baseline DB indicators with Bayesian intraday volume pacing."""
+    """Overlay provider observations; strict EGX validates row timestamps and OHLC."""
     tz = ZoneInfo("Asia/Riyadh") if _is_saudi_exchange(exchange) else CAIRO_TZ
     eff_now = now_dt or datetime.now(tz)
     eff_today = today_str or eff_now.strftime("%Y-%m-%d")
@@ -1728,6 +2162,11 @@ def _merge_live_tv_snapshot_into_latest(
             merged[sym] = row
             continue
 
+        observation = _valid_egx_observation(snap, eff_now) if require_observation else None
+        if require_observation and (observation is None or snap.get("ohlc_verified") is False):
+            row["is_live_overlay"] = False
+            merged[sym] = row
+            continue
         matched_count += 1
         live_close = float(snap["close"])
         live_open = float(snap.get("open") or live_close)
@@ -1771,10 +2210,10 @@ def _merge_live_tv_snapshot_into_latest(
         if is_trading_hours and raw_r_vol >= 0.20 and live_vol >= 25_000:
             paced = resolve_intraday_r_vol(
                 raw_r_vol,
-                eff_today,
+                observation.astimezone(CAIRO_TZ).date().isoformat() if observation else eff_today,
                 exchange=exchange,
                 prev_r_vol=None,
-                now_dt=eff_now,
+                now_dt=observation if observation else eff_now,
             )
             if paced.get("r_vol_mode") == "intraday_paced" and paced.get("effective_r_vol") is not None:
                 eff_r_vol = float(paced["effective_r_vol"])
@@ -1784,8 +2223,13 @@ def _merge_live_tv_snapshot_into_latest(
         row["r_vol"] = eff_r_vol
         row["r_vol_mode"] = r_vol_mode
         row["is_live_overlay"] = True
-        row["data_delay_seconds"] = int(data_delay_seconds or 0)
-        row["price_as_of"] = price_as_of
+        row["data_delay_seconds"] = int(snap.get("data_delay_seconds") or data_delay_seconds or 0)
+        row["price_as_of"] = observation.isoformat() if observation else price_as_of
+        row["price_as_of_verified"] = bool(observation is not None)
+        row["ohlc_verified"] = bool(observation is not None)
+        if observation:
+            row["observation_session_date"] = observation.astimezone(CAIRO_TZ).date().isoformat()
+            row["observation_evidence_version"] = OBSERVATION_EVIDENCE_VERSION
         merged[sym] = row
 
     return merged, matched_count
@@ -1800,6 +2244,7 @@ def _merge_live_egx_snapshot_into_latest(
     is_trading_hours: bool = False,
     data_delay_seconds: int = TV_DATA_DELAY_SECONDS,
     price_as_of: Optional[str] = None,
+    require_observation: bool = False,
 ) -> Tuple[Dict[str, Dict[str, Any]], int]:
     """Overlay live TradingView quotes/volume onto baseline EGX DB indicators with intraday pacing."""
     return _merge_live_tv_snapshot_into_latest(
@@ -1811,6 +2256,7 @@ def _merge_live_egx_snapshot_into_latest(
         is_trading_hours=is_trading_hours,
         data_delay_seconds=data_delay_seconds,
         price_as_of=price_as_of,
+        require_observation=require_observation,
     )
 
 
@@ -1920,9 +2366,24 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
     free_channel = os.getenv("TELEGRAM_FREE_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID") or DEFAULT_FREE_CHANNEL_CHAT_ID
 
     bot_state_row = supabase_get(f"bot_states?bot_id=eq.{BOT_STATE_KEY}&select=*")
-    config: Dict[str, Any] = {}
-    if bot_state_row and len(bot_state_row) > 0:
-        config = bot_state_row[0].get("state") or {}
+    if not isinstance(bot_state_row, list):
+        return {"ok": False, "skipped": True, "reason": "scanner_state_read_failed"}
+    lease = _ScannerStateLease(bot_state_row[0] if bot_state_row else None)
+    if not lease.acquire():
+        return {"ok": False, "skipped": True, "reason": "scanner_state_lease_unavailable"}
+    try:
+        return _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_channel, force)
+    finally:
+        lease.release()
+
+
+def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_channel, force):
+    config: Dict[str, Any] = deepcopy(lease.row.get("state") or {})
+    config.pop(SCANNER_LEASE_KEY, None)
+    from api.scanner_history_evidence import apply_reviewed_scanner_evidence
+    config["active_signals"], config["closed_signals"] = apply_reviewed_scanner_evidence(
+        config.get("active_signals") or [], config.get("closed_signals") or [],
+    )
 
     is_active = config.get("is_active", True)
     market_hours_only = config.get("market_hours_only", True)
@@ -1930,22 +2391,31 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
     if not is_active and not force:
         return {"ok": False, "skipped": True, "reason": "scanner disabled in config"}
 
-    if market_hours_only and not cairo["is_trading_hours"] and not force:
+    if market_hours_only and not cairo.get("is_observation_window", cairo["is_trading_hours"]) and not force:
         return {"ok": False, "skipped": True, "reason": "outside market hours", "cairo_time": cairo}
 
-    # Fetch latest available trading date in stock_technical_indicators
-    latest_date_rows = supabase_get("stock_technical_indicators?exchange=eq.EGX&select=date&order=date.desc&limit=1")
-    as_of_date = latest_date_rows[0].get("date") if latest_date_rows else cairo["date_str"]
-
-    # Fetch indicators and price OHLC for the asOfDate
-    ind_rows = supabase_get(
+    # A prior completed indicator baseline avoids current-day values that could
+    # have been calculated after the delayed observation being evaluated.
+    wall_now = _build_cairo_datetime(cairo)
+    from api.egx_trading_calendar import is_egx_session
+    expected_day = wall_now.date() - timedelta(days=1)
+    while not is_egx_session(expected_day):
+        expected_day -= timedelta(days=1)
+    expected_baseline_date = expected_day.isoformat()
+    latest_date_rows = supabase_get(
+        f"stock_technical_indicators?exchange=eq.EGX&date=lt.{cairo['date_str']}&select=date&order=date.desc&limit=1"
+    )
+    actual_baseline_date = latest_date_rows[0].get("date") if latest_date_rows else None
+    baseline_current = actual_baseline_date == expected_baseline_date
+    as_of_date = expected_baseline_date
+    # A stale/missing baseline must block NEW entries, never prevent risk
+    # management for existing holdings with fresh provider observations.
+    ind_rows = (supabase_get(
         f"stock_technical_indicators?exchange=eq.EGX&date=eq.{as_of_date}"
         "&select=symbol,close,change_pct,volume,vol_sma20,r_vol,rsi_14,bb_upper,ema_20,ema_50&limit=300"
-    )
-    if not ind_rows:
-        return {"ok": False, "error": f"No technical indicators found for date {as_of_date}"}
-
-    price_rows = supabase_get(f"stock_prices?exchange=eq.EGX&date=eq.{as_of_date}&select=symbol,open,high,low,close,volume&limit=300") or []
+    ) or []) if baseline_current else []
+    baseline_current = baseline_current and bool(ind_rows)
+    price_rows = (supabase_get(f"stock_prices?exchange=eq.EGX&date=eq.{as_of_date}&select=symbol,open,high,low,close,volume&limit=300") or []) if baseline_current else []
 
     # Map prices
     price_map: Dict[str, Dict[str, float]] = {}
@@ -1977,6 +2447,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
         if raw_r_vol <= 0 and vol_sma20_val > 0 and vol_val > 0:
             raw_r_vol = round(vol_val / vol_sma20_val, 4)
         latest_by_symbol[clean_sym] = {
+            "has_prior_indicators": True,
             "symbol": clean_sym,
             "close": close_val,
             "change_pct": float(r.get("change_pct") or 0.0),
@@ -1993,11 +2464,17 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             "low": p_info.get("low", close_val),
         }
 
+    # Existing positions absent from the prior indicator catalogue can still
+    # receive valid provider snapshots for lifecycle only.
+    for held in config.get("active_signals") or []:
+        held_symbol = _norm_scanner_symbol(held.get("symbol"))
+        if held_symbol and held_symbol not in latest_by_symbol:
+            latest_by_symbol[held_symbol] = {"symbol": held_symbol, "has_prior_indicators": False}
     # Overlay live TradingView batch quotes & volume during trading hours (or forced scans)
     live_snapshot: Dict[str, Dict[str, float]] = {}
     live_meta: Dict[str, Any] = {}
     live_overlay_count = 0
-    if cairo["is_trading_hours"] or force:
+    if cairo.get("is_observation_window", cairo["is_trading_hours"]) or force:
         live_snapshot = _fetch_live_egx_market_snapshot(meta=live_meta)
         if live_snapshot:
             latest_by_symbol, live_overlay_count = _merge_live_egx_snapshot_into_latest(
@@ -2008,14 +2485,19 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
                 is_trading_hours=bool(cairo["is_trading_hours"]),
                 data_delay_seconds=int(live_meta.get("data_delay_seconds") or TV_DATA_DELAY_SECONDS),
                 price_as_of=live_meta.get("price_as_of"),
+                require_observation=True,
             )
 
     min_live_required = 50 if len(latest_by_symbol) >= 80 else max(1, len(latest_by_symbol) // 2)
     live_overlay_applied = bool(live_snapshot and live_overlay_count >= min_live_required)
-    effective_as_of_date = cairo["date_str"] if live_overlay_applied else as_of_date
-    data_source = TV_PRICE_SOURCE if live_overlay_applied else "supabase_indicators"
+    effective_as_of_date = cairo["date_str"] if live_overlay_count else as_of_date
+    data_source = TV_PRICE_SOURCE if live_overlay_applied else ("tradingview_partial_observation" if live_overlay_count else "no_fresh_provider_observation")
     data_delay_seconds = int(live_meta.get("data_delay_seconds") or TV_DATA_DELAY_SECONDS)
-    price_as_of = live_meta.get("price_as_of")
+    accepted_times = [
+        str(r["price_as_of"]) for r in latest_by_symbol.values()
+        if r.get("is_live_overlay") and r.get("price_as_of_verified") and r.get("price_as_of")
+    ]
+    price_as_of = min(accepted_times) if accepted_times else None
     if live_overlay_applied:
         logger.info(
             f"[SCANNER_PY] Live TradingView overlay active: {live_overlay_count}/{len(latest_by_symbol)} "
@@ -2032,49 +2514,78 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
     egx_downtrend = _is_egx_market_downtrend()
     cross_open_syms = _load_egx_cross_system_open_symbols()
 
-    # Evaluate Scanners via shared helper (exact EGX rules + unified regime & cross-system dedup)
-    allow_new_entries = bool(force or cairo["time_str"] < "14:25")
-    if allow_new_entries and not force and effective_as_of_date != cairo["date_str"]:
-        logger.info(
-            f"[SCANNER_PY] Holding new intraday entries until today's sync completes "
-            f"(indicators as_of_date={as_of_date} != cairo_today={cairo['date_str']})"
-        )
-        allow_new_entries = False
-
-    # Prevent unmatched stale prior-day rows from triggering fresh entries when unblocking via live overlay
-    if live_overlay_applied and as_of_date != cairo["date_str"]:
-        eval_universe = {sym: row for sym, row in latest_by_symbol.items() if row.get("is_live_overlay")}
-    else:
-        eval_universe = latest_by_symbol
-
+    # Only actually current per-symbol observations qualify. Force is a run
+    # override, NEVER a freshness, duplicate, or execution override.
+    current_active: List[Dict[str, Any]] = list(config.get("active_signals", []))
+    current_closed: List[Dict[str, Any]] = list(config.get("closed_signals", []))
+    # Recover an accepted dispatch only when the existing per-ID ledger confirms
+    # it. Unknown pending claims are never automatically resent.
+    for held in current_active:
+        if held.get("delivered") is False and held.get("dispatch_state") == "pending":
+            held["dispatch_state"] = "claim_unconfirmed"
+        if held.get("dispatch_state") != "claimed" or held.get("delivered") is not False:
+            continue
+        dispatch_id = str(held.get("dispatch_id") or "")
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}", dispatch_id):
+            continue
+        rows = supabase_get(f"scanner_dispatch_log?id=eq.{dispatch_id}&select=status,message_id,created_at&limit=1") or []
+        if rows and rows[0].get("status") == "delivered" and _message_id_of(rows[0].get("message_id")):
+            # created_at is claim acquisition, not confirmed send time. Use
+            # recovery observation time as a conservative lower bound for entry.
+            held.update({"delivered": True, "dispatch_state": "delivery_accepted_recovered",
+                         "delivered_at": wall_now.astimezone(timezone.utc).isoformat()})
+            if rows[0].get("message_id"):
+                held["delivered_message_id"] = rows[0]["message_id"]
+        elif rows and rows[0].get("status") == "pending" and str(held.get("entry_date")) < cairo["date_str"]:
+            held["dispatch_state"] = "delivery_unknown"
+    for held in current_closed:
+        if held.get("status") != "delivery_unconfirmed" or held.get("delivered") is not False:
+            continue
+        slot = str(held.get("dispatch_id") or "")
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}", slot):
+            continue
+        rows = supabase_get(f"scanner_dispatch_log?id=eq.{slot}&select=status,message_id&limit=1") or []
+        if rows and rows[0].get("status") == "delivered" and _message_id_of(rows[0].get("message_id")):
+            held.update({"delivered": True, "dispatch_state": "delivery_accepted_recovered",
+                         "delivered_message_id": rows[0]["message_id"],
+                         "outcome_evidence": "publication_recovered_entry_unverified",
+                         "kpi_counted": False})
+    observation_universe = {
+        sym: row for sym, row in latest_by_symbol.items()
+        if row.get("is_live_overlay") and row.get("price_as_of_verified")
+    }
+    eval_universe = {sym: row for sym, row in observation_universe.items() if row.get("has_prior_indicators")}
+    closed_ids = {str(x["id"]) for x in current_closed if x.get("id")}
+    current_active = [x for x in current_active if not x.get("id") or str(x["id"]) not in closed_ids]
+    blocked_fresh = set(cross_open_syms)
+    blocked_fresh.update(_norm_scanner_symbol(x.get("symbol")) for x in current_active)
+    blocked_fresh.update(
+        _norm_scanner_symbol(x.get("symbol")) for x in current_closed
+        if x.get("entry_date") == cairo["date_str"]
+    )
+    allow_new_entries = bool(
+        baseline_current and live_overlay_applied and cairo["is_trading_hours"] and cairo["time_str"] < "14:25"
+    )
     eval_res = evaluate_scanner_candidates(
         eval_universe,
         sent_keys=sent_keys,
-        force=force,
+        force=False,
         limit_per_category=2,
         exchange="EGX",
-        blocked_symbols=cross_open_syms,
+        blocked_symbols=blocked_fresh,
         market_downtrend=egx_downtrend,
     )
     final_vol = eval_res["final_vol"] if allow_new_entries else []
     final_bo = eval_res["final_bo"] if allow_new_entries else []
     final_os = eval_res["final_os"] if allow_new_entries else []
-    if allow_new_entries and not force and (final_vol or final_bo or final_os):
-        cand_syms = [c["symbol"] for c in (final_vol + final_bo + final_os) if c.get("symbol")]
-        if live_overlay_applied:
-            live_quotes = {sym: float(live_snapshot[sym]["close"]) for sym in cand_syms if sym in live_snapshot}
-        else:
-            live_quotes = _fetch_live_egx_quotes_map(cand_syms)
-        final_vol = _filter_runaway_live_gap_candidates(final_vol, live_quotes, latest_by_symbol)
-        final_bo = _filter_runaway_live_gap_candidates(final_bo, live_quotes, latest_by_symbol)
-        final_os = _filter_runaway_live_gap_candidates(final_os, live_quotes, latest_by_symbol)
+    # The provider is delayed, so comparing the same quote twice would be a
+    # meaningless "live gap check". Eligibility is checked at first actual
+    # post-publication observation in the lifecycle.
     positive_stocks = eval_res["positive_stocks"]
     negative_stocks = eval_res["negative_stocks"]
     neutral_stocks = eval_res["neutral_stocks"]
 
     # ── Tracked Signals Lifecycle & Targets/Stop-Loss Management ──────
-    current_active: List[Dict[str, Any]] = list(config.get("active_signals", []))
-    current_closed: List[Dict[str, Any]] = list(config.get("closed_signals", []))
     confirmed_action_dates: Dict[str, List[str]] = {}
     if current_active:
         try:
@@ -2084,7 +2595,7 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
             confirmed_action_dates = resolve_confirmed_action_dates_for_active(
                 stock_ai.supabase,
                 current_active,
-                latest_by_symbol,
+                observation_universe,
                 as_of_date=effective_as_of_date,
                 action_date=cairo["date_str"],
                 exchange="EGX",
@@ -2099,14 +2610,14 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
     ) = step_scanner_lifecycle(
         current_active,
         current_closed,
-        latest_by_symbol,
+        observation_universe,
         final_vol=final_vol,
         final_bo=final_bo,
         final_os=final_os,
         as_of_date=effective_as_of_date,
         action_date=cairo["date_str"],
         action_time=cairo["time_str"],
-        now_iso=datetime.now(timezone.utc).isoformat(),
+        now_iso=wall_now.astimezone(timezone.utc).isoformat(),
         causal_be_prev_only=False,
         intraday_live=True,
         allow_new_entries=allow_new_entries,
@@ -2116,35 +2627,130 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
         data_delay_seconds=data_delay_seconds,
         price_as_of=price_as_of,
         price_source=data_source,
+        strict_observations=True,
     )
+
+    # Persist accepted lifecycle state BEFORE any publication; no phantom alert
+    # when a position was skipped by dedup/cap or the state write failed.
+    prior_ids = {str(x.get("id")) for x in current_active}
+    accepted_new = {
+        str(x["id"]): x for x in still_active_signals
+        if x.get("id") and str(x["id"]) not in prior_ids and x.get("dispatch_state") == "pending"
+    }
+    accepted_by_symbol_type = {
+        (_norm_scanner_symbol(x.get("symbol")), x.get("scanner_type")): x
+        for x in accepted_new.values()
+    }
+    final_vol = [c for c in final_vol if (_norm_scanner_symbol(c.get("symbol")), "volume_surge") in accepted_by_symbol_type]
+    final_bo = [c for c in final_bo if (_norm_scanner_symbol(c.get("symbol")), "breakout") in accepted_by_symbol_type]
+    final_os = [c for c in final_os if (_norm_scanner_symbol(c.get("symbol")), "rsi_oversold") in accepted_by_symbol_type]
+    cancelled_entries = [
+        x for x in current_closed if x.get("status") == "cancelled"
+        and x.get("outcome_evidence") == "no_eligible_entry_observed"
+        and x.get("exit_recorded_at") == wall_now.astimezone(timezone.utc).isoformat()
+        and x.get("delivered") is True
+    ]
+    for event, signals in (("entry_cancelled_v2", cancelled_entries), ("target_hit_v2", hit_target_signals), ("stop_loss_v2", stopped_out_signals)):
+        for sig in signals:
+            if sig.get("delivered") is True and sig.get("id"):
+                sig.setdefault("exit_dispatch", {}).setdefault(event, {"state": "pending", "channel": vip_channel})
+    def pending_events(event, channel):
+        return [sig for sig in current_closed
+                if sig.get("exit_dispatch", {}).get(event, {}).get("state") == "pending"
+                and sig["exit_dispatch"][event].get("channel") == channel]
+    # Previously claimed sends are not retried. Recover only actual ledger-confirmed
+    # message IDs; missing/ambiguous provider outcomes remain explicit.
+    for sig in current_closed:
+        for event in (sig.get("exit_dispatch") or {}).values():
+            if event.get("state") not in {"claimed", "delivery_unknown"}:
+                continue
+            slot = str(event.get("dispatch_id") or "")
+            if not re.fullmatch(r"[0-9a-fA-F-]{36}", slot):
+                continue
+            rows = supabase_get(f"scanner_dispatch_log?id=eq.{slot}&select=status,message_id&limit=1") or []
+            if rows and rows[0].get("status") == "delivered" and _message_id_of(rows[0].get("message_id")):
+                event.update({"state":"accepted", "message_id":rows[0]["message_id"]})
+    config["active_signals"] = still_active_signals
+    config["closed_signals"] = current_closed
+    if not lease.save(config):
+        return {"ok": False, "error": "scanner_state_persist_failed_before_dispatch"}
+
+    def claim_exits(signals, channel, event):
+        claimed = []
+        for sig in signals:
+            if not sig.get("id") or not sig.get("entry_date"):
+                continue
+            allowed, slot = acquire_dispatch_slot(
+                chat_id=channel, date_str=str(sig["entry_date"]),
+                symbols=[str(sig["symbol"])], category=event,
+                cooldown_seconds=0, identity_keys=[f"{channel}:{sig['id']}"], require_lock=True,
+            )
+            if allowed and slot:
+                sig["exit_dispatch"][event].update({"state": "claimed", "dispatch_id": slot})
+                claimed.append((sig, slot))
+            else:
+                identity = f"{channel}:{sig['id']}"
+                raw = f"{str(channel).strip().split('_')[0]}_{sig['entry_date']}_{event}_{identity}"
+                digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+                query = urlencode({"chat_id": f"eq.{str(channel).strip().split('_')[0]}",
+                    "dispatch_date": f"eq.{sig['entry_date']}", "batch_hash": f"eq.{digest}",
+                    "select":"id,status,message_id", "limit":"1"})
+                rows = supabase_get(f"scanner_dispatch_log?{query}") or []
+                if rows:
+                    rec = rows[0]
+                    message_id = _message_id_of(rec.get("message_id"))
+                    accepted = rec.get("status") == "delivered" and bool(message_id)
+                    sig["exit_dispatch"][event].update({
+                        "state": "accepted" if accepted else "delivery_unknown",
+                        "dispatch_id": rec.get("id"), "message_id": message_id if accepted else None})
+        return claimed
+
+    def confirm_exits(claims, result):
+        message_id = _message_id_of(result)
+        for sig, slot in claims:
+            for event in sig["exit_dispatch"].values():
+                if event.get("dispatch_id") == slot:
+                    event.update({"state": "accepted" if message_id else "delivery_unknown", "message_id": message_id})
+            if message_id:
+                confirm_dispatch_slot(slot, message_id)
+        return message_id
+
+    # An observed invalid entry is a cancellation, not a losing executed trade.
+    # Notify only persisted published signals, using the same exact-ID ledger.
+    for cancelled in pending_events("entry_cancelled_v2", vip_channel):
+        cancel_claims = claim_exits([cancelled], vip_channel, "entry_cancelled_v2")
+        if not cancel_claims:
+            continue
+        if not lease.save(config):
+            return {"ok": False, "error": "scanner_lease_lost_before_cancellation"}
+        cancel_result = send_telegram_alert(
+            vip_channel,
+            f"⚠️ إلغاء أهلية دخول الإشارة #{cancelled['symbol']} ({cancelled.get('exit_date')}) — "
+            "لم يرصد النظام سعرًا مؤهلًا داخل نافذة الدخول بعد النشر؛ "
+            f"آخر سعر مرصود {cancelled.get('entry_observation_price')} ج.م. "
+            "لا يُحسب هذا كصفقة منفذة أو خسارة.",
+            single_attempt=True,
+        )
+        confirm_exits(cancel_claims, cancel_result)
 
     # Send Follow-Up Target Hit Alerts (VIP & Free channels)
     # Strictly filter hits so we ONLY alert if:
     # 1. Signal exited TODAY (exit_date == cairo["date_str"])
     # 2. Signal was opened within the valid swing lifecycle (<= 5 sessions)
-    recent_hits = [
-        s for s in hit_target_signals
-        if s.get("exit_date") == cairo["date_str"] and count_elapsed_sessions(s.get("entry_date", cairo["date_str"]), cairo["date_str"]) <= 5
-    ]
-    recent_stops = [
-        s for s in stopped_out_signals
-        if s.get("exit_date") == cairo["date_str"] and count_elapsed_sessions(s.get("entry_date", cairo["date_str"]), cairo["date_str"]) <= 5
-    ]
+    recent_hits = pending_events("target_hit_v2", vip_channel)
+    recent_stops = pending_events("stop_loss_v2", vip_channel)
 
-    dedup_hits = list({s["symbol"]: s for s in recent_hits}.values())
-    dedup_stops = list({s["symbol"]: s for s in recent_stops}.values())
+    dedup_hits = list({s["id"]: s for s in recent_hits if s.get("id")}.values())
+    dedup_stops = list({s["id"]: s for s in recent_stops if s.get("id")}.values())
 
     if dedup_hits:
+        sent_hits_res = False
         hit_symbols = [s["symbol"] for s in dedup_hits]
-        allowed_hits, lock_hits_id = acquire_dispatch_slot(
-            chat_id=vip_channel,
-            date_str=cairo["date_str"],
-            symbols=hit_symbols,
-            category="target_hit",
-            cooldown_seconds=300,
-            force_bypass=force_dispatch
-        )
-        if allowed_hits:
+        hit_claims = claim_exits(dedup_hits, vip_channel, "target_hit_v2")
+        dedup_hits = [x for x, _ in hit_claims]
+        if hit_claims:
+            if not lease.save(config):
+                return {"ok": False, "error": "scanner_lease_lost_before_target"}
             hit_lines = [
                 "🎯 <b>حصاد أهداف رادار التدفقات اللحظي — EGX BOTS VIP</b>",
                 "━━━━━━━━━━━━━━━━━━━━",
@@ -2157,73 +2763,79 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
                 peak_str = f"+{s.get('max_gain_pct', 0.0):.1f}%"
                 if is_be:
                     hit_lines.append(
-                        f"🛡️ <b>#{s['symbol']}</b> — <b>خروج آمن بتأمين الأرباح / وقف التعادل ({ret_str})</b>\n"
+                        f"🛡️ <b>#{s['symbol']}</b> — <b>خروج مرجعي / وقف الحماية ({ret_str})</b>\n"
                         f"   • سعر الدخول: <b>{entry_price:.2f} ج.م</b>  ←  الإغلاق: <b>{exit_price:.2f} ج.م</b>\n"
-                        f"   • أعلى قمة وصلها السهم: <b>{peak_str}</b> (تم تأمين رأس المال بالكامل)"
+                        f"   • أعلى قمة مرصودة: <b>{peak_str}</b> (ليس تأكيدًا لتنفيذ فعلي)"
                     )
                 else:
                     runner_exit = str(s.get("exit_mode") or "") == "runner"
-                    headline = (
-                        "إنهاء مطاردة الترند بربح 🏁"
-                        if runner_exit
-                        else "تحقق الهدف الأول بنجاح! 🎉"
-                    )
+                    headline = str(s.get("exit_reason") or (
+                        "إنهاء مطاردة الترند بربح مرجعي 🏁" if runner_exit else "خروج مرجعي"
+                    ))
                     hit_lines.append(
-                        f"✅ <b>#{s['symbol']}</b> — <b>{headline}</b>\n"
+                        f"✅ <b>#{s['symbol']}</b> ({s.get('exit_date')}) — <b>{headline}</b>\n"
                         f"   • سعر الدخول: <b>{entry_price:.2f} ج.م</b>  ←  الإغلاق: <b>{exit_price:.2f} ج.م</b>\n"
-                        f"   • العائد المحقق: <b>{ret_str}</b>  (أعلى قمة: <b>{peak_str}</b>)"
+                        f"   • العائد المرجعي الإجمالي: <b>{ret_str}</b>  (أعلى قمة مرصودة: <b>{peak_str}</b>)"
                     )
             hit_lines.append("━━━━━━━━━━━━━━━━━━━━")
             hit_lines.append("💡 <i>إدارة المحفظة: متابعة المستهدفات الفنية وتأمين نقطة الدخول سر استدامة النمو.</i>")
             hit_lines.append("📲 <a href=\"https://egxbots.com/scanner/backtests?tab=fast_scanner\">عرض الشارت التفاعلي للإشارات المغلقة بلوحة الرصد اللحظي</a>")
-            sent_hits_res = send_telegram_alert(vip_channel, "\n".join(hit_lines), push_service_type="scanner_alert_exit")
-            if sent_hits_res:
-                confirm_dispatch_slot(lock_hits_id, _message_id_of(sent_hits_res))
-            else:
-                release_dispatch_slot(lock_hits_id)
+            sent_hits_res = send_telegram_alert(vip_channel, "\n".join(hit_lines), push_service_type="scanner_alert_exit", single_attempt=True)
+            if not confirm_exits(hit_claims, sent_hits_res):
+                logger.warning("[SCANNER_PY] Exit delivery unconfirmed; retain dispatch lock.")
         else:
             logger.info(f"[SCANNER_PY] Target hit Telegram dispatch skipped by Supabase lock (symbols={hit_symbols})")
 
-        # Social Proof for Free Channel (full targets only, never breakeven stops)
-        winning_hits = [
-            s for s in dedup_hits
-            if float(s.get("return_pct", 0.0)) > 0 and not s.get("is_breakeven")
+    # Social Proof for Free Channel (full targets only, never breakeven stops)
+    winning_hits = [
+        s for s in current_closed
+        if s.get("exit_dispatch", {}).get("target_hit_v2", {}).get("state") == "accepted"
+        and float(s.get("return_pct", 0.0)) > 0 and not s.get("is_breakeven")
+        and "تحقق الهدف الأول" in str(s.get("exit_reason") or "")
+        and s.get("entry_evidence") == "post_publication_provider_quote_not_actual_fill"
+        and s.get("exit_dispatch", {}).get("free_target_promotion_v2", {}).get("state", "pending") == "pending"
+    ]
+    if winning_hits and free_channel:
+        for sig in winning_hits:
+            sig["exit_dispatch"].setdefault("free_target_promotion_v2", {"state": "pending", "channel": free_channel})
+        if not lease.save(config):
+            return {"ok": False, "error": "scanner_lease_lost_before_free_claim"}
+        free_claims = claim_exits(pending_events("free_target_promotion_v2", free_channel), free_channel, "free_target_promotion_v2")
+        winning_hits = [x for x, _ in free_claims]
+        if free_claims and not lease.save(config):
+            return {"ok": False, "error": "scanner_lease_lost_before_free_target"}
+        free_lines = [
+            "🎯 <b>تحقيق مستهدف فني في إشارات الرصد اللحظي — EGX BOTS</b> 🚀",
+            "━━━━━━━━━━━━━━━━━━━━",
         ]
-        if winning_hits and free_channel:
-            free_lines = [
-                "🎯 <b>تحقيق مستهدف فني في إشارات الرصد اللحظي — EGX BOTS</b> 🚀",
-                "━━━━━━━━━━━━━━━━━━━━",
-            ]
-            for s in winning_hits:
-                ret_str = f"+{s['return_pct']:.1f}%"
-                exit_price = float(s.get("exit_price") or s.get("target_1", 0.0))
-                entry_price = float(s.get("entry_price", 0.0))
-                peak_str = f"+{s.get('max_gain_pct', 0.0):.1f}%"
-                free_lines.append(
-                    f"✅ <b>#{s['symbol']}</b> — <b>حقق المستهدف الفني بنجاح! 🎉</b>\n"
-                    f"   • سعر رصد الإشارة: <b>{entry_price:.2f} ج.م</b>\n"
-                    f"   • سعر الإغلاق / المستهدف: <b>{exit_price:.2f} ج.م</b>\n"
-                    f"   • <b>صافي العائد المحقق: {ret_str}</b> 📈 (أعلى قمة وصلها: <b>{peak_str}</b>)"
-                )
-            from api.payment_common import format_pro_cta_sentence
+        for s in winning_hits:
+            ret_str = f"+{s['return_pct']:.1f}%"
+            exit_price = float(s.get("exit_price") or s.get("target_1", 0.0))
+            entry_price = float(s.get("entry_price", 0.0))
+            peak_str = f"+{s.get('max_gain_pct', 0.0):.1f}%"
+            free_lines.append(
+                f"✅ <b>#{s['symbol']}</b> ({s.get('exit_date')}) — <b>حقق المستهدف الفني بنجاح! 🎉</b>\n"
+                f"   • سعر رصد الإشارة: <b>{entry_price:.2f} ج.م</b>\n"
+                f"   • سعر الإغلاق / المستهدف: <b>{exit_price:.2f} ج.م</b>\n"
+                f"   • <b>العائد المرجعي الإجمالي: {ret_str}</b> 📈 (أعلى قمة مرصودة: <b>{peak_str}</b>)"
+            )
+        from api.payment_common import format_pro_cta_sentence
 
-            free_lines.append("━━━━━━━━━━━━━━━━━━━━")
-            free_lines.append("⚡ <i>تم رصد هذه الإشارة الفنية الخوارزمية لحظياً لمشتركي VIP وقت انطلاق السهم بمستويات الرصد والوقف المحسوبة آلياً.</i>\n")
-            free_lines.append(format_pro_cta_sentence(is_html=True))
-            free_lines.append("👉 <b>اشترك الآن وفعل اشتراكك الفوري:</b> https://egxbots.com/pricing")
-            send_telegram_alert(free_channel, "\n".join(free_lines), push_service_type="scanner_alert_exit")
+        free_lines.append("━━━━━━━━━━━━━━━━━━━━")
+        free_lines.append("⚡ <i>تم رصد هذه الإشارة الفنية الخوارزمية لحظياً لمشتركي VIP وقت انطلاق السهم بمستويات الرصد والوقف المحسوبة آلياً.</i>\n")
+        free_lines.append(format_pro_cta_sentence(is_html=True))
+        free_lines.append("👉 <b>اشترك الآن وفعل اشتراكك الفوري:</b> https://egxbots.com/pricing")
+        if free_claims:
+            free_result = send_telegram_alert(free_channel, "\n".join(free_lines), push_service_type="scanner_alert_exit", single_attempt=True)
+            confirm_exits(free_claims, free_result)
 
     if dedup_stops:
         stop_symbols = [s["symbol"] for s in dedup_stops]
-        allowed_stops, lock_stops_id = acquire_dispatch_slot(
-            chat_id=vip_channel,
-            date_str=cairo["date_str"],
-            symbols=stop_symbols,
-            category="stop_loss",
-            cooldown_seconds=300,
-            force_bypass=force_dispatch
-        )
-        if allowed_stops:
+        stop_claims = claim_exits(dedup_stops, vip_channel, "stop_loss_v2")
+        dedup_stops = [x for x, _ in stop_claims]
+        if stop_claims:
+            if not lease.save(config):
+                return {"ok": False, "error": "scanner_lease_lost_before_stop"}
             sl_lines = [
                 "🛡️ <b>تقرير إدارة المخاطر وحماية السيولة — EGX BOTS VIP</b>",
                 "━━━━━━━━━━━━━━━━━━━━",
@@ -2233,18 +2845,16 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
                 exit_price = float(s.get("exit_price") or s.get("stop_loss", 0.0))
                 entry_price = float(s.get("entry_price", 0.0))
                 sl_lines.append(
-                    f"🛑 <b>#{s['symbol']}</b> — <b>تفعيل وقف الخسارة الصارم</b>\n"
+                    f"🛑 <b>#{s['symbol']}</b> ({s.get('exit_date')}) — <b>إغلاق مرجعي للإشارة</b>\n"
                     f"   • سعر الرصد: <b>{entry_price:.2f} ج.م</b>  ←  الإغلاق: <b>{exit_price:.2f} ج.م</b>\n"
-                    f"   • صافي التراجع المحدود: <b>{ret_str}</b> (تحرير السيولة لفرصة أقوى)"
+                    f"   • العائد المرجعي الإجمالي: <b>{ret_str}</b> | {s.get('exit_reason') or 'خروج مرصود'}"
                 )
             sl_lines.append("━━━━━━━━━━━━━━━━━━━━")
             sl_lines.append("⚖️ <i>قاعدة ذهبية: قطع الخسارة مبكراً عند -2.5% / -3.0% يحمي المحفظة من أي تصحيح عنيف.</i>")
             sl_lines.append("📲 <a href=\"https://egxbots.com/scanner/backtests?tab=fast_scanner\">مراجعة سجل الإشارات والشارت اللحظي بلوحة الرصد</a>")
-            sent_stops_res = send_telegram_alert(vip_channel, "\n".join(sl_lines), push_service_type="scanner_alert_exit")
-            if sent_stops_res:
-                confirm_dispatch_slot(lock_stops_id, _message_id_of(sent_stops_res))
-            else:
-                release_dispatch_slot(lock_stops_id)
+            sent_stops_res = send_telegram_alert(vip_channel, "\n".join(sl_lines), push_service_type="scanner_alert_exit", single_attempt=True)
+            if not confirm_exits(stop_claims, sent_stops_res):
+                logger.warning("[SCANNER_PY] Exit delivery unconfirmed; retain dispatch lock.")
         else:
             logger.info(f"[SCANNER_PY] Stop loss Telegram dispatch skipped by Supabase lock (symbols={stop_symbols})")
 
@@ -2252,22 +2862,40 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
     active_by_sym = {s["symbol"]: s for s in still_active_signals}
     final_active = list(active_by_sym.values())[:40]
 
-    closed_dedup: Dict[str, Dict[str, Any]] = {}
-    for c in current_closed:
-        key = f"{c.get('symbol')}_{c.get('exit_date')}_{c.get('scanner_type')}"
-        if key not in closed_dedup:
-            closed_dedup[key] = c
-    final_closed = list(closed_dedup.values())[:1000]
+    # Existing closed records are audit history; do not deduplicate/trim them
+    # as part of a new live scan. New accepted IDs cannot duplicate old entries.
+    final_closed = current_closed
 
     # Calculate Signals KPIs
     signals_kpis = compute_scanner_signals_kpis(final_closed, final_active)
 
     # Dispatch Fresh Signal Alerts to VIP
     alerts_dispatched = 0
-    total_candidates = len(final_vol) + len(final_bo) + len(final_os)
+    claims = []
+    claimed_ids = set()
+    for kind, group in (("volume_surge", final_vol), ("breakout", final_bo), ("rsi_oversold", final_os)):
+        for candidate in group:
+            sig = accepted_by_symbol_type[(_norm_scanner_symbol(candidate["symbol"]), kind)]
+            allowed, dispatch_id = acquire_dispatch_slot(
+                chat_id=vip_channel, date_str=cairo["date_str"],
+                symbols=[str(sig["symbol"])], category="intraday_scan", cooldown_seconds=0,
+                identity_keys=[str(sig["id"])], require_lock=True,
+            )
+            if allowed:
+                claims.append((sig, dispatch_id))
+                claimed_ids.add(str(sig["id"]))
+                sig["dispatch_state"] = "claimed"
+                sig["dispatch_id"] = dispatch_id
+            else:
+                sig["dispatch_state"] = "claim_unconfirmed"
+    final_vol = [c for c in final_vol if str(accepted_by_symbol_type[(_norm_scanner_symbol(c["symbol"]), "volume_surge")]["id"]) in claimed_ids]
+    final_bo = [c for c in final_bo if str(accepted_by_symbol_type[(_norm_scanner_symbol(c["symbol"]), "breakout")]["id"]) in claimed_ids]
+    final_os = [c for c in final_os if str(accepted_by_symbol_type[(_norm_scanner_symbol(c["symbol"]), "rsi_oversold")]["id"]) in claimed_ids]
+    total_candidates = len(claims)
+    if claims and not lease.save(config):
+        return {"ok": False, "error": "scanner_claim_persist_failed_before_dispatch"}
 
-
-    if total_candidates > 0 or force_dispatch:
+    if total_candidates > 0:
         net_adv = positive_stocks - negative_stocks
         if net_adv >= 15:
             regime_badge = "🟢 سيطرة شرائية قوية (Bullish Dominance)"
@@ -2291,10 +2919,10 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
 
         lines = [
             "⚡ <b>رادار التدفقات والسيولة — EGX BOTS VIP</b>",
-            f"📊 <b>حالة السوق:</b> {regime_badge}",
+            f"📊 <b>اتساع الأسهم المرصودة:</b> {regime_badge}",
             f"📈 الصاعد: <b>{positive_stocks}</b>  |  📉 الهابط: <b>{negative_stocks}</b>  |  ⚪ الثابت: <b>{neutral_stocks}</b>",
-            f"🕒 <b>مصدر السعر:</b> TradingView — متأخر ~{delay_minutes} دقيقة"
-            + (f" (آخر تحديث {price_as_of_txt} بتوقيت القاهرة)" if price_as_of_txt else ""),
+            f"🕒 <b>مصدر السعر:</b> TradingView — متأخر ~{delay_minutes} دقيقة (أوقات الرصد أدناه).",
+            "السعر المرجعي ليس تنفيذًا فعليًا؛ تُتابع أهلية الدخول من أول قراءة مؤرخة بعد النشر.",
             f"🎯 <b>فلتر الانطلاق:</b> لا نرشّح إلا سعراً قريباً من افتتاح الجلسة (≤ +{MAX_DISTANCE_FROM_OPEN_PCT:g}%) لتفادي مطاردة الحركة.",
             "━━━━━━━━━━━━━━━━━━━━",
         ]
@@ -2312,11 +2940,14 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
                 ch_str = f"{'+' if s['change_pct'] >= 0 else ''}{s['change_pct']:.1f}%"
                 lines.append(
                     f"📌 <b>#{s['symbol']}</b>  |  <b>{s['close']:.2f} ج.م</b>  (<b>{ch_str}</b>)\n"
-                    f"   📊 حجم التداول: <b>{s['r_vol']:.1f}x</b> الضعف عن المتوسط\n"
+                    f"   📊 الحجم النسبي المقدر حسب وقت الرصد: <b>{s['r_vol']:.1f}x</b>\n"
                     f"   🎯 الهدف الأول: <b>{p['target_1']:.2f} ج.م</b> (+{p['target_1_pct']:.1f}%)\n"
                     f"   🚀 الهدف الممتد: <b>{p['target_2']:.2f} ج.م</b> (+{p['target_2_pct']:.1f}%)\n"
                     f"   🛑 وقف الخسارة: <b>{p['stop_loss']:.2f} ج.م</b> (-{p['stop_loss_pct']:.1f}%)"
                 )
+                observation_display = _parse_observation_time((latest_by_symbol.get(s["symbol"]) or {}).get("price_as_of"))
+                if observation_display:
+                    lines.append(f"   🕒 رصد المزود: {observation_display.astimezone(CAIRO_TZ).strftime('%H:%M')} القاهرة")
                 lines.extend(_entry_guidance_lines(
                     s["symbol"], float(s["close"]), p,
                     float((latest_by_symbol.get(s["symbol"]) or {}).get("open") or 0.0),
@@ -2331,11 +2962,14 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
                 ch_str = f"{'+' if b['change_pct'] >= 0 else ''}{b['change_pct']:.1f}%"
                 lines.append(
                     f"⚡ <b>#{b['symbol']}</b>  |  <b>{b['close']:.2f} ج.م</b>  (<b>{ch_str}</b>)\n"
-                    f"   📊 سيولة الاختراق: <b>{b['r_vol']:.1f}x</b>\n"
+                    f"   📊 الحجم النسبي المقدر حسب وقت الرصد: <b>{b['r_vol']:.1f}x</b>\n"
                     f"   🎯 الهدف الأول: <b>{p['target_1']:.2f} ج.م</b> (+{p['target_1_pct']:.1f}%)\n"
                     f"   🚀 الهدف الممتد: <b>{p['target_2']:.2f} ج.م</b> (+{p['target_2_pct']:.1f}%)\n"
                     f"   🛑 وقف الخسارة: <b>{p['stop_loss']:.2f} ج.م</b> (-{p['stop_loss_pct']:.1f}%)"
                 )
+                observation_display = _parse_observation_time((latest_by_symbol.get(b["symbol"]) or {}).get("price_as_of"))
+                if observation_display:
+                    lines.append(f"   🕒 رصد المزود: {observation_display.astimezone(CAIRO_TZ).strftime('%H:%M')} القاهرة")
                 lines.extend(_entry_guidance_lines(
                     b["symbol"], float(b["close"]), p,
                     float((latest_by_symbol.get(b["symbol"]) or {}).get("open") or 0.0),
@@ -2355,6 +2989,9 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
                     f"   🚀 الهدف الممتد: <b>{p['target_2']:.2f} ج.م</b> (+{p['target_2_pct']:.1f}%)\n"
                     f"   🛑 وقف الخسارة: <b>{p['stop_loss']:.2f} ج.م</b> (-{p['stop_loss_pct']:.1f}%)"
                 )
+                observation_display = _parse_observation_time((latest_by_symbol.get(o["symbol"]) or {}).get("price_as_of"))
+                if observation_display:
+                    lines.append(f"   🕒 رصد المزود: {observation_display.astimezone(CAIRO_TZ).strftime('%H:%M')} القاهرة")
                 lines.extend(_entry_guidance_lines(
                     o["symbol"], float(o["close"]), p,
                     float((latest_by_symbol.get(o["symbol"]) or {}).get("open") or 0.0),
@@ -2377,44 +3014,23 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
         )
         lines.append("📲 <a href=\"https://egxbots.com/scanner/backtests?tab=fast_scanner\">فتح شارت وإشارات الرصد</a>")
 
-        batch_symbols = [s["symbol"] for s in final_vol + final_bo + final_os]
-        allowed_batch, lock_batch_id = acquire_dispatch_slot(
-            chat_id=vip_channel,
-            date_str=cairo["date_str"],
-            symbols=batch_symbols,
-            category="intraday_scan",
-            cooldown_seconds=300,
-            force_bypass=force_dispatch
-        )
-        if allowed_batch:
-            text = "\n".join(lines)
-            sent_batch_res = send_telegram_alert(vip_channel, text)
-            if sent_batch_res:
-                alerts_dispatched = 1
-                batch_msg_id = _message_id_of(sent_batch_res)
-                confirm_dispatch_slot(lock_batch_id, batch_msg_id)
-                delivered_at = datetime.now(timezone.utc).isoformat()
-                batch_norm = {_norm_scanner_symbol(b) for b in batch_symbols}
-                for s in still_active_signals:
-                    if (
-                        s.get("entry_date") == cairo["date_str"]
-                        and _norm_scanner_symbol(s.get("symbol")) in batch_norm
-                    ):
-                        # Only signals that actually reached the channel count in KPIs.
-                        s["delivered"] = True
-                        s["delivered_at"] = delivered_at
-                        if batch_msg_id:
-                            s["delivered_message_id"] = batch_msg_id
-                for s in final_vol + final_bo + final_os:
-                    sym = s["symbol"]
-                    sent_keys.add(f"{sym}:volume_surge")
-                    sent_keys.add(f"{sym}:breakout")
-                    sent_keys.add(f"{sym}:rsi_oversold")
-            else:
-                release_dispatch_slot(lock_batch_id)
-                logger.warning("[SCANNER_PY] VIP alert dispatch failed; signals NOT marked as sent so next scan will retry.")
+        sent_batch_res = send_telegram_alert(vip_channel, "\n".join(lines), single_attempt=True)
+        msg_id = _message_id_of(sent_batch_res)
+        if msg_id:
+            alerts_dispatched = 1
+            delivered_at = datetime.now(timezone.utc).isoformat()
+            for sig, dispatch_id in claims:
+                confirm_dispatch_slot(dispatch_id, msg_id)
+                sig["delivered"] = True
+                sig["delivered_at"] = delivered_at
+                sig["dispatch_state"] = "delivery_accepted"
+                sig["delivered_message_id"] = msg_id
+                for k in ("volume_surge", "breakout", "rsi_oversold"):
+                    sent_keys.add(f"{sig['symbol']}:{k}")
         else:
-            logger.info(f"[SCANNER_PY] Intraday radar dispatch skipped by Supabase lock (symbols={batch_symbols})")
+            for sig, _ in claims:
+                sig["dispatch_state"] = "delivery_unknown"
+            logger.warning("[SCANNER_PY] Entry send unconfirmed; retain per-ID claims.")
 
     # Update config and bot_states
     sent_today["sent_keys"] = list(sent_keys)[-200:]
@@ -2466,7 +3082,12 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
         "update_mode": live_meta.get("update_mode"),
         "data_delay_seconds": data_delay_seconds,
         "price_as_of": price_as_of,
-        "effective_as_of_date": effective_as_of_date,
+        "effective_as_of_date": effective_as_of_date if live_overlay_count else actual_baseline_date,
+        "indicator_baseline_date": actual_baseline_date,
+        "required_indicator_baseline_date": expected_baseline_date,
+        "indicator_baseline_current": bool(baseline_current),
+        "validated_symbol_count": len(observation_universe),
+        "observation_evidence_version": OBSERVATION_EVIDENCE_VERSION,
         "stage_results": stage_results,
         "alerts_dispatched": alerts_dispatched,
         "runner": "python-huggingface",
@@ -2487,18 +3108,30 @@ def execute_scanner_alerts_native(force: bool = False, force_dispatch: bool = Fa
 
     past_history = config.get("history") or []
     config["history"] = [history_entry] + past_history[:99]
+    # Do not leave unconfirmed publication attempts occupying active slots
+    # forever. Keep their original IDs and explicit unresolved delivery state
+    # in closed history; no inferred trade, exit, or performance.
+    unconfirmed_attempts = [sig for sig in final_active
+                            if sig.get("delivered") is False and sig.get("dispatch_state") in {
+                                "delivery_unknown", "claim_unconfirmed"
+                            }]
+    if unconfirmed_attempts:
+        unconfirmed_ids = {str(x.get("id")) for x in unconfirmed_attempts}
+        final_active = [x for x in final_active if str(x.get("id")) not in unconfirmed_ids]
+        for sig in unconfirmed_attempts:
+            sig.update({"status": "delivery_unconfirmed", "return_pct": None,
+                        "net_return_pct": None, "kpi_counted": False,
+                        "outcome_evidence": "publication_not_verified"})
+            final_closed.insert(0, sig)
+        signals_kpis = compute_scanner_signals_kpis(final_closed, final_active)
     config["active_signals"] = final_active
     config["closed_signals"] = final_closed
     config["signals_kpis"] = signals_kpis
 
-    supabase_upsert("bot_states", {
-        "bot_id": BOT_STATE_KEY,
-        "state": config,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }, on_conflict="bot_id")
+    saved_final = lease.save(config)
 
     return {
-        "ok": True,
+        "ok": bool(saved_final),
         "alerts_dispatched": alerts_dispatched,
         "duration_ms": duration_ms,
         "data_source": data_source,

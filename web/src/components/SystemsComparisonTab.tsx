@@ -134,8 +134,8 @@ export default function SystemsComparisonTab({
 
         <p className="mt-3 text-xs sm:text-sm font-bold text-zinc-900 leading-relaxed border-t-2 border-black/20 pt-3">
           {isAr
-            ? `يوفر EGX BOTS ثلاثة أنظمة رصد خوارزمية متكاملة (${isSaudi ? `السوق السعودي تاسي · العملة ${currencyLabel}` : `البورصة المصرية · العملة ${currencyLabel}`}) تتفق في أدوات التحليل وتتكامل في الأفق الزمني: إشارات المدى المتوسط (2–6 أسابيع)، وإشارات المدى القصير (3–10 جلسات)، وإشارات الرصد اللحظي السريع على فريم 15 دقيقة (1–4 جلسات). تُحسب الإحصائيات من الصفقات المغلقة المتاحة للفترة المحددة.`
-            : `EGX BOTS provides three complementary algorithmic technical scanning systems (${isSaudi ? `Saudi Market TASI · ${currencyLabel}` : `Egyptian Exchange EGX · ${currencyLabel}`}) across different time horizons: Medium-Term (2–6 weeks), Short-Term (3–10 sessions), and Intraday Fast Radar on 15m candles (1–4 sessions). Metrics use available closed trades for the selected period.`}
+          ? `يعرض EGX BOTS ثلاثة أنظمة بفترات متابعة مختلفة (${isSaudi ? `تاسي · ${currencyLabel}` : `البورصة المصرية · ${currencyLabel}`}): متوسط (2–6 أسابيع)، قصير (3–10 جلسات)، ورصد سريع. لا تُعرض مقارنة الأداء إلا من نتائج مغلقة موثقة وبأساس عائد معلن؛ الأرشيف المحاكى منفصل عن الإشارات المنشورة.`
+            : `EGX BOTS shows three systems with different horizons (${isSaudi ? `TASI · ${currencyLabel}` : `EGX · ${currencyLabel}`}): medium (2–6 weeks), short (3–10 sessions), and fast radar. Performance is shown only for verified closed outcomes with a declared return basis; historical simulation is kept separate from published signals.`}
         </p>
       </div>
 
@@ -146,8 +146,8 @@ export default function SystemsComparisonTab({
           </span>
           <span>
             {isAr
-              ? `🇸🇦 وضع السوق السعودي (تاسي · ${currencyLabel}): يتم عرض الإحصائيات الحية الفعلية لجميع الأنظمة الثلاثة (المدى المتوسط، ملاحقة التريند قصير المدى، والرصد السريع) في تاسي دون خلط بيانات السوق المصري.`
-              : `🇸🇦 Saudi Market Mode (TASI · ${currencyLabel}): Showing live empirical Tadawul stats across all 3 trading systems (Medium-Term, Short-Swings Momentum, and Fast Radar) isolated cleanly from EGX.`}
+              ? `🇸🇦 وضع السوق السعودي (تاسي · ${currencyLabel}): تُفصل بيانات تاسي عن EGX، وتظهر النتائج فقط عند توافر سجلات مغلقة موثقة.`
+              : `🇸🇦 Saudi Market Mode (TASI · ${currencyLabel}): TASI data is isolated from EGX; performance appears only when verified closed records are available.`}
           </span>
         </div>
       )}
@@ -175,7 +175,7 @@ export default function SystemsComparisonTab({
           }`}
         >
           <TrendingUp className="w-4 h-4 text-emerald-600" />
-          <span>{isAr ? "شهر أغسطس 2026 (سوق صاعد قوي)" : "August 2026 (Bull Market)"}</span>
+          <span>{isAr ? "أغسطس 2026" : "August 2026"}</span>
         </button>
 
         <button
@@ -187,7 +187,7 @@ export default function SystemsComparisonTab({
           }`}
         >
           <ShieldAlert className="w-4 h-4 text-rose-600" />
-          <span>{isAr ? "شهر سبتمبر 2026 (سوق تصحيحي وهابط)" : "September 2026 (Correction)"}</span>
+          <span>{isAr ? "سبتمبر 2026" : "September 2026"}</span>
         </button>
       </div>
 
@@ -223,7 +223,7 @@ export default function SystemsComparisonTab({
                 <span className="text-[10px] font-bold text-zinc-500 block">مجموع عوائد الإشارات</span>
                 <span
                   className={`text-lg font-black font-mono ${
-                    (current.medium.totalReturn ?? 0) >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                    current.medium.totalReturn == null ? "text-zinc-500" : current.medium.totalReturn >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
                   }`}
                   dir="ltr"
                 >
@@ -289,7 +289,7 @@ export default function SystemsComparisonTab({
                 <span className="text-[10px] font-bold text-zinc-500 block">مجموع عوائد الإشارات</span>
                 <span
                   className={`text-lg font-black font-mono ${
-                    (current.short.totalReturn ?? 0) >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                    current.short.totalReturn == null ? "text-zinc-500" : current.short.totalReturn >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
                   }`}
                   dir="ltr"
                 >
@@ -355,7 +355,7 @@ export default function SystemsComparisonTab({
                 <span className="text-[10px] font-bold text-zinc-500 block">مجموع عوائد الإشارات</span>
                 <span
                   className={`text-lg font-black font-mono ${
-                    (current.fast.totalReturn ?? 0) >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                    current.fast.totalReturn == null ? "text-zinc-500" : current.fast.totalReturn >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
                   }`}
                   dir="ltr"
                 >

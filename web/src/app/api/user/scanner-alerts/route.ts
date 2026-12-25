@@ -24,219 +24,26 @@ const DEFAULT_PREFERENCES: ScannerPreferences = {
 };
 
 export async function GET(request: NextRequest) {
+  // Auth, corrected evidence and paid masking live in one canonical backend.
+  // This route is the local/offload-disabled fallback, not an alternate engine.
   try {
-    const market = resolveRequestMarket(request);
-    const supabase = await createSupabaseServerClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    let serviceClient: any = null;
-    try {
-      serviceClient = getSupabaseServiceClient();
-    } catch {
-      serviceClient = supabase;
+    const { resolveHfBackendUrl } = await import("@/lib/hf-public-read");
+    const backend = new URL("/api/user/scanner-alerts", resolveHfBackendUrl());
+    backend.searchParams.set("market", resolveRequestMarket(request));
+    const headers: Record<string, string> = {};
+    for (const name of ["authorization", "cookie", "x-egxbots-market"]) {
+      const value = request.headers.get(name);
+      if (value) headers[name] = value;
     }
-    const client = serviceClient || supabase;
-
-    // Check Pro status and profile telegram status in parallel (if authenticated)
-    let isPro = false;
-    let telegramLinked = false;
-    let profileRes: any = null;
-    let preferences: ScannerPreferences = DEFAULT_PREFERENCES;
-
-    if (user) {
-      const [subRes, pRes, settingsRes] = await Promise.all([
-        client
-          .from("subscriptions")
-          .select("plan_id, status, current_period_end")
-          .eq("user_id", user.id)
-          .in("status", ["active", "trialing"])
-          .limit(1),
-        client
-          .from("profiles")
-          .select("telegram_chat_id, notification_channel")
-          .eq("id", user.id)
-          .maybeSingle(),
-        client
-          .from("user_settings")
-          .select("app_state")
-          .eq("user_id", user.id)
-          .maybeSingle(),
-      ]);
-      profileRes = pRes;
-      isPro = hasActiveProSubscription(subRes?.data || []);
-      telegramLinked = Boolean(profileRes?.data?.telegram_chat_id);
-      const savedAlerts = settingsRes?.data?.app_state?.scanner_alerts || {};
-      preferences = {
-        volume_surge: savedAlerts.volume_surge ?? DEFAULT_PREFERENCES.volume_surge,
-        breakout: savedAlerts.breakout ?? DEFAULT_PREFERENCES.breakout,
-        rsi_oversold: savedAlerts.rsi_oversold ?? DEFAULT_PREFERENCES.rsi_oversold,
-        portfolio_watchlist: savedAlerts.portfolio_watchlist ?? DEFAULT_PREFERENCES.portfolio_watchlist,
-        disclosures: savedAlerts.disclosures ?? DEFAULT_PREFERENCES.disclosures,
-      };
-    }
-
-    // Fetch scanner history, tracked signals & stats for calendar and signal tracker
-    let scannerHistory: any[] = [];
-    let lastScanData: any = null;
-    let activeSignals: any[] = [];
-    let closedSignals: any[] = [];
-    let signalsKpis: any = null;
-
-    try {
-      let stateData: any = null;
-      if (market === "tasi") {
-        const saudiClient = getMarketSupabaseClient("tasi");
-        const { data: cacheRow } = await saudiClient
-          .from("market_cache")
-          .select("payload")
-          .eq("cache_key", "saudi_scanner_alerts_v1")
-          .maybeSingle();
-        const rawPayload = cacheRow?.payload;
-        stateData = typeof rawPayload === "string" ? JSON.parse(rawPayload) : (rawPayload || null);
-      } else {
-        const { data: botState } = await client
-          .from("bot_states")
-          .select("state")
-          .eq("bot_id", "scanner_alerts")
-          .maybeSingle();
-        stateData = botState?.state || null;
-      }
-
-      if (stateData) {
-        scannerHistory = stateData.history || [];
-        lastScanData = stateData.last_scan || null;
-        if (
-          Array.isArray(stateData.active_signals) &&
-          ("closed_signals" in stateData || "signals_kpis" in stateData || stateData.active_signals.length > 0)
-        ) {
-          activeSignals = stateData.active_signals;
-          closedSignals = stateData.closed_signals || [];
-          signalsKpis = stateData.signals_kpis || null;
-        } else {
-          const { deriveTrackedSignalsFromHistory } = await import("@/lib/scannerTradePlan");
-          const derived = deriveTrackedSignalsFromHistory(scannerHistory, lastScanData);
-          activeSignals = derived.activeSignals;
-          closedSignals = derived.closedSignals;
-          signalsKpis = derived.kpis;
-        }
-
-        // Strict Deduplication & Integrity Guard:
-        const closedMap = new Map<string, any>();
-        for (const s of (closedSignals || [])) {
-          if (!s || !s.symbol) continue;
-          const key = s.id || `${s.symbol}_${s.entry_date}_${s.scanner_type}_${s.exit_date || ""}`;
-          if (!closedMap.has(key)) {
-            closedMap.set(key, s);
-          }
-        }
-        closedSignals = Array.from(closedMap.values());
-        const closedKeys = new Set(closedSignals.map((s: any) => `${s.symbol}_${s.entry_date}_${s.scanner_type}`));
-
-        const activeMap = new Map<string, any>();
-        for (const s of (activeSignals || [])) {
-          if (!s || !s.symbol) continue;
-          const key = s.id || `${s.symbol}_${s.entry_date}_${s.scanner_type}`;
-          if (!activeMap.has(key) && !closedKeys.has(key) && s.status === "active") {
-            activeMap.set(key, s);
-          }
-        }
-        activeSignals = Array.from(activeMap.values());
-      }
-    } catch (e) {
-      console.warn("Could not load bot_states for user calendar:", e);
-    }
-
-// Preferences resolved above
-
-    const cutoff15Days = new Date();
-    cutoff15Days.setDate(cutoff15Days.getDate() - 15);
-    const cutoffDateStr = cutoff15Days.toISOString().split("T")[0];
-
-    const sanitizedActiveSignals = isPro
-      ? activeSignals.map((s: any) => ({ ...s, is_locked: false }))
-      : activeSignals.map((s: any) => ({
-          ...s,
-          symbol: s.symbol,
-          name_ar: s.name_ar || s.symbol,
-          name_en: s.name_en || s.symbol,
-          sector: s.sector || null,
-          entry_price: null,
-          current_price: null,
-          target_1: null,
-          target_1_pct: null,
-          target_2: null,
-          target_2_pct: null,
-          stop_loss: null,
-          stop_loss_pct: null,
-          highest_price: null,
-          lowest_price: null,
-          is_locked: true,
-        }));
-
-    const sanitizedHistory = isPro
-      ? scannerHistory.map((item: any) => ({ ...item, is_locked: false }))
-      : scannerHistory.map((item: any) => {
-          const itemDate = item.timestamp ? item.timestamp.split("T")[0] : "";
-          const isRecent = !itemDate || itemDate >= cutoffDateStr;
-          if (!isRecent) return { ...item, is_locked: false };
-
-          const stageResults = item.stage_results;
-          if (!stageResults) return { ...item, is_locked: true };
-
-          return {
-            ...item,
-            is_locked: true,
-            stage_results: {
-              volume_surge: (stageResults.volume_surge || []).map((s: any) => ({
-                ...s,
-                symbol: s.symbol,
-          name_ar: s.name_ar || s.symbol,
-          name_en: s.name_en || s.symbol,
-          sector: s.sector || null,
-                close: null,
-                is_locked: true,
-              })),
-              breakout: (stageResults.breakout || []).map((s: any) => ({
-                ...s,
-                symbol: s.symbol,
-          name_ar: s.name_ar || s.symbol,
-          name_en: s.name_en || s.symbol,
-          sector: s.sector || null,
-                close: null,
-                is_locked: true,
-              })),
-              rsi_oversold: (stageResults.rsi_oversold || []).map((s: any) => ({
-                ...s,
-                symbol: s.symbol,
-          name_ar: s.name_ar || s.symbol,
-          name_en: s.name_en || s.symbol,
-          sector: s.sector || null,
-                close: null,
-                is_locked: true,
-              })),
-              disclosures: stageResults.disclosures || [],
-            },
-          };
-        });
-
-    return NextResponse.json({
-      ok: true,
-      is_pro: isPro,
-      telegram_linked: telegramLinked,
-      telegram_chat_id: profileRes?.data?.telegram_chat_id || null,
-      preferences,
-      history: sanitizedHistory,
-      last_scan: lastScanData,
-      active_signals: sanitizedActiveSignals,
-      closed_signals: closedSignals,
-      signals_kpis: signalsKpis,
+    const response = await fetch(backend.toString(), {
+      cache: "no-store", headers, signal: AbortSignal.timeout(15000),
+      redirect: "error",
     });
-  } catch (err: any) {
-    console.error("Error in GET /api/user/scanner-alerts:", err);
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+    const data = await response.json();
+    return NextResponse.json(data, { status: response.status,
+      headers: { "Cache-Control": "private, no-store", "Vary": "Cookie, Authorization, X-Egxbots-Market" } });
+  } catch {
+    return NextResponse.json({ok: false, status: "unavailable", error: "Scanner state unavailable"}, {status: 503});
   }
 }
 

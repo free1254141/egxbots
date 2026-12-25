@@ -1,6 +1,6 @@
 """
 Scanner Alerts Scheduler — background thread in FastAPI.
-Monitors EGX (Sun-Thu 10:00 - 14:35 Cairo) and Tadawul (Sun-Thu 10:00 - 15:00 Riyadh)
+Monitors EGX (Sun-Thu 10:15 - 14:50 Cairo, delayed close drain) and Tadawul (Sun-Thu 10:00 - 15:00 Riyadh)
 and runs both scanners every 5 minutes using live TradingView batch overlays so the
 15-minute provider delay is not compounded by our own loop (~15-20m end-to-end lag).
 Features thread-level concurrency locks and cooldown guards to prevent duplicate execution.
@@ -44,12 +44,14 @@ def _get_riyadh_time() -> dt.datetime:
 def _is_market_session(cairo_dt: dt.datetime) -> bool:
     # Python weekday: Mon=0, Tue=1, Wed=2, Thu=3, Fri=4, Sat=5, Sun=6
     # EGX trading days: Sunday (6), Monday (0), Tuesday (1), Wednesday (2), Thursday (3)
-    if cairo_dt.weekday() not in {6, 0, 1, 2, 3}:
+    from api.egx_trading_calendar import is_egx_session
+    if not is_egx_session(cairo_dt):
         return False
-    
     total_minutes = cairo_dt.hour * 60 + cairo_dt.minute
-    # EGX Market hours: 10:00 AM (600m) to 02:35 PM (875m)
-    return 600 <= total_minutes <= 875
+    # The source is delayed 15 minutes. The first current-session quote
+    # may arrive at 10:15; drain closing observations through 14:50.
+    # The engine independently rejects stale rows and new post-close entries.
+    return 615 <= total_minutes <= 890
 
 def _is_saudi_market_session(riyadh_dt: dt.datetime) -> bool:
     try:
@@ -94,32 +96,9 @@ def _trigger_scanner_job(force: bool = False, force_dispatch: bool = False) -> D
         except Exception as e:
             print(f"[SCANNER_SCHEDULER] Native Python scanner error: {e}")
 
-        # Fallback to local dev endpoint only if running in local development
-        admin_key = os.getenv("ADMIN_SECRET_KEY", "").strip()
-        for url in ["http://localhost:3000/api/cron/scanner-alerts", "http://127.0.0.1:3000/api/cron/scanner-alerts"]:
-            try:
-                req = urllib.request.Request(
-                    url,
-                    method="POST",
-                    headers={
-                        "Content-Type": "application/json",
-                        "x-admin-key": admin_key,
-                    },
-                    data=json.dumps({
-                        "trigger": "Python Manual Trigger" if force else "Python Background Scheduler",
-                        "force": force,
-                        "force_dispatch": force_dispatch,
-                    }).encode("utf-8")
-                )
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    if resp.status == 200:
-                        _last_run_timestamp = time.time()
-                        return {"ok": True, "data": data}
-            except Exception:
-                continue
-
-        return {"ok": False, "error": "Native scan skipped or inactive"}
+        # Fail closed: a native CAS/claim failure must never fall back to an
+        # unfenced legacy implementation that could resend or overwrite state.
+        return {"ok": False, "error": "Native scan failed; legacy fallback disabled"}
     finally:
         _scan_lock.release()
 

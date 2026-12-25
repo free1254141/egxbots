@@ -296,6 +296,14 @@ def _dispatch_trade(sb, trade, kind, channel, as_of, legacy_state, phase="close"
     old = read_checkpoint(sb, key)
     previous = (old or {}).get("payload") or {}
     status = previous.get("status")
+    if status == "sent_unreconciled":
+        # Telegram already acknowledged the send. Retry the ledger only.
+        try:
+            from api.short_swing_published import record_published_signal
+            record_published_signal(sb, previous["publication_trade"], previous["publication_evidence"])
+            return "sent" if replace_checkpoint(sb, key, {**previous, "status": "sent"}, old) else "sent_unreconciled"
+        except Exception:
+            return "sent_unreconciled"
     if status in {"sent", "skipped", "ambiguous", "dispatching"}:
         return "ambiguous" if status == "dispatching" else status
     if previous.get("attempts", 0) >= 4:
@@ -324,9 +332,20 @@ def _dispatch_trade(sb, trade, kind, channel, as_of, legacy_state, phase="close"
         error = getattr(outcome, "error", None) or {}
         if bool(outcome) and receipts:
             status = "sent"
-            if kind == 'entry':
+            if kind == "entry" and channel == "vip":
                 from api.short_swing_published import record_published_signal
-                record_published_signal(sb, trade, {'channel': channel, 'receipts': receipts, 'as_of': as_of})
+                evidence = {"channel": channel, "receipts": receipts, "as_of": as_of,
+                            "acknowledged_at": utc_now().isoformat()}
+                payload.update(status="sent_unreconciled", receipts=receipts,
+                               publication_trade=trade, publication_evidence=evidence)
+                verified = replace_checkpoint(sb, key, payload, claimed)
+                if not verified:
+                    return "ambiguous"
+                claimed = verified
+                try:
+                    record_published_signal(sb, trade, evidence)
+                except Exception:
+                    return "sent_unreconciled"
         elif not receipts and error.get("error_code") in {400, 401, 403, 404, 429}:
             status = "failed"  # An explicit rejected API request is safe to retry.
         else:
@@ -341,7 +360,22 @@ def _dispatch_trade(sb, trade, kind, channel, as_of, legacy_state, phase="close"
 
 
 def _snapshot_matches(swings, as_of, phase):
-    return bool(swings and swings.get('status') == 'ok' and swings.get('as_of') == as_of and swings.get('phase') == phase)
+    from api.short_swings_engine import EGX_HISTORY_POLICY
+    health = (swings or {}).get("data_health") or {}
+    return bool(swings and swings.get("status") == "ok" and swings.get("as_of") == as_of
+                and swings.get("phase") == phase and health.get("policy") == EGX_HISTORY_POLICY
+                and health.get("status") == "verified")
+
+
+def _refresh_short_swings_display(invalidate, tag):
+    """Display cache is not a prerequisite for publishing the durable snapshot."""
+    try:
+        if not invalidate([tag]).get("error"):
+            return None
+    except Exception:
+        pass
+    print("[SHORT_SWINGS] Display cache refresh failed; durable Telegram delivery continues.")
+    return "Short-swings display cache invalidation failed"
 
 
 def _run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_run_id=None, observed_quotes=None, force=False):
@@ -381,22 +415,24 @@ def _run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_
         if swings and not _snapshot_matches(swings, as_of, phase):
             swings = None
         if not swings:
-            latest_row = read_checkpoint(sb, "short_swings_latest")
+            latest_row = read_checkpoint(sb, "short_swings_latest") if sb else None
             latest_swings = ((latest_row or {}).get("payload") or {}).get("swings")
             if _snapshot_matches(latest_swings, as_of, phase):
                 swings = latest_swings
             else:
-                swings = compute_short_swings(phase=phase, observed_quotes=observed_quotes)
+                swings = compute_short_swings(phase=phase, observed_quotes=observed_quotes, persist=not dry_run)
         if not _snapshot_matches(swings, as_of, phase):
-            raise ValueError("Current-session short-swings snapshot failed to compute")
+            reason = (swings or {}).get("reason") or "unverified_history_snapshot"
+            raise ValueError(f"Current-session short-swings data unavailable: {reason}")
         if swings.get("as_of"):
             as_of = swings["as_of"]
         entries = [trade for trade in swings.get("active_trades", [])
                    if trade.get("signal_date") == as_of and ((phase == 'close' and trade.get('is_pending_entry')) or (is_intraday and trade.get('is_new_entry') and trade.get('entry_kind') == 'intraday_observed'))]
         updates = [trade for trade in swings.get("active_trades", [])
-                   if not trade.get("is_pending_entry") and trade.get("price_date") == as_of
+                   if trade.get("published") is True and not trade.get("is_pending_entry") and trade.get("price_date") == as_of
                    and trade.get("current_price") is not None and not trade.get('is_new_entry')]
-        exits = [trade for trade in swings.get("closed_trades", []) if trade.get("exit_date") == as_of]
+        exits = [trade for trade in swings.get("closed_trades", [])
+                 if trade.get("published") is True and trade.get("exit_date") == as_of]
         if dry_run:
             return {"success": True, "status": "dry_run", "message": "Dry run; no delivery", "count": len(entries) + len(exits)}
         # Store the exact calculation once. Retries deliver this snapshot rather
@@ -412,18 +448,17 @@ def _run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_
         display = ((display_row or {}).get("payload") or {}).get("swings") or {}
         display_version = (display.get("as_of") or "", display.get("computed_at") or "")
         version = (swings.get("as_of") or "", swings.get("computed_at") or "")
+        display_warning = None
         if version >= display_version:
             if not replace_checkpoint(sb, "short_swings_latest", {"swings": swings}, display_row):
                 raise RuntimeError("Cannot persist shared short-swings display snapshot")
             from api.cache_invalidation import invalidate_cache_tags, TAG_SHORT_SWINGS
-            invalidated = invalidate_cache_tags([TAG_SHORT_SWINGS])
-            if invalidated.get("error"):
-                raise RuntimeError("Short-swings display cache invalidation failed")
+            display_warning = _refresh_short_swings_display(invalidate_cache_tags, TAG_SHORT_SWINGS)
         if not _telegram_recommendation_writes_enabled() and (entries or exits or updates):
             raise RuntimeError("Telegram recommendation writes are disabled")
         legacy_state = _get_sent_cache_state(sb, as_of)
         states = []
-        delivery_report = {"as_of": as_of, "failures": [], "vip_entries_sent": False,
+        delivery_report = {"as_of": as_of, "failures": [], "display_warning": display_warning, "vip_entries_sent": False,
                            "free_entries_sent": False, "vip_exits_sent": False, "free_exits_sent": False}
         receipt_groups = {}
         for kind, trades in (("entry", entries), ("exit", exits), ("update", updates)):
@@ -438,6 +473,7 @@ def _run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_
                                 for name, group in receipt_groups.items()})
         failures = [state for state in states if state not in {"sent", "skipped"}]
         payload.update(status="partial" if failures else "completed", delivery_states=states,
+                       display_warning=display_warning,
                        retry_at=(utc_now() + dt.timedelta(minutes=15)).isoformat(),
                        completed_at=utc_now().isoformat(), error=", ".join(failures) or None)
         if not replace_checkpoint(sb, key, payload, claimed):

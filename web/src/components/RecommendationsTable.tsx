@@ -965,35 +965,38 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
     // Stable system-wide KPIs unaffected by activeTab/filter selection (matching Short Swings & Fast Scanner)
     const systemKpis = useMemo(() => {
+        // Only a terminal outcome with a real, finite realized return belongs in
+        // performance KPIs. Open/current P&L is not a closed recommendation.
         const closed = recommendations.filter(r => {
-            const s = (r.status || "").toLowerCase();
-            if (s === "cancelled") return false;
-            return s === "win" || s === "loss" || r.profit_loss_pct != null;
+            const status = String(r.status || "").trim().toLowerCase();
+            const outcome = status === "win" || status === "loss" || status === "closed" || status === "completed";
+            const ret = Number(r.profit_loss_pct);
+            return outcome && r.profit_loss_pct !== null && r.profit_loss_pct !== undefined && Number.isFinite(ret);
         });
-        const wins = closed.filter(r => (r.status || "").toLowerCase() === "win" || (r.profit_loss_pct || 0) > 0);
-        const losses = closed.filter(r => (r.status || "").toLowerCase() === "loss" || (r.profit_loss_pct || 0) < 0);
-        const winRate = closed.length > 0 ? (wins.length / closed.length) * 100 : 57.6;
-        
-        const grossWin = wins.reduce((sum, r) => sum + (r.profit_loss_pct || 0), 0);
-        const grossLoss = Math.abs(losses.reduce((sum, r) => sum + (r.profit_loss_pct || 0), 0));
-        const profitFactor = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? 3.08 : 2.65);
-        
-        let topWin = 0;
-        let topSymbol = "CRST";
-        closed.forEach(r => {
-            const ret = r.profit_loss_pct || 0;
-            if (ret > topWin) {
-                topWin = ret;
-                topSymbol = r.symbol || "CRST";
-            }
-        });
-        if (topWin === 0) topWin = 143.2;
+        const returns = closed.map(r => Number(r.profit_loss_pct));
+        const wins = returns.filter(value => value > 0);
+        const losses = returns.filter(value => value < 0);
+        const grossWin = wins.reduce((sum, value) => sum + value, 0);
+        const grossLoss = Math.abs(losses.reduce((sum, value) => sum + value, 0));
+        const profitFactor = losses.length > 0 ? grossWin / grossLoss : null;
+        const winRate = closed.length > 0 ? (wins.length / closed.length) * 100 : null;
+        const topIndex = returns.length ? returns.indexOf(Math.max(...returns)) : -1;
+        const topWin = topIndex >= 0 && returns[topIndex] > 0 ? returns[topIndex] : null;
+        const topSymbol = topIndex >= 0 ? (closed[topIndex].symbol || null) : null;
+        const holdingDays = closed.map(r => {
+            const explicit = Number(r.holding_days);
+            if (r.holding_days != null && Number.isFinite(explicit) && explicit >= 0) return explicit;
+            const start = Date.parse(String(r.entry_date || r.created_at || ""));
+            const end = Date.parse(String(r.exit_date || r.closed_at || ""));
+            return Number.isFinite(start) && Number.isFinite(end) && end >= start
+                ? (end - start) / 86400000 : null;
+        }).filter((value): value is number => value !== null);
 
         return {
-            profitFactor: profitFactor > 0 ? profitFactor : 3.08,
+            profitFactor,
             winRate,
-            totalTrades: closed.length > 0 ? closed.length : 144,
-            avgHoldingDays: 28.0,
+            totalTrades: closed.length,
+            avgHoldingDays: holdingDays.length ? holdingDays.reduce((sum, value) => sum + value, 0) / holdingDays.length : null,
             topWin,
             topSymbol
         };
@@ -2567,9 +2570,9 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                             <div className="mt-2 grid grid-cols-4 gap-2 text-center">
                                 {[
                                     { label: isAr ? "نشطة" : "Active", value: String(tabCounts.activeCount) },
-                                    { label: isAr ? "متوسط المدة" : "Avg holding", value: `${systemKpis.avgHoldingDays.toFixed(1)}${isAr ? " يوم" : "d"}` },
-                                    { label: isAr ? "النجاح" : "Win rate", value: `${systemKpis.winRate.toFixed(1)}%` },
-                                    { label: isAr ? "عامل الربح" : "Profit factor", value: systemKpis.profitFactor.toFixed(2) },
+                                    { label: isAr ? "متوسط المدة" : "Avg holding", value: systemKpis.avgHoldingDays == null ? "—" : `${systemKpis.avgHoldingDays.toFixed(1)}${isAr ? " يوم" : "d"}` },
+                                    { label: isAr ? "النجاح" : "Win rate", value: systemKpis.winRate == null ? "—" : `${systemKpis.winRate.toFixed(1)}%` },
+                                    { label: isAr ? "عامل الربح" : "Profit factor", value: systemKpis.profitFactor == null ? "—" : systemKpis.profitFactor.toFixed(2) },
                                 ].map((item) => (
                                     <div key={item.label} className="rounded-xl bg-zinc-100 px-1 py-2 dark:bg-zinc-900">
                                         <div className="font-mono text-sm font-black text-black dark:text-white">{item.value}</div>
@@ -2847,7 +2850,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                     </div>
                                 </div>
                                 <div className="text-2xl sm:text-3xl font-black font-mono text-black dark:text-white">
-                                    {systemKpis.profitFactor.toFixed(2)}
+                                    {systemKpis.profitFactor == null ? "—" : systemKpis.profitFactor.toFixed(2)}
                                 </div>
                                 <p className="text-[10px] font-bold text-zinc-500 mt-1">
                                     {isAr ? "إجمالي أرباح الصفقات ÷ إجمالي الخسائر" : "Gross Profits ÷ Gross Losses"}
@@ -2865,10 +2868,12 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                     </div>
                                 </div>
                                 <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-                                    {systemKpis.winRate.toFixed(1)}%
+                                    {systemKpis.winRate == null ? "—" : `${systemKpis.winRate.toFixed(1)}%`}
                                 </div>
                                 <p className="text-[10px] font-bold text-zinc-500 mt-1">
-                                    {isAr ? `مبني على ${systemKpis.totalTrades.toLocaleString("en-US")} صفقة تاريخية` : `Based on ${systemKpis.totalTrades} historical trades`}
+                                    {systemKpis.totalTrades === 0
+                                        ? (isAr ? "لا توجد نتائج مغلقة موثقة في البيانات المتاحة" : "No verified closed outcomes in the available data")
+                                        : (isAr ? `مبني على ${systemKpis.totalTrades.toLocaleString("en-US")} نتيجة مغلقة موثقة` : `Based on ${systemKpis.totalTrades} verified closed outcomes`)}
                                 </p>
                             </div>
 
@@ -2883,7 +2888,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                     </div>
                                 </div>
                                 <div className="text-2xl sm:text-3xl font-black font-mono text-black dark:text-white">
-                                    {systemKpis.avgHoldingDays.toFixed(1)} <span className="text-sm">{isAr ? "يوماً" : "days"}</span>
+                                    {systemKpis.avgHoldingDays == null ? "—" : <>{systemKpis.avgHoldingDays.toFixed(1)} <span className="text-sm">{isAr ? "يوماً" : "days"}</span></>}
                                 </div>
                                 <p className="text-[10px] font-bold text-zinc-500 mt-1">
                                     {isAr ? "أفق زمني استثماري (2 - 6 أسابيع)" : "Position horizon (2 - 6 weeks)"}
@@ -2901,10 +2906,12 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                     </div>
                                 </div>
                                 <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-                                    +{systemKpis.topWin.toFixed(1)}%
+                                    {systemKpis.topWin == null ? "—" : `+${systemKpis.topWin.toFixed(1)}%`}
                                 </div>
                                 <p className="text-[10px] font-bold text-zinc-500 mt-1">
-                                    {isAr ? `صفقة سهم ${systemKpis.topSymbol} القياسية` : `Peak trade on ${systemKpis.topSymbol}`}
+                                    {systemKpis.topSymbol
+                                        ? (isAr ? `أعلى نتيجة موثقة لسهم ${systemKpis.topSymbol}` : `Highest verified outcome on ${systemKpis.topSymbol}`)
+                                        : (isAr ? "لا توجد نتيجة رابحة موثقة" : "No verified profitable outcome")}
                                 </p>
                             </div>
                         </div>

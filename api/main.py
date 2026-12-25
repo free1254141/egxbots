@@ -1696,12 +1696,51 @@ def health():
 
 
 
-@app.get("/admin/scanner/trigger-now")
 @app.post("/admin/scanner/trigger-now")
-def admin_scanner_trigger_now(force: bool = True, force_dispatch: bool = True):
+def admin_scanner_trigger_now(request: Request, force: bool = False, force_dispatch: bool = False):
+    require_internal_admin(request)
     from api.scanner_alerts_scheduler import trigger_scanner_job_now
-    res = trigger_scanner_job_now(force=force, force_dispatch=force_dispatch)
-    return res
+    return trigger_scanner_job_now(force=force, force_dispatch=force_dispatch)
+
+
+@app.post("/admin/scanner/settings")
+def admin_scanner_settings(request: Request, body: dict):
+    require_internal_admin(request)
+    from api.scanner_alerts_engine import BOT_STATE_KEY, SCANNER_LEASE_KEY, _ScannerStateLease, supabase_get
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid settings")
+    settings = {}
+    for key in ("is_active", "market_hours_only"):
+        if key in body:
+            if type(body[key]) is not bool:
+                raise HTTPException(status_code=400, detail="Invalid scanner toggle")
+            settings[key] = body[key]
+    if "interval_minutes" in body:
+        if type(body["interval_minutes"]) is not int or not 1 <= body["interval_minutes"] <= 60:
+            raise HTTPException(status_code=400, detail="Invalid scanner interval")
+        settings["interval_minutes"] = body["interval_minutes"]
+    configured = body.get("scanners_enabled")
+    allowed = {"volume_surge", "breakout", "rsi_oversold", "portfolio_watchlist", "disclosures"}
+    if configured is not None and (not isinstance(configured, dict)
+            or any(k not in allowed or type(v) is not bool for k, v in configured.items())):
+        raise HTTPException(status_code=400, detail="Invalid scanner configuration")
+    rows = supabase_get(f"bot_states?bot_id=eq.{BOT_STATE_KEY}&select=bot_id,state,updated_at&limit=1")
+    if not isinstance(rows, list):
+        raise HTTPException(status_code=503, detail="Scanner state unavailable")
+    lease = _ScannerStateLease(rows[0] if rows else None)
+    if not lease.acquire():
+        raise HTTPException(status_code=409, detail="Scanner is busy; retry settings after the scan")
+    try:
+        state = dict(lease.row.get("state") or {})
+        state.pop(SCANNER_LEASE_KEY, None)
+        state.update(settings)
+        if configured is not None:
+            state["scanners_enabled"] = {**(state.get("scanners_enabled") or {}), **configured}
+        if not lease.save(state):
+            raise HTTPException(status_code=409, detail="Scanner settings revision changed")
+        return {"ok": True}
+    finally:
+        lease.release()
 
 
 

@@ -1546,6 +1546,81 @@ def _mark_daily_cache_payload(cache_key: str, payload: Dict[str, Any]) -> None:
         print(f"[DAILY_TELEGRAM] Could not persist {cache_key}: {exc}")
 
 
+def _recommendation_decision_log_entry(audit: Dict[str, Any]) -> Dict[str, Any]:
+    """Compact, append-only daily decision record for the medium system.
+
+    Keeps the top candidates and how many candidates each internal gate
+    rejected, so a silent day stays auditable instead of being overwritten
+    by the next day's audit.
+    """
+    def _count(value):
+        return len(value) if isinstance(value, list) else 0
+
+    def _by_reason(rows):
+        counts: Dict[str, int] = {}
+        for row in rows if isinstance(rows, list) else []:
+            reason = str((row or {}).get("reason") or "unknown")
+            counts[reason] = counts.get(reason, 0) + 1
+        return counts
+
+    structure = audit.get("structure_checks") or []
+    candidates = audit.get("candidates") or []
+    return {
+        "date": audit.get("date"),
+        "reason_code": audit.get("reason_code"),
+        "reason": audit.get("reason"),
+        "technical_block": audit.get("technical_block"),
+        "market_mode": audit.get("market_mode"),
+        "market_gate_reason": audit.get("market_gate_reason"),
+        "model": audit.get("model"),
+        "published": audit.get("published"),
+        "top_candidates": [
+            {key: row.get(key) for key in (
+                "symbol", "entry", "target", "stop", "risk_reward",
+                "stop_distance_pct", "accepted", "reason", "council_score",
+                "council_confirmed",
+            ) if key in row}
+            for row in candidates[:10] if isinstance(row, dict)
+        ],
+        "gate_rejections": {
+            "data": _count(audit.get("data_rejected")),
+            "data_by_reason": _by_reason(audit.get("data_rejected")),
+            "council": _count(audit.get("council_rejected")),
+            "structure": sum(1 for row in structure
+                             if isinstance(row, dict) and not row.get("accepted")),
+            "structure_by_reason": _by_reason(
+                [row for row in structure
+                 if isinstance(row, dict) and not row.get("accepted")]),
+            "sector": int(audit.get("sector_rejected") or 0),
+        },
+        "candidate_count": _count(candidates),
+        "scan_health": audit.get("scan_health"),
+        "market_session": (audit.get("market_context") or {}).get("date"),
+        "recorded_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+    }
+
+
+def _persist_recommendation_decision_audit(audit: Dict[str, Any]) -> None:
+    """Persist today's audit plus an accumulating per-day decision log.
+
+    The single-day audit key keeps its existing shape for current readers;
+    the log key accumulates one entry per date (a same-day rerun replaces
+    that date's entry) capped at the most recent 180 days.
+    """
+    _mark_daily_cache_payload("recommendation_decision_audit", audit)
+    try:
+        entry = _recommendation_decision_log_entry(audit)
+        existing = _daily_cache_payload("recommendation_decision_audit_log")
+        entries = [row for row in (existing.get("entries") or [])
+                   if isinstance(row, dict) and row.get("date") != entry["date"]]
+        entries.append(entry)
+        entries.sort(key=lambda row: str(row.get("date") or ""))
+        _mark_daily_cache_payload(
+            "recommendation_decision_audit_log", {"entries": entries[-180:]})
+    except Exception as exc:
+        print(f"[RECOMMENDATIONS] Could not append decision audit log: {exc}")
+
+
 _SENT_MARKET_BUY_HOLD_DATES: set[str] = set()
 
 
@@ -2798,6 +2873,10 @@ def _build_daily_recommendations_message(
 # stay retryable instead of silently closing the session with zero output.
 TECHNICAL_NO_BUY_CODES = frozenset({
     "capacity_check_unavailable",
+    "market_gate_unavailable",
+    "market_gate_data_not_aligned",
+    "model_scan_unavailable",
+    "model_index_unavailable",
     "data_health_unavailable",
     "sector_check_unavailable",
     "sector_data_not_aligned",
@@ -2954,7 +3033,7 @@ async def generate_daily_recommendations(
             run_context["no_buy_reason"] = reason
             run_context["no_buy_reason_code"] = code
         if not preview_only:
-            _mark_daily_cache_payload("recommendation_decision_audit", audit)
+            _persist_recommendation_decision_audit(audit)
         print(f"[RECOMMENDATION_DECISION] {json.dumps(audit, ensure_ascii=False)}")
         return 0 if not preview_only else {"preview": True, "reason_code": code, "reason": reason, "candidates": []}
 
@@ -2962,7 +3041,14 @@ async def generate_daily_recommendations(
     rolling_limit = max(1, min(30, int(os.getenv("PUBLIC_RECOMMENDATION_ROLLING_LIMIT", "20"))))
     open_limit = max(1, min(20, int(os.getenv("PUBLIC_RECOMMENDATION_OPEN_LIMIT", "10"))))
     max_sessions = max(1, int(os.getenv("PUBLIC_RECOMMENDATION_MAX_HOLD_SESSIONS", "20")))
+    from api.recommendation_freshness import expected_session
+    from api.market_status_gate import publication_market_gate_problem
+    session = expected_session()
     market_gate = should_reject_new_buys()
+    audit["market_context"] = market_gate.get("market_context")
+    gate_problem = publication_market_gate_problem(market_gate, session)
+    if gate_problem:
+        return no_buy(gate_problem, "تعذّر التحقق من بيانات المؤشرين لنفس جلسة التقييم؛ لم يصدر قرار شراء.")
     is_market_stressed = bool(market_gate.get("blocked"))
     if is_market_stressed:
         if run_context is not None:
@@ -2971,10 +3057,7 @@ async def generate_daily_recommendations(
         audit["market_mode"] = "blocked"
         audit["market_gate_reason"] = reason_txt
         if not preview_only:
-            audit.update(reason_code="market_gate_blocked", reason=reason_txt, technical_block=False)
-            _mark_daily_cache_payload("recommendation_decision_audit", audit)
-            print(f"[RECOMMENDATIONS] Broad-market gate active ({reason_txt}) -> Blocking new BUY recommendations.")
-            return 0
+            return no_buy("market_gate_blocked", reason_txt)
     try:
         _init_supabase()
         now_utc = dt.datetime.now(dt.timezone.utc)
@@ -2997,52 +3080,27 @@ async def generate_daily_recommendations(
         return no_buy("capacity_check_unavailable", "تعذر التحقق من سعة التوصيات؛ تم إيقاف الشراء احترازيًا لخطأ تقني، وليس بسبب تقييم سلبي للسوق.")
     resolved_model = "model_EGX.bin"
     
-    # ── Load EGX30 index data unconditionally for trend check and adaptive selection ──
+    # Use the same verified closing session for the adaptive selector and scan.
     market_df = None
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    index_path = os.path.join(base_dir, "symbols_data", "EGX30-INDEX.json")
-    if os.path.exists(index_path):
-        try:
-            with open(index_path, "r") as f:
-                idx_data = json.load(f)
-            market_df = pd.DataFrame(idx_data)
-            market_df['date'] = pd.to_datetime(market_df['date'])
-            market_df.set_index('date', inplace=True)
-            print("[RECOMMENDATIONS] Market context (EGX30) loaded from JSON.")
-        except Exception as json_err:
-            print(f"[WARNING] Failed to load EGX30 index from JSON: {json_err}")
-
-    if market_df is None or market_df.empty:
-        print("[RECOMMENDATIONS] Loading EGX30 index from Supabase...")
-        try:
-            offset = 0
-            limit = 1000
-            all_data = []
-            while True:
-                idx_res = (
-                    supabase.table("stock_prices")
-                    .select("date, close, open, high, low, volume")
-                    .eq("symbol", "EGX30")
-                    .eq("exchange", "INDX")
-                    .order("date", desc=False)
-                    .range(offset, offset + limit - 1)
-                    .execute()
-                )
-                if not idx_res.data:
-                    break
-                all_data.extend(idx_res.data)
-                if len(idx_res.data) < limit:
-                    break
-                offset += limit
-            
-            if all_data:
-                market_df = pd.DataFrame(all_data)
-                market_df["date"] = pd.to_datetime(market_df["date"])
-                market_df = market_df.set_index("date").sort_index()
-                print(f"[RECOMMENDATIONS] Loaded {len(market_df)} EGX30 index rows from Supabase.")
-        except Exception as db_err:
-            print(f"[WARNING] Failed to load EGX30 index from Supabase: {db_err}")
-
+    try:
+        data = (supabase.table("stock_prices").select("date,close,open,high,low,volume")
+                .eq("symbol", "EGX30").eq("exchange", "INDX").lte("date", session)
+                .order("date", desc=True).limit(600).execute()).data or []
+        if data:
+            index = pd.DataFrame(data)
+            index["date"] = pd.to_datetime(index["date"], errors="coerce")
+            index["close"] = pd.to_numeric(index["close"], errors="coerce")
+            index = index.set_index("date").sort_index()
+            if (len(index) >= 200 and index.index.is_unique and not index.index.hasnans
+                    and index["close"].notna().all() and (index["close"] > 0).all()
+                    and str(index.index[-1].date()) == session):
+                market_df = index
+    except Exception as exc:
+        print(f"[RECOMMENDATIONS] Index context unavailable: {type(exc).__name__}")
+    if market_df is None:
+        return no_buy("model_index_unavailable", "تعذر تحميل سجل المؤشر المؤكد حتى جلسة التقييم لتشغيل النموذج.")
+    
     # Standardize column casing and ensure standard columns exist for trend/regime checks
     if market_df is not None and not market_df.empty:
         rename_map = {}
@@ -3125,7 +3183,8 @@ async def generate_daily_recommendations(
     print(f"[RECOMMENDATIONS] Running ML fast scan for EGX stocks using model: {resolved_model} (council: {council_model}, validator: {validator_model}, stressed={is_market_stressed}, threshold={scan_buy_threshold})...")
     scan_resp = fast_scan(
         country="Egypt",
-        limit=200,
+        limit=500,
+        required_session=session,
         min_precision=scan_min_precision,
         model_name=resolved_model,
         buy_threshold=scan_buy_threshold,
@@ -3136,17 +3195,28 @@ async def generate_daily_recommendations(
     )
     
     results = scan_resp.get("results", [])
-    from api.recommendation_freshness import eligible_candidates, expected_session
+    raw_candidate_count = len(results)
+    audit["scan_health"] = scan_resp.get("scan_health") or {}
+    if not audit["scan_health"].get("complete"):
+        return no_buy("model_scan_unavailable", "لم يكتمل فحص بيانات السوق والنماذج؛ لا يمكن اعتبار غياب النتائج قرار رفض حقيقي.")
+    from api.recommendation_freshness import eligible_candidates
     try:
-        results, audit['data_rejected'] = eligible_candidates(supabase, results, expected_session())
+        results, audit['data_rejected'] = eligible_candidates(supabase, results, session)
     except Exception as eligibility_error:
         return no_buy('data_health_unavailable', f'تعذر التحقق من حداثة بيانات المرشحين: {type(eligibility_error).__name__}')
     from api.recommendation_policy import candidate_assessment
     audit.update(model=resolved_model, candidates=[{**candidate_assessment(item), "council_score": item.get("council_score"),
                                                  "entry_liquidity": item.get("entry_liquidity")} for item in results])
     if not results:
+        if raw_candidate_count:
+            data_reasons = {row.get("reason") for row in audit.get("data_rejected", [])}
+            if data_reasons & {"missing_current_session", "invalid_current_ohlc", "invalid_volume", "stale_indicator_snapshot"}:
+                return no_buy("data_health_unavailable", "تعذر تأكيد بيانات مرشحي النموذج لنفس جلسة التقييم.")
+            return no_buy("candidate_eligibility_rejected", "وجد النموذج مرشحين، لكنهم لم يستوفوا شروط الإدراج أو السيولة المؤكدة.")
+        if audit["scan_health"].get("liquidity_only"):
+            return no_buy("liquidity_filter", "لم يستوف أي سهم شروط السيولة اللازمة لتقييم الدخول.")
         print("[RECOMMENDATIONS] ML scan returned no BUY recommendations.")
-        return no_buy("no_ml_signals", "لم يرصد الموديل إشارات شراء تستوفي حد الجودة المطلوب اليوم.")
+        return no_buy("no_ml_signals", "لم يرصد المسح المكتمل إشارات شراء تستوفي حد الجودة المطلوب اليوم.")
         
     print(f"[RECOMMENDATIONS] ML scan found {len(results)} BUY signals.")
 
@@ -3233,6 +3303,7 @@ async def generate_daily_recommendations(
         pairs = [(str(item.get("symbol") or "").upper(), str(item.get("exchange") or "EGX")) for item in results]
         fundamentals = _fetch_company_fundamentals(pairs)
         filtered_results = []
+        audit["sector_rejected"] = 0
         aligned = bool(sectors.get("date") and sectors.get("date") == market_snapshot.get("date"))
         if not aligned:
             print("[RECOMMENDATIONS] Sector snapshot is missing or not aligned with the market session; pausing new recommendations.")
@@ -3245,9 +3316,11 @@ async def generate_daily_recommendations(
             sector_state = (sectors.get("sectors") or {}).get(sector_name.lower(), {})
             if not sector_name or not sector_state:
                 print(f"[RECOMMENDATIONS] Filtered out {symbol}: sector context is unavailable.")
+                audit["sector_rejected"] += 1
                 continue
             if sector_state.get("block_new_buys"):
                 print(f"[RECOMMENDATIONS] Filtered out {symbol}: sector distribution in {sector_name}.")
+                audit["sector_rejected"] += 1
                 continue
             change = float(sector_state.get("sector_change_pct") or 0.0)
             declining_pct = float(sector_state.get("declining_pct") or 50.0)
@@ -3445,7 +3518,7 @@ async def generate_daily_recommendations(
         f"[RECOMMENDATIONS] Batch result: {len(persisted_recommendations)} new rows ready for publication."
     )
     audit.update(published=len(persisted_recommendations), reason_code="published" if persisted_recommendations else "publication_not_accepted")
-    _mark_daily_cache_payload("recommendation_decision_audit", audit)
+    _persist_recommendation_decision_audit(audit)
 
     # A manual publication does not pass through the daily job's cache step.
     # Without this, the website keeps serving the previous cached query result.
@@ -4199,7 +4272,10 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
             _start_step("egx_disclosures", "Syncing new EGX disclosures and insider transactions")
             try:
                 from jobs.daily_disclosures_sync import run_incremental_sync, disclosure_step_result
-                disc_res = run_incremental_sync()
+                # The grounded downloader and verifier own a bounded asyncio.run().
+                # Running the synchronous pipeline in the daily event loop caused
+                # RuntimeError before either transport could run.
+                disc_res = await asyncio.to_thread(run_incremental_sync)
                 disc_ok, disc_details, disc_added, disc_evidence = disclosure_step_result(disc_res)
                 _record_step("egx_disclosures", disc_ok, disc_details, disc_added,
                              failure_details=disc_evidence)

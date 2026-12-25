@@ -136,12 +136,37 @@ def _get_exchange_fundamentals_map(exchange: str) -> Dict[str, Dict[str, Any]]:
                 "marketCap": data.get("marketCap"),
                 "fund_score": col_fund_score if col_fund_score is not None else data.get("fund_score") or data.get("fundamental_score"),
                 "sector": sector_val or "Unknown",
+                "isListed": data.get("isListed"),
+                "listingStatus": data.get("listingStatus"),
             }
         _FUNDAMENTALS_CACHE[ex] = {"ts": now, "data": fmap}
         return fmap
     except Exception as e:
         print(f"DEBUG FUND: fundamentals fetch failed for {ex}: {e}")
         return {}
+
+
+def _load_strict_egx_universe():
+    """Use validated listing inventory, not a possibly incomplete price picker."""
+    from api.egx_inventory import CACHE_KEY, _validated_snapshot
+    stock_ai._init_supabase()
+    if stock_ai.supabase is None:
+        raise RuntimeError("Publication inventory unavailable")
+    result = (stock_ai.supabase.table("market_cache").select("payload")
+              .eq("cache_key", CACHE_KEY).eq("country", "Egypt").limit(1).execute()).data or []
+    if not result:
+        raise RuntimeError("Publication inventory unavailable")
+    rows, metadata, observed = _validated_snapshot(result[0]["payload"])
+    return rows, {"source": metadata["source"], "observed_at": observed.isoformat(), "count": len(rows)}
+
+
+def _explicit_listing_inactive(row, fund):
+    """Unknown history is never evidence a listed instrument stopped trading."""
+    for src in (row, fund):
+        if isinstance(src, dict) and (src.get("isListed") is False or
+                str(src.get("listingStatus") or "").strip().lower() in {"delisted", "suspended"}):
+            return True
+    return False
 
 
 class FastScanResult(Dict[str, Any]):
@@ -432,8 +457,11 @@ def _process_symbol(
     sector_returns_df: Optional[pd.DataFrame] = None,
     to_date: Optional[str] = None,
     return_raw_prob: bool = False,
+    diagnostic: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Process a single symbol - called in parallel."""
+    if diagnostic is not None:
+        diagnostic["status"] = "filtered"
     try:
         raw = df
         if len(raw) > 500:
@@ -442,6 +470,8 @@ def _process_symbol(
         # 🚫 Skip delisted/suspended stocks
         is_active, reason = _is_stock_active(raw, current_date=to_date)
         if not is_active:
+            if diagnostic is not None:
+                diagnostic.update(status="filtered", rejection="inactive")
             return None
         
         # 1. Technical Indicators (Fast + Massive) - Using Cached Versions
@@ -482,6 +512,8 @@ def _process_symbol(
         candidate = prepare_for_ai(feat, target_pct=target_pct, stop_loss_pct=stop_loss_pct, look_forward_days=look_forward_days, drop_labels=False)
         
         if len(candidate) < 60:
+            if diagnostic is not None:
+                diagnostic.update(status="filtered", rejection="insufficient_features")
             return None
 
         # Stationary ratios expected by stationary meta_labeling_system models (matches training)
@@ -505,9 +537,18 @@ def _process_symbol(
             avg_turnover_20 = float(recent_turnover.tail(20).mean()) if len(recent_turnover) >= 20 else float(recent_turnover.mean())
             active_sessions = int((recent_vol.tail(20) > 0).sum()) if len(recent_vol) >= 20 else int((recent_vol > 0).sum())
             if curr_turnover < 250_000 or avg_turnover_20 < 500_000 or active_sessions < 10:
+                if diagnostic is not None:
+                    diagnostic.update(status="filtered", rejection="liquidity")
                 return None
         
-        # We only care about the last row for the real-time scan
+        # We only care about the last row for the real-time scan.
+        # A preparation/feature cache dropping the closing row must not be
+        # treated as a valid same-session HOLD (eligibility checks only BUYs).
+        if diagnostic is not None and to_date is not None:
+            model_day = pd.to_datetime(candidate.index[-1], errors="coerce")
+            if pd.isna(model_day) or model_day.date().isoformat() != to_date:
+                diagnostic.update(status="model_error", reason="stale_model_features")
+                return None
         candidate = candidate.iloc[[-1]].copy()
 
         _ensure_feature_columns(candidate, predictors)
@@ -535,6 +576,9 @@ def _process_symbol(
             print(f"DEBUG FUND: {sym}.{ex} present={present} sample={sample}")
         
         if not available_predictors:
+            if diagnostic is not None:
+                diagnostic["status"] = "model_error"
+                diagnostic["reason"] = "no_predictors"
             return None
         
         prob = None
@@ -543,11 +587,23 @@ def _process_symbol(
                 prob = float(model.predict_proba(candidate[available_predictors])[0][1])
                 pred = 1 if prob >= buy_threshold else 0
             except Exception:
+                if diagnostic is not None:
+                    raise
                 pred = int(model.predict(candidate[available_predictors])[0])
         else:
             pred = int(model.predict(candidate[available_predictors])[0])
         
         precision = prob if prob is not None else 0.5
+        if diagnostic is not None:
+            if prob is None or not np.isfinite(prob) or not 0.0 <= prob <= 1.0:
+                raise ValueError("Invalid model probability")
+            diagnostic.update(status="evaluated", probability=prob, model_buy=bool(pred))
+            if pred != 1 and buy_threshold > 0.0:
+                # The primary model already rejected this candidate. No
+                # publication depends on secondary votes; avoid running their
+                # interactive categorical-recovery path on a shared model.
+                diagnostic["rejection"] = "model_threshold"
+                return None
 
         # Optional validator gating (trained on base-model BUY candidates)
         validator_score = None
@@ -557,7 +613,14 @@ def _process_symbol(
                     validator.predict_proba(candidate, primary_conf=np.asarray([float(precision)]))[0][1]
                 )
             except Exception:
+                if diagnostic is not None and pred == 1:
+                    raise ValueError("Configured validator inference failed")
                 validator_score = None
+            if diagnostic is not None and pred == 1:
+                approval = float(getattr(validator, "approval_threshold", 0.5))
+                if (validator_score is None or not np.isfinite(validator_score) or not 0.0 <= validator_score <= 1.0
+                        or not np.isfinite(approval) or not 0.0 <= approval <= 1.0):
+                    raise ValueError("Configured validator score or threshold invalid")
         
         # Phase 2: Council Filtering
         council_score = 0.0
@@ -565,7 +628,13 @@ def _process_symbol(
         detailed_votes = {}
         if council:
             # Evaluate weighted consensus and per-model votes in a single inference pass
-            scores, votes = council.evaluate(candidate)
+            scores, votes = (council.evaluate(candidate, strict=True)
+                             if diagnostic is not None and pred == 1 else council.evaluate(candidate))
+            if diagnostic is not None and pred == 1:
+                if len(scores) != 1 or not np.isfinite(scores[0]) or not 0.0 <= float(scores[0]) <= 1.0:
+                    raise ValueError("Invalid configured council score")
+                if not votes or any(len(v) != 1 or not np.isfinite(v[0]) or not 0.0 <= float(v[0]) <= 1.0 for v in votes.values()):
+                    raise ValueError("Invalid configured council votes")
             if len(scores) > 0:
                 council_score = float(scores[0])
 
@@ -637,12 +706,16 @@ def _process_symbol(
             if validator is not None and validator_score is not None:
                 try:
                     if float(validator_score) < float(getattr(validator, "approval_threshold", 0.5)) and buy_threshold > 0.0:
+                        if diagnostic is not None:
+                            diagnostic["rejection"] = "validator"
                         return None
                 except Exception:
                     pass
             
             distribution_gate = get_distribution_gate(candidate.iloc[-1])
             if distribution_gate["blocked"] and buy_threshold > 0.0:
+                if diagnostic is not None:
+                    diagnostic["rejection"] = "distribution"
                 print(
                     f"[FILTER] Rejecting {sym} due to {distribution_gate['reason']} "
                     f"(MM_Distribution={distribution_gate['mm_distribution']:.0f}, "
@@ -652,6 +725,8 @@ def _process_symbol(
 
             news_sentiment = stock_ai._get_latest_news_sentiment(sym)
             if news_sentiment.get("negative_flag") == 1 and buy_threshold > 0.0:
+                if diagnostic is not None:
+                    diagnostic["rejection"] = "sentiment"
                 print(
                     f"[SENTIMENT_VETO] Rejecting {sym} due to negative news "
                     f"sentiment ({news_sentiment.get('sentiment_score', 0.0)})"
@@ -682,6 +757,8 @@ def _process_symbol(
                     or rvol_val < 0.90
                     or rel_str < 0.0
                 ):
+                    if diagnostic is not None:
+                        diagnostic["rejection"] = "stock_quality"
                     print(
                         f"[QUALITY_GATE] Rejecting {sym}: EMA50_R={ema50_ratio:.3f}, SMA50_R={sma50_ratio:.3f}, "
                         f"RSI={rsi_val:.1f}, ADX={adx_val_gate:.1f}, CMF={cmf_val:.2f}, RVOL={rvol_val:.2f}, RS={rel_str:.3f}"
@@ -722,6 +799,8 @@ def _process_symbol(
             ai_score = _calculate_ai_score(float(precision), buy_threshold)
             
             price_dec = 3 if last_close < 2.0 else 2
+            if diagnostic is not None:
+                diagnostic["rejection"] = "none"
             return {
                 "date": str(candidate.index[-1].date()) if hasattr(candidate.index, 'date') else str(pd.to_datetime(candidate.index[-1]).date()),
                 "symbol": sym,
@@ -751,8 +830,12 @@ def _process_symbol(
                 "validator_score": (round(float(validator_score) * 100, 1) if validator_score is not None else None),
                 "distribution_gate": distribution_gate,
             }
+        if diagnostic is not None:
+            diagnostic["rejection"] = "model_threshold"
         return None
     except Exception as e:
+        if diagnostic is not None:
+            diagnostic.update(status="model_error", reason=type(e).__name__)
         msg = str(e)
         if sym == "TMGH":
             print(f"DEBUG SCAN ERROR TMGH: {msg}")
@@ -882,16 +965,28 @@ def fast_scan(
     return_raw_prob: bool = False,
     bulk_cache_ttl_seconds: Optional[int] = None,
     allow_blocked_gate: bool = False,
+    required_session: Optional[str] = None,
 ):
     start = time.time()
-    
+    strict_scan = bool(required_session and country == "Egypt" and not return_raw_prob)
+    if strict_scan:
+        # This path is for the complete, close-date daily publication universe.
+        # Keep all prices/model context causal even when replaying a past date.
+        to_date = required_session
     # Calculate default from_date as 300 days ago for performance optimization
     if from_date is None:
         from_date = (datetime.date.today() - datetime.timedelta(days=300)).isoformat()
     
+    inventory_meta = None
     try:
-        symbols_data = load_symbols_for_country(country)
+        if strict_scan:
+            symbols_data, inventory_meta = _load_strict_egx_universe()
+        else:
+            symbols_data = load_symbols_for_country(country)
     except Exception as e:
+        if strict_scan:
+            return {"results": [], "scanned_count": 0, "scan_health": {
+                "complete": False, "reason": "publication_inventory_unavailable"}}
         raise HTTPException(status_code=500, detail=f"Failed to load symbols: {e}")
 
     try:
@@ -946,7 +1041,33 @@ def fast_scan(
 
     # Prepare Market Context (EGX30 index)
     market_df = None
-    if country == "Egypt":
+    if strict_scan:
+        from api.market_status_gate import publication_market_gate_problem
+        gate_problem = publication_market_gate_problem(market_gate, required_session)
+        if gate_problem:
+            return {"results": [], "scanned_count": 0, "scan_health": {
+                "complete": False, "reason": gate_problem}, "market_gate": market_gate}
+        # Do not prefer a static JSON over a date-verified current index.
+        try:
+            stock_ai._init_supabase()
+            rows = (stock_ai.supabase.table("stock_prices").select("date,close")
+                    .eq("symbol", "EGX30").eq("exchange", "INDX")
+                    .lte("date", required_session).order("date", desc=True).limit(600).execute()).data or []
+            index = pd.DataFrame(rows)
+            if not index.empty:
+                index["date"] = pd.to_datetime(index["date"], errors="coerce")
+                index["close"] = pd.to_numeric(index["close"], errors="coerce")
+                index = index.set_index("date").sort_index()
+                if (index.index.is_unique and not index.index.hasnans and len(index) >= 200
+                        and index["close"].notna().all() and (index["close"] > 0).all()
+                        and str(index.index[-1].date()) == required_session):
+                    market_df = index
+        except Exception as exc:
+            print(f"[PUBLICATION_SCAN] index unavailable: {type(exc).__name__}")
+        if market_df is None:
+            return {"results": [], "scanned_count": 0, "scan_health": {
+                "complete": False, "reason": "model_index_unavailable"}, "market_gate": market_gate}
+    if country == "Egypt" and not strict_scan:
         import json
         try:
             base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1066,10 +1187,17 @@ def fast_scan(
         except Exception as e:
             print(f"DEBUG SCAN: Failed to load validator: {e}")
 
+    if strict_scan and ((council_model and council is None) or (validator_model and validator is None)):
+        return {"results": [], "scanned_count": 0, "scan_health": {
+            "complete": False, "reason": "configured_model_unavailable"}, "market_gate": market_gate}
+
     # Prepare symbols to process
     symbols_to_process = []
+    diagnostics = {}
+    seen = set()
+    inventory_count = 0
     for row in symbols_data:
-        if len(symbols_to_process) >= limit:
+        if not strict_scan and len(symbols_to_process) >= limit:
             break
         if not isinstance(row, dict):
             continue
@@ -1078,12 +1206,23 @@ def fast_scan(
         name = str(row.get("Name", sym))
         if not sym or not ex:
             continue
+        if strict_scan:
+            if ex != "EGX" or (sym, ex) in seen:
+                continue
+            seen.add((sym, ex))
+            inventory_count += 1
+            fund = fundamentals_map_by_ex.get(ex.upper(), {}).get(sym, {})
+            if _explicit_listing_inactive(row, fund):
+                diagnostics[sym] = {"status": "listing_inactive"}
+                continue
 
         df_map = bulk_map.get(ex.upper(), {})
         df = df_map.get(sym)
         if df is None or df.empty:
+            if strict_scan:
+                diagnostics[sym] = {"status": "missing_history"}
             continue
-            
+
         if to_date:
             try:
                 target_dt = pd.to_datetime(to_date)
@@ -1092,11 +1231,42 @@ def fast_scan(
                 else:
                     df = df[df.index <= target_dt]
             except Exception:
-                pass
+                if strict_scan:
+                    diagnostics[sym] = {"status": "invalid_history"}
+                    continue
                 
         if df.empty:
+            if strict_scan:
+                diagnostics[sym] = {"status": "missing_history"}
             continue
-            
+        if strict_scan:
+            dates = pd.to_datetime(df.index, errors="coerce")
+            if dates.hasnans or not dates.is_unique or not dates.is_monotonic_increasing:
+                diagnostics[sym] = {"status": "invalid_history"}
+                continue
+            if str(dates[-1].date()) != required_session:
+                recently_active, activity_reason = _is_stock_active(df, max_stale_days=30, current_date=required_session)
+                # A 30-day stale history can itself be a feed outage. Only
+                # actual observed zero-volume bars establish inactivity.
+                raw_volume = df.tail(5).get("Volume", df.tail(5).get("volume"))
+                volume = pd.to_numeric(raw_volume, errors="coerce") if raw_volume is not None else None
+                confirmed_inactive = (activity_reason == "Zero trading volume in last 5 days"
+                                      and volume is not None and len(volume) == 5
+                                      and volume.notna().all() and (volume == 0).all())
+                diagnostics[sym] = {"status": "stale_history",
+                                    "recently_active": bool(recently_active or not confirmed_inactive),
+                                    "confirmed_inactive": bool(confirmed_inactive)}
+                continue
+            try:
+                last = df.iloc[-1]
+                o, h, l, c, v = (float(last[k]) for k in ("Open", "High", "Low", "Close", "Volume"))
+                if not all(np.isfinite(x) for x in (o, h, l, c, v)) or not 0 < l <= min(o, c) <= max(o, c) <= h or v < 0:
+                    raise ValueError("Invalid closing candle")
+            except (KeyError, TypeError, ValueError, OverflowError):
+                diagnostics[sym] = {"status": "invalid_history", "reason": "invalid_closing_candle"}
+                continue
+            diagnostics[sym] = {"status": "pending"}
+
         symbols_to_process.append((sym, ex, name, df))
 
     scanned = len(symbols_to_process)
@@ -1138,7 +1308,8 @@ def fast_scan(
                 _process_symbol, sym, ex, name, df, model, predictors, min_precision,
                 target_pct, stop_loss_pct, look_forward_days, buy_threshold, 
                 fundamentals_map_by_ex.get(ex.upper()), council, market_df, validator,
-                sector_returns_df, to_date, return_raw_prob
+                sector_returns_df, to_date, return_raw_prob,
+                diagnostics[sym] if strict_scan else None,
             ): sym
             for sym, ex, name, df in symbols_to_process
         }
@@ -1150,6 +1321,52 @@ def fast_scan(
 
     results.sort(key=lambda x: x.get("precision", 0), reverse=True)
     duration = time.time() - start
+    health = None
+    if strict_scan:
+        from collections import Counter
+        counts = dict(Counter(row["status"] for row in diagnostics.values()))
+        pred_count = counts.get("evaluated", 0)
+        filtered_count = counts.get("filtered", 0)
+        errors = counts.get("model_error", 0) + counts.get("invalid_history", 0) + counts.get("pending", 0)
+        from api.price_sync_policy import bounded_setting
+        # Use the existing daily price-coverage policy, not an entry filter.
+        recently_active_missing = sum(bool(row.get("recently_active"))
+                                      for row in diagnostics.values())
+        unknown_missing = counts.get("missing_history", 0)
+        # Missing listing history is unknown, not a proven inactive listing.
+        expected_active = scanned + recently_active_missing + unknown_missing + counts.get("invalid_history", 0)
+        coverage = scanned / expected_active if expected_active else 0.0
+        min_cov = bounded_setting("PRICE_SYNC_MIN_COVERAGE", 0.8, 0.05, 1.0)
+        rejects = dict(Counter(row.get("rejection", "unknown") for row in diagnostics.values()
+                               if row["status"] in {"filtered", "evaluated"}))
+        # A fully evaluated liquidity-only day is a real hold, unlike missing
+        # model output or missing/unusable features.
+        liquidity_only = bool(scanned and rejects.get("liquidity", 0) == scanned)
+        complete = bool(scanned and (pred_count or liquidity_only) and not errors
+                        and coverage >= min_cov)
+        health = {
+            "complete": complete,
+            "reason": "model_or_history_error" if errors else (
+                "price_coverage_incomplete" if coverage < min_cov else (
+                    "no_model_evaluation" if not (pred_count or liquidity_only) else None)),
+            "current_active_coverage": round(coverage, 4),
+            "recently_active_missing": recently_active_missing,
+            "unknown_missing_history": unknown_missing,
+            "expected_active": expected_active,
+            "confirmed_inactive_listing": counts.get("listing_inactive", 0),
+            "inventory": inventory_meta,
+            "rejection_counts": rejects,
+            "liquidity_only": liquidity_only,
+            "inventory_count": inventory_count, "scanned": scanned,
+            "model_evaluated": pred_count, "filtered_before_model": filtered_count,
+            "status_counts": counts,
+            "top_model_scores": sorted(
+                [{"symbol": sym, "probability": row["probability"], "model_buy": row["model_buy"]}
+                 for sym, row in diagnostics.items() if row["status"] == "evaluated"],
+                key=lambda row: row["probability"], reverse=True)[:10],
+            "error_sample": [{"symbol": sym, **row} for sym, row in diagnostics.items()
+                             if row["status"] in {"model_error", "invalid_history", "pending"}][:20],
+        }
     return {
         "results": results,
         "scanned_count": scanned,
@@ -1158,6 +1375,7 @@ def fast_scan(
         "limit": limit,
         "min_precision": min_precision,
         "market_gate": market_gate,
+        **({"scan_health": health} if strict_scan else {}),
     }
 
 

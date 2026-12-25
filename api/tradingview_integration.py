@@ -255,6 +255,10 @@ def _emit_observed_quote(frame, required_session, callback, source):
             price_as_of = bar_ts.isoformat()
         callback({'price': price, 'volume': volume, 'date': required_session,
                   'observed_at': observed_at.isoformat(), 'verified': True, 'source': source,
+                  # Receipt verifies that a bar was returned. A historical bar's
+                  # start timestamp is not a provider last-trade timestamp.
+                  'market_timestamp_verified': False,
+                  'timestamp_basis': 'daily_bar' if is_daily_bar else 'bar_timestamp',
                   'price_as_of': price_as_of, 'data_delay_seconds': data_delay_seconds})
     except (ValueError, TypeError, KeyError):
         return

@@ -70,6 +70,15 @@ TIER2_LOCK_PCT = 0.04
 TP_TARGET_PCT = 0.13
 MIN_BREADTH_DELTA5 = -0.02
 
+# Operational data health, not strategy/entry filters. A 45-day overlap repairs
+# recent archived candles; snapshots older than 90 days need a separate repair.
+EGX_HISTORY_POLICY = "egx-short-history-v2"
+EGX_HISTORY_CORRECTION_DAYS = 45
+EGX_HISTORY_MAX_TAIL_DAYS = 90
+EGX_HISTORY_PAGE_SIZE = 1000
+EGX_MIN_SESSION_COVERAGE_RATIO = 0.75
+
+
 # The price provider lags the exchange by ~15 minutes. An intraday observation is
 # published with that delay disclosed plus a hard max entry so the user never chases
 # a stale print. 0.5% keeps the -4% initial risk / +13% target structure intact.
@@ -217,12 +226,112 @@ def _price_date(value):
     parsed = pd.to_datetime(value, errors="coerce")
     return None if pd.isna(parsed) else parsed.strftime("%Y-%m-%d")
 
+class ShortHistoryUnavailable(RuntimeError):
+    """A missing/partial history cannot be called a completed no-signal scan."""
+
+
+def _load_verified_egx_tail(client, archive_date, session_date, page_size=EGX_HISTORY_PAGE_SIZE):
+    """Read the bounded live correction window with explicit stable key order.
+
+    PostgreSQL/PostgREST does not guarantee an order across LIMIT/OFFSET reads.
+    A stable total key order and unique row/count checks prevent duplicate pages
+    from silently creating holes in rolling features.
+    """
+    today = dt.date.fromisoformat(session_date)
+    archive_end = dt.date.fromisoformat(archive_date)
+    if archive_end > today or (today - archive_end).days > EGX_HISTORY_MAX_TAIL_DAYS:
+        raise ShortHistoryUnavailable("archive_outside_verified_tail")
+    start = min(archive_end, today - dt.timedelta(days=EGX_HISTORY_CORRECTION_DAYS)).isoformat()
+    rows = []
+    expected = None
+    previous_day = None
+    seen = set()
+    offset = 0
+    fields = "symbol,exchange,date,open,high,low,close,volume"
+    while expected is None or offset < expected:
+        q = client.table("stock_prices")
+        q = q.select(fields, count="exact") if offset == 0 else q.select(fields)
+        response = (q.eq("exchange", "EGX").gte("date", start).lte("date", session_date)
+                    .order("date", desc=False).order("symbol", desc=False)
+                    .range(offset, offset + page_size - 1).execute())
+        page = response.data or []
+        if expected is None:
+            expected = getattr(response, "count", None)
+            if type(expected) is not int or expected <= 0:
+                raise ShortHistoryUnavailable("missing_live_tail_count")
+            # An unexpectedly large result is never an unbounded daily scan.
+            if expected > EGX_HISTORY_MAX_TAIL_DAYS * 1000:
+                raise ShortHistoryUnavailable("live_tail_count_out_of_bounds")
+        if not page or len(page) != min(page_size, expected - offset):
+            raise ShortHistoryUnavailable("incomplete_live_tail_page")
+        for row in page:
+            symbol, day = str(row.get("symbol") or ""), _price_date(row.get("date"))
+            key = (day or "", symbol)
+            if (not symbol or not day or row.get("exchange") != "EGX" or
+                    not start <= day <= session_date or key in seen or (previous_day is not None and day < previous_day)):
+                raise ShortHistoryUnavailable("duplicate_or_unordered_live_tail")
+            previous_day = day
+            seen.add(key)
+            try:
+                o, h, l, c, v = (float(row[k]) for k in ("open","high","low","close","volume"))
+            except (TypeError, ValueError, KeyError, OverflowError):
+                raise ShortHistoryUnavailable("invalid_live_tail_quote")
+            if not all(math.isfinite(x) for x in (o, h, l, c, v)) or not 0 < l <= min(o, c) <= max(o, c) <= h or v < 0:
+                raise ShortHistoryUnavailable("invalid_live_tail_quote")
+            rows.append({**row, "date": day, "open": o, "high": h, "low": l, "close": c, "volume": v})
+        offset += len(page)
+    # Recheck count after reading all pages: a concurrent insert/delete means
+    # offset-based pages aren't a verified snapshot and must be retried.
+    verification = (client.table("stock_prices").select("symbol", count="exact")
+                    .eq("exchange", "EGX").gte("date", start).lte("date", session_date)
+                    .limit(1).execute())
+    if getattr(verification, "count", None) != expected or len(rows) != expected:
+        raise ShortHistoryUnavailable("live_tail_count_changed")
+    return pd.DataFrame(rows), {"policy": EGX_HISTORY_POLICY, "status": "verified",
+                               "tail_start": start, "tail_end": session_date,
+                               "expected_rows": expected, "unique_rows": len(rows)}
+
+
+def _verify_egx_session_coverage(frame, live_frame, session_date):
+    """Check calendar coverage and detect a suspiciously truncated session.
+
+    Missing individual nontrading symbols are legitimate; a missing session or
+    broad collapse in available rows is a technical failure, not illiquidity.
+    """
+    from api.egx_trading_calendar import is_egx_session
+    current = dt.date.fromisoformat(session_date)
+    if not is_egx_session(current):
+        raise ShortHistoryUnavailable("not_an_egx_session")
+    sessions = recent_sessions(session_date)
+    counts = frame.groupby("date")["symbol"].nunique().to_dict()
+    observed = live_frame.groupby("date")["symbol"].nunique().to_dict()
+    if any(not counts.get(day) for day in sessions):
+        raise ShortHistoryUnavailable("missing_calendar_session")
+    typical = float(np.median([counts[day] for day in sessions[1:]]))
+    if typical <= 0 or any(counts[day] < typical * EGX_MIN_SESSION_COVERAGE_RATIO for day in sessions):
+        raise ShortHistoryUnavailable("incomplete_calendar_session_coverage")
+    if observed.get(session_date, 0) < typical * EGX_MIN_SESSION_COVERAGE_RATIO:
+        raise ShortHistoryUnavailable("incomplete_current_live_session")
+    return {"calendar_sessions": len(sessions), "current_live_symbols": int(observed[session_date]),
+            "median_prior_session_symbols": typical}
+
+
+def _egx_unavailable(reason, session_date, phase):
+    # Keep the last verified display snapshot intact: do not write this result
+    # to shared caches, and do not generate a false completed no-signal status.
+    print(f"[SHORT_SWINGS] EGX data unavailable: {reason}")
+    return {"status": "unavailable", "as_of": session_date, "phase": phase,
+            "session_complete": False, "reason": reason,
+            "data_health": {"policy": EGX_HISTORY_POLICY, "status": "unavailable", "reason": reason},
+            "active_trades": [], "closed_trades": []}
+
+
 
 def compute_kpis_from_trades(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Compute performance KPIs dynamically from the actual list of closed trades."""
     if not trades:
         return {
-            "profit_factor": 0.0,
+            "profit_factor": None,
             "win_rate_pct": 0.0,
             "total_return_pct": 0.0,
             "max_drawdown_pct": 0.0,
@@ -257,14 +366,12 @@ def compute_kpis_from_trades(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
 
     if gross_loss > 0:
         pf = round(gross_profit / gross_loss, 2)
-    elif gross_profit > 0:
-        pf = 99.0
     else:
-        pf = 0.0
+        pf = None
 
     avg_win = round(float(np.mean(wins)), 2) if wins else 0.0
     avg_loss = round(float(np.mean(losses)), 2) if losses else 0.0
-    top_win = round(float(max(returns)), 2) if returns else 0.0
+    top_win = round(float(max(wins)), 2) if wins else 0.0
     avg_holding = round(float(np.mean(sessions)), 1) if sessions else 0.0
 
     # Equity curve calculation assuming equal risk allocation (1/15th max simultaneous slots)
@@ -578,8 +685,13 @@ def load_stock_metadata(exchange: str = "EGX") -> Dict[str, Dict[str, Any]]:
 
 def _verified_intraday_quote(quote, now_cairo, close_minutes: int = 870):
     """Only an audited, fresh current-session observation can initiate a live entry."""
-    if not isinstance(quote, dict) or quote.get('verified') is not True:
+    if (not isinstance(quote, dict) or quote.get('verified') is not True
+            or quote.get('market_timestamp_verified') is not True):
         return None
+    if close_minutes == 870:
+        from api.egx_trading_calendar import is_egx_session
+        if not is_egx_session(now_cairo.date()):
+            return None
     if now_cairo.weekday() in (4, 5) or not 600 <= now_cairo.hour * 60 + now_cairo.minute < close_minutes:
         return None
     try:
@@ -597,10 +709,21 @@ def _verified_intraday_quote(quote, now_cairo, close_minutes: int = 870):
             data_delay_seconds = int(quote.get('data_delay_seconds'))
         except (TypeError, ValueError):
             data_delay_seconds = PROVIDER_DATA_DELAY_SECONDS
-        price_as_of = quote.get('price_as_of')
+        price_as_of = dt.datetime.fromisoformat(str(quote.get('price_as_of') or '').replace('Z', '+00:00'))
+        if price_as_of.tzinfo is None:
+            return None
+        price_local = price_as_of.astimezone(now_cairo.tzinfo)
+        price_min = price_local.hour * 60 + price_local.minute
+        # Receipt time and bar date cannot certify the provider's last trade.
+        # The disclosed delay is bounded, not a fabricated market timestamp.
+        market_age = (now_cairo - price_local).total_seconds()
+        if (price_local.date() != now_cairo.date() or not 600 <= price_min < close_minutes
+                or not 0 <= market_age <= PROVIDER_DATA_DELAY_SECONDS + 300
+                or price_as_of > observed or not 0 <= data_delay_seconds <= PROVIDER_DATA_DELAY_SECONDS + 300):
+            return None
         return {'entry_price': price, 'observed_at': observed.isoformat(),
-                'data_delay_seconds': max(0, data_delay_seconds),
-                'price_as_of': price_as_of,
+                'data_delay_seconds': data_delay_seconds,
+                'price_as_of': price_as_of.isoformat(),
                 'max_entry_price': round(price * (1 + MAX_INTRADAY_ENTRY_PCT / 100.0), 3)}
     except (ValueError, TypeError, OverflowError):
         return None
@@ -614,6 +737,7 @@ def compute_short_swings(
     preloaded_df: Optional[pd.DataFrame] = None,
     preloaded_meta: Optional[Dict[str, Dict[str, Any]]] = None,
     confirmed_action_dates: Optional[Dict[str, List[str]]] = None,
+    persist: bool = True,
 ) -> Dict[str, Any]:
     """Generates the latest active and closed short swings with dynamic performance stats."""
     from zoneinfo import ZoneInfo
@@ -662,6 +786,8 @@ def compute_short_swings(
 
     # If no data is available at all, return cached result if valid or explicit unavailable state
     if df.empty:
+        if not is_saudi and preloaded_df is None:
+            return _egx_unavailable("archive_unavailable", session_date, phase)
         for cp in cache_paths:
             if cp.exists():
                 try:
@@ -709,54 +835,28 @@ def compute_short_swings(
     df = df[valid_mask].sort_values(["symbol", "date"]).reset_index(drop=True)
     df = df[df["date"] >= min_date].drop_duplicates(subset=["symbol", "date"], keep="last").reset_index(drop=True)
 
-    # Augment with live prices from Supabase strictly for EGX exchange when not preloaded
+    # Operational EGX scans require a verified, bounded live tail. Offline
+    # fixtures explicitly supply preloaded_df; Saudi remains unchanged.
+    data_health = None
+    supabase = None
     if not is_saudi and preloaded_df is None:
-        max_archive_date = str(df["date"].max()) if not df.empty else "2024-01-01"
         try:
-            from api.stock_ai import _init_supabase, supabase
-            _init_supabase()
-            if supabase:
-                all_new = []
-                page = 0
-                page_size = 1000
-                while True:
-                    q = supabase.table("stock_prices").select("symbol,exchange,date,open,high,low,close,volume")
-                    if q is None or not hasattr(q, "eq"):
-                        break
-                    res = (
-                        q.eq("exchange", "EGX")
-                        .gte("date", max_archive_date)
-                        .range(page * page_size, (page + 1) * page_size - 1)
-                        .execute()
-                    )
-                    rows = res.data or []
-                    all_new.extend(rows)
-                    if len(rows) < page_size:
-                        break
-                    page += 1
-                if all_new:
-                    df_new = pd.DataFrame(all_new)
-                    df_new["date"] = df_new["date"].map(_price_date)
-                    df_new = df_new.dropna(subset=["date"])
-                    for col in ["open", "high", "low", "close", "volume"]:
-                        df_new[col] = pd.to_numeric(df_new[col], errors="coerce")
-                    df_new = df_new.dropna(subset=["open", "high", "low", "close", "volume"])
-                    new_valid = (
-                        np.isfinite(df_new["open"]) & np.isfinite(df_new["high"]) & np.isfinite(df_new["low"]) & np.isfinite(df_new["close"]) & np.isfinite(df_new["volume"])
-                        & (df_new["open"] > 0) & (df_new["high"] > 0) & (df_new["low"] > 0) & (df_new["close"] > 0) & (df_new["volume"] >= 0)
-                        & (df_new["high"] >= df_new[["open", "close", "low"]].max(axis=1))
-                        & (df_new["low"] <= df_new[["open", "close", "high"]].min(axis=1))
-                    )
-                    df_new = df_new[new_valid]
-                    if not df_new.empty:
-                        df = pd.concat([df, df_new], ignore_index=True)
-                        df = df.drop_duplicates(subset=["symbol", "date"], keep="last")
-                        df = df.sort_values(["symbol", "date"]).reset_index(drop=True)
-                        print(f"[SHORT_SWINGS] Merged {len(df_new)} live rows from Supabase (EGX); latest date: {df['date'].max()}")
-        except Exception as merge_err:
-            print(f"[SHORT_SWINGS] Warning: failed to merge live Supabase prices: {merge_err}")
-    else:
-        supabase = None
+            from api import stock_ai
+            stock_ai._init_supabase()
+            supabase = stock_ai.supabase
+            if supabase is None or df.empty:
+                raise ShortHistoryUnavailable("live_source_unavailable")
+            max_archive_date = str(df["date"].max())
+            live, data_health = _load_verified_egx_tail(supabase, max_archive_date, session_date)
+            df = pd.concat([df, live], ignore_index=True)
+            df = df.drop_duplicates(subset=["symbol", "date"], keep="last")
+            df = df.sort_values(["symbol", "date"]).reset_index(drop=True)
+            data_health.update(_verify_egx_session_coverage(df, live, session_date))
+            print(f"[SHORT_SWINGS] Verified {data_health['unique_rows']} live rows; latest session {session_date}")
+        except ShortHistoryUnavailable as error:
+            return _egx_unavailable(str(error), session_date, phase)
+        except Exception as error:
+            return _egx_unavailable(f"live_tail_read_failed:{type(error).__name__}", session_date, phase)
 
     # Do not let an erroneous future candle enter the current-session replay.
     df = df[df["date"] <= session_date]
@@ -1007,11 +1107,39 @@ def compute_short_swings(
     # A day's open/low predates a midday publication and cannot fill a new trade.
     sig_map[session_date] = [signal for signal in sig_map[session_date]
                              if signal.get('entry_kind') == 'intraday_observed' or signal.get('published')]
+    quote_now = now_cairo
     if phase in {"morning", "midday"}:
         close_minutes = 900 if is_saudi else 870
-        for _, row in df[(df['date'] == session_date) & df['signal'] & (df['volume'] > 0)].iterrows():
-            quotes = observed_quotes or {}
-            quote = _verified_intraday_quote(quotes.get(row['symbol']) or quotes.get(row['symbol'].upper().split('.')[0]), now_cairo, close_minutes=close_minutes)
+        candidates_today = df[(df['date'] == session_date) & df['signal'] & (df['volume'] > 0)]
+        quotes = dict(observed_quotes or {})
+        # Daily price-sync bars normally carry no provider trade time.
+        # Reuse the same single-batch verified EGX provider as the fast scanner
+        # when there are candidates, instead of guessing from daily timestamps.
+        if not is_saudi and persist and preloaded_df is None:
+            prospective_and_held = set(candidates_today["symbol"]) | {
+                p["symbol"] for p in published_signals if p.get("entry_date") == session_date
+                and p.get("entry_kind") == "intraday_observed" and p.get("symbol")}
+            needed = {str(sym).upper().split('.')[0] for sym in prospective_and_held
+                      if not _verified_intraday_quote(quotes.get(sym) or quotes.get(str(sym).upper().split('.')[0]), now_cairo, close_minutes=close_minutes)}
+            if needed:
+                try:
+                    from api.scanner_alerts_engine import _fetch_live_tv_market_snapshot, _valid_egx_observation
+                    batch = _fetch_live_tv_market_snapshot("egypt", limit=350)
+                    quote_now = dt.datetime.now(ZoneInfo(tz_name))
+                    for sym in needed:
+                        bar = batch.get(sym) or {}
+                        timestamp = _valid_egx_observation(bar, quote_now)
+                        if timestamp:
+                            quotes[sym] = {"price": bar["close"], "volume": bar["volume"],
+                                           "date": quote_now.date().isoformat(), "observed_at": quote_now.isoformat(),
+                                           "price_as_of": timestamp.isoformat(), "verified": True,
+                                           "market_timestamp_verified": True,
+                                           "data_delay_seconds": bar.get("data_delay_seconds", PROVIDER_DATA_DELAY_SECONDS)}
+                except Exception as error:
+                    print(f"[SHORT_SWINGS] Verified quote fallback unavailable: {type(error).__name__}")
+        observed_quotes = quotes
+        for _, row in candidates_today.iterrows():
+            quote = _verified_intraday_quote(quotes.get(row['symbol']) or quotes.get(row['symbol'].upper().split('.')[0]), quote_now, close_minutes=close_minutes)
             if quote and not any(s['symbol'] == row['symbol'] for s in sig_map[session_date]):
                 sig_map[session_date].append({'symbol': row['symbol'], 'signal_date': session_date,
                     'date': session_date, 'close': row['close'], 'turnover': row['turnover'],
@@ -1028,6 +1156,7 @@ def compute_short_swings(
             "sector": m_info.get("sector", "عام"),
             "entry_date": pos["date"],
             "exit_date": exit_date,
+            "published": bool(pos.get("published")),
             "entry_price": round(pos["entry_price"], 3),
             "exit_price": round(fill_price, 3),
             "return_pct": round(ret_pct, 2),
@@ -1057,7 +1186,7 @@ def compute_short_swings(
     _live_ca_cache: Dict[Tuple[str, str], Optional[str]] = {}
 
     def _confirm_ca_live_if_needed(sym_clean: str, day_str: str) -> bool:
-        if ca_client is None or not sym_clean or not day_str:
+        if not persist or ca_client is None or not sym_clean or not day_str:
             return False
         cache_key = (sym_clean, day_str)
         if cache_key in _live_ca_cache:
@@ -1085,6 +1214,8 @@ def compute_short_swings(
     for i, day in enumerate(dates):
         # 1. Update breakeven & tiered profit-lock activations scheduled from previous session
         for sym, p in positions.items():
+            if p.get("basis_review_pending"):
+                continue
             if p.get("pending_sl") is not None:
                 p["sl_price"] = max(p["sl_price"], p["pending_sl"])
                 p["pending_sl"] = None
@@ -1096,6 +1227,8 @@ def compute_short_swings(
         # 2. Check exits at Open for yesterday's pending signals
         for sym in list(positions):
             p = positions[sym]
+            if p.get("basis_review_pending"):
+                continue
             b = market.get((sym, day))
             age = i - p["index"]
 
@@ -1106,8 +1239,17 @@ def compute_short_swings(
             if not b or b.volume <= 0 or b.high == b.low:
                 # Stock is not trading today or missing bar
                 p["missing_sessions"] = p.get("missing_sessions", 0) + 1
+                # Actually published EGX positions are not historical simulations.
+                # An exit decision is not a fill: no executable candle means
+                # remain held/pending, and use the first valid future open.
+                if not is_saudi and p.get("published"):
+                    if not p.get("pending") and p["missing_sessions"] >= 5:
+                        p["pending"] = "delisted_or_halted"
+                    continue
+                # Legacy simulated backtests retain their original accounting.
                 # If exit was pending, or max time reached (age >= 20), or stock missing for >= 5 sessions:
-                # Close the trade at last recorded price so it does not linger indefinitely as a phantom trade.
+                # Close the simulated trade at last recorded price.
+
                 if p.get("pending") or age >= 20 or p["missing_sessions"] >= 5:
                     fill_price = p["last"] * (1 - 0.0015)
                     reason_code = p.get("pending") or ("max_time" if age >= 20 else "delisted_or_halted")
@@ -1117,7 +1259,6 @@ def compute_short_swings(
 
             # Stock traded normally today
             p["missing_sessions"] = 0
-            p["last_date"] = day
 
             sym_clean = str(sym).upper().split(".")[0]
             is_confirmed = corporate_action_confirmed(
@@ -1153,9 +1294,17 @@ def compute_short_swings(
                         "prior_close": p.get("last"),
                         "close": b.close,
                     })
-                    del positions[sym]
+                    if not is_saudi and p.get("published"):
+                        # A split-sized discontinuity is not an exit. A later
+                        # replay with confirmed action evidence can rebase it;
+                        # meanwhile don't move the cost basis, stops or returns.
+                        p["basis_review_pending"] = True
+                        p["basis_review_date"] = day
+                    else:
+                        del positions[sym]
                     continue
 
+            p["last_date"] = day
             if age >= 1 and p.get("pending"):
                 fill_price = b.open * (1 - 0.0015)
                 _record_closed_trade(sym, p, day, fill_price, age, p["pending"])
@@ -1168,7 +1317,9 @@ def compute_short_swings(
                 continue
             # Live policy enforcement: when published signals are active in live era,
             # unpublished signals cannot open ghost trades unless observed intraday.
-            if published_signals and str(day)[:10] >= "2026-10-01" and not s.get("published") and s.get("entry_kind") != "intraday_observed":
+            if (not is_saudi and (supabase is not None or published_signals)
+                    and str(day)[:10] >= "2026-10-01" and not s.get("published")
+                    and s.get("entry_kind") != "intraday_observed"):
                 continue
             b = market.get((s["symbol"], day))
             preserved_observed = s.get('published') and s.get('entry_kind') == 'intraday_observed'
@@ -1252,8 +1403,10 @@ def compute_short_swings(
         # 4. Intraday defensive stop checks & state updates (Strictly Causal Sequence)
         for sym in list(positions):
             p = positions[sym]
+            if p.get("basis_review_pending"):
+                continue
             b = market.get((sym, day))
-            if not b:
+            if not b or (not is_saudi and p.get("published") and (b.volume <= 0 or b.high == b.low)):
                 continue
             p["last"] = b.close
             p["last_date"] = day
@@ -1338,7 +1491,8 @@ def compute_short_swings(
             today_rows.append({'symbol': published['symbol'], 'close': published['reference_close'],
                                'ema10': bar.ema10 if bar else published['reference_close'],
                                'ema20': bar.ema20 if bar else published['reference_close'],
-                               'sig_type': published.get('trigger_type') or 'إشارة منشورة محفوظة'})
+                               'sig_type': published.get('trigger_type') or 'إشارة منشورة محفوظة',
+                               'published': True})
     today_rows.extend(today_signals_df.head(15).to_dict('records'))
     # Allow actionable pending signals for the upcoming open when last_date is session_date,
     # or overnight/weekend before the next session opens (within 4 days, before 15:00 Cairo time).
@@ -1371,7 +1525,8 @@ def compute_short_swings(
             "entry_price": close_price,
             "current_price": close_price,
             "reference_close": close_price,
-            "return_pct": 0.0,
+            "return_pct": None,
+            "published": s_row.get("published") is True,
             "stop_loss": sl_price,
             "trailing_stop": sl_price,
             "take_profit": None if is_saudi else round(close_price * (1 + TP_TARGET_PCT), 3),
@@ -1379,7 +1534,7 @@ def compute_short_swings(
             "is_breakeven_protected": False,
             "max_gain_pct": 0.0,
             "trigger_type": s_row["sig_type"],
-            "status": "إشارة دخول جديدة (جلسة الغد)",
+            "status": "إشارة منشورة بانتظار الدخول" if s_row.get("published") is True else "مرشح لجلسة الغد؛ لم يُتحقق نشره",
             "is_pending_entry": True,
             "as_of": last_date
         })
@@ -1387,13 +1542,20 @@ def compute_short_swings(
     # 6. Active running positions (Strict separation from pending entries)
     for sym, p in positions.items():
         b = market.get((sym, last_date))
+        waiting_quote = bool(not is_saudi and p.get("published") and
+                             (p.get("basis_review_pending") or not b or b.volume <= 0 or b.high == b.low))
+        if waiting_quote:
+            b = None  # Do not report a stale/flat price as a current fill or update.
         if not b and not p.get("published"):
             continue
         curr_price = b.close if b else p["entry_price"]
         if phase in {"morning", "midday"} and p.get('entry_kind') == 'intraday_observed' and p['date'] == session_date:
             quotes = observed_quotes or {}
             close_minutes = 900 if is_saudi else 870
-            current_observation = _verified_intraday_quote(quotes.get(sym) or quotes.get(sym.upper().split('.')[0]), now_cairo, close_minutes=close_minutes)
+            current_observation = _verified_intraday_quote(quotes.get(sym) or quotes.get(sym.upper().split('.')[0]), quote_now, close_minutes=close_minutes)
+            if not current_observation:
+                b = None
+                waiting_quote = True
             curr_price = current_observation['entry_price'] if current_observation else p['entry_price']
         curr_gain = ((curr_price / p["entry_price"] - 1) * 100) if b else 0.0
         active_stop = p["sl_price"]
@@ -1426,7 +1588,13 @@ def compute_short_swings(
             "is_breakeven_protected": p["be_active"],
             "max_gain_pct": round(p["max_gain"], 2),
             "trigger_type": p["sig_type"],
-            "status": ("مؤمنة بربح" if p["be_active"] else "قيد التداول") if b else "بيانات الجلسة غير متاحة",
+            "status": ("مركز قائم؛ أساس السعر تحت المراجعة" if p.get("basis_review_pending") else ("خروج معلق لحين عودة التداول" if p.get("pending") else "مركز قائم؛ لا سعر تنفيذ متاح")) if waiting_quote
+                       else (("مؤمنة بربح" if p["be_active"] else "قيد التداول") if b else "بيانات الجلسة غير متاحة"),
+            **({"awaiting_executable_quote": True, "pending_exit_reason": p.get("pending"),
+                "last_verified_close": round(float(p["last"]), 3),
+                "last_verified_date": p.get("last_date") or p["date"],
+                "basis_review_pending": bool(p.get("basis_review_pending")),
+                "basis_review_date": p.get("basis_review_date")} if waiting_quote else {}),
             "is_pending_entry": False,
             "as_of": last_date
         })
@@ -1439,6 +1607,8 @@ def compute_short_swings(
 
     # Calculate dynamic performance metrics directly from all closed trades
     kpis = compute_kpis_from_trades(closed_trades)
+    modeled = [t for t in closed_trades if t.get("published") is not True]
+    published = [t for t in closed_trades if t.get("published") is True]
 
     # Keep bounded evidence for operator review of a missing recent signal.
     # This is generated once with the daily calculation, never by visitors.
@@ -1463,6 +1633,9 @@ def compute_short_swings(
     result = {
         "status": "ok",
         "kpis": kpis,
+        "performance_basis": "modeled_historical_and_published_reference_outcomes_not_customer_fills",
+        "historical_simulation_kpis": compute_kpis_from_trades(modeled) if modeled else None,
+        "published_signal_kpis": compute_kpis_from_trades(published) if published else None,
         "active_trades": active_output,
         "closed_trades": [t for t in closed_trades if str(t.get("exit_date") or "") >= closed_cutoff],
         "total_active": len(active_output),
@@ -1475,12 +1648,19 @@ def compute_short_swings(
         "rebased_corporate_actions": rebased_trades[-50:],
         "unconfirmed_discontinuities": unconfirmed_discontinuities[-50:],
     }
+    if not is_saudi and data_health is not None:
+        latest_rows = df[df["date"] == last_date]
+        data_health["liquid_symbols"] = int(latest_rows["liquid"].sum())
+        data_health["qualified_signals"] = int(latest_rows["signal"].sum())
+        result["data_health"] = data_health
     if is_saudi:
         result.update({"market": "TASI", "currency": "SAR", "exchange": "TADAWUL"})
 
     # Admin repair calculations must survive the next deployment too. Failed
     # persistence remains visible; the daily publisher retries it before sends.
     result = _sanitize_json_value(result)
+    if not persist:
+        return result
     try:
         if is_saudi:
             _persist_saudi_snapshot(result)
@@ -1506,6 +1686,42 @@ def compute_short_swings(
     return result
 
 
+def classify_egx_display_snapshot(data, now=None):
+    """Never advertise a legacy or old archive as the current live result."""
+    from zoneinfo import ZoneInfo
+    from api.egx_trading_calendar import is_egx_session, EGX_SESSION_OPEN, EGX_SESSION_CLOSE
+    now = now or dt.datetime.now(ZoneInfo("Africa/Cairo"))
+    now = now.astimezone(ZoneInfo("Africa/Cairo"))
+    day = now.date()
+    trading_today = is_egx_session(day)
+    intraday = trading_today and EGX_SESSION_OPEN <= now.time() < EGX_SESSION_CLOSE
+    if not trading_today or now.time() < EGX_SESSION_OPEN:
+        day -= dt.timedelta(days=1)
+        while not is_egx_session(day):
+            day -= dt.timedelta(days=1)
+    expected = day.isoformat()
+    value = dict(data or {})
+    health = value.get("data_health") or {}
+    validated = bool(value.get("status") == "ok" and health.get("policy") == EGX_HISTORY_POLICY
+                     and health.get("status") == "verified" and value.get("as_of")
+                     and value.get("phase") in {"morning", "midday", "close"})
+    phase_ok = value.get("phase") in {"morning", "midday"} if intraday else value.get("phase") == "close"
+    current = validated and value.get("as_of") == expected and phase_ok
+    value["expected_session"] = expected
+    value["display_freshness"] = ("current_verified" if current else "previous_verified" if validated
+                                   else "legacy_unverified" if value.get("as_of") and value.get("status") == "ok"
+                                   else "unavailable")
+    if not current:
+        value["active_trades"] = []
+        value["total_active"] = None
+        # Keep historical rows; don't fill missing KPIs with invented zero.
+        if not validated:
+            value["legacy_mixed_kpis"] = value.get("kpis")
+            value.update(kpis=None, historical_simulation_kpis=None, published_signal_kpis=None,
+                         performance_basis="legacy_unverified_archive_only")
+    return value
+
+
 def get_cached_short_swings(exchange: str = "EGX") -> Dict[str, Any]:
     global _SNAPSHOT_BOOTSTRAPPED, _SAUDI_SNAPSHOT_BOOTSTRAPPED
     ex = _normalize_exchange(exchange)
@@ -1528,7 +1744,11 @@ def get_cached_short_swings(exchange: str = "EGX") -> Dict[str, Any]:
                         except (OSError, ValueError):
                             pass
                     saved_version = (saved["as_of"], saved.get("computed_at") or "")
-                    if not local or saved_version >= max((d.get("as_of") or "", d.get("computed_at") or "") for d in local):
+                    def rank(d):
+                        health = d.get("data_health") or {}
+                        verified = health.get("policy") == EGX_HISTORY_POLICY and health.get("status") == "verified"
+                        return (bool(verified) if not is_saudi else True, d.get("as_of") or "", d.get("computed_at") or "")
+                    if not local or rank(saved) >= max(rank(d) for d in local):
                         _write_snapshot_files(saved, paths=target_paths)
             except Exception as error:
                 print(f"[SHORT_SWINGS] Durable snapshot restore failed: {type(error).__name__}")
@@ -1537,20 +1757,29 @@ def get_cached_short_swings(exchange: str = "EGX") -> Dict[str, Any]:
                     _SAUDI_SNAPSHOT_BOOTSTRAPPED = True
                 else:
                     _SNAPSHOT_BOOTSTRAPPED = True
+    candidates = []
     for cp in target_paths:
         if cp.exists():
             try:
                 with open(cp, "r", encoding="utf-8") as fp:
                     data = json.load(fp)
                     if data and "kpis" in data:
-                        return data
+                        candidates.append(data)
             except Exception:
                 continue
+    if candidates:
+        if is_saudi:
+            return candidates[0]
+        def rank(d):
+            health = d.get("data_health") or {}
+            return (health.get("policy") == EGX_HISTORY_POLICY and health.get("status") == "verified",
+                    d.get("as_of") or "", d.get("computed_at") or "")
+        return classify_egx_display_snapshot(max(candidates, key=rank))
     fallback = {"status": "unavailable", "as_of": None, "active_trades": [],
-                "closed_trades": [], "kpis": compute_kpis_from_trades([])}
+                "closed_trades": [], "kpis": None}
     if is_saudi:
         fallback.update({"market": "TASI", "currency": "SAR"})
-    return fallback
+    return fallback if is_saudi else classify_egx_display_snapshot(fallback)
 
 if __name__ == "__main__":
     res = compute_short_swings()

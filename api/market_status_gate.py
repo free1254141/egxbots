@@ -115,3 +115,17 @@ def _market_gate_reason(status: Dict[str, Any]) -> str:
             return f"market regime rejects new BUYs ({regime}, EGX30 {ret:.2%})"
         return f"market regime rejects new BUYs ({regime})"
     return "market status allows new BUYs"
+
+
+def publication_market_gate_problem(gate: Dict[str, Any], session: str) -> str | None:
+    """A freshly computed cache is not proof its underlying index bars are fresh."""
+    if not gate.get("available") or gate.get("stale"):
+        return "market_gate_unavailable"
+    context = gate.get("market_context") or {}
+    if context.get("data_incomplete") or context.get("date") != session:
+        return "market_gate_data_not_aligned"
+    for name in ("egx30", "egx100"):
+        index = context.get(name) or {}
+        if index.get("date") != session or not index.get("close") or (index.get("sessions") or 0) < 50:
+            return "market_gate_data_not_aligned"
+    return None

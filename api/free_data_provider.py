@@ -415,8 +415,9 @@ def get_market_status_free(from_date: str = None, period: str = "1y") -> Dict[st
     3. Use sensible defaults if all else fails
     """
     if from_date is None:
-        # Start from the beginning of the current year (January 1st)
-        from_date = f"{dt.datetime.now().year}-01-01"
+        # Calendar-year reset loses the rolling trend history in January.
+        # Keep a bounded rolling window sufficient for the 200-session model.
+        from_date = (dt.datetime.now().date() - dt.timedelta(days=400)).isoformat()
     
     # Initialize results
     egx30_data = []

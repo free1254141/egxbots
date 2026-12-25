@@ -123,8 +123,6 @@ def execute_stage(name, phase, job_id, previous):
     elif name == 'generate_recommendations':
         from api.daily_job_scheduler import get_scheduler_state
         gate = bot.should_reject_new_buys()
-        if gate.get('blocked'):
-            return {'success': True, 'details': 'Skipped - '+str(gate.get('reason')), 'count': 0}
         count = asyncio.run(bot.generate_daily_recommendations(model_name=get_scheduler_state().get('model_filter', 'adaptive'),
                            bulk_cache_ttl_seconds=7200, run_context=gate))
         # Never report a technical/data failure as a completed recovered stage;

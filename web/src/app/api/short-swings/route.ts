@@ -9,16 +9,18 @@ function maskTradesForFreeUser(trades: any[], cutoffDate: string) {
   return (trades || []).map((t: any) => {
     const entryDate = t.entry_date || "";
     const isPending = Boolean(t.is_pending_entry);
-    const isRecent = isPending || Boolean(entryDate && entryDate >= cutoffDate);
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(entryDate) && !Number.isNaN(Date.parse(entryDate))
+      && new Date(entryDate).toISOString().slice(0, 10) === entryDate;
+    const isRecent = isPending || !validDate || entryDate >= cutoffDate;
     if (isRecent) {
       const sym = String(t.symbol || "");
       return {
         // The backend signal id contains the real ticker/date; do not expose
         // it to free users alongside the masked symbol.
         signal_id: null,
-        symbol: sym,
-        name_ar: t.name_ar || sym,
-        name_en: t.name_en || sym,
+        symbol: "**",
+        name_ar: "سهم مشفر (متاح لـ PRO)",
+        name_en: "PRO Signal",
         sector: t.sector || "عام",
         entry_date: t.entry_date,
         signal_date: t.signal_date,
@@ -28,10 +30,11 @@ function maskTradesForFreeUser(trades: any[], cutoffDate: string) {
         trailing_stop: null,
         stop_loss: null,
         ema10_trend: null,
-        return_pct: t.return_pct ?? 0,
+        return_pct: null,
         is_breakeven_protected: Boolean(t.is_breakeven_protected),
-        max_gain_pct: t.max_gain_pct ?? 0,
-        trigger_type: t.trigger_type || "إشارة زخم وليدة",
+        max_gain_pct: null,
+        trigger_type: "إشارة زخم مشفرة",
+        published: t.published === true,
         status: t.status,
         is_pending_entry: isPending,
         is_locked: true,
@@ -135,8 +138,10 @@ export async function GET(req: NextRequest) {
     }
 
     // 4. Calculate 15-day freshness window for masking
-    const cutoff = new Date();
-    cutoff.setDate(cutoff.getDate() - 15);
+    const cairoParts = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+    const part = (name: string) => cairoParts.find(p => p.type === name)?.value;
+    const cutoff = new Date(`${part("year")}-${part("month")}-${part("day")}T00:00:00Z`);
+    cutoff.setUTCDate(cutoff.getUTCDate() - 15);
     const cutoffDate = cutoff.toISOString().slice(0, 10);
 
     // 5. Apply entitlement-based masking dynamically for this user
@@ -150,12 +155,22 @@ export async function GET(req: NextRequest) {
     }
 
     const responsePayload = {
-      status: data.status || "ok",
+      status: data.status || "unavailable",
       is_pro: isPro,
-      kpis: data.kpis || {},
+      kpis: data.kpis ?? null,
+      display_freshness: data.display_freshness || "legacy_unverified",
+      expected_session: data.expected_session,
+      performance_basis: data.performance_basis,
+      historical_simulation_kpis: data.historical_simulation_kpis ?? null,
+      published_signal_kpis: data.published_signal_kpis ?? null,
+      data_health: data.data_health && {
+        policy: data.data_health.policy, status: data.data_health.status,
+        reason: data.data_health.reason, tail_end: data.data_health.tail_end,
+        calendar_sessions: data.data_health.calendar_sessions,
+      },
       active_trades: activeTrades,
       closed_trades: closedTrades,
-      total_active: activeTrades.length,
+      total_active: data.display_freshness === "current_verified" ? activeTrades.length : null,
       total_closed: closedTrades.length,
       as_of: data.as_of,
       phase: data.phase,

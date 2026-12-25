@@ -141,7 +141,7 @@ export interface TrackedScannerSignal {
   /** return_pct minus round-trip slippage, i.e. what the user could keep. */
   net_return_pct?: number;
   max_gain_pct: number;
-  status: "active" | "target_hit" | "stopped_out" | "expired" | "breakeven";
+  status: "active" | "target_hit" | "stopped_out" | "expired" | "breakeven" | "cancelled" | "delivery_unconfirmed" | "outcome_unverified";
   exit_price?: number;
   exit_date?: string;
   exit_time?: string;
@@ -153,8 +153,14 @@ export interface TrackedScannerSignal {
   /** True only after Telegram accepted the batch containing this signal. */
   delivered?: boolean;
   delivered_at?: string;
+  kpi_counted?: boolean;
+  entry_state?: "pending_observation" | "reference_eligible" | "not_eligible";
+  entry_evidence?: string;
+  outcome_evidence?: string;
   data_delay_seconds?: number;
   price_as_of?: string;
+  current_price_basis?: string;
+  current_price_date?: string;
   price_source?: string;
   distance_from_open_pct?: number;
   is_extended_from_open?: boolean;
@@ -167,13 +173,38 @@ export interface TrackedScannerSignal {
   is_unverified?: boolean;
 }
 
+/** Recorded model outcomes only. Unknown delivery and missing/invalid fills are not wins. */
+export function isCountedScannerOutcome(s: TrackedScannerSignal): boolean {
+  return s.delivered === true && s.kpi_counted !== false && !s.is_unverified &&
+    s.status !== "active" && s.status !== "cancelled" && s.status !== "delivery_unconfirmed" &&
+    (s.outcome_evidence == null || s.outcome_evidence === "" || s.outcome_evidence === "provider_observed_model_exit_not_actual_fill") &&
+    ["target_hit","stopped_out","expired","breakeven"].includes(s.status) &&
+    typeof s.return_pct === "number" && Number.isFinite(s.return_pct);
+}
+
+/** Reference model return, not a customer execution. Pending/cancelled is unavailable. */
+export function scannerOutcomeLabel(s: TrackedScannerSignal, isAr: boolean): string | null {
+  if (s.status === "outcome_unverified") return isAr ? "نتيجة قيد التحقق" : "Outcome under review";
+  if (s.status === "delivery_unconfirmed") return isAr ? "تسليم غير مؤكد" : "Delivery unconfirmed";
+  if (s.status === "cancelled" || s.entry_state === "not_eligible") return isAr ? "لم يتحقق الدخول" : "Entry not eligible";
+  if (s.entry_state === "pending_observation") return isAr ? "بانتظار تحقق الدخول" : "Awaiting eligible quote";
+  if (s.status !== "active" && !isCountedScannerOutcome(s)) return isAr ? "نتيجة غير محتسبة" : "Outcome not counted";
+  return null;
+}
+
+export function scannerNetRecordedReturn(s: TrackedScannerSignal): number {
+  if (!isCountedScannerOutcome(s)) return 0;
+  return typeof s.net_return_pct === "number" && Number.isFinite(s.net_return_pct)
+    ? s.net_return_pct : s.return_pct - SCANNER_SLIPPAGE_PCT;
+}
+
 export interface ScannerSignalsKPIs {
   win_rate_pct: number;
   total_closed: number;
   total_active: number;
   avg_win_pct: number;
   avg_loss_pct: number;
-  profit_factor: number;
+  profit_factor: number | null;
   top_win_pct: number;
   avg_return_pct?: number;
   strict_win_rate_pct?: number;
@@ -183,13 +214,17 @@ export interface ScannerSignalsKPIs {
   counted_closed?: number;
   excluded_undelivered?: number;
   legacy_unknown_delivery?: number;
+  verified_observed_model_closed?: number;
+  legacy_recorded_unverified_closed?: number;
+  verified_observed_model_net_avg_return_pct?: number | null;
+  performance_basis?: string;
   unverified_excluded?: number;
   net_win_rate_pct?: number;
   net_strict_win_rate_pct?: number;
   net_avg_return_pct?: number;
   net_avg_win_pct?: number;
   net_avg_loss_pct?: number;
-  net_profit_factor?: number;
+  net_profit_factor?: number | null;
   net_top_win_pct?: number;
 }
 

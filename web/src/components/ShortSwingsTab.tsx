@@ -92,7 +92,13 @@ export interface ShortSwingTrade {
 
 export interface ShortSwingsData {
   is_pro: boolean;
-  kpis?: {
+  /** Legacy combined KPI payload is intentionally not used for current/public metrics. */
+  kpis?: Record<string, any>;
+  display_freshness?: "current_verified" | "previous_verified" | "legacy_unverified" | "unavailable";
+  expected_session?: string | null;
+  data_health?: string | Record<string, any> | null;
+  performance_basis?: string;
+  published_signal_kpis?: {
     profit_factor: number;
     win_rate_pct: number;
     total_return_pct: number;
@@ -104,12 +110,13 @@ export interface ShortSwingsData {
     monthly_trades_avg: number;
     total_trades?: number;
   };
+  historical_simulation_kpis?: Record<string, any> | null;
   active_trades: ShortSwingTrade[];
   closed_trades: ShortSwingTrade[];
-  total_active: number;
+  total_active: number | null;
   total_closed: number;
   as_of?: string;
-  phase?: "midday" | "close";
+  phase?: "morning" | "midday" | "close";
   computed_at?: string;
   cutoff_date_15d?: string;
   upgrade_cta?: string;
@@ -120,16 +127,10 @@ const safeNum = (val: unknown, fallback: number = 0): number => {
   return Number.isFinite(n) ? n : fallback;
 };
 
-const DEFAULT_SHORT_SWING_KPIS: NonNullable<ShortSwingsData["kpis"]> = {
-  profit_factor: 0,
-  win_rate_pct: 0,
-  total_return_pct: 0,
-  max_drawdown_pct: 0,
-  avg_holding_days: 0,
-  avg_win_pct: 0,
-  avg_loss_pct: 0,
-  top_win_pct: 0,
-  monthly_trades_avg: 0,
+const optionalMetric = (value: unknown, digits = 1): string => {
+  if ((typeof value !== "number" && typeof value !== "string") || String(value).trim() === "") return "—";
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed.toFixed(digits) : "—";
 };
 
 interface ShortSwingsTabProps {
@@ -298,20 +299,21 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
   }, [loadData, viewerKey, viewerReady, market]);
 
   const kpis = useMemo(() => {
-    const raw = data?.kpis;
-    return {
-      profit_factor: safeNum(raw?.profit_factor, DEFAULT_SHORT_SWING_KPIS.profit_factor),
-      win_rate_pct: safeNum(raw?.win_rate_pct, DEFAULT_SHORT_SWING_KPIS.win_rate_pct),
-      total_return_pct: safeNum(raw?.total_return_pct, DEFAULT_SHORT_SWING_KPIS.total_return_pct),
-      max_drawdown_pct: safeNum(raw?.max_drawdown_pct, DEFAULT_SHORT_SWING_KPIS.max_drawdown_pct),
-      avg_holding_days: safeNum(raw?.avg_holding_days, DEFAULT_SHORT_SWING_KPIS.avg_holding_days),
-      avg_win_pct: safeNum(raw?.avg_win_pct, DEFAULT_SHORT_SWING_KPIS.avg_win_pct),
-      avg_loss_pct: safeNum(raw?.avg_loss_pct, DEFAULT_SHORT_SWING_KPIS.avg_loss_pct),
-      top_win_pct: safeNum(raw?.top_win_pct, DEFAULT_SHORT_SWING_KPIS.top_win_pct),
-      monthly_trades_avg: safeNum(raw?.monthly_trades_avg, DEFAULT_SHORT_SWING_KPIS.monthly_trades_avg),
-      total_trades: raw?.total_trades,
+    // Do not relabel legacy/backtest totals as published signal performance.
+    const raw = data?.published_signal_kpis;
+    const numeric = (value: unknown): number | null => {
+      if ((typeof value !== "number" && typeof value !== "string") || String(value).trim() === "") return null;
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? parsed : null;
     };
-  }, [data?.kpis]);
+    return {
+      profit_factor: numeric(raw?.profit_factor), win_rate_pct: numeric(raw?.win_rate_pct),
+      total_return_pct: numeric(raw?.total_return_pct), max_drawdown_pct: numeric(raw?.max_drawdown_pct),
+      avg_holding_days: numeric(raw?.avg_holding_days), avg_win_pct: numeric(raw?.avg_win_pct),
+      avg_loss_pct: numeric(raw?.avg_loss_pct), top_win_pct: numeric(raw?.top_win_pct),
+      monthly_trades_avg: numeric(raw?.monthly_trades_avg), total_trades: numeric(raw?.total_trades),
+    };
+  }, [data?.published_signal_kpis]);
 
   // Strict Deduplication & Integrity Guard for Short Swings
   const cleanClosedTrades = useMemo(() => {
@@ -332,10 +334,10 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
     const closedKeys = new Set(cleanClosedTrades.map((t) => `${t.symbol}_${t.entry_date || t.signal_date}`));
     const seen = new Set<string>();
     const list: ShortSwingTrade[] = [];
-    (data?.active_trades || []).forEach((t) => {
+    (data?.active_trades || []).forEach((t, index) => {
       if (!t || !t.symbol) return;
       const entryD = t.entry_date || t.signal_date;
-      const key = (t as any).id || `${t.symbol}_${entryD}`;
+      const key = t.is_locked ? `locked_${index}` : ((t as any).id || `${t.symbol}_${entryD}`);
       if (!seen.has(key) && !closedKeys.has(`${t.symbol}_${entryD}`)) {
         seen.add(key);
         list.push(t);
@@ -344,7 +346,8 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
     return list;
   }, [data?.active_trades, cleanClosedTrades]);
 
-  const activeTrades = cleanActiveTrades;
+  const displayFreshness = data?.display_freshness || "legacy_unverified";
+  const activeTrades = displayFreshness === "current_verified" ? cleanActiveTrades : [];
   const closedTrades = cleanClosedTrades;
   const userHasPro = data?.is_pro ?? isPro;
 
@@ -903,10 +906,20 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
         </div>
       )}
 
-      <div className="border-2 border-amber-500 bg-amber-50 dark:bg-amber-950/30 p-3 text-sm font-bold" role="status">
-        {isAr ? "آخر جلسة بيانات:" : "Latest data session:"} {data?.as_of || "—"}
+      <div className={`border-2 p-3 text-sm font-bold ${displayFreshness === "current_verified" ? "border-emerald-500 bg-emerald-50 dark:bg-emerald-950/30" : "border-amber-500 bg-amber-50 dark:bg-amber-950/30"}`} role="status">
+        <strong>{isAr ? "حالة البيانات:" : "Data status:"} </strong>
+        {displayFreshness === "current_verified"
+          ? (isAr ? "الجلسة الحالية موثقة" : "Current session verified")
+          : displayFreshness === "previous_verified"
+            ? (isAr ? "آخر بيانات موثقة من جلسة سابقة؛ لا تُعرض كإشارات نشطة حالية" : "Last verified data is from a previous session; not shown as current active signals")
+            : displayFreshness === "unavailable"
+              ? (isAr ? "البيانات الحالية غير متاحة" : "Current data unavailable")
+              : (isAr ? "السجل السابق غير موثق كبيانات حالية" : "Legacy snapshot is not verified as current")}
+        <div>{isAr ? "آخر جلسة مسجلة:" : "Last recorded session:"} {data?.as_of || "—"}
+          {data?.expected_session && <span> · {isAr ? "الجلسة المتوقعة:" : "Expected session:"} {data.expected_session}</span>}
+        </div>
         {data?.phase === "midday" && (isAr ? " • تحديث أثناء الجلسة؛ النتائج مؤقتة حتى الإغلاق" : " • Intraday update; provisional until close")}
-        <p className="text-xs mt-1">{isAr ? "تحقق من تاريخ الجلسة قبل استخدام الأسعار؛ الأداء المعروض محاكاة تاريخية وليس تنفيذ صفقات أو ضمان ربح." : "Check the session date before using prices. Performance is historical simulation, not executed trades or a profit guarantee."}</p>
+        <p className="text-xs mt-1">{isAr ? "الأرشيف التاريخي منفصل عن الإشارات المنشورة؛ لا تمثل الإحصاءات تنفيذ صفقات للعميل أو ضمان ربح." : "Historical archive is separate from published signals; statistics are not customer executions or a profit guarantee."}</p>
       </div>
       {loadError && <div role="alert" className="border-2 border-rose-500 p-3 text-sm font-bold">
         {isAr ? "تعذر تحميل الصفقات المحفوظة. حاول تحديث العرض." : "Saved trades could not be loaded. Refresh the display."}
@@ -980,7 +993,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-black dark:text-white">
-              {safeNum(kpis.profit_factor, 1.51).toFixed(2)}
+              {kpis.profit_factor == null ? "—" : kpis.profit_factor.toFixed(2)}
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
               إجمالي أرباح الصفقات ÷ إجمالي الخسائر
@@ -996,10 +1009,10 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-              {safeNum(kpis.win_rate_pct, 54.8).toFixed(1)}%
+              {kpis.win_rate_pct == null ? "—" : `${kpis.win_rate_pct.toFixed(1)}%`}
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
-              {kpis.total_trades != null ? `مبني على ${kpis.total_trades.toLocaleString("en-US")} صفقة تاريخية` : "نتائج محاكاة تاريخية؛ حجم العينة غير متاح"}
+              {kpis.total_trades == null ? "لا تتوفر عينة إشارات منشورة موثقة" : `مبني على ${kpis.total_trades.toLocaleString("en-US")} إشارة منشورة موثقة`}
             </p>
           </div>
 
@@ -1012,7 +1025,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-black dark:text-white">
-              {safeNum(kpis.avg_holding_days, 2.9).toFixed(1)} <span className="text-sm">جلسات</span>
+              {kpis.avg_holding_days == null ? "—" : <>{kpis.avg_holding_days.toFixed(1)} <span className="text-sm">جلسات</span></>}
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
               سرعة خروج عالية دون تجميد للسيولة
@@ -1028,14 +1041,27 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-              +{safeNum(kpis.top_win_pct, 86.1).toFixed(1)}%
+              {kpis.top_win_pct == null ? "—" : `+${kpis.top_win_pct.toFixed(1)}%`}
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
-              ركوب كامل لموجة الصعود عبر {trailLabel}
+              {kpis.top_win_pct == null ? "لا توجد نتيجة منشورة موثقة" : `نتيجة الإشارة عبر ${trailLabel}`}
             </p>
           </div>
         </div>
         </details>
+      )}
+      {data?.historical_simulation_kpis && (
+        <div className="border border-zinc-400 bg-zinc-50 p-3 text-xs font-bold text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300" aria-label={isAr ? "نتائج المحاكاة التاريخية" : "Historical simulation results"}>
+          <strong>{isAr ? "المحاكاة التاريخية (منفصلة عن الإشارات المنشورة): " : "Historical simulation (separate from published signals): "}</strong>
+          {isAr ? "نتائج اختبار تاريخي وليست سجل تنفيذ فعلي أو إشارات منشورة للمستخدمين." : "Backtest results, not actual executions or signals published to users."}
+          {data.historical_simulation_kpis.as_of && <span> · {isAr ? "حتى" : "as of"} {String(data.historical_simulation_kpis.as_of)}</span>}
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+            <span>{isAr ? "العينة:" : "Sample:"} {data.historical_simulation_kpis.total_trades == null ? "—" : String(data.historical_simulation_kpis.total_trades)}</span>
+            <span>{isAr ? "نسبة النتائج الموجبة:" : "Positive rate:"} {optionalMetric(data.historical_simulation_kpis.win_rate_pct)}{data.historical_simulation_kpis.win_rate_pct == null ? "" : "%"}</span>
+            <span>{isAr ? "العائد المسجل:" : "Recorded return:"} {optionalMetric(data.historical_simulation_kpis.total_return_pct)}{data.historical_simulation_kpis.total_return_pct == null ? "" : "%"}</span>
+            <span>{isAr ? "عامل الربح:" : "Profit factor:"} {optionalMetric(data.historical_simulation_kpis.profit_factor, 2)}</span>
+          </div>
+        </div>
       )}
 
       {/* ── 6. VIEW 1: TRADING CALENDAR (تقويم الصفقات) ── */}

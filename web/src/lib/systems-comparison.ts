@@ -1,9 +1,9 @@
 export type ComparisonPeriod = "august" | "september" | "full_year";
 export type ComparisonSource = "medium" | "short" | "fast";
-export type SourceStatus = "loading" | "ready" | "error";
+export type SourceStatus = "loading" | "ready" | "error" | "empty" | "unavailable";
 
 export interface ComparisonMetric {
-  status: SourceStatus | "empty";
+  status: SourceStatus;
   tradeCount: number | null;
   winRate: number | null;
   totalReturn: number | null;
@@ -11,81 +11,126 @@ export interface ComparisonMetric {
   avgHolding: string;
   bestTrade: string;
   summary: string;
+  performanceBasis: "published_net" | "published_gross" | "historical_simulation" | "unverified" | "unavailable";
 }
 
 type Row = Record<string, any>;
 
 function numberValue(value: unknown): number | null {
-  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
+  if ((typeof value !== "number" && typeof value !== "string") || (typeof value === "string" && !value.trim())) return null;
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
 }
 
 function inPeriod(row: Row, source: ComparisonSource, period: ComparisonPeriod): boolean {
   const date = String(source === "medium"
-    ? row.rich_details?.exit_date ?? row.exit_date ?? ""
-    : row.exit_date ?? "");
+    ? row.rich_details?.evaluation?.exit_date ?? row.rich_details?.exit_date ?? row.exit_date ?? row.closed_at ?? row.recorded_close_at ?? row.updated_at ?? ""
+    : row.exit_date ?? row.closed_at ?? "");
   const prefix = period === "august" ? "2026-08" : period === "september" ? "2026-09" : "2026";
   return date.startsWith(prefix + (period === "full_year" ? "-" : ""));
+}
+
+function terminal(row: Row, source: ComparisonSource): boolean {
+  const status = String(row.status ?? "").trim().toLowerCase();
+  if (source === "short") return Boolean(row.exit_date && row.published === true && row.reason && !row.is_pending_entry);
+  if (source === "fast") return ["target_hit", "stopped_out", "expired", "breakeven"].includes(status);
+  return ["win", "loss"].includes(status);
+}
+
+function basisOf(row: Row, source: ComparisonSource): ComparisonMetric["performanceBasis"] {
+  const raw = String(row.performance_basis ?? "");
+  if (source === "fast" && raw === "explicit_delivery_recorded_reference_returns_not_customer_fills")
+    return numberValue(row.net_return_pct) !== null ? "published_net" : "unavailable";
+  if (source === "short" && raw === "modeled_historical_and_published_reference_outcomes_not_customer_fills")
+    return row.published === true ? "published_net" : "historical_simulation";
+  if (source === "medium" && row.is_public === true && !raw) return "published_gross";
+  return ["published_net", "published_gross", "historical_simulation"].includes(raw) ? raw as ComparisonMetric["performanceBasis"] : "unavailable";
+}
+function recordedReturn(row: Row, source: ComparisonSource): number | null {
+  if (source === "medium") return numberValue(row.profit_loss_pct);
+  if (source === "fast" && basisOf(row, source) === "published_net") return numberValue(row.net_return_pct);
+  return numberValue(row.return_pct);
+}
+
+function eligible(row: Row, source: ComparisonSource): boolean {
+  if (!terminal(row, source) || row.is_locked === true || row.kpi_counted === false || row.is_unverified === true || row.verified === false) return false;
+  if (source === "fast") {
+    if (row.delivered !== true || row.entry_evidence !== "post_publication_provider_quote_not_actual_fill" ||
+        row.outcome_evidence !== "provider_observed_model_exit_not_actual_fill") return false;
+  } else {
+    const explicitlyEligible = row.kpi_counted === true || row.published === true || (source === "medium" && row.is_public === true);
+    if (!explicitlyEligible) return false;
+  }
+  if (source === "short" && row.published !== true) return false;
+  if (basisOf(row, source) === "unavailable" || basisOf(row, source) === "historical_simulation") return false;
+  // Only a recorded outcome is comparable. Never synthesize return from entry/exit;
+  // that can mix gross/net conventions and falsely validate unconfirmed signals.
+  const direct = recordedReturn(row, source);
+  if (direct === null) return false;
+  return true;
 }
 
 export function calculateComparisonMetric(
   rows: Row[], source: ComparisonSource, period: ComparisonPeriod,
   status: SourceStatus, isAr: boolean,
 ): ComparisonMetric {
-  const unavailable = isAr ? "—" : "—";
+  const dash = "—";
   const base: ComparisonMetric = {
     status, tradeCount: null, winRate: null, totalReturn: null, profitFactor: null,
-    avgHolding: unavailable, bestTrade: unavailable,
+    avgHolding: dash, bestTrade: dash, performanceBasis: "unavailable",
     summary: status === "loading"
       ? (isAr ? "جارٍ تحميل البيانات." : "Loading data.")
-      : (isAr ? "تعذر تحميل بيانات الأداء." : "Performance data could not be loaded."),
+      : status === "error"
+        ? (isAr ? "تعذر تحميل بيانات الأداء." : "Performance data could not be loaded.")
+        : (isAr ? "الأداء الموثق غير متاح." : "Verified performance is unavailable."),
   };
   if (status !== "ready") return base;
-  const closed = rows.filter((row) => {
-    const state = String(row.status ?? "").trim().toLowerCase();
-    if (["cancelled", "canceled", "open", "active", "pending", "pending_entry"].includes(state)) return false;
-    if (source !== "medium") return true;
-    return state === "win" || state === "loss" || numberValue(row.profit_loss_pct) !== null;
-  });
-  const trades = closed.filter((row) => inPeriod(row, source, period));
-  if (!trades.length) return {
+  if (!rows.length) return {
     ...base, status: "empty", tradeCount: 0,
-    summary: isAr ? "لا توجد صفقات مغلقة في الفترة المحددة." : "No closed trades in the selected period.",
+    summary: isAr ? "لا توجد سجلات في الفترة المحددة." : "No records in the selected period.",
   };
-  const returns = trades.map((row) => {
-    const direct = numberValue(source === "medium" ? row.profit_loss_pct : row.return_pct);
-    if (direct !== null) return direct;
-    if (source !== "fast") return null;
-    const entry = numberValue(row.entry_price), exit = numberValue(row.exit_price);
-    return entry !== null && entry > 0 && exit !== null ? ((exit - entry) / entry) * 100 : null;
-  });
-  const complete = returns.every((value): value is number => value !== null);
-  const values = complete ? returns as number[] : [];
+  const allEligible = rows.filter((row) => eligible(row, source));
+  const trades = allEligible.filter((row) => inPeriod(row, source, period));
+  if (!trades.length) return {
+    ...base, status: "unavailable", performanceBasis: "unverified",
+    summary: isAr
+      ? "توجد سجلات، لكن لا توجد نتائج مغلقة موثقة ومؤهلة للمقارنة في هذه الفترة."
+      : "Records exist, but no verified eligible closed outcomes are available for this period.",
+  };
+  const values = trades.map((row) => recordedReturn(row, source)!);
   const wins = values.filter((value) => value > 0);
   const gains = wins.reduce((sum, value) => sum + value, 0);
-  const losses = -values.filter((value) => value < 0).reduce((sum, value) => sum + value, 0);
-  const bestIndex = complete && wins.length ? returns.indexOf(Math.max(...values)) : -1;
+  const lossValues = values.filter((value) => value < 0);
+  const losses = -lossValues.reduce((sum, value) => sum + value, 0);
+  const bestIndex = wins.length ? values.indexOf(Math.max(...values)) : -1;
   const symbol = bestIndex >= 0 ? String(trades[bestIndex].symbol ?? "") : "";
-  const holding = trades.map((row) => numberValue(row.sessions_held ?? row.sessions))
-    .filter((value): value is number => value !== null && value > 0);
-  const holdingDays = trades.map((row) => numberValue(row.holding_days))
-    .filter((value): value is number => value !== null && value > 0);
-  const samples = holding.length ? holding : holdingDays;
-  const avgHolding = samples.length
-    ? (samples.reduce((sum, value) => sum + value, 0) / samples.length).toFixed(1) + " " +
-      (holding.length ? (isAr ? "جلسات" : "sessions") : (isAr ? "يوم" : "days"))
-    : unavailable;
-  const winRate = complete ? wins.length / trades.length * 100 : null;
-  const totalReturn = complete ? values.reduce((sum, value) => sum + value, 0) : null;
+  const holding = trades.map((row) => numberValue(row.sessions_held ?? row.sessions ?? row.holding_days))
+    .filter((value): value is number => value !== null && value >= 0);
+  const isSessions = trades.some((row) => row.sessions_held != null || row.sessions != null);
+  const avgHolding = holding.length
+    ? (holding.reduce((sum, value) => sum + value, 0) / holding.length).toFixed(1) + " " +
+      (isSessions ? (isAr ? "جلسات" : "sessions") : (isAr ? "يوم" : "days"))
+    : dash;
+  const basisValues = new Set(trades.map((row) => basisOf(row, source)));
+  if (basisValues.size !== 1) return {
+    ...base, status: "unavailable", performanceBasis: "unverified",
+    summary: isAr ? "السجلات تستخدم أسس عائد مختلفة؛ لن أخلطها في رقم واحد." : "Records use different return bases; they are not combined into one metric.",
+  };
+  const performanceBasis = basisValues.size === 1
+    ? (basisValues.has("historical_simulation") ? "historical_simulation"
+      : basisValues.has("published_gross") ? "published_gross"
+      : basisValues.has("published_net") ? "published_net" : "unverified")
+    : "unverified";
+  const winRate = wins.length / trades.length * 100;
+  const totalReturn = values.reduce((sum, value) => sum + value, 0);
   return {
     status: "ready", tradeCount: trades.length, winRate, totalReturn,
-    profitFactor: complete && losses > 0 ? gains / losses : null,
-    avgHolding, bestTrade: symbol ? `${symbol} +${values[bestIndex].toFixed(1)}%` : unavailable,
-    summary: !complete
-      ? (isAr ? "بعض عوائد الصفقات غير متاحة، لذا تعذر حساب الأداء." : "Some trade returns are unavailable, so performance cannot be calculated.")
-      : (isAr ? `عدد الصفقات المغلقة ${trades.length}، ونسبة الصفقات الرابحة ${winRate!.toFixed(1)}%.`
-        : `${trades.length} closed trades, with ${winRate!.toFixed(1)}% profitable.`),
+    profitFactor: lossValues.length > 0 ? gains / losses : null,
+    avgHolding, bestTrade: symbol ? `${symbol} +${values[bestIndex].toFixed(1)}%` : dash,
+    performanceBasis,
+    summary: isAr
+      ? `عدد النتائج المغلقة المؤهلة ${trades.length}، ونسبة النتائج الموجبة ${winRate.toFixed(1)}%. أساس العائد: ${performanceBasis === "published_net" ? "عائد نموذج الإشارات المنشورة بعد الانزلاق المقدر (ليس تنفيذ العميل)" : performanceBasis === "published_gross" ? "عائد إجمالي قبل التكاليف" : performanceBasis === "historical_simulation" ? "محاكاة تاريخية" : "غير محدد/غير موثق"}.`
+      : `${trades.length} eligible closed outcomes; ${winRate.toFixed(1)}% positive. Basis: ${performanceBasis === "published_net" ? "published modeled net (not customer fills)" : performanceBasis === "published_gross" ? "gross before costs" : performanceBasis === "historical_simulation" ? "historical simulation" : "unknown/unverified"}.`,
   };
 }
 
@@ -96,7 +141,7 @@ export function formatComparisonPercent(value: number | null, signed = false): s
 export function formatComparisonProfitFactor(metric: ComparisonMetric, isAr: boolean): string {
   if (metric.profitFactor !== null) return `${metric.profitFactor.toFixed(2)}x`;
   return metric.status === "ready" && metric.totalReturn !== null
-    ? (isAr ? "غير معرّف (بلا خسائر)" : "Undefined (no losses)") : "—";
+    ? (isAr ? "غير معرّف (لا خسائر)" : "Undefined (no losses)") : "—";
 }
 
 export async function readComparisonResponse(
@@ -107,6 +152,6 @@ export async function readComparisonResponse(
   const data = await response.json();
   const rows = field ? data?.[field] : data;
   if (!Array.isArray(rows)) throw new Error("Invalid response");
-  return rows;
+  const basis = data?.performance_basis ?? data?.signals_kpis?.performance_basis ?? data?.published_signal_kpis?.performance_basis;
+  return rows.map((row: Row) => ({ ...row, performance_basis: row?.performance_basis ?? basis }));
 }
-

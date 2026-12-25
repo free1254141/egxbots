@@ -1040,7 +1040,9 @@ def _get_exchange_bulk_data(
                 # 2. Fetch first page + total count
                 res0 = _build_query(effective_from_date).range(0, page_size - 1).execute()
                 all_rows = res0.data or []
-                total_count = res0.count or len(all_rows)
+                if res0.count is None:
+                    raise RuntimeError("Bulk history exact count unavailable")
+                total_count = int(res0.count)
 
                 # Expand to full history only when there is no snapshot to
                 # supply the earlier bars (e.g. for SMA50/200).
@@ -1048,7 +1050,9 @@ def _get_exchange_bulk_data(
                     effective_from_date = None
                     res0 = _build_query(effective_from_date).range(0, page_size - 1).execute()
                     all_rows = res0.data or []
-                    total_count = res0.count or len(all_rows)
+                    if res0.count is None:
+                        raise RuntimeError("Bulk history exact count unavailable")
+                    total_count = int(res0.count)
                 
                 print(f"DEBUG: Starting Parallel Bulk Load for {exchange.upper()} ({total_count} rows total)")
 
@@ -1080,6 +1084,12 @@ def _get_exchange_bulk_data(
                             p_data = f.result()
                             if p_data: all_rows.extend(p_data)
 
+                # Offset pagination must cover each unique key exactly once.
+                # A partial tail must never overwrite the cache as a successful load.
+                keys = [(str(r.get("symbol") or "").upper(), str(r.get("date") or "")[:10]) for r in all_rows]
+                if (len(all_rows) != total_count or len(set(keys)) != total_count
+                        or any(not symbol or not day for symbol, day in keys)):
+                    raise RuntimeError("Bulk history count/key coverage mismatch")
                 df_all = pd.DataFrame(all_rows)
                 if using_history_snapshot:
                     from api.hf_history_cache import merge_snapshot_with_live

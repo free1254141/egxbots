@@ -168,7 +168,7 @@ class TheCouncil:
         return df
 
     @staticmethod
-    def _predict_p1(model: Any, X: pd.DataFrame) -> np.ndarray:
+    def _predict_p1(model: Any, X: pd.DataFrame, *, strict: bool = False) -> np.ndarray:
         """
         Return class-1 probability for a model/artifact on aligned X.
         """
@@ -203,7 +203,7 @@ class TheCouncil:
             return _predict_raw(model, X)
         except Exception as e:
             msg = str(e)
-            if "categorical_feature" not in msg or "do not match" not in msg:
+            if strict or "categorical_feature" not in msg or "do not match" not in msg:
                 raise
 
             # Recovery path (best-effort): reset booster categorical state and retry on numeric-only frame.
@@ -286,7 +286,7 @@ class TheCouncil:
             return entry
 
     def _predict_compiled(
-        self, name: str, model: Any, X: pd.DataFrame
+        self, name: str, model: Any, X: pd.DataFrame, *, strict: bool = False
     ) -> np.ndarray:
         """Align input features and run inference once for a single council member."""
         entry_kind, compiled_obj, artifact_meta = self._get_compiled_model(name, model)
@@ -295,6 +295,8 @@ class TheCouncil:
                 f"Model {name} has no recognized booster or meta-model"
             )
 
+        if strict and isinstance(model, dict) and model.get("kind") == "meta_labeling_system" and entry_kind != "meta":
+            raise ValueError("Configured meta model reconstruction failed")
         X_aligned = self._align_X_for_artifact(X, artifact_meta)
 
         if entry_kind == "meta":
@@ -313,7 +315,7 @@ class TheCouncil:
                 )
             return np.asarray(compiled_obj.predict(X_aligned)).astype(float)
 
-        return self._predict_p1(compiled_obj, X_aligned)
+        return self._predict_p1(compiled_obj, X_aligned, strict=True) if strict else self._predict_p1(compiled_obj, X_aligned)
 
     @staticmethod
     def _classify_model_type(model: Any) -> str:
@@ -333,10 +335,11 @@ class TheCouncil:
         return "other"
 
     def evaluate(
-        self, X: pd.DataFrame
+        self, X: pd.DataFrame, *, strict: bool = False
     ) -> Tuple[np.ndarray, Dict[str, np.ndarray]]:
         """
         Evaluate weighted soft-voting consensus and per-model votes in a single pass.
+        Strict publication callers distinguish inference errors from valid zero votes.
         """
         if X.empty:
             return np.array([]), {}
@@ -354,13 +357,20 @@ class TheCouncil:
 
             model = self.models.get(name)
             if model is None:
+                if strict:
+                    raise ValueError("Configured council model is unavailable")
                 continue
 
             try:
-                p1 = self._predict_compiled(name, model, X)
+                p1 = self._predict_compiled(name, model, X, strict=True) if strict else self._predict_compiled(name, model, X)
                 if p1 is None or len(p1) == 0:
+                    if strict:
+                        raise ValueError("Configured council prediction missing")
                     votes[name] = np.zeros(len(X))
                     continue
+                if strict and (len(p1) != len(X) or not np.all(np.isfinite(p1))
+                               or np.any(np.asarray(p1) < 0) or np.any(np.asarray(p1) > 1)):
+                    raise ValueError("Configured council prediction invalid")
 
                 votes[name] = p1
                 logger.debug(
@@ -377,9 +387,13 @@ class TheCouncil:
 
             except Exception as e:
                 logger.error(f"COUNCIL ERROR: Model {name} failed: {e}")
+                if strict:
+                    raise RuntimeError("Configured council inference failed") from e
                 votes[name] = np.zeros(len(X))
 
         if total_weight == 0:
+            if strict:
+                raise ValueError("Configured council has no evaluated weight")
             logger.error("COUNCIL ERROR: Total weight is zero, check model loading")
             return np.zeros(len(X)), votes
 

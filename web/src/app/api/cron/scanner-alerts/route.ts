@@ -1,73 +1,32 @@
 import { NextRequest, NextResponse } from "next/server";
-import { executeScannerEngine } from "@/lib/scannerAlertsEngine";
+import { resolveHfBackendUrl } from "@/lib/hf-public-read";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60; // Max duration for Vercel Hobby
+export const maxDuration = 60;
 
-export async function GET(req: NextRequest) {
-  return handleCron(req);
-}
-
-export async function POST(req: NextRequest) {
-  return handleCron(req);
-}
-
+// Legacy cron route is a secure forwarding shim, never a second scanner writer.
+export async function GET(req: NextRequest) { return handleCron(req); }
+export async function POST(req: NextRequest) { return handleCron(req); }
 async function handleCron(req: NextRequest) {
-  const authHeader = req.headers.get("authorization");
   const cronSecret = process.env.CRON_SECRET;
-  const adminSecret = process.env.ADMIN_SECRET_KEY;
-  const adminHeader = req.headers.get("x-admin-key");
-
-  // Authentication check (allows Vercel CRON or internal admin key or local testing)
-  const isAuthorized =
-    !cronSecret ||
-    authHeader === `Bearer ${cronSecret}` ||
-    (adminSecret && adminHeader === adminSecret) ||
-    req.headers.get("x-vercel-cron") === "1";
-
-  if (!isAuthorized) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const url = new URL(req.url);
-  let bodyJson: any = {};
-  if (req.method === "POST") {
-    try {
-      bodyJson = await req.json();
-    } catch {}
-  }
-
-  const force = url.searchParams.get("force") === "true" || Boolean(bodyJson.force);
-  const forceDispatch = url.searchParams.get("force_dispatch") === "true" || Boolean(bodyJson.force_dispatch);
-  const chatId = url.searchParams.get("chat_id") || bodyJson.chat_id || undefined;
-  const trigger = bodyJson.trigger || (chatId ? `Test Run for Chat ${chatId}` : "Cron Scheduler");
-
-  // Routine 15-minute background scans are now handled natively inside Python
-  // on Hugging Face Spaces. Vercel serverless function only executes if explicitly
-  // forced by admin or when testing a specific Telegram chat recipient.
-  if (!force && !chatId) {
-    return NextResponse.json({
-      ok: true,
-      skipped: true,
-      runner: "python-huggingface",
-      message: "Routine scanner alerts run natively on Python backend (Hugging Face Spaces) to preserve Vercel compute quotas.",
-    });
-  }
-
+  const adminKey = process.env.ADMIN_SECRET_KEY;
+  const isAuthorized = Boolean(cronSecret && req.headers.get("authorization") === `Bearer ${cronSecret}`)
+    || Boolean(adminKey && req.headers.get("x-admin-key") === adminKey);
+  if (!isAuthorized) return NextResponse.json({error:"Unauthorized"}, {status:401});
+  let body: any = {};
+  if (req.method === "POST") { try { body = await req.json(); } catch {} }
+  const force = req.nextUrl.searchParams.get("force") === "true" || body.force === true;
+  if (req.nextUrl.searchParams.has("chat_id") || body.chat_id)
+    return NextResponse.json({error:"Legacy recipient-specific scanner sending disabled"}, {status:410});
+  if (!force) return NextResponse.json({ok:true, skipped:true, runner:"python-huggingface"});
+  if (req.method !== "POST" || !adminKey || req.headers.get("x-admin-key") !== adminKey)
+    return NextResponse.json({error:"Manual execution requires internal POST"}, {status:403});
   try {
-    const result = await executeScannerEngine({
-      trigger,
-      forceMarketHours: force,
-      forceDispatch,
-      singleRecipientChatId: chatId,
-    });
-
-    return NextResponse.json(result);
-  } catch (err: any) {
-    console.error("[CRON] scanner-alerts failed:", err);
-    return NextResponse.json(
-      { error: "Scanner alerts execution failed", message: err?.message || String(err) },
-      { status: 500 }
-    );
-  }
+    const target = new URL("/admin/scanner/trigger-now", resolveHfBackendUrl());
+    target.searchParams.set("force", "true");
+    target.searchParams.set("force_dispatch", String(body.force_dispatch === true));
+    const response = await fetch(target, {method:"POST", headers:{"x-admin-key":adminKey}, cache:"no-store",
+      signal:AbortSignal.timeout(55000), redirect:"error"});
+    return NextResponse.json(await response.json(), {status:response.status});
+  } catch { return NextResponse.json({error:"Scanner backend unavailable"}, {status:503}); }
 }
