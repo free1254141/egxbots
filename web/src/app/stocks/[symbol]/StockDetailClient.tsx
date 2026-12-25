@@ -17,7 +17,6 @@ import {
   Info,
   Calendar,
   AlertCircle,
-  ArrowLeft,
   Sparkles,
   Gauge,
   Star,
@@ -71,7 +70,6 @@ interface StockDetailClientProps {
 
 const localDict = {
   en: {
-    backToScanner: "Back to Scanner",
     addWatchlist: "Add to Watchlist",
     removeWatchlist: "Remove from Watchlist",
     loginToWatch: "Login to add to Watchlist",
@@ -129,7 +127,6 @@ const localDict = {
     noDataText: "No technical indicators are currently calculated for this symbol. Below is the price history."
   },
   ar: {
-    backToScanner: "العودة للمسح الفني",
     addWatchlist: "أضف للقائمة المراقبة",
     removeWatchlist: "إزالة من القائمة المراقبة",
     loginToWatch: "سجل دخولك لإضافة السهم للمراقبة",
@@ -616,16 +613,8 @@ export default function StockDetailClient({
         </div>
       )}
 
-      {/* Back button + Action buttons */}
-      <div className="flex flex-wrap justify-between items-center gap-3">
-        <Link
-          href={isGccStock ? gccDirectoryHref : isSaudiStock ? "/scanner/technical?market=tasi" : "/scanner/technical"}
-          className="neobrutal-btn inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold transition-all"
-          prefetch={false}
-        >
-          <ArrowLeft className="w-4 h-4" />
-          {t.backToScanner}
-        </Link>
+      {/* Action buttons */}
+      <div className="flex flex-wrap justify-end items-center gap-3">
 
         <div className="flex items-center gap-2">
           {/* Full Chart Link */}

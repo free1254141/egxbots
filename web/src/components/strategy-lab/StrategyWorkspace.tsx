@@ -686,9 +686,47 @@ export default function StrategyWorkspace(props: Props) {
                 ar={ar}
                 onSelect={(symbol) => updatePanel(panel.id, { symbol })}
               />
-              <span className="ms-auto truncate text-[10px] text-zinc-500">
+              <span className="ms-auto hidden truncate text-[10px] text-zinc-500 sm:block">
                 {panel.exchange} · {ar ? "بيانات يومية" : "Daily data"}
               </span>
+              {panel.toolbarHidden && (
+                <button
+                  className="app-icon-button shrink-0 rounded-lg p-1.5"
+                  aria-label={ar ? "الإضافات" : "Chart additions"}
+                  onClick={() => setLayersOpen(panel.id)}
+                >
+                  <Layers3 className="h-4 w-4" />
+                </button>
+              )}
+              <button
+                data-testid="chart-toolbar-toggle"
+                className="app-primary-action flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-[10px] font-black shadow-md border border-[var(--brutal-border)]"
+                aria-label={
+                  panel.toolbarHidden
+                    ? ar
+                      ? "إظهار الأدوات"
+                      : "Show tools"
+                    : ar
+                      ? "إخفاء الأدوات"
+                      : "Hide tools"
+                }
+                aria-expanded={!panel.toolbarHidden}
+                onClick={() =>
+                  updatePanel(panel.id, { toolbarHidden: !panel.toolbarHidden })
+                }
+              >
+                {panel.toolbarHidden ? (
+                  <>
+                    <ChevronUp className="h-3 w-3" />
+                    <span>{ar ? "إظهار الأدوات" : "Show tools"}</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="h-3 w-3" />
+                    <span>{ar ? "إخفاء الأدوات" : "Hide tools"}</span>
+                  </>
+                )}
+              </button>
               {fullscreen === panel.id && (
                 <button
                   className="app-icon-button rounded-xl p-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-500"
@@ -730,55 +768,13 @@ export default function StrategyWorkspace(props: Props) {
                 panelIndicators.current[panel.id] = indicators;
               }}
             />
-            <div
-              className={`absolute z-30 transition-all duration-200 end-3 flex items-center gap-1.5 ${
-                panel.toolbarHidden ? "bottom-2" : "bottom-[44px]"
-              }`}
-            >
-              {panel.toolbarHidden && (
-                <button
-                  className="app-icon-button rounded-xl p-2 shadow-md"
-                  aria-label={ar ? "الإضافات" : "Chart additions"}
-                  onClick={() => setLayersOpen(panel.id)}
-                >
-                  <Layers3 className="h-4 w-4" />
-                </button>
-              )}
-              <button
-                className="app-primary-action flex items-center gap-1 rounded-t-xl rounded-b-lg px-2.5 py-1 text-[10px] font-black shadow-md border border-[var(--brutal-border)]"
-                aria-label={
-                  panel.toolbarHidden
-                    ? ar
-                      ? "إظهار الأدوات"
-                      : "Show tools"
-                    : ar
-                      ? "إخفاء الأدوات"
-                      : "Hide tools"
-                }
-                onClick={() =>
-                  updatePanel(panel.id, { toolbarHidden: !panel.toolbarHidden })
-                }
-              >
-                {panel.toolbarHidden ? (
-                  <>
-                    <ChevronUp className="h-3 w-3" />
-                    <span>{ar ? "إظهار الأدوات" : "Show tools"}</span>
-                  </>
-                ) : (
-                  <>
-                    <ChevronDown className="h-3 w-3" />
-                    <span>{ar ? "إخفاء الأدوات" : "Hide tools"}</span>
-                  </>
-                )}
-              </button>
-            </div>
             {!panel.toolbarHidden && (
               <footer
                 style={{
                   background: "var(--brutal-bg-card)",
                   backdropFilter: "none",
                 }}
-                className={`app-panel-strong !transform-none shrink-0 border-t border-zinc-200 dark:border-white/10 z-20 flex items-center gap-2 overflow-x-auto p-2 ${panel.id === active.id ? "opacity-100" : "opacity-80 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"}`}
+                className={`app-panel-strong !transform-none shrink-0 border-t border-zinc-200 dark:border-white/10 z-20 flex items-center gap-2 overflow-x-auto p-2 max-md:pe-[4.75rem] ${panel.id === active.id ? "opacity-100" : "opacity-80 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"}`}
               >
                 <button
                   className="app-icon-button shrink-0 rounded-lg p-1.5"
