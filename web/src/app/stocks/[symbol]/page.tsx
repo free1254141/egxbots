@@ -12,6 +12,7 @@ import { resolvePublicStockSlugs, seoStockCurrency, selectStockLinks } from "@/l
 import { getCanonicalStockName } from "@/lib/ai/stock-names";
 import { SAUDI_STOCK_NAMES_AR, isSaudiSymbol } from "@/lib/saudi-stocks";
 import type { MarketMode } from "@/lib/supabase/route-data";
+import { formatStockPrice } from "@/lib/market/format-price";
 
 // Pin to Frankfurt so every ISR render shares the same market-query-cache
 // KV namespace. Without this, Vercel routes /stocks/* to the edge region
@@ -396,8 +397,8 @@ export default async function StockDetailPage({ params }: PageProps) {
         "variableMeasured": [
           ...(Number.isFinite(lastPriceVal) && lastPriceVal > 0 ? [{ "@type": "PropertyValue", "name": "آخر سعر إغلاق", "value": lastPriceVal, "unitText": currencyNameAr }] : []),
           ...(hasPivot ? [
-            { "@type": "PropertyValue", "name": "الدعم S1", "value": Number(pivotS1.toFixed(2)), "unitText": currencyNameAr },
-            { "@type": "PropertyValue", "name": "المقاومة R1", "value": Number(pivotR1.toFixed(2)), "unitText": currencyNameAr },
+            { "@type": "PropertyValue", "name": "الدعم S1", "value": Number(formatStockPrice(pivotS1)), "unitText": currencyNameAr },
+            { "@type": "PropertyValue", "name": "المقاومة R1", "value": Number(formatStockPrice(pivotR1)), "unitText": currencyNameAr },
           ] : []),
           ...(Number.isFinite(rsiVal) && rsiVal > 0 ? [{ "@type": "PropertyValue", "name": "RSI(14)", "value": Number(rsiVal.toFixed(1)) }] : []),
         ]
@@ -421,7 +422,7 @@ export default async function StockDetailPage({ params }: PageProps) {
             "acceptedAnswer": {
               "@type": "Answer",
               "text": hasPivot
-                ? `الارتكاز ${pivotP.toFixed(2)} ${currencyNameAr}، الدعم S1: ${pivotS1.toFixed(2)} وS2: ${pivotS2.toFixed(2)}، المقاومة R1: ${pivotR1.toFixed(2)} وR2: ${pivotR2.toFixed(2)}${rsiText}.`
+                ? `الارتكاز ${formatStockPrice(pivotP)} ${currencyNameAr}، الدعم S1: ${formatStockPrice(pivotS1)} وS2: ${formatStockPrice(pivotS2)}، المقاومة R1: ${formatStockPrice(pivotR1)} وR2: ${formatStockPrice(pivotR2)}${rsiText}.`
                 : `تحسب EGX BOTS مستويات Pivot S1/S2/R1/R2 ومؤشرات RSI وMACD لسهم ${nameAr} (${symbol}) بعد كل جلسة.`
             }
           },

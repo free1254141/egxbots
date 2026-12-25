@@ -3,6 +3,7 @@
 import React, { useState, useMemo, useCallback, useEffect } from "react";
 import { getRecommendationChartHistory, RecommendationChartMarker, RecommendationChartRecord } from "@/lib/api";
 import { computeStockPlan } from "@/lib/market/stock-plan";
+import { formatStockPrice } from "@/lib/market/format-price";
 import { hfPublicFetch } from "@/lib/hf-browser-client";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useAuth } from "@/contexts/AuthContext";
@@ -689,7 +690,7 @@ export default function StockDetailClient({
             </span>
             <div className="flex items-baseline gap-2">
               <span className="text-4xl sm:text-5xl font-black font-mono tracking-tight text-[var(--app-text)]">
-                {hasVerifiedClose ? verifiedClose.toFixed(2) : t.notAvailable}
+                {hasVerifiedClose ? formatStockPrice(verifiedClose) : t.notAvailable}
               </span>
               <span className="text-lg sm:text-xl font-bold font-mono text-[var(--app-text-muted)]">
                 {hasVerifiedClose ? currency : null}
@@ -766,22 +767,22 @@ export default function StockDetailClient({
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-4 font-mono">
             <div className="p-3 border-2 border-black neobrutal-bg-blue">
               <span className="text-xs font-black block">{language === "ar" ? "أفضل شراء" : "Best Buy"}</span>
-              <span className="text-2xl font-black">{stockPlan.bestBuy.toFixed(2)}</span>
-              <span className="text-xs font-bold block">{stockPlan.entryLow.toFixed(2)} – {stockPlan.entryHigh.toFixed(2)}</span>
+              <span className="text-2xl font-black">{formatStockPrice(stockPlan.bestBuy)}</span>
+              <span className="text-xs font-bold block">{formatStockPrice(stockPlan.entryLow)} – {formatStockPrice(stockPlan.entryHigh)}</span>
             </div>
             <div className="p-3 border-2 border-black neobrutal-bg-green">
               <span className="text-xs font-black block">{language === "ar" ? "الهدف ١" : "Target 1"}</span>
-              <span className="text-2xl font-black">{stockPlan.target1.toFixed(2)}</span>
+              <span className="text-2xl font-black">{formatStockPrice(stockPlan.target1)}</span>
               <span className="text-xs font-bold block" dir="ltr">{stockPlan.target1Pct >= 0 ? "+" : ""}{stockPlan.target1Pct.toFixed(1)}%</span>
             </div>
             <div className="p-3 border-2 border-black neobrutal-bg-yellow">
               <span className="text-xs font-black block">{language === "ar" ? "الهدف ٢" : "Target 2"}</span>
-              <span className="text-2xl font-black">{stockPlan.target2.toFixed(2)}</span>
+              <span className="text-2xl font-black">{formatStockPrice(stockPlan.target2)}</span>
               <span className="text-xs font-bold block" dir="ltr">{stockPlan.target2Pct >= 0 ? "+" : ""}{stockPlan.target2Pct.toFixed(1)}%</span>
             </div>
             <div className="p-3 border-2 border-black neobrutal-bg-pink">
               <span className="text-xs font-black block">{language === "ar" ? "وقف الخسارة" : "Stop Loss"}</span>
-              <span className="text-2xl font-black">{stockPlan.stopLoss.toFixed(2)}</span>
+              <span className="text-2xl font-black">{formatStockPrice(stockPlan.stopLoss)}</span>
               <span className="text-xs font-bold block" dir="ltr">{stockPlan.stopPct.toFixed(1)}%</span>
             </div>
           </div>
@@ -789,7 +790,7 @@ export default function StockDetailClient({
             {stockPlan.fromActiveSignal
               ? (language === "ar" ? "المستويات من إشارة نشطة حاليًا على السهم." : "Levels from a currently active signal on this stock.")
               : (language === "ar" ? "مستويات محسوبة من الدعم والمقاومة والسعر العادل والتقلب." : "Levels computed from support/resistance, fair value and volatility.")}
-            {fairValueInfo && <> {language === "ar" ? "السعر العادل" : "Fair value"}: <span className="font-mono">{fairValueInfo.fairValue.toFixed(2)} {currencyLabel}</span>.</>}
+            {fairValueInfo && <> {language === "ar" ? "السعر العادل" : "Fair value"}: <span className="font-mono">{formatStockPrice(fairValueInfo.fairValue)} {currencyLabel}</span>.</>}
             {" "}{language === "ar" ? "أداة تحليل استرشادية، ليست توصية استثمارية." : "Indicative analysis tool, not investment advice."}
           </p>
         </div>
@@ -861,7 +862,7 @@ export default function StockDetailClient({
               </span>
               <div className="flex items-baseline gap-1.5 mt-1">
                 <span className="text-3xl font-black font-mono text-[var(--app-text)]">
-                  {fairValueInfo.currentPrice.toFixed(2)}
+                  {formatStockPrice(fairValueInfo.currentPrice)}
                 </span>
                 <span className="text-sm font-bold font-mono text-[var(--app-text-muted)]">
                   {currency}
@@ -875,7 +876,7 @@ export default function StockDetailClient({
               </span>
               <div className="flex items-baseline gap-1.5 mt-1">
                 <span className="text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-                  {fairValueInfo.fairValue.toFixed(2)}
+                  {formatStockPrice(fairValueInfo.fairValue)}
                 </span>
                 <span className="text-sm font-bold font-mono text-emerald-600/70 dark:text-emerald-400/70">
                   {currency}
@@ -979,14 +980,14 @@ export default function StockDetailClient({
               <div className="text-right font-mono">
                 <span className="text-xs text-[var(--app-text-faint)] block">{activeHoverPoint.date}</span>
                 <span className="text-sm font-extrabold text-[var(--app-text)]">
-                  {activeHoverPoint.price.toFixed(2)} {currency}
+                  {formatStockPrice(activeHoverPoint.price)} {currency}
                 </span>
               </div>
             ) : latestPrice ? (
               <div className="text-right font-mono">
                 <span className="text-xs text-[var(--app-text-faint)] block">{latestPrice.date}</span>
                 <span className="text-sm font-extrabold text-[var(--app-text)]">
-                  {Number(latestPrice.close).toFixed(2)} {currency}
+                  {formatStockPrice(Number(latestPrice.close))} {currency}
                 </span>
               </div>
             ) : null}
@@ -1033,7 +1034,7 @@ export default function StockDetailClient({
                 {visibleRecommendationMarkers.map((marker) => (
                   <g key={`${marker.id}-${marker.kind}`}>
                     <circle cx={marker.x} cy={marker.y} r="7" fill={marker.kind === "entry" ? "#22c55e" : "#ef4444"} stroke="#0f172a" strokeWidth="2" />
-                    <title>{`${marker.kind === "entry" ? (language === "ar" ? "دخول" : "Entry") : (language === "ar" ? "خروج" : "Exit")} ${marker.price.toFixed(2)}`}</title>
+                    <title>{`${marker.kind === "entry" ? (language === "ar" ? "دخول" : "Entry") : (language === "ar" ? "خروج" : "Exit")} ${formatStockPrice(marker.price)}`}</title>
                   </g>
                 ))}
 
@@ -1072,19 +1073,19 @@ export default function StockDetailClient({
             <div>
               <span className="text-xs text-[var(--app-text-faint)] block uppercase tracking-wider">{t.open}</span>
               <span className="text-base font-extrabold text-[var(--app-text)]">
-                {latestPrice?.open ? Number(latestPrice.open).toFixed(2) : t.notAvailable}
+                {latestPrice?.open ? formatStockPrice(Number(latestPrice.open)) : t.notAvailable}
               </span>
             </div>
             <div>
               <span className="text-xs text-[var(--app-text-faint)] block uppercase tracking-wider">{t.high}</span>
               <span className="text-base font-extrabold text-green-500">
-                {latestPrice?.high ? Number(latestPrice.high).toFixed(2) : t.notAvailable}
+                {latestPrice?.high ? formatStockPrice(Number(latestPrice.high)) : t.notAvailable}
               </span>
             </div>
             <div>
               <span className="text-xs text-[var(--app-text-faint)] block uppercase tracking-wider">{t.low}</span>
               <span className="text-base font-extrabold text-orange-500">
-                {latestPrice?.low ? Number(latestPrice.low).toFixed(2) : t.notAvailable}
+                {latestPrice?.low ? formatStockPrice(Number(latestPrice.low)) : t.notAvailable}
               </span>
             </div>
             <div>
@@ -1266,25 +1267,25 @@ export default function StockDetailClient({
                   <div className="flex justify-between p-2 border-b border-[var(--app-border)]">
                     <span className="text-[var(--app-text-faint)]">EMA 50</span>
                     <span className="font-bold">
-                      {latestTech.ema_50 ? Number(latestTech.ema_50).toFixed(2) : t.notAvailable}
+                      {latestTech.ema_50 ? formatStockPrice(Number(latestTech.ema_50)) : t.notAvailable}
                     </span>
                   </div>
                   <div className="flex justify-between p-2 border-b border-[var(--app-border)]">
                     <span className="text-[var(--app-text-faint)]">EMA 200</span>
                     <span className="font-bold">
-                      {latestTech.ema_200 ? Number(latestTech.ema_200).toFixed(2) : t.notAvailable}
+                      {latestTech.ema_200 ? formatStockPrice(Number(latestTech.ema_200)) : t.notAvailable}
                     </span>
                   </div>
                   <div className="flex justify-between p-2 border-b border-[var(--app-border)]">
                     <span className="text-[var(--app-text-faint)]">SMA 50</span>
                     <span className="font-bold">
-                      {latestTech.sma_50 ? Number(latestTech.sma_50).toFixed(2) : t.notAvailable}
+                      {latestTech.sma_50 ? formatStockPrice(Number(latestTech.sma_50)) : t.notAvailable}
                     </span>
                   </div>
                   <div className="flex justify-between p-2 border-b border-[var(--app-border)]">
                     <span className="text-[var(--app-text-faint)]">SMA 200</span>
                     <span className="font-bold">
-                      {latestTech.sma_200 ? Number(latestTech.sma_200).toFixed(2) : t.notAvailable}
+                      {latestTech.sma_200 ? formatStockPrice(Number(latestTech.sma_200)) : t.notAvailable}
                     </span>
                   </div>
                 </div>
@@ -1313,39 +1314,39 @@ export default function StockDetailClient({
                 {/* R3 */}
                 <div className="flex items-center justify-between p-2.5 bg-red-500/15 dark:bg-red-500/10 border-l-4 border-red-600 dark:border-red-500 text-red-800 dark:text-red-400">
                   <span className="font-extrabold">{t.resistance} 3 (R3)</span>
-                  <span className="font-black">{pivotPoints.R3.toFixed(2)}</span>
+                  <span className="font-black">{formatStockPrice(pivotPoints.R3)}</span>
                 </div>
                 {/* R2 */}
                 <div className="flex items-center justify-between p-2.5 bg-red-500/10 dark:bg-red-500/5 border-l-4 border-red-500 dark:border-red-400 text-red-700 dark:text-red-300">
                   <span className="font-extrabold">{t.resistance} 2 (R2)</span>
-                  <span className="font-black">{pivotPoints.R2.toFixed(2)}</span>
+                  <span className="font-black">{formatStockPrice(pivotPoints.R2)}</span>
                 </div>
                 {/* R1 */}
                 <div className="flex items-center justify-between p-2.5 bg-red-500/10 dark:bg-red-500/5 border-l-4 border-red-400 dark:border-red-300 text-red-700 dark:text-red-200">
                   <span className="font-extrabold">{t.resistance} 1 (R1)</span>
-                  <span className="font-black">{pivotPoints.R1.toFixed(2)}</span>
+                  <span className="font-black">{formatStockPrice(pivotPoints.R1)}</span>
                 </div>
 
                 {/* Pivot (P) */}
                 <div className="flex items-center justify-between p-3.5 bg-blue-50 dark:bg-slate-900 border-l-4 border-blue-600 dark:border-blue-500 text-blue-800 dark:text-blue-400 my-4 text-base font-black">
                   <span>{t.pivotPoint}</span>
-                  <span>{pivotPoints.P.toFixed(2)}</span>
+                  <span>{formatStockPrice(pivotPoints.P)}</span>
                 </div>
 
                 {/* S1 */}
                 <div className="flex items-center justify-between p-2.5 bg-emerald-500/10 dark:bg-green-500/5 border-l-4 border-emerald-500 dark:border-green-300 text-emerald-800 dark:text-green-200">
                   <span className="font-extrabold">{t.support} 1 (S1)</span>
-                  <span className="font-black">{pivotPoints.S1.toFixed(2)}</span>
+                  <span className="font-black">{formatStockPrice(pivotPoints.S1)}</span>
                 </div>
                 {/* S2 */}
                 <div className="flex items-center justify-between p-2.5 bg-emerald-500/10 dark:bg-green-500/5 border-l-4 border-emerald-600 dark:border-green-400 text-emerald-800 dark:text-green-300">
                   <span className="font-extrabold">{t.support} 2 (S2)</span>
-                  <span className="font-black">{pivotPoints.S2.toFixed(2)}</span>
+                  <span className="font-black">{formatStockPrice(pivotPoints.S2)}</span>
                 </div>
                 {/* S3 */}
                 <div className="flex items-center justify-between p-2.5 bg-emerald-500/15 dark:bg-green-500/10 border-l-4 border-emerald-700 dark:border-green-500 text-emerald-900 dark:text-green-400">
                   <span className="font-extrabold">{t.support} 3 (S3)</span>
-                  <span className="font-black">{pivotPoints.S3.toFixed(2)}</span>
+                  <span className="font-black">{formatStockPrice(pivotPoints.S3)}</span>
                 </div>
               </div>
             </div>
@@ -1469,8 +1470,8 @@ export default function StockDetailClient({
             <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
               {pivotPoints
                 ? language === "ar"
-                  ? `الارتكاز ${pivotPoints.P.toFixed(2)} ${currencyLabel} · الدعم S1: ${pivotPoints.S1.toFixed(2)} و S2: ${pivotPoints.S2.toFixed(2)} · المقاومة R1: ${pivotPoints.R1.toFixed(2)} و R2: ${pivotPoints.R2.toFixed(2)}.`
-                  : `Pivot ${pivotPoints.P.toFixed(2)} ${currency} · Support S1: ${pivotPoints.S1.toFixed(2)}, S2: ${pivotPoints.S2.toFixed(2)} · Resistance R1: ${pivotPoints.R1.toFixed(2)}, R2: ${pivotPoints.R2.toFixed(2)}.`
+                  ? `الارتكاز ${formatStockPrice(pivotPoints.P)} ${currencyLabel} · الدعم S1: ${formatStockPrice(pivotPoints.S1)} و S2: ${formatStockPrice(pivotPoints.S2)} · المقاومة R1: ${formatStockPrice(pivotPoints.R1)} و R2: ${formatStockPrice(pivotPoints.R2)}.`
+                  : `Pivot ${formatStockPrice(pivotPoints.P)} ${currency} · Support S1: ${formatStockPrice(pivotPoints.S1)}, S2: ${formatStockPrice(pivotPoints.S2)} · Resistance R1: ${formatStockPrice(pivotPoints.R1)}, R2: ${formatStockPrice(pivotPoints.R2)}.`
                 : language === "ar"
                   ? `تُحدث مستويات الدعم والمقاومة لسهم ${nameAr} (${symbol}) بعد كل جلسة تداول.`
                   : `Support and resistance levels for ${symbol} update after every trading session.`}
@@ -1484,8 +1485,8 @@ export default function StockDetailClient({
             </h2>
             <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
               {language === "ar"
-                ? `تقييم AI Score الحالي: ${computedAIScore}/100${fairValueInfo ? ` · السعر العادل التقديري: ${fairValueInfo.fairValue.toFixed(2)} ${currencyLabel}` : ""}.`
-                : `Current AI Score: ${computedAIScore}/100${fairValueInfo ? ` · Estimated Fair Value: ${fairValueInfo.fairValue.toFixed(2)} ${currency}` : ""}.`}{" "}
+                ? `تقييم AI Score الحالي: ${computedAIScore}/100${fairValueInfo ? ` · السعر العادل التقديري: ${formatStockPrice(fairValueInfo.fairValue)} ${currencyLabel}` : ""}.`
+                : `Current AI Score: ${computedAIScore}/100${fairValueInfo ? ` · Estimated Fair Value: ${formatStockPrice(fairValueInfo.fairValue)} ${currency}` : ""}.`}{" "}
               <Link href={isSaudiStock ? "/fair-value?market=tasi" : "/fair-value"} className="font-bold underline text-emerald-700 dark:text-emerald-400" prefetch={false}>
                 {language === "ar" ? "حاسبة السعر العادل" : "Fair Value Calculator"}
               </Link>
@@ -1524,8 +1525,8 @@ export default function StockDetailClient({
             <p className="mt-2 text-xs sm:text-sm font-medium text-zinc-700 dark:text-zinc-300 leading-relaxed">
               {hasVerifiedClose
                 ? language === "ar"
-                  ? `آخر سعر إغلاق مسجّل لسهم ${nameAr} (${symbol}): ${verifiedClose.toFixed(2)} ${currencyLabel}${latestPrice?.date ? ` بتاريخ ${String(latestPrice.date).slice(0, 10)}` : ""}.`
-                  : `Latest recorded close for ${nameEn} (${symbol}): ${verifiedClose.toFixed(2)} ${currency}${latestPrice?.date ? ` as of ${String(latestPrice.date).slice(0, 10)}` : ""}.`
+                  ? `آخر سعر إغلاق مسجّل لسهم ${nameAr} (${symbol}): ${formatStockPrice(verifiedClose)} ${currencyLabel}${latestPrice?.date ? ` بتاريخ ${String(latestPrice.date).slice(0, 10)}` : ""}.`
+                  : `Latest recorded close for ${nameEn} (${symbol}): ${formatStockPrice(verifiedClose)} ${currency}${latestPrice?.date ? ` as of ${String(latestPrice.date).slice(0, 10)}` : ""}.`
                 : language === "ar"
                   ? "لا يتوفر سعر إغلاق موثق لهذا السهم في البيانات المعروضة."
                   : "A verified closing price is not available in the data shown."}
@@ -1541,8 +1542,8 @@ export default function StockDetailClient({
             <p className="mt-2 text-xs sm:text-sm font-medium text-zinc-700 dark:text-zinc-300 leading-relaxed">
               {pivotPoints
                 ? language === "ar"
-                  ? `وفقاً لمعادلات نقاط الارتكاز الكلاسيكية (Pivot Points) لسهم ${nameAr} (${symbol})، تقع نقطة الارتكاز المحورية عند ${pivotPoints.P.toFixed(2)} ${currencyLabel}، بينما تقع مستويات الدعم الفنية عند ${pivotPoints.S1.toFixed(2)} ${currencyLabel} (دعم أول S1) و ${pivotPoints.S2.toFixed(2)} ${currencyLabel} (دعم ثانٍ S2)، ومستويات المقاومة عند ${pivotPoints.R1.toFixed(2)} ${currencyLabel} (مقاومة أولى R1) و ${pivotPoints.R2.toFixed(2)} ${currencyLabel} (مقاومة ثانية R2).`
-                  : `Based on classic Pivot Point calculations for ${nameEn} (${symbol}), the central pivot point stands at ${pivotPoints.P.toFixed(2)} ${currency}, with primary support levels at ${pivotPoints.S1.toFixed(2)} ${currency} (S1) and ${pivotPoints.S2.toFixed(2)} ${currency} (S2), and overhead resistance levels at ${pivotPoints.R1.toFixed(2)} ${currency} (R1) and ${pivotPoints.R2.toFixed(2)} ${currency} (R2).`
+                  ? `وفقاً لمعادلات نقاط الارتكاز الكلاسيكية (Pivot Points) لسهم ${nameAr} (${symbol})، تقع نقطة الارتكاز المحورية عند ${formatStockPrice(pivotPoints.P)} ${currencyLabel}، بينما تقع مستويات الدعم الفنية عند ${formatStockPrice(pivotPoints.S1)} ${currencyLabel} (دعم أول S1) و ${formatStockPrice(pivotPoints.S2)} ${currencyLabel} (دعم ثانٍ S2)، ومستويات المقاومة عند ${formatStockPrice(pivotPoints.R1)} ${currencyLabel} (مقاومة أولى R1) و ${formatStockPrice(pivotPoints.R2)} ${currencyLabel} (مقاومة ثانية R2).`
+                  : `Based on classic Pivot Point calculations for ${nameEn} (${symbol}), the central pivot point stands at ${formatStockPrice(pivotPoints.P)} ${currency}, with primary support levels at ${formatStockPrice(pivotPoints.S1)} ${currency} (S1) and ${formatStockPrice(pivotPoints.S2)} ${currency} (S2), and overhead resistance levels at ${formatStockPrice(pivotPoints.R1)} ${currency} (R1) and ${formatStockPrice(pivotPoints.R2)} ${currency} (R2).`
                 : language === "ar"
                   ? `يتم حساب مستويات الدعم والمقاومة لسهم ${nameAr} (${symbol}) آلياً بناءً على أعلى وأدنى سعر وسعر الإغلاق اليومي.`
                   : `Support and resistance levels for ${nameEn} (${symbol}) are automatically computed from daily high, low, and close prices.`}
