@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState, useMemo, useCallback, useEffect } from "react";
-import { getRecommendationChartMarkers, RecommendationChartMarker } from "@/lib/api";
+import { getRecommendationChartHistory, RecommendationChartMarker, RecommendationChartRecord } from "@/lib/api";
+import { computeStockPlan } from "@/lib/market/stock-plan";
 import { hfPublicFetch } from "@/lib/hf-browser-client";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useAuth } from "@/contexts/AuthContext";
@@ -287,12 +288,17 @@ export default function StockDetailClient({
   // Active chart hover point state
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [recommendationMarkers, setRecommendationMarkers] = useState<RecommendationChartMarker[]>([]);
+  const [recommendationRecords, setRecommendationRecords] = useState<RecommendationChartRecord[]>([]);
   useEffect(() => {
     if (authLoading) return;
     const controller = new AbortController();
-    getRecommendationChartMarkers(cleanSymbol, resolvedExchange, controller.signal, user?.id ?? null)
-      .then(setRecommendationMarkers)
-      .catch(() => { if (!controller.signal.aborted) setRecommendationMarkers([]); });
+    getRecommendationChartHistory(cleanSymbol, resolvedExchange, controller.signal, user?.id ?? null)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setRecommendationMarkers(data.markers);
+        setRecommendationRecords(data.recommendations);
+      })
+      .catch(() => { if (!controller.signal.aborted) { setRecommendationMarkers([]); setRecommendationRecords([]); } });
     return () => controller.abort();
   }, [authLoading, cleanSymbol, resolvedExchange, user?.id]);
 
@@ -440,6 +446,30 @@ export default function StockDetailClient({
     if (computedAIScore <= 40) return "SELL";
     return "HOLD";
   }, [computedAIScore, latestScan]);
+
+  // Indicative technical plan card (every stock; active signal levels win)
+  const stockPlan = useMemo(() => {
+    const close = Number(latestPrice?.close ?? latestTech?.close ?? 0);
+    const ranges = historicalPrices
+      .filter((h) => h.high && h.low && h.close > 0)
+      .map((h) => ((Number(h.high) - Number(h.low)) / h.close) * 100);
+    const avgRangePct = ranges.length
+      ? ranges.reduce((a, b) => a + b, 0) / ranges.length
+      : null;
+    const active = recommendationRecords.find(
+      (r) => !r.exit_at && ["open", "active", "pending"].includes(String(r.status || "").toLowerCase())
+    );
+    return computeStockPlan({
+      close,
+      score: computedAIScore,
+      pivot: pivotPoints,
+      fairValue: fairValueInfo?.fairValue ?? null,
+      avgRangePct,
+      activeSignal: active
+        ? { entryPrice: active.entry_price, targetPrice: active.target_price, stopLoss: active.stop_loss }
+        : null,
+    });
+  }, [latestPrice, latestTech, historicalPrices, recommendationRecords, computedAIScore, pivotPoints, fairValueInfo]);
 
   // AI Recommendation summary text generator
   const aiSummaryText = useMemo(() => {
@@ -712,6 +742,58 @@ export default function StockDetailClient({
           </div>
         </div>
       </div>
+
+      {/* Indicative Technical Plan Card */}
+      {stockPlan && (
+        <div className="app-panel p-4 sm:p-6 bg-[var(--app-surface)] border-2 border-black dark:border-white shadow-[4px_4px_0px_0px_#000] rounded-none">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-lg sm:text-xl font-black text-[var(--app-text)]">
+              {language === "ar" ? "خطة فنية استرشادية" : "Indicative Technical Plan"}
+            </h2>
+            <span className={`px-3 py-1 text-sm font-black border-2 border-black rounded-none ${
+              stockPlan.strength.includes("buy") ? "neobrutal-bg-green text-black"
+              : stockPlan.strength.includes("sell") ? "neobrutal-bg-orange text-black"
+              : "neobrutal-bg-yellow text-black"}`}>
+              {language === "ar"
+                ? { strong_buy: "شراء قوي", buy: "شراء", hold: "احتفاظ / انتظار", sell: "بيع / حذر", strong_sell: "بيع قوي" }[stockPlan.strength]
+                : { strong_buy: "Strong Buy", buy: "Buy", hold: "Hold / Wait", sell: "Sell / Caution", strong_sell: "Strong Sell" }[stockPlan.strength]}
+              {" · "}{language === "ar" ? "ثقة" : "Confidence"} {stockPlan.confidencePct}%
+            </span>
+          </div>
+          <div className="mt-3 h-3 w-full border-2 border-black bg-gradient-to-l from-green-400 via-yellow-300 to-orange-400 relative" dir="ltr">
+            <div className="absolute top-[-3px] bottom-[-3px] w-2 bg-black" style={{ left: `calc(${computedAIScore}% - 4px)` }} />
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-4 font-mono">
+            <div className="p-3 border-2 border-black neobrutal-bg-blue">
+              <span className="text-xs font-black block">{language === "ar" ? "أفضل شراء" : "Best Buy"}</span>
+              <span className="text-2xl font-black">{stockPlan.bestBuy.toFixed(2)}</span>
+              <span className="text-xs font-bold block">{stockPlan.entryLow.toFixed(2)} – {stockPlan.entryHigh.toFixed(2)}</span>
+            </div>
+            <div className="p-3 border-2 border-black neobrutal-bg-green">
+              <span className="text-xs font-black block">{language === "ar" ? "الهدف ١" : "Target 1"}</span>
+              <span className="text-2xl font-black">{stockPlan.target1.toFixed(2)}</span>
+              <span className="text-xs font-bold block" dir="ltr">{stockPlan.target1Pct >= 0 ? "+" : ""}{stockPlan.target1Pct.toFixed(1)}%</span>
+            </div>
+            <div className="p-3 border-2 border-black neobrutal-bg-yellow">
+              <span className="text-xs font-black block">{language === "ar" ? "الهدف ٢" : "Target 2"}</span>
+              <span className="text-2xl font-black">{stockPlan.target2.toFixed(2)}</span>
+              <span className="text-xs font-bold block" dir="ltr">{stockPlan.target2Pct >= 0 ? "+" : ""}{stockPlan.target2Pct.toFixed(1)}%</span>
+            </div>
+            <div className="p-3 border-2 border-black neobrutal-bg-pink">
+              <span className="text-xs font-black block">{language === "ar" ? "وقف الخسارة" : "Stop Loss"}</span>
+              <span className="text-2xl font-black">{stockPlan.stopLoss.toFixed(2)}</span>
+              <span className="text-xs font-bold block" dir="ltr">{stockPlan.stopPct.toFixed(1)}%</span>
+            </div>
+          </div>
+          <p className="mt-3 text-xs font-bold text-[var(--app-text-muted)]">
+            {stockPlan.fromActiveSignal
+              ? (language === "ar" ? "المستويات من إشارة نشطة حاليًا على السهم." : "Levels from a currently active signal on this stock.")
+              : (language === "ar" ? "مستويات محسوبة من الدعم والمقاومة والسعر العادل والتقلب." : "Levels computed from support/resistance, fair value and volatility.")}
+            {fairValueInfo && <> {language === "ar" ? "السعر العادل" : "Fair value"}: <span className="font-mono">{fairValueInfo.fairValue.toFixed(2)} {currencyLabel}</span>.</>}
+            {" "}{language === "ar" ? "أداة تحليل استرشادية، ليست توصية استثمارية." : "Indicative analysis tool, not investment advice."}
+          </p>
+        </div>
+      )}
 
       {/* Fair Value & Step-by-Step Calculation Formula Card */}
       {fairValueInfo && (
