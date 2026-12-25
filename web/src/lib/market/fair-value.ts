@@ -67,7 +67,7 @@ export interface FairValueReport {
 }
 
 const EGX_USD_SYMBOLS = new Set([
-  "CFGH", "EGBE", "EGSA", "EKHO", "FAITA", "GPPL", "MOIL", "MOSC_USD",
+  "CFGH", "EGBE", "EGSA", "EKHO", "FAITA", "GPPL", "GTEX", "MOIL", "MOSC_USD",
   "NAHO", "NDRL", "SAIB", "SEIGA", "SPHT", "TRTO", "UNIP_USD", "VLMR",
 ]);
 
@@ -268,13 +268,23 @@ function clamp(val: number, minVal: number, maxVal: number): number {
   return Math.max(minVal, Math.min(maxVal, val));
 }
 
+function valuationBasisSafeFields(raw: Record<string, any>, symbol: string, market: string): Record<string, any> {
+  const identity = market === "egx" ? CANONICAL_STOCK_NAMES[symbol] : undefined;
+  if (identity?.valuation_basis !== "unverified_mixed_units") return { ...raw };
+  const keys = new Set(["symbol", "exchange", "name", "name_ar", "country", "sector", "industry",
+    "logoUrl", "fundamentals_updated_at", "fundamentalsUpdatedAt", "source", "isListed"]);
+  return { ...Object.fromEntries(Object.entries(raw).filter(([key]) => keys.has(key))),
+    valuation_basis_unverified: true };
+}
+
 function normalizeFundamentalsForValuation(
   rawData: Record<string, any>,
   close: number,
   symbol: string,
   market: "egx" | "tasi" | "uae" | "qatar"
 ): Record<string, any> {
-  const out: Record<string, any> = { ...(rawData || {}) };
+  const out: Record<string, any> = valuationBasisSafeFields(rawData || {}, symbol, market);
+  if (out.valuation_basis_unverified) return out;
   if (!close || close <= 0) return out;
 
   let eps = finiteNum(out.eps ?? out.trailing_eps);
@@ -395,12 +405,13 @@ export function computeSingleStockFairValue(params: {
     : "للبورصة المصرية";
 
   const fundRow = params.fundRow || {};
-  const rawData =
+  const sourceData =
     params.fundData && typeof params.fundData === "object"
       ? params.fundData
       : fundRow?.data && typeof fundRow.data === "object"
       ? fundRow.data
       : {};
+  const rawData = valuationBasisSafeFields(sourceData, sym, resolvedMarket);
   const data = normalizeFundamentalsForValuation(rawData, close, sym, resolvedMarket);
   const ind = params.latestTech || {};
 
@@ -674,10 +685,18 @@ export function computeSingleStockFairValue(params: {
     }
   }
 
+  const basisUnverified = Boolean(rawData.valuation_basis_unverified);
+  const quotePrecision = Math.abs(close) < 2 ? 4 : Math.abs(close) < 10 ? 3 : 2;
+  if (basisUnverified) {
+    fairValue = Number(close.toFixed(quotePrecision));
+    modelLabelAr = "لا يوجد تقييم مدعوم: أساس وحدات القوائم غير متحقق";
+    formulaEquationAr = formulaSubstitutionAr = "";
+    formulaStepsAr = ["السعر المعروض مرجعي وليس قيمة عادلة مثبتة."];
+  }
   const upsidePct =
-    close > 0 ? Number((((fairValue - close) / close) * 100).toFixed(2)) : 0;
+    !basisUnverified && close > 0 ? Number((((fairValue - close) / close) * 100).toFixed(2)) : 0;
 
-  const valuationQuality = (effEps !== null && effEps > 0) || (bvps !== null && bvps > 0) ? "fundamental"
+  const valuationQuality = basisUnverified ? "unavailable" : (effEps !== null && effEps > 0) || (bvps !== null && bvps > 0) ? "fundamental"
     : [ema200Val, vwap20Val].some((value) => value !== null && value > 0) ? "technical_only" : "unavailable";
   let status: FairValueStatus = "fair";
   if (valuationQuality !== "fundamental") {
@@ -699,7 +718,7 @@ export function computeSingleStockFairValue(params: {
     sectorAr,
     currencySymbol: currencyAr,
     logoUrl: typeof data.logoUrl === "string" ? data.logoUrl : null,
-    currentPrice: Number(close.toFixed(2)),
+    currentPrice: Number(close.toFixed(basisUnverified ? quotePrecision : 2)),
     changePct:
       finiteNum(ind?.change_pct) !== null
         ? Number(Number(ind.change_pct).toFixed(2))

@@ -22,7 +22,7 @@ import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
+from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES, verified_egx_identity
 from api.saudi_stock_aliases import SAUDI_STOCK_NAMES_AR, is_saudi_symbol
 from api.sharia_stocks import is_sharia_compliant
 
@@ -30,7 +30,7 @@ try:
     from api.agentic_chat.market_registry import EGX_USD_SYMBOLS
 except Exception:
     EGX_USD_SYMBOLS = frozenset({
-        "CFGH", "EGBE", "EGSA", "EKHO", "FAITA", "GPPL", "MOIL", "MOSC_USD",
+        "CFGH", "EGBE", "EGSA", "EKHO", "FAITA", "GPPL", "GTEX", "MOIL", "MOSC_USD",
         "NAHO", "NDRL", "SAIB", "SEIGA", "SPHT", "TRTO", "UNIP_USD", "VLMR",
     })
 
@@ -230,6 +230,17 @@ def is_egx_usd_symbol(symbol: str, market: str = "egx") -> bool:
     return str(symbol or "").strip().upper() in EGX_USD_SYMBOLS
 
 
+def _valuation_basis_safe_fields(fd: Dict[str, Any], symbol: str, market: str) -> Dict[str, Any]:
+    identity = verified_egx_identity(symbol, market)
+    if identity.get("valuation_basis") != "unverified_mixed_units":
+        return dict(fd)
+    # The saved GTEX EGP market cap and per-share numbers don't establish a shared basis.
+    # Keep raw storage untouched; permit only nonmonetary descriptive fields until verified.
+    keep = {"symbol", "exchange", "name", "name_ar", "country", "sector", "industry",
+            "logoUrl", "fundamentals_updated_at", "fundamentalsUpdatedAt", "source", "isListed"}
+    return {**{k: v for k, v in fd.items() if k in keep}, "valuation_basis_unverified": True}
+
+
 def normalize_fundamentals_for_valuation(
     fd: Any,
     close_price: Optional[float],
@@ -245,7 +256,9 @@ def normalize_fundamentals_for_valuation(
     """
     if not isinstance(fd, dict):
         return {}, False
-    out = dict(fd)
+    out = _valuation_basis_safe_fields(fd, symbol or fd.get("symbol") or "", market)
+    if out.get("valuation_basis_unverified"):
+        return out, False
     if not close_price or close_price <= 0:
         return out, False
 
@@ -398,6 +411,7 @@ def compute_unified_fair_value(
         if isinstance(fund_data, dict)
         else (row.get("data") if isinstance(row.get("data"), dict) else {})
     )
+    raw_data = _valuation_basis_safe_fields(raw_data, sym, resolved_market)
     data, basis_adjusted = normalize_fundamentals_for_valuation(
         raw_data,
         close,
@@ -666,6 +680,16 @@ def compute_unified_fair_value(
     else:
         status = "undervalued" if upside >= 15 else ("overvalued" if upside <= -12 else "fair")
 
+    if raw_data.get("valuation_basis_unverified"):
+        precision = 4 if abs(close) < 2 else 3 if abs(close) < 10 else 2
+        # Use the existing "unrated" contract, not a guessed FX conversion.
+        quality = "unavailable"
+        status = "unrated"
+        fair_value = round(close, precision)
+        upside = 0.0
+        model_label_ar = "لا يوجد تقييم مدعوم: أساس وحدات القوائم غير متحقق"
+        eq_ar = sub_ar = ""
+        steps_ar = ["السعر المعروض هو سعر تداول مرجعي، وليس قيمة عادلة مثبتة."]
     chg = _finite(tech.get("change_pct"))
     dy = _finite(data.get("dividendYield"))
     roe = _finite(data.get("roe"))
@@ -678,7 +702,8 @@ def compute_unified_fair_value(
         "sectorAr": sector_ar,
         "currencySymbol": currency_ar,
         "logoUrl": data.get("logoUrl") if isinstance(data.get("logoUrl"), str) else None,
-        "currentPrice": round(close, 2),
+        "currentPrice": round(close, 4 if abs(close) < 2 else 3 if abs(close) < 10 else 2) if raw_data.get("valuation_basis_unverified") else round(close, 2),
+        "valuation_basis_unverified": bool(raw_data.get("valuation_basis_unverified")),
         "changePct": round(chg, 2) if chg is not None else None,
         "fairValue": fair_value,
         "valuation_quality": quality,

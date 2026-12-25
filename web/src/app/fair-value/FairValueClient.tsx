@@ -33,6 +33,11 @@ import {
   type FairValueStatus,
 } from "@/lib/market/fair-value";
 
+function formatTradingPrice(price: number | undefined): string {
+  if (price === undefined || !Number.isFinite(price)) return "—";
+  return price.toFixed(Math.abs(price) < 2 ? 4 : Math.abs(price) < 10 ? 3 : 2);
+}
+
 function hasSupportedValuation(stock: FairValueStockItem) {
   return stock.valuation_quality === "fundamental" && stock.status !== "unrated"
     && Number.isFinite(stock.fairValue) && stock.fairValue > 0 && Number.isFinite(stock.upsidePct);
@@ -804,7 +809,7 @@ export default function FairValueClient({
                       {isAr ? "سعر الإغلاق الحالي" : "Current Price"}
                     </div>
                     <div className="text-xl font-black font-mono text-zinc-950 dark:text-white mt-0.5">
-                      {selectedChartStock?.currentPrice.toFixed(2)} {selectedChartStock?.currencySymbol || curr}
+                      {formatTradingPrice(selectedChartStock?.currentPrice)} {selectedChartStock?.currencySymbol || curr}
                     </div>
                   </div>
 
@@ -813,7 +818,7 @@ export default function FairValueClient({
                       {isAr ? "تقدير النموذج (مش هدف سعري)" : "Model Estimate (Not a Price Target)"}
                     </div>
                     <div className="text-xl font-black font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
-                      {selectedChartStock?.fairValue.toFixed(2)} {selectedChartStock?.currencySymbol || curr}
+                      {selectedChartStock && hasSupportedValuation(selectedChartStock) ? `${formatTradingPrice(selectedChartStock.fairValue)} ${selectedChartStock.currencySymbol || curr}` : "—"}
                     </div>
                   </div>
                 </div>
@@ -828,8 +833,7 @@ export default function FairValueClient({
                 >
                   <span>{isAr ? "نسبة التقييم للسعر العادل:" : "Valuation to Fair Value:"}</span>
                   <span className="font-mono text-sm font-black">
-                    {(selectedChartStock?.upsidePct || 0) >= 0 ? "+" : ""}
-                    {selectedChartStock?.upsidePct.toFixed(2)}%
+                    {selectedChartStock && hasSupportedValuation(selectedChartStock) ? `${selectedChartStock.upsidePct >= 0 ? "+" : ""}${selectedChartStock.upsidePct.toFixed(2)}%` : "—"}
                   </span>
                 </div>
 
@@ -847,7 +851,8 @@ export default function FairValueClient({
                   <div className="p-2.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700/60 font-mono text-[11px] text-zinc-600 dark:text-zinc-300 break-words leading-relaxed">
                     {selectedChartStock?.formulaSubstitutionAr ||
                       selectedChartStock?.formulaEquationAr ||
-                      "حساب مرجح للبيانات المالية"}
+                      (selectedChartStock && hasSupportedValuation(selectedChartStock)
+                        ? "حساب مرجح للبيانات المالية" : "لا توجد قيمة عادلة موثقة")}
                   </div>
 
                   {selectedChartStock?.formulaStepsAr?.map((step, idx) => (
@@ -912,9 +917,9 @@ export default function FairValueClient({
                           </div>
 
                           <div className="flex items-center justify-between text-[10px] text-zinc-500 dark:text-zinc-400 mt-1.5 font-mono">
-                            <span>{isAr ? "الحالي:" : "Cur:"} {s.currentPrice.toFixed(2)} {s.currencySymbol || curr}</span>
+                            <span>{isAr ? "الحالي:" : "Cur:"} {formatTradingPrice(s.currentPrice)} {s.currencySymbol || curr}</span>
                             <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                              {isAr ? "العادل:" : "Fair:"} {s.fairValue.toFixed(2)} {s.currencySymbol || curr}
+                              {isAr ? "العادل:" : "Fair:"} {formatTradingPrice(s.fairValue)} {s.currencySymbol || curr}
                             </span>
                           </div>
                         </div>
@@ -972,9 +977,9 @@ export default function FairValueClient({
                           </div>
 
                           <div className="flex items-center justify-between text-[10px] text-zinc-500 dark:text-zinc-400 mt-1.5 font-mono">
-                            <span>{isAr ? "الحالي:" : "Cur:"} {s.currentPrice.toFixed(2)} {s.currencySymbol || curr}</span>
+                            <span>{isAr ? "الحالي:" : "Cur:"} {formatTradingPrice(s.currentPrice)} {s.currencySymbol || curr}</span>
                             <span className="text-rose-600 dark:text-rose-400 font-bold">
-                              {isAr ? "العادل:" : "Fair:"} {s.fairValue.toFixed(2)} {s.currencySymbol || curr}
+                              {isAr ? "العادل:" : "Fair:"} {formatTradingPrice(s.fairValue)} {s.currencySymbol || curr}
                             </span>
                           </div>
                         </div>
@@ -1412,7 +1417,7 @@ function StockValuationCard({
             {isAr ? "السعر الحالي" : "Current Price"}
           </div>
           <div className="text-lg font-black font-mono text-zinc-900 dark:text-white mt-0.5">
-            {stock.currentPrice.toFixed(2)} {stock.currencySymbol || curr}
+            {formatTradingPrice(stock.currentPrice)} {stock.currencySymbol || curr}
           </div>
         </div>
 
@@ -1421,7 +1426,7 @@ function StockValuationCard({
             {rated ? (isAr ? "تقدير النموذج" : "Model Estimate") : technical ? (isAr ? "مرجع فني" : "Technical Benchmark") : (isAr ? "التقييم" : "Valuation")}
           </div>
           <div className="text-lg font-black font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
-            {(rated || (technical && Number.isFinite(stock.fairValue) && stock.fairValue > 0)) ? `${stock.fairValue.toFixed(2)} ${stock.currencySymbol || curr}` : "—"}
+            {(rated || (technical && Number.isFinite(stock.fairValue) && stock.fairValue > 0)) ? `${formatTradingPrice(stock.fairValue)} ${stock.currencySymbol || curr}` : "—"}
           </div>
         </div>
       </div>

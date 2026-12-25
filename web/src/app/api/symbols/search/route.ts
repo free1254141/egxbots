@@ -4,7 +4,7 @@ import {
   getMarketExchange,
   getMarketSupabaseClient,
 } from "@/lib/supabase/route-data";
-import { CANONICAL_STOCK_NAMES } from "@/lib/ai/stock-names";
+import { CANONICAL_STOCK_NAMES, verifiedEgyptianSymbolItem } from "@/lib/ai/stock-names";
 import { SAUDI_STOCK_NAMES_AR } from "@/lib/saudi-stocks";
 
 export const runtime = "nodejs";
@@ -138,7 +138,8 @@ export async function GET(req: NextRequest) {
         if (contentType.includes("application/json")) {
           const data = await backendRes.json();
           if (Array.isArray(data?.results)) {
-            return NextResponse.json({ results: data.results }, { headers: responseHeaders });
+            const results = data.results.map((row: any) => verifiedEgyptianSymbolItem(row, "egx")).filter(Boolean);
+            return NextResponse.json({ results }, { headers: responseHeaders });
           }
         }
       }
@@ -207,7 +208,7 @@ export async function GET(req: NextRequest) {
         console.warn(`Cache miss for ${cacheKeyCandidates.join(", ")} — falling back to stocks table`);
       }
       const selectAttempts = [
-        "symbol, exchange, name, name_ar, country, currency",
+        ...(!gccScope && market === "egx" ? [] : ["symbol, exchange, name, name_ar, country, currency"]),
         "symbol, exchange, name, name_ar, country",
         "symbol, exchange, name, country",
       ];
@@ -276,7 +277,9 @@ export async function GET(req: NextRequest) {
             ? new Set(["tadawul"])
             : new Set(["egx"]);
 
-    for (const item of allSymbols) {
+    for (const rawItem of allSymbols) {
+      const item = verifiedEgyptianSymbolItem(rawItem, gccScope || market);
+      if (!item) continue;
       const rawSym = String(item.Symbol || item.symbol || item.Code || "");
       const sym = rawSym.toLowerCase();
       const symClean = sym.replace(/\.(sr|sa|tadawul|ca)$/i, "");

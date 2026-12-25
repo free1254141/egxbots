@@ -40,17 +40,19 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_price_history",
-            "description": "جلب أعلى وأدنى سعر يومي وتواريخ حدوثهما خلال فترة يحددها المستخدم لسهم أو قائمة أسهم، من جدول أسعار البورصة التاريخي. استدعها للسؤال عن قمة أو قاع بين تاريخين؛ لقطة get_stock الحالية لا تكفي. high_low_range_pct مدى غير زمني؛ max_close_drawdown_pct أكبر تراجع زمني محسوب من الإغلاقات فقط. OTE uses dated, opposite daily local pivots with a confirming bar on each side. If ote is null, say the requested period has no verified daily swing pair; never substitute support/resistance or present the daily range as an intraday swing.",
+            "description": "جلب أعلى وأدنى سعر يومي وتواريخ حدوثهما خلال فترة يحددها المستخدم لسهم أو قائمة أسهم، من جدول أسعار البورصة التاريخي. استدعها للسؤال عن قمة أو قاع بين تاريخين؛ لقطة get_stock الحالية لا تكفي. عند طلب متوسط إغلاق آخر N جلسات اضبط last_sessions=N بدلاً من تخمين نطاق تقويمي أو استخدام EMA. الأداة تحسب average_close لعدد مكتمل فقط. high_low_range_pct مدى غير زمني؛ max_close_drawdown_pct أكبر تراجع زمني محسوب من الإغلاقات فقط. OTE uses dated, opposite daily local pivots with a confirming bar on each side. If ote is null, say the requested period has no verified daily swing pair; never substitute support/resistance or present the daily range as an intraday swing.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "symbols": {"type": "array", "items": {"type": "string"}},
-                    "start_date": {"type": "string", "description": "بداية الفترة YYYY-MM-DD"},
-                    "end_date": {"type": "string", "description": "نهاية الفترة YYYY-MM-DD شاملة"},
+                    "start_date": {"type": "string", "description": "بداية الفترة YYYY-MM-DD مع end_date فقط، لا تستخدمها مع last_sessions"},
+                    "end_date": {"type": "string", "description": "نهاية الفترة YYYY-MM-DD شاملة (اختيارية مع last_sessions)"},
+                    "last_sessions": {"type": "integer", "minimum": 1, "maximum": 250,
+                                      "description": "عدد الجلسات اليومية المسجلة لحساب متوسط إغلاقاتها، دون إغلاق اليوم إن لم يكن مثبتاً"},
                     "market": dict(_MARKET_PARAM_SCHEMA),
                     "is_contextual_followup": dict(_FOLLOWUP_PARAM_SCHEMA),
                 },
-                "required": ["symbols", "start_date", "end_date", "is_contextual_followup"],
+                "required": ["symbols", "is_contextual_followup"],
             },
         },
     },
@@ -580,7 +582,8 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
             "name": "calculate_position",
             "description": (
                 "حساب مركز مالي مؤقت (الربح/الخسارة والقيمة السوقية) وتوليد خطة التبريد الذكي وتعديل المتوسط (Smart DCA Ladder) "
-                "على الدعوم باحتمالية التعادل خلال 10 جلسات عند وجود خسارة أو ذكر ميزانية تبريد (dca_budget)."
+                "على الدعوم باحتمالية التعادل خلال 10 جلسات عند وجود خسارة أو ذكر ميزانية تبريد (dca_budget). "
+                "تحقق حسابياً من سيناريو شراء عبر entry_price,target_price,stop_price أو هدف سيولة عبر equity,cash,cash_target_pct."
             ),
             "parameters": {
                 "type": "object",
@@ -592,6 +595,10 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                     "dca_budget": {"type": "number", "description": "السيولة الإضافية المخصصة للتبريد / تعديل المتوسط بعملة السوق (اختياري)."},
                     "cash": {"type": "number", "description": "المبلغ المتاح للشراء بالجنيه (لحساب حجم المركز الجديد من الكاش)."},
                     "price": {"type": "number", "description": "سعر السهم المستهدف (اختياري عند حساب حجم المركز الجديد من الكاش والرمز غير محدد)."},
+                    "target_price": {"type": "number", "description": "مستهدف السيناريو الشرطي أعلى من الدخول."},
+                    "stop_price": {"type": "number", "description": "وقف السيناريو الشرطي أقل من الدخول."},
+                    "equity": {"type": "number", "description": "إجمالي قيمة المحفظة متضمنة الكاش بنفس العملة."},
+                    "cash_target_pct": {"type": "number", "description": "نسبة الكاش المستهدفة من equity بين 0 و100؛ cash هو الكاش الحالي."},
                 },
                 "required": [],
             },

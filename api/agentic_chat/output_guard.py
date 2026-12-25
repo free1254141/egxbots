@@ -846,8 +846,7 @@ def _collect_all_fetched_stock_grounding(
 
 def _collect_tool_levels(tool_payloads: List[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
     """Authoritative support/resistance per symbol from this turn's tools."""
-    levels: Dict[str, Dict[str, float]] = {}
-
+    candidates: Dict[str, Dict[str, List[Tuple[float, str]]]] = {}
     def _visit(node: Any, depth: int) -> None:
         if depth > 5:
             return
@@ -859,24 +858,33 @@ def _collect_tool_levels(tool_payloads: List[Dict[str, Any]]) -> Dict[str, Dict[
             return
         sym = str(node.get("symbol") or "").strip().upper().split(".")[0]
         if sym:
-            rec = levels.setdefault(sym, {})
+            rec = candidates.setdefault(sym, {})
+            method = str(node.get("levels_method") or "")
             for key in ("support_1", "support_2", "resistance_1", "resistance_2"):
                 val = node.get(key)
-                if val is not None and key not in rec:
-                    try:
-                        fv = float(val)
-                    except (TypeError, ValueError):
-                        continue
-                    if fv > 0:
-                        rec[key] = fv
-        for v in node.values():
-            if isinstance(v, (dict, list)):
-                _visit(v, depth + 1)
-
+                try:
+                    fv = float(val)
+                except (TypeError, ValueError):
+                    continue
+                if fv > 0:
+                    rec.setdefault(key, []).append((fv, method))
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                _visit(value, depth + 1)
     for payload in tool_payloads or []:
         _visit(payload, 0)
-    return {sym: rec for sym, rec in levels.items() if rec}
-
+    result = {}
+    for sym, fields in candidates.items():
+        record = {}
+        for key, vals in fields.items():
+            structural = [v for v, method in vals if method == "ohlcv_structural_20"]
+            values = structural or [v for v, _ in vals]
+            # No first-found wins on contradictory source values.
+            if values and max(values) - min(values) <= max(0.000001, max(values) * 0.00001):
+                record[key] = values[0]
+        if record:
+            result[sym] = record
+    return result
 
 def _fix_level_table_values(
     guarded: str, tool_payloads: List[Dict[str, Any]]
@@ -940,7 +948,13 @@ def _fix_level_table_values(
                     continue
                 actual = tool_levels[row_sym].get(key)
                 m = _TABLE_NUM_RE.search(cells[j].replace("*", "").replace("`", ""))
-                if actual is None or not m:
+                if actual is None:
+                    continue
+                if not m:
+                    if cells[j].strip().lower() in {"", "-", "—", "–", "غير متاح", "غير متوفرة", "غير متوفر", "n/a"}:
+                        cells[j] = f"{actual:g}"
+                        changed = True
+                        warnings.append(f"level_table_completed:{row_sym}:{key}")
                     continue
                 try:
                     stated = float(m.group(1).replace(",", ""))
@@ -2580,37 +2594,44 @@ _BLANKET_BELOW_EMAS = re.compile(
 
 
 def _correct_blanket_below_emas(reply: str, payloads: List[Dict[str, Any]]) -> Tuple[str, bool]:
-    # Require same evidence as the scheduled stock rows; support only a single
-    # explicit collection of stocks, and never infer above one from above_all=False.
     collections = [p.get("stocks") for p in payloads if isinstance(p, dict) and isinstance(p.get("stocks"), list)]
     if len(collections) != 1:
         return reply, False
-    rows = [row for row in collections[0] if isinstance(row, dict) and row.get("symbol")]
-    if len(rows) < 2:
+    rows = collections[0]
+    if len(rows) < 2 or any(not isinstance(r, dict) or not r.get("symbol") for r in rows):
         return reply, False
-    exceptions = []
-    for row in rows:
-        close = _to_pos_float_guard(row.get("close"))
-        if close is None:
-            continue
-        above = [name for name, key in (("EMA20", "ema_20"), ("EMA50", "ema_50"), ("EMA200", "ema_200"))
-                 if _to_pos_float_guard(row.get(key)) is not None and close > float(row[key])]
-        sym = str(row["symbol"])
-        if above and re.fullmatch(r"[A-Za-z0-9_.-]{1,24}", sym):
-            exceptions.append(f"{sym} فوق {'/'.join(above)}")
-    if not exceptions:
+    if len({r["symbol"] for r in rows}) != len(rows):
         return reply, False
-    # Only correct the affirmative blanket statement, leaving individual analysis intact.
-    lines = reply.splitlines()
+    claims = re.compile(r"\d+\s+(?:مركزاً?|مراكز|سهماً?|أسهم)\s+تحت\s+EMA\s*(?:200|50|20)|(?:جميع|كل)\s+(?:الأسهم|المراكز)(?:\s+[^\s،.:]+){0,3}\s+تحت\s+(?:كل\s+|جميع\s+)?(?:متوسطاتها|المتوسطات)(?:\s+(?:الثلاثة|الرئيسية))?|(?:و?كلها|و?جميعها)\s+تحت\s+EMA\s*(?:200|50|20)", re.I)
     changed = False
-    for i, line in enumerate(lines):
-        if not _BLANKET_BELOW_EMAS.search(line) or re.search(r"(?:ليس|ليست|مش|لا)\s+(?:جميع|كل)", line):
-            continue
-        # A single-line aggregate claims every stock is below every average.
-        # State exceptions instead of inventing a count for missing EMA data.
-        lines[i] = "> **ملخص المتوسطات:** ليست جميع الأسهم تحت المتوسطات الثلاثة؛ " + "، ".join(exceptions) + "."
+    def fix(m):
+        nonlocal changed
+        prefix = reply[max(0,m.start()-12):m.start()]
+        if re.search(r"(?:ليس|ليست|مش|لا)\s*$", prefix):
+            return m.group()
+        metric = re.search(r"EMA\s*(200|50|20)", m.group(), re.I)
+        keys = [metric.group(1)] if metric else ["20", "50", "200"]
+        pieces = []
+        contradicted = False
+        for k in keys:
+            vals = [(r["symbol"], _to_pos_float_guard(r.get("close") or r.get("last_price")), _to_pos_float_guard(r.get("ema_"+k))) for r in rows]
+            above = [sym for sym,c,e in vals if c is not None and e is not None and c >= e]
+            if above and not re.match(r"\d", m.group()):
+                contradicted = True
+            if any(c is None or e is None for _,c,e in vals):
+                if above:
+                    pieces.append(f"ليس الجميع تحت EMA{k} ({'، '.join(above)} عنده أو فوقه؛ بعض القراءات ناقصة)")
+                continue
+            below = sum(c < e for _,c,e in vals)
+            stated = re.match(r"\d+", m.group())
+            if stated and int(stated.group()) != below:
+                contradicted = True
+            pieces.append(f"{below} من {len(rows)} تحت EMA{k}" + (f" ({'، '.join(above)} عنده أو فوقه)" if above else ""))
+        if not contradicted:
+            return m.group()
         changed = True
-    return "\n".join(lines), changed
+        return "؛ ".join(pieces)
+    return claims.sub(fix, reply), changed
 
 
 _OPEN_DENIAL = re.compile(
@@ -2644,6 +2665,38 @@ _BLANKET_ABOVE_FAIR_VALUE = re.compile(
 )
 
 
+def _fix_group_fair_value_ranges(reply: str, payloads: List[Dict[str, Any]]) -> Tuple[str, List[str]]:
+    """Validate an explicitly stated multi-stock downside range against every member."""
+    data = _collect_symbol_close_fv(payloads)
+    if len(data) < 2:
+        return reply, []
+    warnings = []
+    output = []
+    range_re = re.compile(r"[-−–]?\s*(\d+(?:\.\d+)?)\s*%\s*(?:إلى|الى|–|—|-)\s*[-−–]?\s*(\d+(?:\.\d+)?)\s*%")
+    for line in reply.splitlines():
+        names = _valuation_line_symbols(line, data)
+        m = range_re.search(line)
+        if "القيمة العادلة" not in line and "القيم العادلة" not in line:
+            output.append(line)
+            continue
+        if len(names) < 2 or not m or not re.search(r"أقل|تحت|أدنى|\u2212|(?<![\d])[-]\d", line):
+            output.append(line)
+            continue
+        gaps = {symbol: (data[symbol][1] / data[symbol][0] - 1) * 100 for symbol in names}
+        if any(v >= 0 for v in gaps.values()):
+            # Do not silently rewrite a mixed-direction group as entirely negative.
+            line += "؛ الفجوات المحسوبة لكل سهم: " + "، ".join(f"{sym} {gap:+.1f}%" for sym, gap in gaps.items())
+            warnings.append("fair_value_group_mixed:" + ",".join(names))
+        else:
+            magnitudes = sorted(abs(gap) for gap in gaps.values())
+            stated = sorted(float(x) for x in m.groups())
+            if abs(stated[0] - magnitudes[0]) > 1 or abs(stated[1] - magnitudes[-1]) > 1:
+                line = line[:m.start()] + f"{magnitudes[0]:.1f}% إلى {magnitudes[-1]:.1f}%" + line[m.end():]
+                warnings.append("fair_value_group_range_fixed:" + ",".join(names))
+        output.append(line)
+    return "\n".join(output), warnings
+
+
 def _correct_blanket_fair_value(reply: str, payloads: List[Dict[str, Any]]) -> Tuple[str, bool]:
     collections = [p.get("stocks") for p in payloads if isinstance(p, dict) and isinstance(p.get("stocks"), list)]
     if len(collections) != 1:
@@ -2668,6 +2721,267 @@ def _correct_blanket_fair_value(reply: str, payloads: List[Dict[str, Any]]) -> T
             lines[i] = "> **ملخص القيمة العادلة:** ليست كل الأسهم أعلى من قيمتها العادلة التقديرية؛ " + "، ".join(exceptions) + " أقل منها."
             changed = True
     return "\n".join(lines), changed
+
+
+
+_PE_CLAIM_RE = re.compile(r"P\s*/\s*E\s*[:=]?\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
+_SCORE_CLAIM_RE = re.compile(r"سكور\s*(\d{1,3})")
+_INCONSISTENT_PROFIT_RE = re.compile(r"(?:بيانات\s+)?(?:ال)?ربحية\s+غير\s+متسقة|البيانات\s+غير\s+متسقة|بيانات\s+غير\s+متسقة")
+
+
+def _fix_multi_stock_ratio_claims(reply: str, payloads: List[Dict[str, Any]]) -> Tuple[str, List[str]]:
+    """Check F6: per-symbol P/E, composite-score and data-quality claims.
+
+    Multi-stock comparison replies bypass the single-stock fact checker, so
+    invented ratios survived there (2026-12-24: EGTS quoted "P/E 27" while
+    EPS is negative and the tool deliberately omits pe_ratio; CIEB called
+    "بيانات ربحية غير متسقة" with no basis note in its payload). Verify
+    each claim against the tool payload for the symbol named on the line.
+    """
+    records: Dict[str, Dict[str, Any]] = {}
+
+    def _visit(node: Any, depth: int) -> None:
+        if depth > 4:
+            return
+        if isinstance(node, list):
+            for item in node:
+                _visit(item, depth + 1)
+            return
+        if not isinstance(node, dict):
+            return
+        sym_raw = node.get("symbol")
+        if isinstance(sym_raw, str) and sym_raw.strip() and (
+            node.get("close") is not None or node.get("composite_score") is not None
+        ):
+            rec = records.setdefault(sym_raw.strip().upper(), {})
+            sources = [node] + [v for v in node.values() if isinstance(v, dict)]
+            for src in sources:
+                for key in ("pe_ratio", "eps", "composite_score", "roe_basis_note_ar",
+                            "ratio_anomaly_note_ar", "margin_basis_note_ar", "ratio_basis_notes_ar",
+                            "net_margin_pct", "revenue", "net_income"):
+                    if src.get(key) is not None and rec.get(key) is None:
+                        rec[key] = src[key]
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                _visit(v, depth + 1)
+
+    for payload in payloads or []:
+        _visit(payload, 0)
+    if not records:
+        return reply, []
+
+    warnings: List[str] = []
+    out_lines: List[str] = []
+    for line in reply.splitlines():
+        syms = [s for s in records if re.search(rf"(?<![A-Za-z0-9]){re.escape(s)}(?![A-Za-z0-9])", line)]
+        if len(syms) == 1:
+            sym = syms[0]
+            rec = records[sym]
+            pe_m = _PE_CLAIM_RE.search(line)
+            if pe_m:
+                stated = float(pe_m.group(1))
+                actual_pe = rec.get("pe_ratio")
+                eps_v = rec.get("eps")
+                try:
+                    actual_pe_f = float(actual_pe) if actual_pe is not None else None
+                except (TypeError, ValueError):
+                    actual_pe_f = None
+                try:
+                    eps_f = float(eps_v) if eps_v is not None else None
+                except (TypeError, ValueError):
+                    eps_f = None
+                if actual_pe_f is None or actual_pe_f <= 0 or (eps_f is not None and eps_f <= 0):
+                    line = _PE_CLAIM_RE.sub("مكرر ربحية غير ذي معنى (ربحية سالبة أو غير متاحة)", line, count=1)
+                    warnings.append(f"pe_claim_without_payload:{sym}")
+                elif abs(stated - actual_pe_f) / actual_pe_f > 0.15:
+                    line = _PE_CLAIM_RE.sub(f"P/E {actual_pe_f:g}", line, count=1)
+                    warnings.append(f"pe_claim_corrected:{sym}")
+            score_m = _SCORE_CLAIM_RE.search(line)
+            if score_m and rec.get("composite_score") is not None:
+                try:
+                    actual_score = int(float(rec["composite_score"]))
+                except (TypeError, ValueError):
+                    actual_score = None
+                if actual_score is not None and int(score_m.group(1)) != actual_score:
+                    line = _SCORE_CLAIM_RE.sub(f"سكور {actual_score}", line, count=1)
+                    warnings.append(f"score_claim_corrected:{sym}")
+            margin_supported = bool(
+                rec.get("roe_basis_note_ar") or rec.get("ratio_anomaly_note_ar")
+                or rec.get("margin_basis_note_ar") or rec.get("ratio_basis_notes_ar")
+            )
+            if not margin_supported:
+                try:
+                    nm = float(rec["net_margin_pct"]); rev = float(rec["revenue"]); ni = float(rec["net_income"])
+                    if rev > 0 and abs(nm - ni / rev * 100.0) > max(3.0, abs(nm) * 0.15):
+                        margin_supported = True
+                except (KeyError, TypeError, ValueError):
+                    pass
+            if _INCONSISTENT_PROFIT_RE.search(line) and not margin_supported:
+                line = _INCONSISTENT_PROFIT_RE.sub("بيانات ربحية موثقة في الأداة", line, count=1)
+                warnings.append(f"inconsistent_profit_claim_removed:{sym}")
+        out_lines.append(line)
+    return "\n".join(out_lines), warnings
+
+
+_SCORE_TABLE_HEADERS = {
+    "egx": "egx_ai_score", "egx ai": "egx_ai_score", "سكور egx": "egx_ai_score",
+    "سكور egx ai": "egx_ai_score", "king": "king_ai_score", "king ai": "king_ai_score",
+    "سكور king": "king_ai_score", "سكور king ai": "king_ai_score",
+}
+
+
+def _verify_model_score_cells(reply: str, payloads: List[Dict[str, Any]], market: str) -> Tuple[str, List[str]]:
+    """Check explicit model columns only; composite grades cannot stand in for model scores."""
+    observations: Dict[str, Dict[str, Set[float]]] = {}
+    market = str(market or "EGX").upper()
+    for payload in payloads or []:
+        if not isinstance(payload, dict) or not isinstance(payload.get("stocks"), list):
+            continue
+        for row in payload["stocks"]:
+            if not isinstance(row, dict):
+                continue
+            row_market = str(row.get("exchange") or row.get("market") or payload.get("exchange") or "").upper()
+            if row_market != market:
+                continue
+            symbol = str(row.get("symbol") or "").upper()
+            for field in ("egx_ai_score", "king_ai_score"):
+                try:
+                    value = float(row[field])
+                except (KeyError, ValueError, TypeError):
+                    continue
+                if 0 <= value <= 100:
+                    observations.setdefault(symbol, {}).setdefault(field, set()).add(
+                        round(value * 100 if field == "egx_ai_score" and 0 < value <= 1 else value, 2))
+    lines = reply.splitlines()
+    columns: Dict[int, str] = {}
+    id_cols: List[int] = []
+    warnings: List[str] = []
+    expecting_separator = False
+    for i, line in enumerate(lines):
+        if not line.strip().startswith("|"):
+            columns = {}
+            expecting_separator = False
+            continue
+        cells = [v.strip() for v in line.strip().strip("|").split("|")]
+        labels = [v.replace("*", "").replace("`", "").strip().casefold() for v in cells]
+        detected = {j: _SCORE_TABLE_HEADERS[v] for j, v in enumerate(labels) if v in _SCORE_TABLE_HEADERS}
+        if detected:
+            columns = detected
+            id_cols = [j for j, v in enumerate(labels) if _TABLE_STOCK_ID_HDR_RE.search(v)]
+            expecting_separator = True
+            continue
+        if expecting_separator:
+            if not all(re.fullmatch(r":?-{3,}:?", v) for v in cells):
+                columns = {}
+            expecting_separator = False
+            continue
+        symbols = set()
+        for j in id_cols:
+            if j < len(cells):
+                symbols.update(re.findall(r"[A-Z0-9]{2,14}", cells[j].upper()))
+        matches = symbols & observations.keys()
+        if not columns or len(matches) != 1:
+            continue
+        symbol = matches.pop()
+        changed = False
+        for j, field in columns.items():
+            values = observations[symbol].get(field, set())
+            if j >= len(cells) or len(values) != 1:
+                continue
+            value = next(iter(values))
+            exact = re.fullmatch(r"(\d+(?:\.\d+)?)\s*%?", labels[j])
+            if not exact or abs(float(exact.group(1)) - value) > 0.51:
+                cells[j] = f"{value:g}%"
+                warnings.append(f"model_score_cell_corrected:{symbol}:{field}")
+                changed = True
+        if changed:
+            lines[i] = "| " + " | ".join(cells) + " |"
+    return "\n".join(lines), warnings
+
+
+def _verified_multi_stock_rr(reply: str, payloads: List[Dict[str, Any]]) -> Tuple[str, bool]:
+    """Replace ungrounded multi-stock ratio prose with same-basis verified arithmetic."""
+    rr_claim = re.compile(r'R\s*:\s*R|(?:العائد|عائد)\s*/\s*(?:المخاطرة|مخاطرة|المخاطر|مخاطر)|(?:العائد|عائد)\s+للمخاطر(?:ة)?|(?:العائد|عائد)\s+مقابل\s+المخاطر', re.I)
+    if not rr_claim.search(reply):
+        return reply, False
+    from api.agentic_chat.domain_facts import long_trade_math
+    observations = {}
+    labels = {'from_close':'السعر الحالي / الوقف الهيكلي', 'from_close_practical_stop':'السعر الحالي / الوقف العملي', 'from_support':'الدعم الهيكلي', 'from_practical_support':'الدعم العملي'}
+    for payload in payloads or []:
+        if not isinstance(payload, dict):
+            continue
+        for row in payload.get('stocks') or []:
+            if not isinstance(row, dict):
+                continue
+            sym = str(row.get('symbol') or '').upper()
+            market = str(row.get('exchange') or row.get('market') or '').upper()
+            if not re.fullmatch(r'[A-Z0-9_.-]{1,24}', sym):
+                continue
+            scenarios = row.get('long_scenarios')
+            if not isinstance(scenarios, dict):
+                continue
+            for key in labels:
+                sc = scenarios.get(key)
+                if isinstance(sc, dict) and sc.get('status') == 'success':
+                    verified = long_trade_math(sc.get('entry'), sc.get('target'), sc.get('stop'))
+                    if verified.get('status') == 'success':
+                        observations.setdefault((market,sym), {}).setdefault(key, []).append(verified)
+    unique = {sym: {k: xs[0] for k, xs in bases.items() if all(x == xs[0] for x in xs[1:])} for sym, bases in observations.items()}
+    if len(unique) < 2:
+        return reply, False
+    base = [(sym, bases['from_close']['reward_to_risk']) for sym, bases in unique.items() if 'from_close' in bases]
+    if len(base) < 2 or len({key[0] for key in unique}) != 1:
+        return reply, False
+    lines = ['**العائد/المخاطرة المحسوب لنفس أساس السيناريو:**', '| السهم | الأساس | الدخول | الهدف | الوقف | R:R |', '|---|---|---:|---:|---:|---:|']
+    for (_,sym),bases in unique.items():
+        for key,sc in bases.items():
+            lines.append(f"| {sym} | {labels[key]} | {sc['entry']:g} | {sc['target']:g} | {sc['stop']:g} | {sc['reward_to_risk']:.2f} |")
+    top = max(v for _,v in base)
+    lines.append('من السعر الحالي والوقف الهيكلي فقط، أعلى نسبة حسابية بين ' + str(len(base)) + ' سيناريوهات متحققة: ' + '، '.join(sym for (_,sym),v in base if v == top) + f' ({top:.2f}). لا يعني ذلك أن السهم الأفضل إجمالاً.')
+    # A ratio claim must identify the same basis; the verified table supplants it.
+    # Retain unrelated independent analysis, rather than replacing the answer.
+    kept = []
+    # A heading or qualitative conclusion mentioning the metric is not a ratio claim.
+    explicit_ratio = re.compile(r"(?:\d+(?:\.\d+)?)\s*(?:R|[×x]|:1)", re.I)
+    source_lines = reply.splitlines()
+    i = 0
+    while i < len(source_lines):
+        line = source_lines[i]
+        if line.strip().startswith('|'):
+            columns = [c.strip() for c in line.strip().strip('|').split('|')]
+            next_is_divider = (i + 1 < len(source_lines)
+                               and source_lines[i + 1].strip().startswith('|')
+                               and all(re.fullmatch(r":?-{3,}:?", x.strip())
+                                       for x in source_lines[i + 1].strip().strip('|').split('|')))
+            if next_is_divider and any(rr_claim.search(c) for c in columns):
+                indexes = [j for j, c in enumerate(columns) if not rr_claim.search(c)]
+                while i < len(source_lines) and source_lines[i].strip().startswith('|'):
+                    cells = [c.strip() for c in source_lines[i].strip().strip('|').split('|')]
+                    if indexes and len(cells) == len(columns):
+                        kept.append('| ' + ' | '.join(cells[j] for j in indexes) + ' |')
+                    else:
+                        # Keep structurally different rows separate; do not delete unrelated labels.
+                        kept.append(source_lines[i])
+                    i += 1
+                continue
+            if not rr_claim.search(columns[0]) or not any(re.search(r"\d", c) for c in columns[1:]):
+                kept.append(line)
+            i += 1
+            continue
+        if rr_claim.search(line) and (explicit_ratio.search(line) or re.search(
+            rf"(?:{rr_claim.pattern})\s*(?:هي|=|:)?\s*\d", line, re.I
+        )):
+            # Keep independent findings even when a following clause had an incorrect ratio.
+            for part in re.split(r'؛|;|(?<=[.!؟])\s+', line):
+                if not part.strip():
+                    continue
+                if explicit_ratio.search(part) or (rr_claim.search(part) and re.search(r"\d", part)):
+                    continue
+                kept.append(part.strip().rstrip("،"))
+        else:
+            kept.append(line)
+        i += 1
+    return '\n'.join(kept).strip() + '\n\n' + '\n'.join(lines), True
 
 
 def verify_and_guard_reply(
@@ -2721,30 +3035,93 @@ def verify_and_guard_reply(
     valuation_reply = _render_verified_fair_value(tool_payloads)
     if valuation_reply is not None:
         return {"reply": valuation_reply, "warnings": [], "block_cache": True, "prepended_warning": False}
-    unavailable = next(
-        (payload for payload in tool_payloads if isinstance(payload, dict) and payload.get("comparison_ready") is False),
-        None,
-    )
-    if unavailable is not None:
-        details = "؛ ".join(unavailable.get("comparison_limitations") or [])
-        lines = []
-        for row in unavailable.get("stocks") or []:
-            price = _to_pos_float_guard(row.get("close"))
-            if price is not None:
-                day = ("وقت جلب المزود " + str(row.get("quote_fetched_at") or "غير متاح"))
-                if not row.get("live_quote_available"):
-                    day = str(row.get("date") or "")[:10] or "تاريخ غير متاح"
-                lines.append(f"- {row.get('symbol')}: {price:g} {row.get('currency') or ''} ({day})")
-        return {
-            "reply": "المقارنة المباشرة غير مكتملة: " + details + "." + ("\n\nآخر الأسعار المسجلة:\n" + "\n".join(lines) if lines else ""),
-            "warnings": ["comparison_data_incomplete"],
-            "block_cache": True,
-            "prepended_warning": False,
-        }
+    unavailable = [p for p in tool_payloads if isinstance(p, dict) and p.get("comparison_ready") is False]
     guarded = str(reply or "")
     warnings: List[str] = []
     block_cache = False
     prepended_warning = False
+    def keys(payload):
+        return {(str(r.get("exchange") or r.get("market") or "EGX").upper(), str(r.get("symbol") or "").upper())
+                for r in payload.get("stocks", []) if isinstance(r, dict)}
+    def resolved(old):
+        old_keys = keys(old)
+        for ready in tool_payloads:
+            if not isinstance(ready, dict) or ready.get("comparison_ready") is not True:
+                continue
+            if tool_payloads.index(ready) <= tool_payloads.index(old):
+                continue
+            ready_keys = keys(ready)
+            if old_keys <= ready_keys:
+                return True
+            if old.get("review_alternative_allowed") is True:
+                primary = {(str(r.get("exchange") or r.get("market") or "EGX").upper(), str(r.get("symbol") or "").upper())
+                           for r in old.get("stocks", []) if isinstance(r, dict) and _to_pos_float_guard(r.get("close")) is not None}
+                if len(primary) == 1 and primary <= ready_keys and len(ready_keys) >= 2 and {k[0] for k in ready_keys} == {k[0] for k in primary}:
+                    return True
+        return False
+    unavailable = [p for p in unavailable if not resolved(p)]
+    if unavailable:
+        details = "؛ ".join(dict.fromkeys(str(x) for p in unavailable for x in (p.get("comparison_limitations") or [])))
+        independent = [row for p in tool_payloads if isinstance(p, dict) and p.get("comparison_ready") is not False
+                       for row in (p.get("stocks") or []) if isinstance(row, dict)
+                       and _to_pos_float_guard(row.get("close")) is not None]
+        valid_syms = {str(row.get("symbol") or "").upper() for row in independent}
+        missing = {str(row.get("symbol") or "").upper() for p in unavailable for row in (p.get("stocks") or [])
+                   if isinstance(row, dict) and _to_pos_float_guard(row.get("close")) is None} - valid_syms
+        missing.discard("")
+        prices = []
+        for p in unavailable:
+            for row in p.get("stocks") or []:
+                if not isinstance(row, dict):
+                    continue
+                price = _to_pos_float_guard(row.get("close"))
+                if price is not None:
+                    day = ("وقت جلب المزود " + str(row.get("quote_fetched_at") or "غير متاح")) if row.get("live_quote_available") else str(row.get("date") or "")[:10] or "تاريخ غير متاح"
+                    prices.append(f"- {row.get('symbol')}: {price:g} {row.get('currency') or ''} ({day})")
+        notice = "المقارنة المباشرة غير مكتملة: " + (details or "بعض أسعار الأسهم غير متاحة أو غير قابلة للمقارنة") + "."
+        if independent:
+            # No free-form comparison prose is trusted when one side is missing.
+            # Reconstruct the independent evidence without silently ranking an
+            # unpriced stock or dropping the primary quote/technical analysis.
+            supported = []
+            for row in independent:
+                sym = str(row.get("symbol") or "")
+                if not re.fullmatch(r"[A-Za-z0-9_.-]{1,24}", sym):
+                    continue
+                close = _to_pos_float_guard(row.get("close"))
+                parts = [f"{sym}: سعر متاح {close:g} {row.get('currency') or ''}"]
+                day = row.get("price_session_date") or row.get("date")
+                if day:
+                    parts.append(f"تاريخ {str(day)[:10]}")
+                for key, label in (("rsi_14","RSI"), ("ema_50","EMA50"), ("ema_200","EMA200"),
+                                   ("support_1","الدعم الأول"),("resistance_1","المقاومة الأولى"),("fair_value","القيمة العادلة")):
+                    v = _to_pos_float_guard(row.get(key))
+                    if v is not None:
+                        parts.append(f"{label} {v:g}")
+                supported.append("؛ ".join(parts))
+            missing_names = {str(r.get(k) or "").strip() for p in unavailable for r in p.get("stocks", [])
+                             if isinstance(r, dict) and _to_pos_float_guard(r.get("close")) is None
+                             for k in ("name", "name_ar", "symbol")}
+            missing_names.discard("")
+            unsafe_comparison = re.compile(r"أقوى|أضعف|أفضل|أسوأ|مقارنت|مقارن[ةه]|مقابل|الشرك[ةه] الثاني[ةه]|السهم الثاني|البديل|الأول\s+أفضل")
+            scoped = []
+            for line in guarded.splitlines():
+                # A directly named primary stock line is independent only when it
+                # does not refer to the missing entity or assert a cross-stock ranking.
+                if not any(re.search(rf"(?<![A-Z0-9]){re.escape(sym)}(?![A-Z0-9])", line, re.I) for sym in valid_syms):
+                    continue
+                if any(name in line for name in missing_names) or unsafe_comparison.search(line):
+                    continue
+                if re.search(r"[0-9]", line):
+                    # Numeric lines are rendered from tool evidence below, not copied.
+                    continue
+                scoped.append(line)
+            guarded = "\n".join(dict.fromkeys([*scoped, *supported]))
+        else:
+            guarded = ""
+        guarded = (guarded + "\n\n" if guarded else "") + notice + ("\n\nآخر الأسعار المسجلة:\n" + "\n".join(prices) if prices else "")
+        warnings.append("comparison_data_incomplete")
+        block_cache = True
 
     if not guarded:
         return {
@@ -2753,6 +3130,59 @@ def verify_and_guard_reply(
             "block_cache": False,
             "prepended_warning": False,
         }
+
+    scheduled = next((p["scheduled_portfolio"] for p in tool_payloads if isinstance(p, dict) and isinstance(p.get("scheduled_portfolio"), dict)), None)
+    if scheduled and scheduled.get("watchlist_symbols"):
+        # Never endorse a concentration assertion when quantity coverage is incomplete.
+        clauses = re.split(r"(?<=[؛.!؟،])\s+|\n", guarded)
+        kept = [part for part in clauses if not re.search(r"وزن|ترك[ّ]?ز|توزيع\s+رأس\s+المال", part)]
+        if len(kept) != len(clauses):
+            guarded = "\n".join(kept) + "\n\nلا تتوفر كميات لكل الأسهم؛ لا يمكن إثبات توزيع الأوزان أو التركّز."
+            warnings.append("scheduled_unknown_quantity_weight_removed")
+            block_cache = True
+    if scheduled:
+        impact_lines = []
+        for row in scheduled.get("positions", []):
+            q, c = _to_pos_float_guard(row.get("quantity")), _to_pos_float_guard(row.get("close"))
+            if q is not None and c is not None:
+                impact_lines.append(f"{row['symbol']}: قيمة المركز {q*c:,.2f}، أثر تغير 1% = {q*c*.01:,.2f}")
+        # Only replace unsupported prose that explicitly compares 1% to another
+        # full position value; keep all other analysis.
+        lines = re.split(r"(?<=[؛.!؟])\s+|\n", guarded)
+        if impact_lines and any(re.search(r"1\s*%", ln) and re.search(r"أكبر|أعلى|يتجاوز|تتجاوز|أقل|يعادل",ln) for ln in lines):
+            guarded = "\n".join(ln for ln in lines if not (re.search(r"1\s*%",ln) and re.search(r"أكبر|أعلى|يتجاوز|تتجاوز|أقل|يعادل",ln))) + "\n\n" + "\n".join(impact_lines)
+            warnings.append("scheduled_position_impact_verified")
+            block_cache = True
+
+    scenario_rows = [r for p in tool_payloads if isinstance(p, dict) for r in p.get("stocks", [])
+                     if isinstance(r, dict) and isinstance(r.get("long_scenarios"), dict)]
+    if len(scenario_rows) == 1:
+        scenarios = scenario_rows[0]["long_scenarios"]
+        scenario_lines = []
+        for key, label in (("from_close_practical_stop", "من السعر الحالي بالوقف العملي"),
+                           ("from_practical_support", "من الدعم العملي"),
+                           ("from_close", "من السعر الحالي بالوقف الهيكلي")):
+            sc = scenarios.get(key) or {}
+            if sc.get("status") != "success":
+                continue
+            scenario_lines.append(f"{label}: دخول {sc['entry']:g}، هدف {sc['target']:g}، وقف {sc['stop']:g}، مخاطر {sc['risk_pct']:.2f}%، عائد {sc['reward_pct']:.2f}%، R:R {sc['reward_to_risk']:.2f}.")
+        rr_claim = re.compile(r"R\s*:\s*R|(?:عائد|العائد)\s*/\s*(?:مخاطر|المخاطر)|(?:نسبة\s+)?العائد\s+(?:إلى|مقابل)\s+المخاطر", re.I)
+        clauses = re.split(r"(?<=[؛.!؟،])\s+|\n", guarded)
+        def scenario_claim_wrong(clause):
+            if not rr_claim.search(clause):
+                return False
+            # A fully labeled ratio must equal its own explicit scenario.
+            for key, clue in (("from_close_practical_stop", "الوقف العملي"), ("from_practical_support", "الدعم العملي"), ("from_close", "الوقف الهيكلي")):
+                sc = scenarios.get(key) or {}
+                if clue in clause and sc.get("status") == "success":
+                    ratio = re.search(r"(?:R\s*:\s*R|المخاطر)\s*[:=]?\s*(\d+(?:\.\d+)?)", clause, re.I)
+                    if ratio and abs(float(ratio.group(1)) - sc["reward_to_risk"]) <= 0.01:
+                        return False
+            return True
+        if scenario_lines and any(scenario_claim_wrong(ln) for ln in clauses):
+            guarded = "\n".join(ln for ln in clauses if not scenario_claim_wrong(ln)) + "\n\n" + "\n".join(scenario_lines)
+            warnings.append("trade_scenario_basis_verified")
+            block_cache = True
 
     guarded, signal_denial_fixed = _correct_open_signal_denial(guarded, tool_payloads)
     if signal_denial_fixed:
@@ -3288,6 +3718,16 @@ def verify_and_guard_reply(
         warnings.extend(fv_dir_warnings)
         block_cache = True
 
+    # Check F6: multi-stock P/E / score / data-quality claims vs tool payloads
+    guarded, score_warnings = _verify_model_score_cells(guarded, tool_payloads, market)
+    if score_warnings:
+        warnings.extend(score_warnings)
+        block_cache = True
+    guarded, ratio_warnings = _fix_multi_stock_ratio_claims(guarded, tool_payloads)
+    if ratio_warnings:
+        warnings.extend(ratio_warnings)
+        block_cache = True
+
     if checked_dividends and not has_any_upcoming_dividend and _PHANTOM_DIV_RE.search(guarded):
         warnings.append("phantom_upcoming_dividend")
         block_cache = True
@@ -3313,6 +3753,10 @@ def verify_and_guard_reply(
     guarded, lvl_tbl_warnings = _fix_level_table_values(guarded, tool_payloads)
     if lvl_tbl_warnings:
         warnings.extend(lvl_tbl_warnings)
+        block_cache = True
+    guarded, group_range_warnings = _fix_group_fair_value_ranges(guarded, tool_payloads)
+    if group_range_warnings:
+        warnings.extend(group_range_warnings)
         block_cache = True
 
     # Check G2: Screener prose price-vs-resistance & <1% change claim verifier (blocks bad VIP cache writes)
@@ -3398,6 +3842,10 @@ def verify_and_guard_reply(
             "وليست توصية استثمارية مرخصة ولا تضمن أي عوائد.*"
         )
 
+    guarded, rr_verified = _verified_multi_stock_rr(guarded, tool_payloads)
+    if rr_verified:
+        warnings.append("multi_stock_rr_basis_verified")
+        block_cache = True
     guarded = _dedupe_trailing_disclaimers(guarded)
 
     return {

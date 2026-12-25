@@ -1521,7 +1521,13 @@ def _versioned_analysis_storage_key(cache_key: str, **scope: Any) -> str:
     ):
         key = f"news_date_grounding_v1__{key}"
     if cache_key.startswith(("vip_stock_", "vip_compare_", "vip_fair_value_")):
-        return f"session_quote_valuation_v6__{key}"
+        key = f"session_quote_valuation_v12__{key}"
+    # Avoid serving old EGX prose with superseded security names or quote currency.
+    if normalize_exchange_code(scope.get("market", "EGX")) == "EGX" and cache_key.startswith((
+        "vip_stock_", "vip_compare_", "vip_fair_value_", "vip_market_", "vip_tech_screener",
+        "vip_top_", "vip_recs_", "vip_open_recommendations", "vip_intraday", "vip_accumulation",
+    )):
+        key = f"egx_verified_security_v1__{key}"
     return key
 
 

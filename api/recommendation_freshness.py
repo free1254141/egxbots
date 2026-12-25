@@ -1,6 +1,6 @@
 """Current-session eligibility and a bounded parallel lane for open recommendations."""
 from concurrent.futures import ThreadPoolExecutor, wait
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from math import isfinite
 import os
 import json
@@ -42,6 +42,76 @@ def is_nontrading_quote(row):
     except (TypeError, ValueError, KeyError):
         return False
 
+
+def _stamp(value):
+    try:
+        stamp = datetime.fromisoformat(str(value or '').replace('Z', '+00:00'))
+        return stamp.astimezone(timezone.utc) if stamp.tzinfo is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _session_close(session):
+    from api.egx_trading_calendar import EGX_SESSION_CLOSE
+    return datetime.combine(date.fromisoformat(session), EGX_SESSION_CLOSE, ZoneInfo('Africa/Cairo'))
+
+
+def close_quote_health(row, symbol, session, verified_quotes, *, require_trading=False):
+    # Evidence binds an exact readback (symbol, exchange, session, row version).
+    # A missing or failed sync must never become success by omission.
+    health = quote_health(row, session, require_trading=require_trading)
+    if health != 'verified':
+        return health
+    if row.get('symbol') != symbol or row.get('exchange') != 'EGX':
+        return 'mismatched_quote_identity'
+    saved = _stamp((verified_quotes or {}).get(symbol))
+    stamp = _stamp(row.get('updated_at'))
+    if not saved or stamp != saved or not _session_close(session) <= stamp <= datetime.now(timezone.utc):
+        return 'awaiting_verified_session_price'
+    return 'verified'
+
+
+def evidence_from_steps(steps):
+    from api.daily_job_outcome import effective_daily_steps
+    evidence = {}
+    stages = [step for step in effective_daily_steps(steps)
+              if step.get('step') in {'sync_prices', 'critical_recommendation_prices'}]
+    for step in sorted(stages, key=lambda step: step.get('sequence') or 0):
+        for symbol in step.get('failed_symbols') or ():
+            evidence.pop(symbol.split('.')[0], None)
+        evidence.update(step.get('verified_quotes') or {})
+    return evidence
+
+
+
+def load_current_close_quote_evidence(client, session=None):
+    """Read only the persisted latest close job for the requested EGX session.
+
+    Missing, malformed, pre-close or future evidence never authorizes a quote.
+    Each downstream consumer still verifies exact identity and row timestamp.
+    """
+    if client is None:
+        return {}
+    session = session or expected_session()
+    try:
+        close = _session_close(session)
+        if datetime.now(timezone.utc) < close:
+            return {}
+        start = close.replace(hour=0, minute=0, second=0, microsecond=0)
+        result = (client.table('daily_job_runs').select('steps')
+                  .eq('job_type', 'daily_bot')
+                  .gte('started_at', start.astimezone(timezone.utc).isoformat())
+                  .lt('started_at', (start + timedelta(days=1)).astimezone(timezone.utc).isoformat())
+                  .order('started_at', desc=True).limit(1).execute())
+        rows = result.data or []
+        steps = (rows[0].get('steps') or []) if rows else []
+        steps = json.loads(steps) if isinstance(steps, str) else steps
+        evidence = evidence_from_steps(steps)
+        now = datetime.now(timezone.utc)
+        return {symbol: value for symbol, value in evidence.items()
+                if _stamp(value) and close <= _stamp(value) <= now}
+    except Exception:
+        return {}
 
 def _current_quotes(client, symbols, session):
     if not symbols:

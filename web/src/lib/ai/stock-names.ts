@@ -8,6 +8,9 @@ export interface CanonicalStockInfo {
     name_ar: string;
     name_en: string;
     sector?: string;
+    verified_isin?: string;
+    trading_currency?: "EGP" | "USD";
+    valuation_basis?: "unverified_mixed_units";
 }
 
 export const CANONICAL_STOCK_NAMES: Record<string, CanonicalStockInfo> = {
@@ -113,7 +116,7 @@ export const CANONICAL_STOCK_NAMES: Record<string, CanonicalStockInfo> = {
     EKHOA: { name_ar: "المصرية الكويتية", name_en: "EKHOA", sector: "سوق الأسهم المصرية" },
     ELEC: { name_ar: "الكابلات الكهربائية المصرية", name_en: "Electro Cable Egypt", sector: "صناعي وهندسي" },
     ELKA: { name_ar: "القاهرة للإسكان والتعمير", name_en: "Cairo Housing and Development", sector: "عقارات" },
-    ELNA: { name_ar: "النصر للملابس كابو", name_en: "El Nasr for Manufacturing Agricultural Crops", sector: "سوق الأسهم المصرية" },
+    ELNA: { verified_isin: "EGS300L1C011", trading_currency: "EGP", name_ar: "النصر لتصنيع الحاصلات الزراعية", name_en: "El Nasr for Manufacturing Agricultural Crops", sector: "سوق الأسهم المصرية" },
     ELSH: { name_ar: "الشمس للإسكان والتعمير", name_en: "El Shams Housing & Urbanization", sector: "عقارات" },
     ELWA: { name_ar: "الوادى للاستثمار السياحي", name_en: "Elwadi for International Investment & Development", sector: "سياحة وترفيه" },
     EMFD: { name_ar: "إعمار مصر للتنمية", name_en: "Emaar Misr for Development", sector: "عقارات" },
@@ -144,7 +147,7 @@ export const CANONICAL_STOCK_NAMES: Record<string, CanonicalStockInfo> = {
     GPPL: { name_ar: "جولدن بيراميدز", name_en: "Golden Pyramids Plaza", sector: "سوق الأسهم المصرية" },
     GRCA: { name_ar: "جراند للاستثمار", name_en: "Grand Investment Capital", sector: "سوق الأسهم المصرية" },
     GSSC: { name_ar: "الصوامع والتخزين", name_en: "General Silos & Storage Co.", sector: "سوق الأسهم المصرية" },
-    GTEX: { name_ar: "جيتكس للأثاث", name_en: "GTEX", sector: "سوق الأسهم المصرية" },
+    GTEX: { verified_isin: "EGS59U92C011", trading_currency: "USD", valuation_basis: "unverified_mixed_units", name_ar: "جيتكس للاستثمارات التجارية والصناعية", name_en: "G-TEX for Commercial and Industrial Investments S.A.E", sector: "سوق الأسهم المصرية" },
     GTHE: { name_ar: "الغربية للتجارة", name_en: "Global Telecom Holding S.A.E.", sector: "سوق الأسهم المصرية" },
     GTWL: { name_ar: "جولدن تكس للأصواف", name_en: "Golden Textiles & Clothes Wool", sector: "غزل ونسيج" },
     HBCO: { name_ar: "هيبكو للاستثمارات التجارية والتنمية العقارية", name_en: "Heibco for Commercial Investments & Real Estate Development", sector: "عقارات واستثمار" },
@@ -305,4 +308,19 @@ export function getCanonicalStockName(symbol: string): CanonicalStockInfo {
         name_en: cleanSym,
         sector: "سوق الأسهم المصرية",
     };
+}
+
+
+/** Correct only identity records with an official EGX ISIN; never mutate source data. */
+export function verifiedEgyptianSymbolItem<T extends Record<string, any>>(raw: T, market: string): T | null {
+    if (market.toLowerCase() !== "egx") return raw;
+    const exchange = String(raw.Exchange || raw.exchange || "EGX").trim().toUpperCase();
+    if (exchange !== "EGX") return raw;
+    const symbol = String(raw.Symbol || raw.symbol || raw.Code || "").trim().toUpperCase().replace(/\.(CA|EGX)$/, "");
+    const identity = CANONICAL_STOCK_NAMES[symbol];
+    if (!identity?.verified_isin || !identity.trading_currency) return raw;
+    const observed = String(raw.ISIN || raw.isin || "").trim().toUpperCase();
+    if (observed && observed !== identity.verified_isin) return null;
+    return { ...raw, Name: identity.name_en, NameAr: identity.name_ar, Currency: identity.trading_currency,
+      name: identity.name_en, name_ar: identity.name_ar, currency: identity.trading_currency };
 }

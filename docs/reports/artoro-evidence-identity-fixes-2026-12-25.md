@@ -1,0 +1,7 @@
+# ARTORO evidence and verified security identity corrections — 25 Dec 2026
+
+Runtime changes: exact N-session historical average, evidence-aware order and auction explanations, distinction between recorded signal and verified execution, preserved qualitative comparison conclusions with deterministic ratio verification, independent model score columns, and verified symbol/exchange/ISIN identity. EGX trading currency and accounting currency are separate. Incomplete valuation currency basis is marked unavailable rather than converted using assumptions. Search and voice labels follow verified identity; existing strategies and quoted prices are unchanged.
+
+Reference evidence: [ELNA listing identity](https://beta.egx.com.eg/ar/news/296313), [GTEX trading currency in EGX bulletin](https://beta.egx.com.eg/api/periodicals/reports/55539/file/en#page=23). No user account or private financial data is included here.
+
+Verification: 23 focused isolated Python tests and actual web utility/route fixtures passed; main compile checks 60/60 and manifest checks 30/30 passed; architecture contracts passed with isolated provider stubs. Full dependency-based test gate and Next build were not completed in the cloud environment due missing dependencies. HF runtime deployment and production health checks are separate from proof of a live model response. Supabase data changes require a separately reviewed operation; no schema change or price rewrite in this code release.

@@ -103,7 +103,21 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
         "A follow-up on an attached portfolio image can be answered from visible values, returns, and reported profit/loss even when the saved account is empty. "
         "Do not require quantities/cost or a saved account to analyze image values; only require them for an explicit operation or calculation that needs them. "
         "Do not reuse Monte Carlo probabilities as probabilities for a different target, stop, entry or horizon. "
+        "For an explicit holding horizon or target percentage, verify published strategy holding window, entry/target/stop percentages. A 1–3 session intraday signal does not establish T+0 or a 2–5 session swing; a different target is not a matching setup. If the draft presents such a mismatch as qualifying, require rephrase, not fabricated trades. "
+        "If comparison evidence is partial, retry appropriate read-only tools if the requested comparison needs them. Preserve grounded independent stock analysis and clearly identify missing quotes; only select an alternative if the user allows it. "
+        "For a follow-up about a rotation plan, if the user asks what changed or whether concentration improved, require a current read-only optimizer result containing matched before/after weights; never infer a reduction from the stated goal. "
+        "If an average of the last N sessions is requested, require get_price_history with last_sessions=N and its average_close, actual number of closes and dated interval. "
+        "Do not accept an approximate calendar range or EMA as that average. "
+        "Do not confuse broker/order settlement (T+0/T+1), delivery of a scanner alert, reference entry/target, and an actual trade fill. A positive market or stock snapshot does not prove order validity, rollover, eligibility, or execution. "
+        "When asked whether named candidates meet strategy gates, check for a direct supported conclusion, not a dangling heading; distinguish EGX/KING AI scores from the composite score, and no published signal from a verified gate result. "
         "Judge whether the draft completed the latest request, not whether any tools ran. "
+        "A denial of saving or recording is not a completed write claim. Corporate actions, historical or hypothetical trades, and analysis-only or explicitly no-write requests are not authorization to mutate a user portfolio. Never request a mutation tool merely because the draft asserted a write; only if the latest user request explicitly authorizes that actual portfolio operation. Otherwise set requires_rephrase and preserve grounded analysis. Compare reward/risk ratios only for the same explicit entry, target and stop basis; do not rank technical or financial quality by ratio alone. "
+        "A proposed or pending buy order is not executed; never claim real profit or achieved personal target without an explicit fill or verified transaction. "
+        "Validate each table row against the requested fields. If a value exists, use it; if absent, request the read-only tool. "
+        "Compare the current price with both entry-zone bounds mathematically; already above EMA means retest/close confirmation, not a first crossing. "
+        "Do not claim a numeric relative volume is pending when the same dated value is present. For group valuation ranges compute each member's gap, not only the extreme examples. "
+        "If existing evidence or recent explicit user status contradicts a factual claim, set requires_rephrase=true and name the correction in reason; do not ask for tools when existing evidence suffices. "
+        "Set alternative_allowed=true in the JSON only if user asks for an unspecified alternative; never for explicitly named comparator. "
         "Do not ask for support/resistance if the user only asks for portfolio analysis. "
         "Distinguish this request's scope from the last mentioned stock; keep that stock only "
         "when the user actually refers to it. If the platform signal tool returned no qualifying "
@@ -118,12 +132,13 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
         "للرموز المسجلة إن كانت ناقصة. لا تفترض أن ذكر أرقام في المسودة دليل على جلبها. "
         "مسح السوق لا يكفي لتحليل سهم محدد، اطلب get_stock للسهم نفسه. خطة بيع وشراء بكميات أو حصيلة "
         "تتطلب optimize_portfolio للمحفظة المسجلة ولو جُلبت مستوياتها. توزيع الكاش المتاح فقط على أفضل الفرص يتطلب أيضاً optimize_portfolio مستقلاً بالمبلغ ورموز الفرص المثبتة، use_my_portfolio=false، دون بيع المراكز. مجرد المسح أو عرض المحفظة لا يقدم توزيع مبالغ وكميات. لا تطلب التحسين إذا كان المستخدم يريد المسح أو القراءة وحدهما. "
-        "أعد JSON فقط: {\"requires_tools\": boolean, \"tool_names\": [أسماء الأدوات المناسبة], "
-        "\"reason\": نص قصير}. لا تطلب أداة للأسئلة العامة أو سؤال توضيحي لازم فعلاً.\n"
+        "إذا طلب المستخدم تحليل سهم دون تحديد هويته ولم توجد إحالة سياقية واضحة، اطلب اسم السهم مرة واحدة ولا تُجبره على تحليل أسهم سابقة. تحقق أن الشركة المفهومة تطابق الاسم العربي والرمز في الدليل؛ عند الاختلاف اطلب search_stocks بالاسم الأصلي. إذا عرضت المسودة دخولاً ووقفاً ومستهدفاً أو نسبة كاش ومبلغاً لا يطابقان حساب الأداة، اطلب calculate_position للمدخلات الصريحة فقط. "
+        "أعد JSON فقط: {\"requires_tools\": boolean, \"requires_rephrase\": boolean, \"tool_names\": [أسماء الأدوات المناسبة], "
+        "\"alternative_allowed\": boolean, \"reason\": نص قصير}. لا تطلب أداة للأسئلة العامة أو سؤال توضيحي لازم فعلاً.\n"
         f"الأدوات المتاحة: {', '.join(tool_names)}\n"
-        f"سياق المتابعة: {json.dumps([m for m in (recent_messages or []) if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)][-5:], ensure_ascii=False)[:1800]}\n"
-        f"الدليل الذي جُلب: {evidence_summary[:1800]}\n"
-        f"طلب المستخدم: {user_message[:1500]}\nالمسودة: {draft[:2200]}"
+        f"سياق المتابعة: {json.dumps([m for m in (recent_messages or []) if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)][ -8:], ensure_ascii=False)[:3500]}\n"
+        f"الدليل الذي جُلب: {evidence_summary[:6500]}\n"
+        f"طلب المستخدم: {user_message[:1500]}\nالمسودة: {draft[:6500]}"
     )
     try:
         response = await client.post(
@@ -143,26 +158,36 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
             name for name in suggested if isinstance(name, str) and name in tool_names
         )) if isinstance(suggested, list) else []
         return {"requires_tools": verdict.get("requires_tools") is True,
-                "tool_names": selected, "reason": str(verdict.get("reason") or "")[:200],
+                "requires_rephrase": verdict.get("requires_rephrase") is True,
+                "tool_names": selected, "reason": str(verdict.get("reason") or "")[:200], "alternative_allowed": verdict.get("alternative_allowed") is True,
                 "usage": body.get("usage")}
     except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as exc:
         logger.warning("[agentic_chat] Tool-free completion review failed: %s", exc)
         return {"requires_tools": False, "tool_names": [], "reason": "review_unavailable"}
 
 
+# Output factual safety only; never routes based on user wording.
+_PORTFOLIO_WRITE_CLAIM_RE = re.compile(
+    r'(?<!\w)(?:(?:تم\s+(?:تسجيل|إضافة|اضافة|تحديث|تعديل|حذف|بيع|شراء|خصم)|سجلت|أضفت|اضفت|حذفت|بعت|اشتريت|عدلت)\s+[^\n؛!؟]{1,100}?\s+(?:في|إلى|من)\s+محفظتك|تم\s+(?:تسجيل|إضافة|اضافة|تحديث|تعديل|حذف|بيع|شراء|خصم)\s+(?:المركز|الصفقة|الكاش|الرصيد|المتوسط|متوسط|الكمية|كمية|المحفظة|محفظتك)|(?:اتسجل|سجلت|أضفت|اضفت|خصمت|حذفت|بعت|اشتريت|عدّلت|عدلت|غيّرت|غيرت|حدّثت|حدثت)\s+(?:تسجيل|إضافة|اضافة|تحديث|تعديل|حذف|بيع|شراء|خصم|المركز|الصفقة|الكاش|الرصيد|المتوسط|متوسط|الكمية|كمية|المحفظة|محفظتك)|(?:حُفظ|حفظ|اتحفظ|محفوظ)\s+في\s+محفظتك)', re.I)
+_PORTFOLIO_NEGATED_PREFIX_RE = re.compile(r'(?:لم\s+(?:يتم\s+)?|لن\s+(?:يتم\s+)?|لا\s+(?:يتم\s+)?|ما\s+(?:تم\s+)?|مش\s+|غير\s+|(?:إذا|اذا|لو|عند|قبل|بعد)\s+(?:أن\s+)?|في\s+حال\s+(?:أن\s+)?|لم\s+أقم\s+ب)\s*$', re.I)
+
+
 def _claims_completed_portfolio_write(reply: str) -> bool:
-    """Output-side safety check; it does not classify the user's intent."""
-    text = reply or ""
-    # "تم تعديل متوسط X ... وحُفظ في محفظتك" slipped past the first
-    # pattern (تعديل/المتوسط were missing), letting a tool-free draft claim
-    # a saved average edit that never ran (live test 2026-12-22).
-    if re.search(r"(?:حُفظ|اتحفظ|محفوظ)\s+في\s+محفظتك", text):
-        return True
-    return bool(re.search(
-        r"(?:تم|اتسجل|سجلت|أضفت|اضفت|خصمت|حذفت|بعت|اشتريت|عدّلت|عدلت|غيّرت|غيرت|حدّثت|حدثت)\s+"
-        r"(?:تسجيل|إضافة|اضافة|تحديث|تعديل|حذف|بيع|شراء|خصم|المركز|الصفقة|الكاش|الرصيد|المتوسط|متوسط|الكمية|كمية|المحفظة|محفظتك)",
-        text, re.IGNORECASE,
-    ))
+    for clause in re.split(r'\n|[؛!؟]|(?<!\d)\.(?!\d)|\b(?:لكن|ولكن|بل)\b', reply or ''):
+        clause = re.sub(r'[*`_]', '', clause)
+        for match in _PORTFOLIO_WRITE_CLAIM_RE.finditer(clause):
+            if _PORTFOLIO_NEGATED_PREFIX_RE.search(clause[:match.start()].rstrip() + ' '):
+                continue
+            return True
+    return False
+
+
+def _without_unverified_portfolio_write_claim(reply: str) -> str:
+    lines = [line for line in (reply or '').splitlines() if not _claims_completed_portfolio_write(line)]
+    kept = '\n'.join(lines).strip()
+    warning = 'لا يوجد تأكيد موثق لحفظ عملية في المحفظة؛ لم أعتمد ادعاء التنفيذ.'
+    return (kept + '\n\n' if kept else '') + warning
+
 
 def _portfolio_write_confirmation(tool_payloads: List[Dict[str, Any]]) -> str:
     """Deterministic confirmation built from successful portfolio-write results.
@@ -1701,7 +1726,7 @@ def _prioritize_active_market_hints(
     return out
 
 
-def known_symbol_hints(message: str) -> List[Dict[str, Any]]:
+def known_symbol_hints(message: str, active_market: Optional[str] = None) -> List[Dict[str, Any]]:
     """
     Extract EGX and Saudi (TASI) stock symbol hints from Arabic names, aliases, Latin tickers,
     and 4-digit Tadawul tickers.
@@ -1730,11 +1755,31 @@ def known_symbol_hints(message: str) -> List[Dict[str, Any]]:
     scan_text = norm_msg
     txt_mkt_hint = detect_market_from_text(message)
     has_explicit_egx_hint = any(k in norm_msg for k in ("مصر", "المصري", "المصريه", "egx"))
-    saudi_first = (txt_mkt_hint == "TADAWUL") and not has_explicit_egx_hint
+    saudi_first = (txt_mkt_hint == "TADAWUL" or
+                   (not txt_mkt_hint and normalize_exchange_code(active_market) == "TADAWUL")) and not has_explicit_egx_hint
 
     merged_saudi: Dict[str, str] = {}
     merged_saudi.update(_BUILTIN_SAUDI_ALIASES)
     merged_saudi.update(_EXT_SAUDI_MAPPINGS or {})
+    # Canonical ticker collisions (e.g. SAIB) are not foreign aliases
+    # without exchange evidence. Preserve explicit suffixes for both markets
+    # and avoid using a broad market hint to rewrite the exact Egyptian code.
+    from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
+    from api.agentic_chat.market_registry import EGX_USD_SYMBOLS
+    egx_exact = set(_KNOWN_SYMBOLS) | set(CANONICAL_EGX_STOCK_NAMES) | set(EGX_USD_SYMBOLS)
+    saudi_latin = {str(k).upper(): str(v).upper() for k,v in merged_saudi.items()}
+    colliding = egx_exact & saudi_latin.keys()
+    explicit_suffix = re.compile(r"(?<![A-Za-z0-9/])([A-Za-z]{2,12})\.(CA|EGX|SR|SA|TADAWUL)(?![A-Za-z0-9])", re.IGNORECASE)
+    for hit in explicit_suffix.finditer(norm_msg):
+        core, suffix = hit.group(1).upper(), hit.group(2).upper()
+        if core not in colliding:
+            continue
+        mex, resolved = ("EGX", core) if suffix in ("CA", "EGX") else ("TASI", saudi_latin[core])
+        if resolved not in seen_symbols:
+            hints.append({"name":hit.group(0), "symbols":[resolved], "market":mex})
+            seen_symbols.add(resolved)
+        consumed_latin_tokens.add(core)
+        scan_text = scan_text[:hit.start()] + " " * (hit.end()-hit.start()) + scan_text[hit.end():]
 
     _generic_prefix_re = re.compile(r"^(?:سهم|شركه|شركة)\s+")
     _saudi_follower_re = re.compile(r"^\s*(?:السعودي|السعوديه|تاسي|تداول)\b")
@@ -1754,6 +1799,8 @@ def known_symbol_hints(message: str) -> List[Dict[str, Any]]:
 
     for sa_name, sym in merged_saudi.items():
         norm_key = _norm_ar_hint(str(sa_name))
+        if norm_key.upper() in colliding and not saudi_first:
+            continue
         if len(norm_key) < 3 or norm_key.isdigit() or re.fullmatch(r"\d{4}\.(?:sr|sa|tadawul)", norm_key):
             continue
         eff_key = _generic_prefix_re.sub("", norm_key).strip()
@@ -1784,7 +1831,7 @@ def known_symbol_hints(message: str) -> List[Dict[str, Any]]:
 
     # 2. Match known EGX Latin tickers (ignore slash commands, suffixes like .AD/.QA/.DU, and suffixed tickers like ADIB.AD)
     latin_scan_msg = re.sub(r"\.(?:CA|EGX)\b", "", message, flags=re.IGNORECASE)
-    latin_matches = re.findall(r"(?<![/.])\b([A-Za-z]{2,6})\b(?!\.[A-Za-z0-9])", latin_scan_msg)
+    latin_matches = re.findall(r"(?<![A-Za-z0-9/.])([A-Za-z]{2,6})(?![A-Za-z0-9]|\.[A-Za-z0-9])", latin_scan_msg)
     stopwords = {
         "EGX", "TASI", "KSA", "BUY", "SELL", "HOLD", "THE", "AND", "FOR",
         "RSI", "MACD", "EMA", "SMA", "VIP", "PRO", "API", "NOW", "TODAY",
@@ -1795,9 +1842,9 @@ def known_symbol_hints(message: str) -> List[Dict[str, Any]]:
         u = tok.upper()
         if u in stopwords or u in consumed_latin_tokens:
             continue
-        if u not in _KNOWN_SYMBOLS and u not in ARABIC_STOCK_MAPPINGS:
+        if u not in egx_exact and u not in ARABIC_STOCK_MAPPINGS:
             continue
-        res = resolve_stock_symbol(u)
+        res = u if u in egx_exact else resolve_stock_symbol(u)
         if res and res not in seen_symbols:
             seen_symbols.add(res)
             hints.append({"name": tok, "symbols": [res], "market": "EGX"})
@@ -2696,7 +2743,7 @@ async def _run_agentic_chat_stream_impl(
         formatted_messages.append({"role": "system", "content":
             "موضوع الطلب هو المرفق الحالي حصراً. استخدم الحوار السابق عند طلب المقارنة فقط وافصل بيانات كل مصدر. اعتمد كميات وتكلفة الصورة فقط ولا تفترض أنها قديمة. للشارت حلل الرسم الرئيسي دون قائمة المتابعة. لا تخلط بيانات المؤشر بأسهم جانبية."})
     # Inject symbol hints if detected in user message, context, or vision
-    hints = known_symbol_hints(message)
+    hints = known_symbol_hints(message, active_market=ui_exch)
     hints = _prioritize_active_market_hints(hints, ui_exch, message)
     if vision_data:
         vision_symbols = [
@@ -2713,7 +2760,7 @@ async def _run_agentic_chat_stream_impl(
         hints_text = (
             "تلميحات استرشادية أولية لرموز محتملة في الرسالة والصور المرفقة (Advisory symbol_hints):\n"
             f"{json.dumps(hints_payload, ensure_ascii=False)}\n"
-            "إذا تطابق التلميح تماماً مع مقصود المستخدم استخدم الرمز، أما إذا ذكر المستخدم أسماء شركات عربية غير واضحة أو ناقصة من التلميحات فاستدعِ أداة search_stocks أولاً للتحقق من الكود الرسمي ولا تخمّن أي كود من الذاكرة."
+            "إذا تطابق التلميح تماماً مع مقصود المستخدم استخدم الرمز، أما إذا ذكر المستخدم أسماء شركات عربية غير واضحة أو ناقصة من التلميحات فاستدعِ أداة search_stocks أولاً للتحقق من الكود الرسمي ولا تخمّن أي كود من الذاكرة. الهوية الدقيقة للرمز في سوقه وقيد لاحقته الصريحة يجب الحفاظ عليها؛ لا تستبدل رمزاً مصرياً معروفاً بمرادف أجنبي أو عملته دون طلب واضح من المستخدم."
         )
         formatted_messages.append({"role": "system", "content": hints_text})
 
@@ -2851,6 +2898,7 @@ async def _run_agentic_chat_stream_impl(
     max_rounds = 3
     round_count = 0
     completion_retry_used = False
+    completion_rephrase_only = False
     force_completion_tools = False
     completion_required_tool_names: List[str] = []
     completion_retry_base_count = 0
@@ -3223,7 +3271,8 @@ async def _run_agentic_chat_stream_impl(
                         and isinstance(turn_tool_payloads[0].get("positions"), list)
                     )
                     used = set(usage_acc.get("tools_used") or [])
-                    partial_reads = portfolio_view_only or (bool(used) and (
+                    comparison_partial = any(isinstance(p, dict) and p.get("comparison_ready") is False for p in turn_tool_payloads)
+                    partial_reads = comparison_partial or portfolio_view_only or (bool(used) and (
                         used <= {"get_accumulation_stocks", "get_technical_scan"}
                         or (has_conversation_history and used <= {"get_stock", "get_stock_levels", "search_stocks", "get_technical_scan", "get_accumulation_stocks"})
                         or ("manage_portfolio" in used and used <= {"manage_portfolio", "get_stock_levels", "get_stock", "get_technical_scan", "get_accumulation_stocks", "search_stocks"}
@@ -3234,6 +3283,13 @@ async def _run_agentic_chat_stream_impl(
                         evidence_summary = ", ".join(sorted(used))
                         if partial_reads:
                             available_names = [n for n in available_names if n.startswith(("get_", "search_", "calculate_")) or n == "optimize_portfolio"]
+                        if comparison_partial:
+                            evidence_summary += "; incomplete comparison(s): " + json.dumps([
+                                {"limitations": p.get("comparison_limitations"), "stocks": [
+                                    {"symbol": row.get("symbol"), "close": row.get("close")}
+                                    for row in p.get("stocks", []) if isinstance(row, dict)]}
+                                for p in turn_tool_payloads if isinstance(p, dict) and p.get("comparison_ready") is False
+                            ], ensure_ascii=False)[:1000]
                         if portfolio_view_only:
                             symbols = [
                                 str(row.get("symbol") or "") for row in turn_tool_payloads[0]["positions"]
@@ -3243,6 +3299,28 @@ async def _run_agentic_chat_stream_impl(
                                 f"manage_portfolio(view) فقط؛ رموز المحفظة: {', '.join(symbols[:30])}. "
                                 "لم تُستدعَ أدوات المستويات أو التحليل الفني لهذه الرموز في هذا الدور."
                             )
+                        # Compact facts from tool results, preserving distinct source/method.
+                        fact_rows = []
+                        fields = ("symbol", "close", "date", "levels_date", "levels_method",
+                                  "support_1", "resistance_1", "stop_loss", "entry_zone", "entry_zone_low", "entry_zone_high", "entry_zone_position",
+                                  "ema_200", "r_vol", "fair_value", "verdict_scope", "timeframe", "entry_price", "target_1", "target_2", "target_price", "holding_window_min_sessions", "holding_window_max_sessions", "same_session_exit_verified", "target_1_change_pct_from_entry", "target_price_change_pct_from_entry", "stop_loss_change_pct_from_entry")
+                        def collect_facts(node, depth=0):
+                            if depth > 5 or len(fact_rows) >= 45:
+                                return
+                            if isinstance(node, list):
+                                for item in node:
+                                    collect_facts(item, depth + 1)
+                            elif isinstance(node, dict):
+                                if node.get("symbol") and any(node.get(k) is not None for k in fields[1:]):
+                                    row = {k: node[k] for k in fields if k in node and isinstance(node[k], (str, int, float, type(None)))}
+                                    if row not in fact_rows:
+                                        fact_rows.append(row)
+                                for item in node.values():
+                                    if isinstance(item, (dict, list)):
+                                        collect_facts(item, depth + 1)
+                        collect_facts(turn_tool_payloads)
+                        if fact_rows:
+                            evidence_summary += "; per-symbol dated facts: " + json.dumps(fact_rows, ensure_ascii=False)[:5000]
                         if history_portfolio_evidence and not is_group_context:
                             evidence_summary += "; prior authenticated image evidence (not saved account): " + json.dumps(history_portfolio_evidence, ensure_ascii=False)[:1200]
                         review_started = time.time()
@@ -3255,8 +3333,23 @@ async def _run_agentic_chat_stream_impl(
                         )
                         if review.get("usage"):
                             _accumulate_deepseek_usage(usage_acc, review["usage"])
-                        needs_tools = review["requires_tools"] or _claims_completed_portfolio_write(content)
+                        unsupported_write_claim = _claims_completed_portfolio_write(content) and not portfolio_write_success
+                        needs_tools = review["requires_tools"]
+                        if (review.get("requires_rephrase") is True or unsupported_write_claim) and not needs_tools:
+                            completion_retry_used = True
+                            completion_rephrase_only = True
+                            completion_read_only = True
+                            max_rounds = max(max_rounds, round_count + 1)
+                            formatted_messages.append({"role": "system", "content":
+                                "راجع مسودة الإجابة باستخدام الأدلة الموجودة فقط. صحح التناقض الذي اكتشفه المراجع: "
+                                + str(review.get("reason") or "")[:200]
+                                + ". لا تدّع تنفيذ أمر أو ربحًا فعليًا دون تأكيد التنفيذ. لا تنفذ كتابة أو عملية مالية."})
+                            continue
                         if needs_tools:
+                            if comparison_partial and review.get("alternative_allowed") is True:
+                                for p in turn_tool_payloads:
+                                    if isinstance(p, dict) and p.get("comparison_ready") is False:
+                                        p["review_alternative_allowed"] = True
                             max_rounds = max(max_rounds, round_count + 2)
                             completion_retry_used = True
                             completion_read_only = partial_reads
@@ -3274,12 +3367,16 @@ async def _run_agentic_chat_stream_impl(
                                 ),
                             })
                             continue
-                    if completion_retry_used and tools_executed_count == completion_retry_base_count:
+                    if completion_retry_used and not completion_rephrase_only and tools_executed_count == completion_retry_base_count:
                         answer_completed = False
-                        content = "لم أتمكن من جلب البيانات المطلوبة أو تأكيد تنفيذ العملية الآن. لا توجد نتيجة موثقة أعرضها لهذا الطلب؛ حاول مرة أخرى بعد قليل."
+                        if not comparison_partial and not partial_reads:
+                            content = "لم أتمكن من جلب البيانات المطلوبة أو تأكيد تنفيذ العملية الآن. لا توجد نتيجة موثقة أعرضها لهذا الطلب؛ حاول مرة أخرى بعد قليل."
+                        elif partial_reads:
+                            # Retain grounded independent results; do not represent the missing read as complete.
+                            content = (content or "") + "\n\nتعذر استكمال بعض البيانات المطلوبة؛ المعروض يقتصر على الأدلة المتاحة."
                     if _claims_completed_portfolio_write(content) and not portfolio_write_success:
                         answer_completed = False
-                        content = "لم أتمكن من تأكيد حفظ العملية في المحفظة. راجع مراكزك في البروفايل، ثم أعد الطلب إذا لم تظهر العملية."
+                        content = _without_unverified_portfolio_write_claim(content)
                     if content:
                         accumulated_reply = filter_output(content)
                     
@@ -3949,7 +4046,7 @@ async def _run_agentic_chat_stream_impl(
                                     answer_truncated = retry_choice.get("finish_reason") == "length"
                         if _claims_completed_portfolio_write(filtered_synth) and not portfolio_write_success:
                             answer_completed = False
-                            filtered_synth = "لم أتمكن من تأكيد حفظ العملية في المحفظة. راجع مراكزك في البروفايل، ثم أعد الطلب إذا لم تظهر العملية."
+                            filtered_synth = _without_unverified_portfolio_write_claim(filtered_synth)
                         filtered_synth = _guard_closed_egx_claim(filtered_synth, effective_market, is_cross_market)
                         guard_res = verify_and_guard_reply(filtered_synth, turn_tool_payloads, market=effective_market)
                         if fair_value_contradiction_warnings(guard_res["warnings"]):
@@ -3981,6 +4078,8 @@ async def _run_agentic_chat_stream_impl(
                                     rephrased = filter_output(
                                         rephrase_choice.get("message", {}).get("content", "")
                                     )
+                                    if rephrased and (_claims_completed_portfolio_write(rephrased) and not portfolio_write_success):
+                                        rephrased = ""  # keep the previously guarded evidence-rich answer
                                     if rephrased:
                                         re_guard = verify_and_guard_reply(
                                             rephrased, turn_tool_payloads, market=effective_market

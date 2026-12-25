@@ -459,11 +459,32 @@ def _load_market_symbols_dataset(market: str, country: Optional[str], exchange: 
     return items
 
 
+def _verified_symbol_search_item(raw_item: Dict[str, Any], market: str) -> Optional[Dict[str, Any]]:
+    """Correct only exchange-verified metadata; a conflicting ISIN cannot authorize a quote."""
+    from api.egx_canonical_names import verified_egx_identity
+    item = dict(raw_item)
+    if market != "egx":
+        return item
+    raw_symbol = str(item.get("Symbol") or item.get("symbol") or item.get("Code") or "")
+    raw_exchange = str(item.get("Exchange") or item.get("exchange") or "EGX")
+    identity = verified_egx_identity(raw_symbol, raw_exchange)
+    if not identity:
+        return item
+    observed_isin = str(item.get("ISIN") or item.get("isin") or "").strip().upper()
+    if observed_isin and observed_isin != identity["verified_isin"]:
+        return None
+    item.update(Name=identity["name_en"], NameAr=identity["name_ar"], Currency=identity["trading_currency"],
+                name=identity["name_en"], name_ar=identity["name_ar"], currency=identity["trading_currency"])
+    return item
+
+
 def _enrich_and_filter_symbol_items(raw_items: List[Dict[str, Any]], market: str) -> List[Dict[str, Any]]:
     allowed_exs = _MARKET_ALLOWED_EXCHANGES.get(market)
     clean_items: List[Dict[str, Any]] = []
     for raw_item in raw_items:
-        item = dict(raw_item)
+        item = _verified_symbol_search_item(raw_item, market)
+        if item is None:
+            continue
         raw_sym = str(item.get("Symbol") or item.get("symbol") or item.get("Code") or "").strip()
         if not raw_sym:
             continue
@@ -534,11 +555,15 @@ async def api_symbols_search(
 
     if market == "egx" and source == "local":
         results = search_symbols(q=q_raw, country=country, exchange=exchange, limit=limit)
+        results = [corrected for item in results
+                   if (corrected := _verified_symbol_search_item(item, market)) is not None]
         return JSONResponse({"results": results}, headers=resp_headers)
 
     all_items = _load_market_symbols_dataset(market, country, norm_ex)
     if not all_items and market == "egx":
         results = search_symbols(q=q_raw, country=country, exchange=exchange, limit=limit)
+        results = [corrected for item in results
+                   if (corrected := _verified_symbol_search_item(item, market)) is not None]
         return JSONResponse({"results": results}, headers=resp_headers)
 
     target_exchange = (
@@ -566,7 +591,10 @@ async def api_symbols_search(
     allowed_exs = _MARKET_ALLOWED_EXCHANGES.get(market)
 
     ranked: List[Tuple[int, str, Dict[str, Any]]] = []
-    for item in all_items:
+    for raw_item in all_items:
+        item = _verified_symbol_search_item(raw_item, market)
+        if item is None:
+            continue
         raw_sym = str(item.get("Symbol") or item.get("symbol") or item.get("Code") or "")
         if not raw_sym:
             continue

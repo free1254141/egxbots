@@ -515,7 +515,10 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "عقارات"
     },
     "ELNA": {
-        "name_ar": "النصر للملابس كابو",
+        "name_ar": "النصر لتصنيع الحاصلات الزراعية",
+        "verified_isin": "EGS300L1C011",
+        "trading_currency": "EGP",
+        "verified_name_source": "https://beta.egx.com.eg/ar/news/296313",
         "name_en": "El Nasr for Manufacturing Agricultural Crops",
         "sector": "سوق الأسهم المصرية"
     },
@@ -670,8 +673,12 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "سوق الأسهم المصرية"
     },
     "GTEX": {
-        "name_ar": "جيتكس للأثاث",
-        "name_en": "GTEX",
+        "name_ar": "جيتكس للاستثمارات التجارية والصناعية",
+        "name_en": "G-TEX for Commercial and Industrial Investments S.A.E",
+        "verified_isin": "EGS59U92C011",
+        "trading_currency": "USD",
+        "verified_name_source": "https://beta.egx.com.eg/ar/media-center?tab=financials",
+        "valuation_basis": "unverified_mixed_units",
         "sector": "سوق الأسهم المصرية"
     },
     "GTHE": {
@@ -1395,3 +1402,13 @@ CANONICAL_EGX_STOCK_NAMES: Dict[str, Dict[str, str]] = {
         "sector": "عقارات"
     }
 }
+
+def verified_egx_identity(symbol: str, market: str = "EGX") -> Dict[str, str]:
+    """Official identity corrections, scoped to EGX, never a cross-market alias."""
+    if str(market or "").strip().upper() not in ("EGX", "EGYPT"):
+        return {}
+    key = str(symbol or "").strip().upper()
+    if key.endswith((".EGX", ".CA")):
+        key = key.rsplit(".", 1)[0]
+    item = CANONICAL_EGX_STOCK_NAMES.get(key, {})
+    return item if item.get("verified_isin") else {}

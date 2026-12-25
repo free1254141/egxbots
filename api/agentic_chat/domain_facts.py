@@ -14,6 +14,7 @@ Shared, pure, zero-I/O helpers eliminating recurring cross-module drift:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -22,9 +23,50 @@ def _to_float(val: Any) -> Optional[float]:
         return None
     try:
         num = float(val)
-        return num if num == num else None  # guard NaN
+        return num if math.isfinite(num) else None
     except (TypeError, ValueError):
         return None
+
+
+def profitability_basis(net_income: Any, revenue: Any, eps: Any, margin_pct: Any) -> Dict[str, Any]:
+    """Report contradictory provider facts without asserting a common reporting period."""
+    ni, rev, eps_f, margin = map(_to_float, (net_income, revenue, eps, margin_pct))
+    implied = ni / rev * 100 if ni is not None and rev is not None and rev > 0 else None
+    conflicts = []
+    if ni is not None and eps_f is not None and ni * eps_f < 0:
+        conflicts.append("net_income_vs_eps")
+    if implied is not None and margin is not None and abs(implied - margin) > 2:
+        conflicts.append("net_income_revenue_vs_reported_margin")
+    return {
+        "implied_net_margin_pct": round(implied, 4) if implied is not None else None,
+        "conflicts": conflicts,
+        "status": "conflicting" if conflicts else "no_detected_conflict",
+        "note_ar": (
+            "صافي الربح والإيرادات يعطيان هامشاً حسابياً مختلفاً عن الهامش المعلن أو إشارة EPS. "
+            "الفترات وأساس القوائم غير مؤكدة؛ اعرض القيم منفصلة ولا تجزم بربحية أو خسارة الشركة حالياً."
+            if conflicts else None
+        ),
+    }
+
+
+def long_trade_math(entry: Any, target: Any, stop: Any) -> Dict[str, Any]:
+    """Long scenario arithmetic, explicitly tied to entry rather than support."""
+    e, t, s = map(_to_float, (entry, target, stop))
+    if e is None or t is None or s is None or not (0 < s < e < t):
+        return {"status": "invalid", "reason": "requires_0_lt_stop_lt_entry_lt_target"}
+    return {"status": "success", "entry": e, "target": t, "stop": s,
+            "risk_pct": round((e-s)/e*100, 2), "reward_pct": round((t-e)/e*100, 2),
+            "reward_to_risk": round((t-e)/(e-s), 2)}
+
+
+def cash_target_amount(equity: Any, cash: Any, percentage: Any) -> Dict[str, Any]:
+    e, c, p = map(_to_float, (equity, cash, percentage))
+    if e is None or c is None or p is None or e <= 0 or c < 0 or not 0 <= p <= 100:
+        return {"status": "invalid"}
+    target = round(e*p/100, 2)
+    return {"status": "success", "equity": e, "cash": c, "target_pct": p,
+            "target_cash": target, "additional_cash_required": round(max(0, target-c),2),
+            "indicative_only": True}
 
 
 @dataclass(frozen=True)
@@ -41,6 +83,8 @@ def classify_company_profitability(
     eps: Any = None,
     net_income: Any = None,
     roe: Any = None,
+    revenue: Any = None,
+    margin_pct: Any = None,
 ) -> ProfitabilityClassification:
     """
     Distinguish genuinely loss-making companies (EPS < 0 or net_income < 0) from
@@ -58,6 +102,15 @@ def classify_company_profitability(
     )
     is_low_score = bool(fs_f is not None and fs_f < 40.0)
     is_profitable_low_score = bool((not is_loss_making) and is_low_score)
+
+    basis = profitability_basis(net_income, revenue, eps, margin_pct)
+    if basis["conflicts"]:
+        return ProfitabilityClassification(
+            is_loss_making=is_loss_making, is_low_score=is_low_score,
+            is_profitable_low_score=False,
+            label_ar="بيانات ربحية غير متسقة — لا يمكن الجزم",
+            automation_badge_ar=basis["note_ar"],
+        )
 
     if is_loss_making:
         fs_txt = f"{fs_f:.1f}/100" if fs_f is not None else "ضعيف"
