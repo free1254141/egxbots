@@ -990,6 +990,8 @@ def _collect_structured_outputs(
         return
     if result.get("screen_kind") == "moving_average_fundamental_screen" and isinstance(result.get("matches"), list):
         tables_data.extend(result["matches"])
+        if visuals_data is not None:
+            visuals_data["market_sma_screen"] = result
     elif "stocks" in result and isinstance(result["stocks"], list):
         tables_data.extend(result["stocks"])
     elif "accumulation_stocks" in result and isinstance(result["accumulation_stocks"], list):
@@ -4710,7 +4712,19 @@ async def _run_agentic_chat_stream_impl(
         quote_days = {quote["session_date"] for quote in stock_quotes}
         common_quote_day = next(iter(quote_days)) if len(quote_days) == 1 else None
 
-        if len(stocks_with_symbol) >= 2:
+        screen = visuals_data.get("market_sma_screen")
+        if isinstance(screen, dict):
+            excel_tables.append({
+                "id": f"market_sma_{int(time.time())}",
+                "title": f"فلتر الشركات تحت متوسط {screen.get('sessions')} جلسة",
+                "headers": ["الرمز", "الشركة", "الإغلاق", "العملة", "المتوسط الحسابي", "الفارق %", "القوة المالية"],
+                "rows": [[r.get("symbol"), r.get("name"), r.get("close"), r.get("currency"),
+                          r.get("sma"), r.get("gap_pct"), r.get("financial_score")]
+                         for r in screen.get("matches", [])],
+                "source": (screen.get("index_membership") or {}).get("source_url") or "EGX BOTS",
+                "data_time": screen.get("as_of"),
+            })
+        elif len(stocks_with_symbol) >= 2:
             visuals_data["comparison"] = [
                 {
                     "symbol": s.get("symbol"),

@@ -19,3 +19,5 @@ Local runtime with live model/data replayed the four original messages in one hi
 Production acceptance and revision results are appended after deployment. Additional task-resolution inference adds latency and tokens to follow-up turns; no performance saving is claimed.
 
 Offline acceptance: complete invariant gate PASS, 488 tests, 64 compiled files, 32 HF import modules. Four additional official-source/authorization regressions passed.
+
+Production replay on HF cc65e1ec completed all four original turns in one session, retaining 38 market matches then 10 official EGX30 matches. Added an exportable SMA table to the same result, preserving currencies and official provenance. Table-focused regression run passed 49 tests and the complete 488-test invariant gate passed again.

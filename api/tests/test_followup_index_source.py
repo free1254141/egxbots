@@ -25,3 +25,13 @@ def test_context_resolution_never_grants_portfolio_write_authority(monkeypatch):
     result = tools_execution._sync_manage_portfolio('synthetic-user', 'buy', symbol='COMI', quantity=2, price=100)
     assert result['status'] == 'blocked'
     assert result['requires_confirmation'] is True
+
+def test_screen_table_retains_sma_and_official_provenance():
+    from api.agentic_chat.pipeline import _collect_structured_outputs
+    payload = {'screen_kind':'moving_average_fundamental_screen','matches':[{'symbol':'COMI','sma':10,'currency':'EGP'}],
+               'index_membership':{'source_url':module.PAGE}}
+    tables, visuals = [], {}
+    _collect_structured_outputs(payload,tables,[],visuals)
+    assert visuals['market_sma_screen'] is payload
+    assert tables[0]['sma']==10
+    assert visuals['market_sma_screen']['index_membership']['source_url']==module.PAGE
