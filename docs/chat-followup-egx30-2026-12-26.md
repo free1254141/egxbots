@@ -21,3 +21,5 @@ Production acceptance and revision results are appended after deployment. Additi
 Offline acceptance: complete invariant gate PASS, 488 tests, 64 compiled files, 32 HF import modules. Four additional official-source/authorization regressions passed.
 
 Production replay on HF cc65e1ec completed all four original turns in one session, retaining 38 market matches then 10 official EGX30 matches. Added an exportable SMA table to the same result, preserving currencies and official provenance. Table-focused regression run passed 49 tests and the complete 488-test invariant gate passed again.
+
+Final production acceptance completed on HF 37666f61e91e2a6c98c497ede0ad895bd9600bbd, code commit 91d6ac8b. All four original messages completed in one session. Both EGX30 follow-ups returned an exportable table with exactly 10 rows and the official EGX constituent page as source. The date-only turn retained the 25-session screen and 38 market matches. HF reached RUNNING and health returned HTTP 200. Current membership, dated fundamentals and incomplete market coverage remain explicitly described in the result.
