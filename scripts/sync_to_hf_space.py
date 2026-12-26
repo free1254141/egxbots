@@ -14,6 +14,8 @@ from huggingface_hub import HfApi, CommitOperationAdd
 load_dotenv(".env")
 
 FILES_TO_SYNC = [
+    "api/agentic_chat/session_screen.py",
+    "api/agentic_chat/index_constituents.py",
     "api/_vendor/tradingview_screener/__init__.py",
     "api/_vendor/tradingview_screener/_license.py",
     "api/_vendor/tradingview_screener/column.py",

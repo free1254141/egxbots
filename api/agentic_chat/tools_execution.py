@@ -31,7 +31,7 @@ from api.stock_aliases import (
     resolve_stock_symbol,
 )
 from api.sharia_stocks import SHARIA_SET, is_sharia_compliant
-from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES, verified_egx_identity
+from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
 from api.agentic_chat.intraday_volume import get_exchange_session_state, resolve_intraday_r_vol
 from api.agentic_chat.deterministic_calc import (
     determine_rsi_label,
@@ -2557,10 +2557,6 @@ def _extract_rich_fundamentals(
         symbol=eff_sym,
         market=market,
     )
-    if fd.get("valuation_basis_unverified"):
-        return {"valuation_quality": "unavailable",
-                "financials_currency_note_ar": "عملة تداول السهم بالدولار؛ وحدات البنود المالية للسهم غير متحققة، فلا قيمة عادلة أو تقدير EPS من هذه البيانات.",
-                **{k: fd[k] for k in ("sector", "industry") if fd.get(k)}}
     pick = lambda *ks: next((fd.get(k) for k in ks if fd.get(k) is not None and fd.get(k) != ""), None)
     raw = {
         "pe_ratio": _safe_float(pick("peRatio", "pe_ratio", "trailing_pe")),
@@ -2807,16 +2803,13 @@ def _compute_fundamental_fair_value(
         "sector_median_pb": res.get("sectorMedianPb"),
         "valuation_eps": res.get("valuation_eps"),
     }
-    if res.get("valuation_basis_unverified"):
-        extra["valuation_basis_unverified"] = True
-        extra["financials_currency_note_ar"] = "وحدات القوائم المالية غير متحققة؛ لم تُحوّل أو تُحتسب قيمة عادلة."
     if res.get("isLossMaking"):
         extra["is_loss_making"] = True
     if res.get("lossMakingDiscountApplied"):
         extra["loss_making_discount_applied"] = True
     if res.get("peRatio") is not None:
         extra["pe_ratio"] = res["peRatio"]
-    if isinstance(fd, dict) and not res.get("valuation_basis_unverified"):
+    if isinstance(fd, dict):
         vendor_pe = _safe_float(fd.get("peRatio", fd.get("pe_ratio")))
         if vendor_pe is not None:
             extra["pe_ratio_reported"] = vendor_pe
@@ -2896,10 +2889,6 @@ def _get_market_stocks_catalog(exchange: str = "EGX") -> List[Dict[str, str]]:
             for r in rows
             if r.get("symbol")
         ]
-        for item in cleaned:
-            identity = verified_egx_identity(item["symbol"], exch)
-            if identity:
-                item.update(name_ar=identity["name_ar"], name=identity["name_en"])
         with _CATALOG_CACHE_LOCK:
             _CATALOG_CACHE[exch] = (now, cleaned)
         return cleaned
@@ -2985,9 +2974,6 @@ def _resolve_symbol_display_names(symbol: str, exchange: str = "EGX") -> Tuple[s
     if not sym or sym in _NON_TICKER_LABELS:
         return ("", "")
     exch = _normalize_market_code(exchange)
-    identity = verified_egx_identity(sym, exch)
-    if identity:
-        return identity["name_ar"], identity["name_en"]
     catalog = _get_market_stocks_catalog(exch)
     item: Optional[Dict[str, str]] = None
     if catalog:
@@ -3049,13 +3035,6 @@ def _enrich_tool_result_identities(res: Any, default_market: Optional[str] = Non
                 cur_en = str(node.get("name") or "").strip()
                 need_ar = not cur_ar or cur_ar.upper() == sym
                 need_en = not cur_en or cur_en.upper() == sym
-                identity = verified_egx_identity(sym, row_exch)
-                if identity:
-                    node["name_ar"] = identity["name_ar"]
-                    node["name"] = identity["name_en"]
-                    node["isin"] = identity["verified_isin"]
-                    node["identity_source"] = identity["verified_name_source"]
-                    need_ar = need_en = False
                 if need_ar or need_en:
                     res_ar, res_en = _resolve_symbol_display_names(sym, row_exch)
                     if need_ar and res_ar:
@@ -3254,23 +3233,6 @@ def _egx_quote_metadata(quote: Optional[Dict[str, Any]], session: Dict[str, Any]
     }
 
 
-def _fast_signal_entry_label(item: Dict[str, Any]) -> str:
-    """Describe evidence in the ledger without changing strategy/trade state."""
-    if item.get("entry_state") == "pending_observation":
-        return "pending_post_publication_observation"
-    if (item.get("entry_state") == "reference_eligible"
-        and item.get("entry_evidence") == "post_publication_provider_quote_not_actual_fill"
-        and _safe_price(item.get("entry_observation_price"))):
-        try:
-            observed = datetime.fromisoformat(str(item.get("entry_observed_at") or ""))
-            published = datetime.fromisoformat(str(item.get("delivered_at") or ""))
-            if observed.tzinfo and published.tzinfo and observed > published:
-                return "provider_quote_after_publication_not_broker_fill"
-        except ValueError:
-            pass
-    return "legacy_entry_unverified"
-
-
 def _egx_strategy_context(sb, symbols=None, sharia_only=False, only_timeframe=None, read_rows=None):
     """Read only current signals, never infer open status from a Telegram receipt."""
     if not _ALLOW_RECOMMENDATIONS_CTX.get():
@@ -3301,23 +3263,12 @@ def _egx_strategy_context(sb, symbols=None, sharia_only=False, only_timeframe=No
                     continue
                 row = dict(
                     {k: item[k] for k in ("entry_date", "entry_time", "updated_at", "scanner_type",
-                     "entry_price", "target_1", "target_2", "target_price", "stop_loss") if k in item},
+                     "entry_price", "target_1", "target_2", "target_price", "stop_loss", "t1_reached") if k in item},
                     symbol=sym, timeframe=label, status="active",
                     holding_window_min_sessions=1 if label == "لحظية" else 2,
                     holding_window_max_sessions=3 if label == "لحظية" else 5,
                     same_session_exit_verified=False,
-                    broker_fill_verified=False,
                 )
-                if label == "لحظية":
-                    evidence = _fast_signal_entry_label(item)
-                    row.update(entry_evidence_status=evidence,
-                               price_as_of=item.get("price_as_of"), published_at=item.get("delivered_at"),
-                               t1_observation_status=(
-                                   "recorded_by_model_not_broker_fill"
-                                   if item.get("t1_reached") is True and evidence == "provider_quote_after_publication_not_broker_fill"
-                                   else "legacy_flag_unconfirmed" if item.get("t1_reached") is True
-                                   else "not_confirmed"
-                               ))
                 entry = _safe_price(row.get("entry_price"))
                 if entry is not None and entry > 0:
                     for field in ("target_1", "target_2", "target_price", "stop_loss"):
@@ -3328,7 +3279,7 @@ def _egx_strategy_context(sb, symbols=None, sharia_only=False, only_timeframe=No
         except Exception:
             missing.append(label)
     return {"strategy_signals": signals, "unavailable_strategies": missing,
-            "strategy_note_ar": "اذكر الإشارة النشطة وتوقيتها وإطارها عند تحليل السهم وفسّر اختلافها عن الاتجاه العام. إشارة الارتداد ليست إثبات تجميع. التوصيات التقليدية وحصيلة عددها منفصلة عن هذه الإشارات. إطار 1–3 جلسات لا يثبت خروج T+0 في الجلسة نفسها؛ إشارة 2–5 جلسات منفصلة. الهدف والوقف المنشوران ليسا خطة جديدة بنسبة يحددها المستخدم. لا تنفِ إشارة عند تعذر المصدر. الحالة نشطة في الدفتر وليست إثبات تنفيذ أو هدف، والسعر مرجعي."}
+            "strategy_note_ar": "اذكر الإشارة النشطة وتوقيتها وإطارها عند تحليل السهم وفسّر اختلافها عن الاتجاه العام. إشارة الارتداد ليست إثبات تجميع. التوصيات التقليدية وحصيلة عددها منفصلة عن هذه الإشارات. إطار 1–3 جلسات لا يثبت خروج T+0 في الجلسة نفسها؛ إشارة 2–5 جلسات منفصلة. الهدف والوقف المنشوران ليسا خطة جديدة بنسبة يحددها المستخدم. لا تنفِ إشارة عند تعذر المصدر."}
 
 
 def _signals_for_stock(context, sym):
@@ -3490,14 +3441,11 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
             meta_row = stocks_meta_map.get(sym, {})
             canon_row = CANONICAL_EGX_STOCK_NAMES.get(sym) or {}
             raw_db_ar = meta_row.get("name_ar")
-            identity = verified_egx_identity(sym, "EGX")
-            if identity:
-                stock_name_ar = identity["name_ar"]
-            elif sym == "MCQE" and (not raw_db_ar or "مكادي" in str(raw_db_ar)):
+            if sym == "MCQE" and (not raw_db_ar or "مكادي" in str(raw_db_ar)):
                 stock_name_ar = canon_row.get("name_ar") or _alias_name_for_symbol(sym, market="EGX")
             else:
                 stock_name_ar = raw_db_ar or canon_row.get("name_ar") or _alias_name_for_symbol(sym, market="EGX")
-            stock_name_en = identity.get("name_en") or meta_row.get("name") or canon_row.get("name_en") or sym
+            stock_name_en = meta_row.get("name") or canon_row.get("name_en") or sym
 
             if stock_name_ar:
                 stock_name_ar = stock_name_ar.split(",")[0].strip()
@@ -4526,7 +4474,7 @@ def _sync_get_stock_levels_for_market(
 
         f_row = fund_lv_by_sym.get(sym) or {}
         f_score = _safe_float(f_row.get("fund_score"))
-        norm_fd, _ = _normalize_split_adjusted_fundamentals(f_row.get("data"), close, split_factor=split_factor, symbol=sym, market="EGX")
+        norm_fd, _ = _normalize_split_adjusted_fundamentals(f_row.get("data"), close, split_factor=split_factor)
         f_eps = _safe_float(norm_fd.get("eps") if norm_fd.get("eps") is not None else norm_fd.get("trailing_eps"), 4)
         f_ni = _safe_float(norm_fd.get("netIncome") if norm_fd.get("netIncome") is not None else norm_fd.get("net_income"), 2)
         f_bvps = _safe_float(norm_fd.get("bookValuePerShare") if norm_fd.get("bookValuePerShare") is not None else norm_fd.get("bvps"), 4)
@@ -5117,7 +5065,7 @@ def _sync_get_recommendations(
             "count": min(len(rows), limit_n), "open_count": len(rows), "closed_count": 0,
             "strategy_note_ar": (
                 "مصدر الإشارات اللحظية غير متاح؛ لا تستنتج عدم وجود إشارات."
-                if unavailable else "هذه سجلات إشارات منشورة حالتها مفتوحة في الدفتر؛ السعر مرجعي، والتحقق وحالة التنفيذ يحددهما دليل كل سجل."
+                if unavailable else "هذه إشارات لحظية منشورة وما زالت نشطة وليست مسحًا أو أسعارًا لحظية."
                 if rows else "لا توجد إشارات لحظية منشورة ونشطة تطابق الطلب في المصدر المتاح. لا تستبدلها بنتائج مسح."
             ),
         }
@@ -8535,7 +8483,7 @@ def _build_portfolio_view_payload(
         )
         f_row = fund_map.get((mkt, s)) or fund_map.get((mkt, norm_s)) or {}
         f_score = _safe_float(f_row.get("fund_score"))
-        norm_fd, _ = _normalize_split_adjusted_fundamentals(f_row.get("data"), last_price, split_factor=sp_factor, symbol=norm_s or s, market=mkt)
+        norm_fd, _ = _normalize_split_adjusted_fundamentals(f_row.get("data"), last_price, split_factor=sp_factor)
         f_eps = _safe_float(norm_fd.get("eps") if norm_fd.get("eps") is not None else norm_fd.get("trailing_eps"), 4)
         f_ni = _safe_float(norm_fd.get("netIncome") if norm_fd.get("netIncome") is not None else norm_fd.get("net_income"), 2)
         f_bvps = _safe_float(norm_fd.get("bookValuePerShare") if norm_fd.get("bookValuePerShare") is not None else norm_fd.get("bvps"), 4)
@@ -9458,9 +9406,6 @@ def _atomic_egx_portfolio_compound(
     sb: Any, user_id: str, legs: List[Dict[str, Any]], request_context: Dict[str, str],
 ) -> Dict[str, Any]:
     """Record every buy/sell leg in one DB transaction (all or nothing)."""
-    if any(_currency_for_symbol(leg.get("symbol"), "EGX") != "ج.م" for leg in legs):
-        return {"status": "needs_clarification", "operation": "compound",
-                "message": "عملية مركبة بالدولار غير متاحة من رصيد جنيه؛ لم تتغير المحفظة."}
     token = request_context.get("access_token") or ""
     message_id = request_context.get("client_message_id") or ""
     if request_context.get("user_id") != user_id or not token or not message_id:
@@ -9573,6 +9518,7 @@ def _sync_manage_portfolio(
     telegram_user_id: Optional[int] = None,
     deduct_from_cash: bool = False,
     legs: Optional[List[Dict[str, Any]]] = None,
+    portfolio_mutation_authorized: bool = False,
 ) -> Dict[str, Any]:
     """
     Secure portfolio management backed by Supabase `positions` + `profiles.cash_balance`
@@ -9592,8 +9538,23 @@ def _sync_manage_portfolio(
             ),
         }
 
-    sb = _get_sb()
     op = (operation or "view").lower().strip()
+
+    if op not in ("view", "get") and not portfolio_mutation_authorized:
+        if effective_tg_id is None and not user_id:
+            return {
+                "status": "error",
+                "message": "يلزم تسجيل الدخول إلى حسابك على الموقع لإدارة محفظتك الشخصية.",
+                "requires_login": True,
+            }
+        return {
+            "status": "blocked",
+            "requires_confirmation": True,
+            "operation": op,
+            "message": "يلزم تأكيد المستخدم لتسجيل أي تغيير في المحفظة أو رصيد الكاش.",
+        }
+
+    sb = _get_sb()
 
     if effective_tg_id is not None:
         return _manage_tg_json_portfolio(
@@ -9824,6 +9785,12 @@ def _sync_manage_portfolio(
     curr_lbl = _currency_for_symbol(clean_sym, sym_mkt)
     if not clean_sym:
         return {"status": "error", "message": "رمز السهم مطلوب لإجراء تعديل المحفظة."}
+
+    # A signed chat confirmation must never fall through to a non-atomic ledger path.
+    signed_ctx = _PORTFOLIO_TRANSACTION_CTX.get() or {}
+    if str(signed_ctx.get("client_message_id") or "").startswith("artoro-confirm:"):
+        if sym_mkt != "EGX" or curr_lbl != "ج.م" or op not in ("add", "buy", "sell") or (op in ("add", "buy") and not deduct_from_cash):
+            return {"status": "blocked", "operation": op, "symbol": clean_sym, "error_code": "portfolio_write_requires_authenticated_form", "message": "لم أغيّر المحفظة؛ هذه العملية تحتاج نموذج المحفظة الموثق ولا يمكن تسجيلها بأمان من الشات."}
 
     try:
         res = (
@@ -10162,8 +10129,6 @@ def _sync_manage_portfolio(
     except Exception as e:
         logger.exception("manage_portfolio update failed")
         return {"status": "error", "message": "تعذر تحديث المحفظة؛ لم يتأكد التعديل، راجع مراكزك في البروفايل ثم أعد المحاولة."}
-
-
 async def execute_manage_portfolio(
     user_id: Optional[str],
     operation: str,
@@ -10175,6 +10140,7 @@ async def execute_manage_portfolio(
     telegram_user_id: Optional[int] = None,
     deduct_from_cash: bool = False,
     legs: Optional[List[Dict[str, Any]]] = None,
+    portfolio_mutation_authorized: bool = False,
 ) -> Dict[str, Any]:
     effective_tg_id = telegram_user_id if telegram_user_id is not None else _TG_PORTFOLIO_CTX.get()
     return await asyncio.to_thread(
@@ -10189,9 +10155,8 @@ async def execute_manage_portfolio(
         effective_tg_id,
         bool(deduct_from_cash),
         legs,
+        bool(portfolio_mutation_authorized),
     )
-
-
 # ---------------------------------------------------------------------------
 # Tool: optimize_portfolio (Operations Research Quantitative Allocator)
 # ---------------------------------------------------------------------------
@@ -11055,50 +11020,53 @@ def _sync_manage_automations(
     # subscription) and must actually update every active automation.
     if op in {"disable_all", "stop_all"} or (op == "toggle" and not automation_id and is_active is False):
         try:
-            res = (
+            targets = (
                 sb.from_("scheduled_chat_automations")
-                .update({"is_active": False})
+                .select("id,name,scheduled_time,last_status")
                 .eq("user_id", user_id)
                 .eq("is_active", True)
-                .select("id,name,scheduled_time")
-                .execute()
-            )
-            rows = res.data or []
-            remaining = (
-                sb.from_("scheduled_chat_automations")
-                .select("id")
-                .eq("user_id", user_id)
-                .eq("is_active", True)
-                .limit(6)
                 .execute()
             ).data or []
+            target_ids = [row.get("id") for row in targets if row.get("id") is not None]
+            if target_ids:
+                (sb.from_("scheduled_chat_automations").update({"is_active": False})
+                 .eq("user_id", user_id).eq("is_active", True).execute())
+            remaining = (sb.from_("scheduled_chat_automations").select("id")
+                         .eq("user_id", user_id).eq("is_active", True).limit(6).execute()).data or []
             if remaining:
-                return {
-                    "status": "error", "operation": "disable_all",
-                    "disabled_count": len(rows), "remaining_active_count": len(remaining),
-                    "message": "تعذر تأكيد إيقاف كل المهام المجدولة؛ توجد مهام نشطة متبقية. لم أؤكد اكتمال الإيقاف.",
-                }
+                return {"status": "error", "operation": "disable_all", "disabled_count": 0,
+                        "remaining_active_count": len(remaining),
+                        "message": "تعذر تأكيد إيقاف كل المهام المجدولة؛ توجد مهام نشطة متبقية. لم أؤكد اكتمال الإيقاف."}
+            verified_rows = []
+            if target_ids:
+                verified_rows = (sb.from_("scheduled_chat_automations")
+                    .select("id,name,scheduled_time,last_status").eq("user_id", user_id)
+                    .eq("is_active", False).in_("id", target_ids).execute()).data or []
+            verified_ids = {row.get("id") for row in verified_rows}
+            if verified_ids != set(target_ids):
+                return {"status": "error", "operation": "disable_all", "disabled_count": len(verified_ids),
+                        "target_count": len(target_ids), "remaining_active_count": 0,
+                        "message": "تعذر التحقق من حالة كل المهام التي كان مطلوباً إيقافها؛ لم أؤكد اكتمال الإيقاف."}
             try:
                 from api.scheduled_automations_worker import sync_automations_cache
                 threading.Thread(target=sync_automations_cache, daemon=True).start()
             except Exception:
                 pass
-            names = [str(r.get("name") or "") for r in rows if r.get("name")]
-            if rows:
-                detail = f" ({'، '.join(names[:5])})" if names else ""
-                message = f"تم إيقاف {len(rows)} مهمة مجدولة{detail}. مش هتوصلك رسائل أوتوماتيك تانية، ولو حبيت ترجع تفعّلها اطلب مني."
-            else:
-                message = "مفيش مهام مجدولة نشطة عندك دلوقتي، فمش بيتبعتلك أي رسائل أوتوماتيك."
-            return {
-                "status": "success",
-                "operation": "disable_all",
-                "disabled_count": len(rows),
-                "disabled_names": names,
-                "skip_followup_list": True,
-                "message": message,
-            }
+            names = [str(row.get("name") or "") for row in verified_rows if row.get("name")]
+            in_flight = [row for row in verified_rows if str(row.get("last_status") or "").lower() == "running"]
+            in_flight_names = [str(row.get("name") or "") for row in in_flight if row.get("name")]
+            detail = f" ({'، '.join(names[:5])})" if names else ""
+            message = f"تم تعطيل {len(verified_rows)} مهمة مجدولة{detail}. لن يبدأ تشغيل جديد."
+            if in_flight:
+                message += (f" كان هناك {len(in_flight)} تشغيل جارٍ عند التعطيل؛ يعيد العامل فحص الحالة قبل الإرسال، "
+                            "لكن أي طلب إرسال وصل لتيليجرام قبل إيقافه قد يكتمل.")
+            if not verified_rows:
+                message = "لا توجد مهام مجدولة نشطة لتعطيلها الآن."
+            return {"status": "success", "operation": "disable_all", "disabled_count": len(verified_rows),
+                    "disabled_names": names, "in_flight_count": len(in_flight), "in_flight_names": in_flight_names,
+                    "skip_followup_list": True, "message": message}
         except Exception as e:
-            return {"status": "error", "message": f"تعذر إيقاف المهام المجدولة: {str(e)}"}
+            return {"status": "error", "operation": "disable_all", "message": f"تعذر إيقاف المهام المجدولة: {str(e)}"}
 
     # Verify Chat Pro subscription (Full Pro or AI Chat Only — excludes vip_only) & Telegram link
     is_pro = False
@@ -11815,88 +11783,114 @@ def _daily_swing_ote(bars: Dict[str, Tuple[float, float, Optional[float]]]) -> O
     }
 
 
+def _price_history_arg_error(message: str) -> Dict[str, Any]:
+    return {"status": "error", "error_code": "read_invalid_history_args", "message": message}
+
+
+def _sync_last_sessions_history(arguments: Dict[str, Any], symbols: list[str]) -> Dict[str, Any]:
+    from api.agentic_chat.session_screen import (
+        bounded_count, session_days, validated_closes, average_row,
+    )
+    try:
+        n = bounded_count(arguments.get("last_sessions"), 1, 250)
+        if arguments.get("start_date"):
+            raise ValueError("start_date is mutually exclusive with last_sessions")
+        market = _normalize_market_code(arguments.get("market") or get_active_market_context())
+        days = session_days(market, n, arguments.get("end_date") or None)
+    except (ValueError, TypeError):
+        return _price_history_arg_error(
+            "لمتوسط آخر N جلسة: حدد عدد الجلسات كرقم صحيح من 1 إلى 250 دون تاريخ بداية؛ تاريخ النهاية اختياري بصيغة YYYY-MM-DD."
+        )
+    sb = _get_sb() if market == "EGX" else _get_sb_for_market(market)
+    if sb is None:
+        return {"status": "no_data", "message": "مصدر الأسعار التاريخية لهذا السوق غير متاح.",
+                "market": market, "history": []}
+    history = []
+    for symbol in symbols:
+        # One bounded read per named symbol, no raw candles returned to the model.
+        query = (sb.from_("stock_prices").select("symbol,exchange,date,close,volume,updated_at")
+                 .eq("symbol", symbol).eq("exchange", market).gte("date", days[0])
+                 .lte("date", days[-1]).order("date", desc=False).limit(n + 10))
+        rows = query.execute().data or []
+        bars, ambiguous = validated_closes(rows, market, days, allowed={symbol})
+        observations = bars.get(symbol, {}) if symbol not in ambiguous and len(rows) < n + 10 else {}
+        history.append(average_row(symbol, observations, days, market))
+    complete = sum(row["status"] == "success" for row in history)
+    return {"status": "success" if complete == len(history) else "partial" if complete else "no_data",
+            "market": market, "start_date": days[0], "end_date": days[-1],
+            "last_sessions": n, "required_sessions": n, "complete_symbols": complete,
+            "average_type": "SMA_daily_stored_raw_positive_volume_post_close",
+            "history": history}
+
+
+def _sync_market_sma_screen(arguments: Dict[str, Any]) -> Dict[str, Any]:
+    from api.agentic_chat.session_screen import ScreenArgumentError, screen_market_stocks
+    market = _normalize_market_code(arguments.get("market") or get_active_market_context())
+    sb = _get_sb() if market == "EGX" else _get_sb_for_market(market)
+    if sb is None:
+        return {"status": "no_data", "market": market, "matches": [],
+                "message": "مصدر بيانات السوق المطلوب غير متاح."}
+    try:
+        result = screen_market_stocks(
+            sb, market, sessions=arguments.get("moving_average_sessions", 25),
+            start_date=arguments.get("start_date"), end_date=arguments.get("end_date"),
+            min_score=arguments.get("financial_score_min", 80), limit=100 if arguments.get("index") else arguments.get("limit", 100),
+        )
+        if arguments.get("index"):
+            if market != "EGX" or arguments["index"] != "EGX30":
+                return {"status": "error", "message": "Unsupported index market"}
+            try:
+                from api.agentic_chat.index_constituents import restrict_screen
+                result = restrict_screen(result)
+            except (ValueError, httpx.HTTPError) as exc:
+                return {"status": "error", "message": "Official EGX30 membership could not be verified; do not infer a list.", "matches": []}
+        return result
+    except ScreenArgumentError:
+        return _price_history_arg_error(
+            "حدد سوقاً مدعوماً وعدد جلسات صحيحاً من 2 إلى 250، وتقييماً مالياً من 0 إلى 100."
+        )
+
+
 def _sync_get_price_history(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Bounded daily OHLC range, with explicit coverage and missing symbols."""
-    from datetime import date, timedelta
+    from datetime import date
 
     raw_symbols = arguments.get("symbols") or []
+    if not isinstance(raw_symbols, list):
+        return _price_history_arg_error("حدد قائمة رموز الأسهم المطلوبة.")
     symbols = list(dict.fromkeys(str(s).strip().upper() for s in raw_symbols if str(s).strip()))
     if not symbols or len(symbols) > 30:
-        return {"status": "error", "message": "حدد من سهم إلى 30 سهماً للفترة المطلوبة."}
-    market = _normalize_market_code(arguments.get("market") or "EGX")
-    state = get_exchange_session_state(market)
-    latest_n = arguments.get("last_sessions")
-    if latest_n is not None and (type(latest_n) is not int or not 1 <= latest_n <= 250):
-        return {"status": "error", "message": "عدد الجلسات يجب أن يكون عدداً صحيحاً بين 1 و250."}
-    if latest_n is not None and arguments.get("start_date"):
-        return {"status": "error", "message": "استخدم عدد الجلسات أو تاريخ بداية ونهاية، وليس الاثنين معاً."}
+        return _price_history_arg_error("حدد من سهم إلى 30 سهماً للفترة المطلوبة.")
+    if arguments.get("last_sessions") is not None:
+        return _sync_last_sessions_history(arguments, symbols)
     try:
-        end = date.fromisoformat(str(arguments.get("end_date") or (state["today_str"] if latest_n else "")))
-        start = end - timedelta(days=366) if latest_n else date.fromisoformat(str(arguments.get("start_date") or ""))
-    except (OverflowError, ValueError):
-        return {"status": "error", "message": "التواريخ بصيغة YYYY-MM-DD، ويلزم تاريخا البداية والنهاية في وضع الفترة."}
+        from api.agentic_chat.session_screen import strict_date
+        start = strict_date(arguments.get("start_date"))
+        end = strict_date(arguments.get("end_date"))
+    except (ValueError, TypeError):
+        return _price_history_arg_error("للفترة التاريخية حدد تاريخ البداية والنهاية بصيغة YYYY-MM-DD، أو last_sessions عند طلب متوسط عدد من الجلسات.")
     if start > end or (end - start).days > 366:
-        return {"status": "error", "message": "الفترة التاريخية يجب ألا تتجاوز سنة وأن تكون البداية قبل النهاية."}
-    close_evidence = {}
-    today = date.fromisoformat(state["today_str"])
+        return _price_history_arg_error("الفترة التاريخية يجب ألا تتجاوز سنة وأن تكون البداية قبل النهاية.")
+    market = _normalize_market_code(arguments.get("market") or get_active_market_context())
     sb = _get_sb() if market == "EGX" else _get_sb_for_market(market)
     if sb is None:
         return {"status": "error", "message": "مصدر الأسعار التاريخية لهذا السوق غير متاح."}
-    if latest_n:
-        # Today's durable close must bind to the exact quote version; elapsed wall clock is not proof.
-        end = min(end, today)
-        if end == today:
-            if market == "EGX" and state.get("is_trading_day") and state.get("progress_u") == 1.0:
-                from api.recommendation_freshness import load_current_close_quote_evidence
-                close_evidence = load_current_close_quote_evidence(sb, session=state["today_str"])
-            if not close_evidence:
-                end -= timedelta(days=1)
-        start = end - timedelta(days=366)
-    start_day, end_day = start.isoformat(), end.isoformat()
     result = []
     for symbol in symbols:
-        projection = ("symbol,exchange,date,open,high,low,close,volume,updated_at" if close_evidence
-                      else "symbol,date,high,low,close,volume")
-        query = (sb.from_("stock_prices").select(projection)
-                 .eq("exchange", market).eq("symbol", symbol).gte("date", start_day)
-                 .lte("date", end_day).order("date", desc=bool(latest_n)).limit(370))
+        query = (sb.from_("stock_prices").select("symbol,date,high,low,close")
+                 .eq("symbol", symbol).gte("date", start.isoformat())
+                 .lte("date", end.isoformat()).order("date", desc=False).limit(370))
+        query = query.eq("exchange", market)
         rows = (query.execute().data or [])
         bars: Dict[str, Tuple[float, float, Optional[float]]] = {}
-        session_closes: Dict[str, Set[Optional[float]]] = {}
-        session_volume: Dict[str, Optional[float]] = {}
         for row in rows:
             if not isinstance(row, dict):
                 continue
             day = _session_day(row)
-            if not day or not start_day <= day <= end_day:
-                continue
-            if latest_n and day == state["today_str"]:
-                from api.recommendation_freshness import close_quote_health
-                if close_quote_health(row, symbol, day, close_evidence) != "verified":
-                    continue
-            # Keep quote precision for arithmetic; only the legacy range display rounds prices.
-            parse = (lambda value: _safe_float(value, 12)) if latest_n else _safe_price
-            high, low = parse(row.get("high")), parse(row.get("low"))
-            close = parse(row.get("close"))
-            valid_range = high is not None and low is not None and high >= low > 0
-            valid_close = (close if close is not None and close > 0
-                           and (not valid_range or low <= close <= high) else None)
-            if latest_n:
-                session_closes.setdefault(day, set()).add(valid_close)
-            if valid_range:
-                bars.setdefault(day, (high, low, valid_close))
-                session_volume.setdefault(day, _safe_float(row.get("volume"), 0))
-        if latest_n:
-            selected = sorted(session_closes)[-latest_n:]
-            closes = [next(iter(session_closes[d])) for d in selected if len(session_closes[d]) == 1]
-            valid = [c for c in closes if c is not None]
-            complete = len(valid) == latest_n
-            result.append({"symbol": symbol, "status": "success" if complete else "partial" if selected else "missing",
-                           "sessions": len(selected), "close_sessions": len(valid), "requested_sessions": latest_n,
-                           "first_date": selected[0] if selected else None, "last_date": selected[-1] if selected else None,
-                           "average_close": round(math.fsum(valid) / latest_n, 8) if complete else None,
-                           "currency": _reg_currency_for_symbol(symbol, market)})
-            continue
+            high, low = _safe_price(row.get("high")), _safe_price(row.get("low"))
+            close = _safe_price(row.get("close"))
+            if day and start.isoformat() <= day <= end.isoformat() and high is not None and low is not None and high >= low > 0:
+                bars.setdefault(day, (high, low, close if close and low <= close <= high else None))
         if not bars:
             result.append({"symbol": symbol, "status": "missing", "sessions": 0})
             continue
@@ -11904,6 +11898,8 @@ def _sync_get_price_history(arguments: Dict[str, Any]) -> Dict[str, Any]:
         peak_day = max(days, key=lambda day: bars[day][0])
         trough_day = min(days, key=lambda day: bars[day][1])
         high, low = bars[peak_day][0], bars[trough_day][1]
+        from api.agentic_chat.intraday_volume import get_exchange_session_state
+        state = get_exchange_session_state(market)
         # Today's OHLC can confirm neither pivot while the session is still open.
         ote = _daily_swing_ote({
             day: bar for day, bar in bars.items()
@@ -11924,19 +11920,11 @@ def _sync_get_price_history(arguments: Dict[str, Any]) -> Dict[str, Any]:
                        "lowest_price": low, "lowest_date": trough_day,
                        "high_low_range_pct": round((high - low) / high * 100, 2),
                        "max_close_drawdown_pct": round(closing_drawdown * 100, 2) if close_sessions >= 2 else None,
-                       "close_sessions": close_sessions, "ote": ote,
-                       "zero_volume_only": all(session_volume[day] == 0 for day in days),
-                       "volume_coverage_sessions": sum(session_volume[day] is not None for day in days)})
+                       "close_sessions": close_sessions, "ote": ote})
     complete = sum(row["status"] == "success" for row in result)
-    status = "success" if complete == len(result) else "partial" if any(row["sessions"] for row in result) else "no_data"
-    return {"status": status, "market": market, "start_date": start_day,
-            "end_date": end_day, "history": result, **({
-                "history_mode": "last_recorded_daily_closes",
-                "method": "arithmetic_mean_of_distinct_saved_daily_closes",
-                "source": "supabase_stock_prices",
-                "coverage_note_ar": "آخر جلسات يومية مسجلة. صف اليوم يدخل فقط بعد إثبات إغلاقه. لا متوسط كامل إن نقصت الإغلاقات أو تضاربت.",
-            } if latest_n else {})}
-
+    status = "success" if complete == len(result) else "partial" if complete else "no_data"
+    return {"status": status, "market": market, "start_date": start.isoformat(),
+            "end_date": end.isoformat(), "history": result}
 
 
 async def dispatch_tool(
@@ -11945,6 +11933,8 @@ async def dispatch_tool(
     user_id: Optional[str] = None,
     user_prompt: str = "",
     default_market: Optional[str] = None,
+    *,
+    portfolio_mutation_authorized: bool = False,
 ) -> Dict[str, Any]:
     """
     Main asynchronous dispatcher for all agentic tools.
@@ -11970,7 +11960,10 @@ async def dispatch_tool(
             )
 
         elif tool_name == "get_price_history":
-            result = await asyncio.to_thread(_sync_get_price_history, arguments)
+            result = await asyncio.to_thread(_sync_get_price_history, {**arguments, "market": arguments.get("market") or eff_default_mkt})
+
+        elif tool_name == "get_market_sma_screen":
+            result = await asyncio.to_thread(_sync_market_sma_screen, {**arguments, "market": arguments.get("market") or eff_default_mkt})
 
         elif tool_name == "get_stock":
             symbols = arguments.get("symbols") or ([arguments["symbol"]] if "symbol" in arguments else [])
@@ -12087,6 +12080,7 @@ async def dispatch_tool(
                 cash_amount=arguments.get("cash_amount"),
                 deduct_from_cash=bool(arguments.get("deduct_from_cash", False)),
                 legs=arguments.get("legs"),
+                portfolio_mutation_authorized=bool(portfolio_mutation_authorized),
             )
 
         elif tool_name == "calculate_position":

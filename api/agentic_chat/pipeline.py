@@ -5,7 +5,11 @@ Core Agentic Chat Pipeline for DeepSeek V3 with Function Calling and SSE Streami
 """
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
+import secrets
 import math
 import logging
 import os
@@ -25,6 +29,7 @@ from api.agentic_chat.tools_execution import (
     _EXT_SAUDI_MAPPINGS,
     _normalize_market_code,
     _resolve_symbol_and_market,
+    _currency_for_symbol,
     _ui_market_label,
     dispatch_tool,
     reset_active_market_context,
@@ -106,7 +111,7 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
         "For an explicit holding horizon or target percentage, verify published strategy holding window, entry/target/stop percentages. A 1–3 session intraday signal does not establish T+0 or a 2–5 session swing; a different target is not a matching setup. If the draft presents such a mismatch as qualifying, require rephrase, not fabricated trades. "
         "If comparison evidence is partial, retry appropriate read-only tools if the requested comparison needs them. Preserve grounded independent stock analysis and clearly identify missing quotes; only select an alternative if the user allows it. "
         "For a follow-up about a rotation plan, if the user asks what changed or whether concentration improved, require a current read-only optimizer result containing matched before/after weights; never infer a reduction from the stated goal. "
-        "If an average of the last N sessions is requested, require get_price_history with last_sessions=N and its average_close, actual number of closes and dated interval. "
+        "If an average of the last N sessions for specific symbols is requested, require get_price_history with last_sessions=N and its average_close, actual number of closes and dated interval. For an exchange-wide screen combining financial strength, profitability and price below the N-session average, require get_market_sma_screen with the exact N and its matched rows, counts, dates, coverage and currencies; do not request unrelated quote or fair-value tools merely because the task is a screen. "
         "Do not accept an approximate calendar range or EMA as that average. "
         "Do not confuse broker/order settlement (T+0/T+1), delivery of a scanner alert, reference entry/target, and an actual trade fill. A positive market or stock snapshot does not prove order validity, rollover, eligibility, or execution. "
         "When asked whether named candidates meet strategy gates, check for a direct supported conclusion, not a dangling heading; distinguish EGX/KING AI scores from the composite score, and no published signal from a verified gate result. "
@@ -166,9 +171,178 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
         return {"requires_tools": False, "tool_names": [], "reason": "review_unavailable"}
 
 
+def _portfolio_numeric_values_in_user_text_match(user_text: str, tool_args: Dict[str, Any]) -> bool:
+    """Require proposed transaction amounts to appear in the latest user-authored text."""
+    from decimal import Decimal, InvalidOperation
+
+    digit_map = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٬٫", "01234567890123456789,.")
+    normalized = (user_text or "").translate(digit_map)
+    numeric_fields = {"quantity", "price", "execution_price", "cash_amount", "amount"}
+    values: List[Any] = []
+
+    def visit(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if str(key).lower() in numeric_fields and value is not None:
+                    values.append(value)
+                elif isinstance(value, (dict, list)):
+                    visit(value)
+        elif isinstance(node, list):
+            for item in node:
+                visit(item)
+
+    visit(tool_args)
+    for value in values:
+        try:
+            number = Decimal(str(value).translate(digit_map).replace(",", ""))
+        except (InvalidOperation, ValueError):
+            return False
+        if not number.is_finite():
+            return False
+        matched = False
+        for token in re.findall(r"(?<![\d.])[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\d.])", normalized):
+            try:
+                if Decimal(token.replace(",", "")) == number:
+                    matched = True
+                    break
+            except InvalidOperation:
+                continue
+        if not matched:
+            return False
+    return True
+
+
+_PORTFOLIO_CONFIRM_PREFIX = "PORTFOLIO_CONFIRM "
+_PORTFOLIO_IDEMPOTENT_OPS = {"update", "remove", "delete", "set_cash"}
+_PORTFOLIO_LEDGER_OPS = {"add", "buy", "sell", "compound"}
+
+
+def _portfolio_confirmation_secret() -> bytes:
+    raw = os.getenv("PORTFOLIO_CONFIRMATION_SECRET") or os.getenv("SUPABASE_SERVICE_ROLE_KEY") or ""
+    return raw.encode("utf-8") if len(raw) >= 32 else b""
+
+
+def _portfolio_confirmation_digest(args: Dict[str, Any], market: str) -> str:
+    canonical = json.dumps({"market": str(market or "EGX").strip().upper(), "args": args},
+                           ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _portfolio_write_is_replay_safe(args: Dict[str, Any], market: str, telegram_user_id: Optional[int]) -> bool:
+    """Only explicit, idempotent EGX ledger operations may be confirmed in chat."""
+    if telegram_user_id is not None or str(market or "").strip().upper() != "EGX" or not isinstance(args, dict):
+        return False
+    op = str(args.get("operation") or "").strip().lower()
+    if args.get("portfolio_write_basis") != "explicit_current_text":
+        return False
+
+    def positive_number(value: Any) -> bool:
+        if isinstance(value, bool):
+            return False
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        from decimal import Decimal, InvalidOperation
+        try:
+            exact = Decimal(str(value))
+            return math.isfinite(number) and number > 0 and exact == exact.quantize(Decimal("0.0001"))
+        except (InvalidOperation, ValueError):
+            return False
+
+    try:
+        if op == "compound":
+            if set(args) - {"operation", "legs", "portfolio_write_basis"}:
+                return False
+            legs = args.get("legs")
+            if not isinstance(legs, list) or not legs or len(legs) > 10:
+                return False
+            for leg in legs:
+                if (not isinstance(leg, dict) or set(leg) - {"action", "symbol", "quantity", "price"}
+                        or str(leg.get("action") or "").lower() not in ("buy", "sell")
+                        or not positive_number(leg.get("quantity")) or not positive_number(leg.get("price"))):
+                    return False
+                symbol, resolved_market = _resolve_symbol_and_market(leg.get("symbol"), "EGX")
+                if not symbol or resolved_market != "EGX" or _currency_for_symbol(symbol, resolved_market) != "ج.م":
+                    return False
+            return True
+        allowed = {"operation", "symbol", "quantity", "price", "deduct_from_cash", "portfolio_write_basis"}
+        if set(args) - allowed:
+            return False
+        symbol, resolved_market = _resolve_symbol_and_market(args.get("symbol"), "EGX")
+        if (not symbol or resolved_market != "EGX" or _currency_for_symbol(symbol, resolved_market) != "ج.م"
+                or not positive_number(args.get("quantity")) or not positive_number(args.get("price"))):
+            return False
+        if op in ("add", "buy"):
+            return args.get("deduct_from_cash") is True
+        return op == "sell"
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+
+def _issue_portfolio_confirmation(args: Dict[str, Any], user_id: Optional[str], market: str) -> Optional[Tuple[str, str]]:
+    secret = _portfolio_confirmation_secret()
+    if not secret or not user_id:
+        return None
+    issued_ms = int(time.time() * 1000)
+    payload = {"v": 1, "uid": str(user_id), "market": str(market or "EGX").strip().upper(),
+               "args": args, "args_sha256": _portfolio_confirmation_digest(args, market),
+               "nonce": secrets.token_urlsafe(18), "issued_ms": issued_ms, "exp": int(time.time()) + 600}
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    body = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    signature = hmac.new(secret, b"artoro-portfolio-confirm-v1:" + body.encode("ascii"), hashlib.sha256).hexdigest()
+    code = _PORTFOLIO_CONFIRM_PREFIX + body + "." + signature
+    if len(code) > 3800:
+        return None
+    return code, f"artoro-confirm:{payload['nonce']}:{issued_ms}"
+
+
+def _verify_portfolio_confirmation(message: str, args: Optional[Dict[str, Any]], user_id: Optional[str], market: str) -> Optional[Tuple[Dict[str, Any], str]]:
+    """Only an exact standalone signed code can confirm a write; return its immutable exact args."""
+    secret = _portfolio_confirmation_secret()
+    text = message or ""
+    if not secret or not user_id or text != text.strip() or not text.startswith(_PORTFOLIO_CONFIRM_PREFIX):
+        return None
+    token = text[len(_PORTFOLIO_CONFIRM_PREFIX):]
+    if len(token) > 3790 or token.count(".") != 1:
+        return None
+    body, signature = token.split(".", 1)
+    expected = hmac.new(secret, b"artoro-portfolio-confirm-v1:" + body.encode("ascii", errors="ignore"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        return None
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)).decode("utf-8"))
+        now = int(time.time())
+        issued_ms = int(payload["issued_ms"])
+        if (not isinstance(payload, dict) or payload.get("v") != 1
+                or payload.get("uid") != str(user_id)
+                or payload.get("market") != str(market or "EGX").strip().upper()
+                or not isinstance(payload.get("args"), dict)
+                or payload.get("args_sha256") != _portfolio_confirmation_digest(payload["args"], market)
+                or not _portfolio_write_is_replay_safe(payload["args"], market, None)
+                or int(payload.get("exp") or 0) < now
+                or int(payload.get("exp") or 0) > now + 610
+                or issued_ms > int(time.time() * 1000) + 30000
+                or not payload.get("nonce")):
+            return None
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return None
+    return payload["args"], f"artoro-confirm:{payload['nonce']}:{issued_ms}"
+
+
+async def _verify_portfolio_mutation_intent(
+    client: httpx.AsyncClient, headers: Dict[str, str], latest_user_message: str,
+    tool_args: Dict[str, Any], recent_messages: Optional[List[Dict[str, Any]]] = None,
+    usage_acc: Optional[Dict[str, Any]] = None, *, user_id: Optional[str] = None, market: str = "EGX",
+) -> bool:
+    """Compatibility wrapper: no LLM verdict can authorize a database write."""
+    return _verify_portfolio_confirmation(latest_user_message, tool_args, user_id, market) is not None
+
+
 # Output factual safety only; never routes based on user wording.
 _PORTFOLIO_WRITE_CLAIM_RE = re.compile(
-    r'(?<!\w)(?:(?:تم\s+(?:تسجيل|إضافة|اضافة|تحديث|تعديل|حذف|بيع|شراء|خصم)|سجلت|أضفت|اضفت|حذفت|بعت|اشتريت|عدلت)\s+[^\n؛!؟]{1,100}?\s+(?:في|إلى|من)\s+محفظتك|تم\s+(?:تسجيل|إضافة|اضافة|تحديث|تعديل|حذف|بيع|شراء|خصم)\s+(?:المركز|الصفقة|الكاش|الرصيد|المتوسط|متوسط|الكمية|كمية|المحفظة|محفظتك)|(?:اتسجل|سجلت|أضفت|اضفت|خصمت|حذفت|بعت|اشتريت|عدّلت|عدلت|غيّرت|غيرت|حدّثت|حدثت)\s+(?:تسجيل|إضافة|اضافة|تحديث|تعديل|حذف|بيع|شراء|خصم|المركز|الصفقة|الكاش|الرصيد|المتوسط|متوسط|الكمية|كمية|المحفظة|محفظتك)|(?:حُفظ|حفظ|اتحفظ|محفوظ)\s+في\s+محفظتك)', re.I)
+    r'(?<!\w)(?:(?:تم\s+(?:تسجيل|إضافة|اضافة|تحديث|تعديل|حذف|بيع|شراء|خصم)|سجلت|أضفت|اضفت|حذفت|بعت|اشتريت|عدلت)\s+[^\n؛!؟]{1,100}?\s+(?:في|إلى|من)\s+محفظتك|تم\s+(?:تسجيل|إضافة|اضافة|تحديث|تعديل|حذف|بيع|شراء|خصم)\s+(?:المركز|الصفقة|الكاش|الرصيد|المتوسط|متوسط|الكمية|كمية|المحفظة|محفظتك)|(?:اتسجل|سجلت|أضفت|اضفت|خصمت|حذفت|بعت|اشتريت|عدّلت|عدلت|غيّرت|غيرت|حدّثت|حدثت|تم\s+(?:تسجيل|إضافة|اضافة|تحديث|تعديل|حذف|بيع|شراء|خصم))\s+(?:تسجيل|إضافة|اضافة|تحديث|تعديل|حذف|بيع|شراء|خصم|المركز|الصفقة|الكاش|الرصيد|المتوسط|متوسط|الكمية|كمية|المحفظة|محفظتك|\d+\s+سهم|\d+\s+وحدة)|(?:حُفظ|حفظ|اتحفظ|محفوظ)\s+في\s+محفظتك|(?:تم|لقد\s+تم|قد\s+تم)\s+(?:حفظ|تنفيذ|إتمام|اتمام)\s+(?:العملية|الصفقة|عملية\s+البيع|عملية\s+الشراء|بيع|شراء)\b[^\n]{0,100}|(?:أتممت|أنجزت|نفذت)\s+(?:عملية|صفقة)\s+(?:بيع|شراء)[^\n]{0,100})', re.I)
 _PORTFOLIO_NEGATED_PREFIX_RE = re.compile(r'(?:لم\s+(?:يتم\s+)?|لن\s+(?:يتم\s+)?|لا\s+(?:يتم\s+)?|ما\s+(?:تم\s+)?|مش\s+|غير\s+|(?:إذا|اذا|لو|عند|قبل|بعد)\s+(?:أن\s+)?|في\s+حال\s+(?:أن\s+)?|لم\s+أقم\s+ب)\s*$', re.I)
 
 
@@ -183,10 +357,61 @@ def _claims_completed_portfolio_write(reply: str) -> bool:
 
 
 def _without_unverified_portfolio_write_claim(reply: str) -> str:
-    lines = [line for line in (reply or '').splitlines() if not _claims_completed_portfolio_write(line)]
-    kept = '\n'.join(lines).strip()
-    warning = 'لا يوجد تأكيد موثق لحفظ عملية في المحفظة؛ لم أعتمد ادعاء التنفيذ.'
-    return (kept + '\n\n' if kept else '') + warning
+    # Remove unsupported clauses only; keep adjacent verified analysis intact.
+    clauses = re.split(r"(?<=[.!؟؛])\s+|\n+", reply or "")
+    kept = [clause.strip() for clause in clauses if clause.strip() and not _claims_completed_portfolio_write(clause)]
+    warning = "لا يوجد تأكيد موثق لحفظ عملية في المحفظة؛ لم أعتمد ادعاء التنفيذ."
+    return ("\n".join(kept) + "\n\n" if kept else "") + warning
+
+
+
+def _portfolio_confirmation_preview(tool_payloads: List[Dict[str, Any]]) -> str:
+    previews = []
+    for payload in tool_payloads or []:
+        if (not isinstance(payload, dict) or payload.get("status") != "needs_confirmation"
+                or payload.get("error_code") != "portfolio_confirmation_required"):
+            continue
+        args = payload.get("confirmation_args")
+        code = str(payload.get("confirmation_code") or "")
+        market = str(payload.get("confirmation_market") or "")
+        if not isinstance(args, dict) or not code.startswith(_PORTFOLIO_CONFIRM_PREFIX):
+            continue
+        operation = str(args.get("operation") or "")
+        # Render the entire signed args object to make all confirmed amounts/legs visible.
+        exact = json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(", ", ": "))
+        cash_rule = ("\nلن يتم خصم أو تسجيل الشراء إذا كان الكاش غير كافٍ."
+                     if operation in ("buy", "add", "compound") else "")
+        previews.append(
+            "⚠️ لم أغيّر المحفظة. راجع العملية المقترحة قبل التأكيد.\n"
+            f"السوق: {market}\nالعملية والقيم الدقيقة: {exact}{cash_rule}\n"
+            "إذا كنت تقصد تنفيذها، أرسل سطر التأكيد التالي وحده خلال 10 دقائق. "
+            "كلمة «أكد» وحدها لا تكفي. هذا التأكيد مربوط بحسابك وبنفس العملية والقيم والسوق:\n" + code
+        )
+    return "\n\n".join(dict.fromkeys(previews))
+
+
+def _append_portfolio_confirmation_preview(reply: str, tool_payloads: List[Dict[str, Any]]) -> str:
+    preview = _portfolio_confirmation_preview(tool_payloads)
+    text = (reply or "").strip()
+    if not preview:
+        return text
+    # A pure write-preview turn has no read evidence or completed trade to narrate.
+    # Render the server's exact confirmation rather than trusting a model's invented
+    # instructions, e.g. asking for a generic "أكد" or implying negative cash.
+    factual_payloads = [p for p in tool_payloads or [] if isinstance(p, dict)
+                        and p.get("status") not in ("needs_confirmation", "blocked", "skipped", "error", "uncertain")]
+    if not factual_payloads:
+        return preview
+    # In mixed analysis + preview turns preserve the grounded analysis, but never
+    # keep incompatible confirmation instructions or unsupported negative-balance claims.
+    unsafe_preview_instruction = re.compile(
+        r"""(?:قول|قل|اكتب|أرسل|ارسل|رد|ابعث)\s*[*«"']*\s*(?:أكد|اكد|تأكيد|تاكيد)[*»"']*|(?:الكاش|الرصيد)[^\n]{0,100}(?:بالسالب|سالبًا|سالبا)""",
+        re.I,
+    )
+    kept = "\n".join(line for line in text.splitlines() if not unsafe_preview_instruction.search(line)).strip()
+    if preview in kept:
+        return kept
+    return f"{kept}\n\n{preview}" if kept else preview
 
 
 def _portfolio_write_confirmation(tool_payloads: List[Dict[str, Any]]) -> str:
@@ -201,7 +426,9 @@ def _portfolio_write_confirmation(tool_payloads: List[Dict[str, Any]]) -> str:
         if not isinstance(payload, dict):
             continue
         op = str(payload.get("operation") or "")
-        if op in ("", "view", "get") or payload.get("status") != "success":
+        if op not in (_PORTFOLIO_IDEMPOTENT_OPS | _PORTFOLIO_LEDGER_OPS) or payload.get("status") != "success":
+            continue
+        if payload.get("operation") != op:
             continue
         confirmation = str(payload.get("confirmation_ar") or "").strip()
         if confirmation:
@@ -238,10 +465,7 @@ def _portfolio_write_confirmation(tool_payloads: List[Dict[str, Any]]) -> str:
             lines.append(
                 f"✅ تم تحديث الكاش: {payload.get('cash_before')} ← {payload.get('cash_after')} ج.م."
             )
-        else:
-            message = str(payload.get("message") or "").strip()
-            if message:
-                lines.append(f"✅ {message}")
+        # Do not turn an unrelated tool's generic success message into portfolio confirmation.
     # Dedupe preserving order (same write may surface twice in payloads).
     return "\n".join(dict.fromkeys(lines))
 
@@ -764,7 +988,9 @@ def _collect_structured_outputs(
     """Collect structured stock/recommendation/visual rows from a single tool output."""
     if not isinstance(result, dict):
         return
-    if "stocks" in result and isinstance(result["stocks"], list):
+    if result.get("screen_kind") == "moving_average_fundamental_screen" and isinstance(result.get("matches"), list):
+        tables_data.extend(result["matches"])
+    elif "stocks" in result and isinstance(result["stocks"], list):
         tables_data.extend(result["stocks"])
     elif "accumulation_stocks" in result and isinstance(result["accumulation_stocks"], list):
         if acc_fallback_rows is not None:
@@ -1045,6 +1271,7 @@ _TOOL_STAGE_LABELS: Dict[str, str] = {
     "get_sharia_cleanser": "الضوابط الشرعية",
     "get_market": "مسح السوق والسيولة",
     "get_technical_scan": "مسح السوق والسيولة",
+    "get_market_sma_screen": "فلترة السوق وحساب متوسط الإغلاق الفعلي",
     "get_accumulation_stocks": "مسح السوق والسيولة",
     "screen_stocks": "مسح السوق والسيولة",
     "search_stocks": "البحث عن الرموز",
@@ -1448,6 +1675,8 @@ def _validate_tool_results_before_synthesis(
     for (call_idx, fn_name, fn_args), result in zip(prepared_calls, tool_results):
         # إذا كانت النتيجة استثناءً، considerato خطأ
         if isinstance(result, Exception):
+            if fn_name in ("get_price_history", "get_market_sma_screen"):
+                return "تعذر الوصول إلى البيانات التاريخية المطلوبة؛ لا توجد نتيجة موثقة لهذا الحساب الآن."
             return f"خطأ في تنفيذ أداة {fn_name}: {str(result)}"
 
         if not isinstance(result, dict):
@@ -1462,6 +1691,10 @@ def _validate_tool_results_before_synthesis(
             fn_name == "manage_portfolio" and result.get("status") == "uncertain"
         ):
             msg = result.get("message") or "خطأ غير محدد"
+            if fn_name in ("get_price_history", "get_market_sma_screen"):
+                if result.get("error_code") == "read_invalid_history_args":
+                    return "تعذر إكمال حساب المتوسط أو النطاق المطلوب من البيانات المتاحة. " + str(msg)
+                return "تعذر الوصول إلى البيانات التاريخية المطلوبة؛ لا توجد نتيجة موثقة لهذا الحساب الآن."
             return f"فشل تنفيذ أداة {fn_name}: {msg}"
 
         # تحقق من تطابق الرموز لـ get_stock و get_stock_levels
@@ -2374,6 +2607,7 @@ async def run_agentic_chat_stream(
             is_b2b=is_b2b,
             telegram_user_id=telegram_user_id,
             is_group_context=eff_block_group_pf,
+            portfolio_access_token=portfolio_access_token,
         ):
             yield ev
     finally:
@@ -2405,10 +2639,63 @@ async def _run_agentic_chat_stream_impl(
     is_b2b: bool = False,
     telegram_user_id: Optional[int] = None,
     is_group_context: bool = False,
+    portfolio_access_token: Optional[str] = None,
 ):
     start_time = time.time()
     usage_acc = _new_usage_accumulator()
     ui_label = _ui_market_label(ui_exch)
+
+    # A standalone signed confirmation is a typed confirmation protocol, not an
+    # intent-routing heuristic. Verify and dispatch the exact embedded args before
+    # contacting the model so a model cannot ignore, mutate, or duplicate them.
+    if isinstance(message, str) and message.startswith(_PORTFOLIO_CONFIRM_PREFIX):
+        confirmed = _verify_portfolio_confirmation(message, None, user_id, ui_exch)
+        reply = "لم أغيّر المحفظة؛ رمز التأكيد غير صالح أو انتهت صلاحيته. اطلب معاينة جديدة للعملية."
+        payload: Dict[str, Any] = {"status": "error", "operation": "portfolio_confirmation", "error_code": "invalid_or_expired_confirmation"}
+        context_allowed = bool(user_id and portfolio_access_token and not is_b2b and not is_group_context and telegram_user_id is None and not images)
+        if confirmed is not None and not context_allowed:
+            reply = "لم أغيّر المحفظة؛ التأكيد متاح فقط من جلسة ويب موثقة خاصة، وليس من جروب أو تليجرام أو عند وجود صورة في الرسالة."
+            payload = {"status": "blocked", "operation": "portfolio_confirmation", "error_code": "untrusted_confirmation_context"}
+        if confirmed is not None and context_allowed:
+            exact_args, request_context_id = confirmed
+            try:
+                tx_token = set_portfolio_transaction_context(user_id, request_context_id, portfolio_access_token)
+                try:
+                    result = await dispatch_tool(
+                        "manage_portfolio", exact_args, user_id=user_id, user_prompt=message,
+                        default_market=ui_exch, portfolio_mutation_authorized=True,
+                    )
+                finally:
+                    reset_portfolio_transaction_context(tx_token)
+                if (isinstance(result, dict) and result.get("status") == "success"
+                        and str(result.get("operation") or "").strip().lower()
+                        == str(exact_args.get("operation") or "").strip().lower()):
+                    payload = result
+                    reply = _portfolio_write_confirmation([result]) or str(result.get("message") or "تم تنفيذ العملية وفق نتيجة أداة المحفظة.")
+                else:
+                    payload = result if isinstance(result, dict) else {"status": "error", "operation": "portfolio_confirmation"}
+                    reply = str(payload.get("message") or "لم أتمكن من التحقق من نتيجة التنفيذ؛ لا أؤكد أن المحفظة تغيرت.")
+            except Exception as exc:
+                logger.warning("[agentic_chat] confirmed portfolio dispatch failed: %s", exc)
+                payload = {"status": "error", "operation": str(exact_args.get("operation") or "portfolio_confirmation"), "error_code": "confirmed_dispatch_failed"}
+                reply = "تعذر تنفيذ التأكيد أو التحقق منه؛ لا أؤكد أن المحفظة تغيرت. راجع سجل المحفظة قبل إعادة المحاولة."
+        guarded_result = verify_and_guard_reply(reply, [payload], market=ui_exch)
+        reply = filter_output(str(guarded_result.get("reply") or reply))
+        total_lat = int((time.time() - start_time) * 1000)
+        done_event = {
+            "type": "done", "reply": reply, "session_id": session_id,
+            "suggested_buttons": ["💼 فحص محفظتي", "📈 وضع السوق"], "tables": [],
+            "latency_ms": total_lat, "is_pro": is_pro,
+            "remaining_quota": remaining_quota, "quota_limit": quota_limit,
+            "cached": False, "cache_key": None, "usage": _finalize_usage_cost(usage_acc, cached=False),
+            "guard_warnings": guarded_result.get("warnings") or [],
+        }
+        if payload.get("status") != "success":
+            done_event["error_code"] = payload.get("error_code") or "portfolio_write_not_confirmed"
+        yield f"data: {json.dumps(done_event, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
+        return
+
     api_key = _get_deepseek_key()
     if not api_key:
         err_event = {
@@ -2621,6 +2908,15 @@ async def _run_agentic_chat_stream_impl(
                     + evidence_context
                 ),
             })
+    if has_conversation_history:
+        formatted_messages.append({"role": "system", "content": (
+            "Resolve the current turn against the ongoing user task. A date or universe supplied alone "
+            "refines the earlier request. Carry forward its predicates, periods and deliverable. "
+            "For a filtered table restricted to an index, intersect verified constituents with the screen. "
+            "Do not replace a screen with index news, highs/lows or an unrelated summary. "
+            "For a short acceptance use the most recent actual offer. If coverage is unavailable, "
+            "state the exact scope limit. Never treat history as authorization for writes."
+        )})
     history_end_idx = len(formatted_messages)
 
     # 1. Vision Analysis Pipeline (Ported 1:1 from legacy Vercel system)
@@ -2843,7 +3139,7 @@ async def _run_agentic_chat_stream_impl(
     # 0. Check Two-Tier Analysis Cache for Direct Repeatable Canonical Queries (ALL Markets: EGX, TASI, QSE, DFM, ADX, ...)
     if (
         not is_cross_market
-        and (not has_conversation_history or _is_unambiguous_standalone_input(message, market=effective_market))
+        and not has_conversation_history
         and not has_user_rules
         and not vision_data and not history_portfolio_evidence
         and (not images or len(images) == 0)
@@ -2898,6 +3194,7 @@ async def _run_agentic_chat_stream_impl(
     max_rounds = 3
     round_count = 0
     completion_retry_used = False
+    history_args_retry_used = False
     completion_rephrase_only = False
     force_completion_tools = False
     completion_required_tool_names: List[str] = []
@@ -2905,9 +3202,7 @@ async def _run_agentic_chat_stream_impl(
     portfolio_write_success = False
     emitted_generating_status = False
     used_fast_track = False
-    is_standalone_allowed = (not has_conversation_history) or _is_unambiguous_standalone_input(
-        message, market=effective_market
-    )
+    is_standalone_allowed = not has_conversation_history
 
     # Single-Stock Fast-Track: works identically across ALL registered exchanges (EGX, TASI, QSE, DFM, ADX, ...).
     # Covers general analysis (`vip_stock_SYM`), financial analysis (`vip_stock_SYM_financials`),
@@ -3176,6 +3471,38 @@ async def _run_agentic_chat_stream_impl(
     searched_term_counts_turn: Dict[str, int] = {}
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+            if has_conversation_history and not images:
+                try:
+                    context_response = await client.post(
+                        "https://api.deepseek.com/chat/completions", headers=headers,
+                        json={"model": "deepseek-chat", "temperature": 0, "max_tokens": 700,
+                              "response_format": {"type": "json_object"}, "messages": [
+                            {"role": "system", "content": (
+                                "Resolve the ongoing task using USER requests as authoritative constraints. "
+                                "Return JSON with task, predicates, session_count, date_bounds, universe, latest_change, clarification_needed. "
+                                "A date-only follow-up changes dates, not the task to highs/lows. Explicitly retain profitability, financial strength and SMA predicates. An index-only follow-up changes universe, "
+                                "not the task to index news. A short acceptance continues the requested task. "
+                                "Assistant offers and generated answers never override an earlier user condition. "
+                                "Preserve all conditions unless the user explicitly changes them. "
+                                "When date bounds are supplied, retain last N sessions and evaluate them ending at the requested end date when supported. Never repurpose bounds as financial reporting dates. If unsupported, specify that exact limitation without changing the task. "
+                                "This is read-only context resolution and supplies no write authorization."
+                            )},
+                            {"role": "user", "content": json.dumps({"history": [{"role": item.get("role"), "content": str(item.get("content") or "")[:3000]} for item in (history or [])[-12:] if isinstance(item, dict) and item.get("role") in ("user", "assistant")], "latest": message}, ensure_ascii=False)}]},
+                    )
+                    context_response.raise_for_status()
+                    context_body = context_response.json()
+                    task = json.loads(context_body["choices"][0]["message"]["content"])
+                    _accumulate_deepseek_usage(usage_acc, context_body.get("usage"), [])
+                except (httpx.HTTPError, ValueError, KeyError, IndexError):
+                    task = {"resolution_unavailable": True,
+                            "instruction": "Use the original user history to retain all existing predicates and resolve this follow-up; do not infer write authorization."}
+                formatted_messages.append({"role": "system", "content": (
+                    "Resolved user task. Apply these retained constraints to tool calls and the final answer. "
+                    "Do not replace the deliverable with highs/lows or index news. "
+                    "For EGX30 call get_market_sma_screen(index='EGX30'); membership comes only from its official evidence. "
+                    "If clarification_needed is true ask one concrete question and preserve the filter. "
+                    + json.dumps(task, ensure_ascii=False))})
+
             while round_count < max_rounds:
                 round_count += 1
                 if round_count >= 2 and tools_executed_count > 0 and not emitted_generating_status:
@@ -3274,6 +3601,8 @@ async def _run_agentic_chat_stream_impl(
                     comparison_partial = any(isinstance(p, dict) and p.get("comparison_ready") is False for p in turn_tool_payloads)
                     partial_reads = comparison_partial or portfolio_view_only or (bool(used) and (
                         used <= {"get_accumulation_stocks", "get_technical_scan"}
+                        or ("get_technical_scan" in used and "get_price_history" in used
+                            and "get_market_sma_screen" not in used)
                         or (has_conversation_history and used <= {"get_stock", "get_stock_levels", "search_stocks", "get_technical_scan", "get_accumulation_stocks"})
                         or ("manage_portfolio" in used and used <= {"manage_portfolio", "get_stock_levels", "get_stock", "get_technical_scan", "get_accumulation_stocks", "search_stocks"}
                             and any(p.get("operation") == "view" for p in turn_tool_payloads))
@@ -3303,6 +3632,10 @@ async def _run_agentic_chat_stream_impl(
                         fact_rows = []
                         fields = ("symbol", "close", "date", "levels_date", "levels_method",
                                   "support_1", "resistance_1", "stop_loss", "entry_zone", "entry_zone_low", "entry_zone_high", "entry_zone_position",
+                                  "sma", "average_close", "gap_pct", "financial_score", "financial_snapshot_date",
+                                  "financial_age_days", "close_sessions", "required_sessions", "currency", "roe_pct",
+                                  "eps_positive", "net_income_positive", "eps", "net_income", "fundamental_currency",
+                                  "max_abs_daily_change_pct",
                                   "ema_200", "r_vol", "fair_value", "verdict_scope", "timeframe", "entry_price", "target_1", "target_2", "target_price", "holding_window_min_sessions", "holding_window_max_sessions", "same_session_exit_verified", "target_1_change_pct_from_entry", "target_price_change_pct_from_entry", "stop_loss_change_pct_from_entry")
                         def collect_facts(node, depth=0):
                             if depth > 5 or len(fact_rows) >= 45:
@@ -3321,6 +3654,15 @@ async def _run_agentic_chat_stream_impl(
                         collect_facts(turn_tool_payloads)
                         if fact_rows:
                             evidence_summary += "; per-symbol dated facts: " + json.dumps(fact_rows, ensure_ascii=False)[:5000]
+                        for payload in turn_tool_payloads:
+                            if isinstance(payload, dict) and payload.get("screen_kind") == "moving_average_fundamental_screen":
+                                evidence_summary += "; SMA screen coverage: " + json.dumps({
+                                    k: payload.get(k) for k in ("market", "as_of", "first_session", "sessions",
+                                    "financial_score_min", "profitability", "active_symbols", "eligible_financial_symbols",
+                                    "fundamental_observed_symbols", "fundamental_missing_symbols",
+                                    "eligible_complete_history", "eligible_missing_history", "total_matches",
+                                    "returned_matches", "truncated", "coverage_complete")
+                                }, ensure_ascii=False)
                         if history_portfolio_evidence and not is_group_context:
                             evidence_summary += "; prior authenticated image evidence (not saved account): " + json.dumps(history_portfolio_evidence, ensure_ascii=False)[:1200]
                         review_started = time.time()
@@ -3619,10 +3961,50 @@ async def _run_agentic_chat_stream_impl(
                     goal_calls = [c for c in active_prepared_calls if c[1] == "manage_goal"]
                     other_calls = [c for c in active_prepared_calls if c[1] not in ("manage_portfolio", "manage_goal")]
                     for idx, fn_name, fn_args in pf_writes:
+                        confirmed = _verify_portfolio_confirmation(
+                            message, fn_args, user_id, tool_default_mkt
+                        )
+                        if confirmed is None:
+                            if not _portfolio_write_is_replay_safe(fn_args, tool_default_mkt, telegram_user_id):
+                                results_by_idx[idx] = {
+                                    "status": "blocked", "operation": str(fn_args.get("operation") or ""),
+                                    "error_code": "portfolio_write_requires_authenticated_form",
+                                    "message": "لم أغيّر المحفظة. هذه العملية لا تملك منع تكرار موثوقًا في مسار الشات؛ نفّذها من نموذج المحفظة الموثّق.",
+                                }
+                                continue
+                            issued = _issue_portfolio_confirmation(fn_args, user_id, tool_default_mkt)
+                            if issued is None:
+                                results_by_idx[idx] = {
+                                    "status": "blocked", "operation": str(fn_args.get("operation") or ""),
+                                    "error_code": "portfolio_confirmation_secret_unavailable",
+                                    "message": "لم أغيّر المحفظة؛ تعذّر إنشاء تأكيد آمن على الخادم.",
+                                }
+                            else:
+                                code, _request_context_id = issued
+                                results_by_idx[idx] = {
+                                    "status": "needs_confirmation", "operation": str(fn_args.get("operation") or ""),
+                                    "error_code": "portfolio_confirmation_required", "confirmation_code": code,
+                                    "confirmation_args": fn_args, "confirmation_market": tool_default_mkt,
+                                    "message": "لم أغيّر المحفظة؛ الرد النهائي سيعرض القيم الدقيقة ورمز التأكيد الموقّع. لا تطلب من المستخدم قول «أكد» وحدها ولا تدّع أن الكاش سيصبح سالبًا؛ السجل الذري يرفض الرصيد غير الكافي. لا تكتب رمزًا من عندك.",
+                                }
+                            continue
+                        signed_args, confirmed_request_context = confirmed
+                        fn_args = signed_args
+                        prepared_calls = [(i, n, signed_args if i == idx and n == "manage_portfolio" else a)
+                                          for i, n, a in prepared_calls]
+                        active_prepared_calls = [(i, n, signed_args if i == idx and n == "manage_portfolio" else a)
+                                                 for i, n, a in active_prepared_calls]
                         try:
-                            results_by_idx[idx] = await dispatch_tool(
-                                fn_name, fn_args, user_id=user_id, user_prompt=message, default_market=tool_default_mkt
+                            tx_context_token = set_portfolio_transaction_context(
+                                user_id, confirmed_request_context, portfolio_access_token
                             )
+                            try:
+                                results_by_idx[idx] = await dispatch_tool(
+                                    fn_name, signed_args, user_id=user_id, user_prompt=message,
+                                    default_market=tool_default_mkt, portfolio_mutation_authorized=True,
+                                )
+                            finally:
+                                reset_portfolio_transaction_context(tx_context_token)
                         except Exception as exc:
                             results_by_idx[idx] = exc
                     for idx, fn_name, fn_args in goal_calls:
@@ -3735,6 +4117,32 @@ async def _run_agentic_chat_stream_impl(
                 _validation_error = _validate_tool_results_before_synthesis(
                     prepared_calls, tool_results, active_args_by_idx
                 )
+                recovered_history_args = False
+                if _validation_error and not history_args_retry_used and not portfolio_write_success:
+                    # Retry only typed argument failures from these two read-only tools.
+                    # The model, not a regex or hardcoded intent, makes the corrected call.
+                    read_batch = all(
+                        name.startswith(("get_", "search_", "calculate_"))
+                        for _, name, _ in prepared_calls
+                    )
+                    retry_indices = [
+                        i for i, ((_, name, _), result) in enumerate(zip(prepared_calls, tool_results))
+                        if name in ("get_price_history", "get_market_sma_screen")
+                        and isinstance(result, dict) and result.get("status") == "error"
+                        and result.get("error_code") == "read_invalid_history_args"
+                    ]
+                    if read_batch and retry_indices:
+                        amended = [
+                            {**r, "status": "needs_arguments"} if i in retry_indices else r
+                            for i, r in enumerate(tool_results)
+                        ]
+                        if _validate_tool_results_before_synthesis(prepared_calls, amended, active_args_by_idx) is None:
+                            tool_results = amended
+                            recovered_history_args = True
+                            history_args_retry_used = True
+                            _validation_error = None
+                            guard_block_cache = True
+                            candidate_cache_key = None
                 if _validation_error:
                     partial_results = _recover_partial_stock_batch(prepared_calls, tool_results, active_args_by_idx)
                     if partial_results is not None:
@@ -3786,8 +4194,10 @@ async def _run_agentic_chat_stream_impl(
 
                 for (call_idx, fn_name, fn_args), r in zip(prepared_calls, tool_results):
                     eff_args = active_args_by_idx.get(call_idx, fn_args)
-                    if (fn_name == "manage_portfolio" and eff_args.get("operation") != "view"
-                            and isinstance(r, dict) and r.get("status") == "success"):
+                    if (fn_name == "manage_portfolio"
+                            and str(eff_args.get("operation") or "").strip().lower() in (_PORTFOLIO_IDEMPOTENT_OPS | _PORTFOLIO_LEDGER_OPS)
+                            and isinstance(r, dict) and r.get("status") == "success"
+                            and r.get("operation") == str(eff_args.get("operation") or "").strip().lower()):
                         portfolio_write_success = True
                     if (
                         user_id
@@ -3876,6 +4286,21 @@ async def _run_agentic_chat_stream_impl(
                     visuals_data,
                     acc_fallback_rows=acc_fallback_rows,
                 )
+                if recovered_history_args:
+                    # Do not permit mutations on the corrective planner round. Limit the
+                    # retry to the two relevant tools; give the model the actual argument error.
+                    completion_read_only = True
+                    force_completion_tools = True
+                    completion_required_tool_names = ["get_price_history", "get_market_sma_screen"]
+                    max_rounds = max(max_rounds, round_count + 1)
+                    formatted_messages.append({"role": "system", "content": (
+                        "صحح معاملات أداة القراءة حسب طلب المستخدم والدليل من الأداة. "
+                        "إذا كان يطلب متوسط N جلسات لرموز محددة استخدم get_price_history(last_sessions=N) "
+                        "دون تخمين تاريخ بداية. إذا كان يطلب فلترة السوق بالشروط المالية والمتوسط استخدم "
+                        "get_market_sma_screen(moving_average_sessions=N). لا تستدعِ أدوات أخرى أو أي كتابة. "
+                        "إذا لا توجد بيانات مكتملة، اذكر ذلك صراحة."
+                    )})
+                    continue
                 # News and disclosure records establish the corporate event, not a quote.
                 # Keep the requested entity and the price evidence separate at synthesis.
                 evidence_names = {name for _, name, _ in prepared_calls}
@@ -4162,6 +4587,7 @@ async def _run_agentic_chat_stream_impl(
         guard_warnings = list(dict.fromkeys(guard_warnings + ["empty_reply_fallback"]))
         yield f"data: {json.dumps({'type': 'token', 'token': accumulated_reply}, ensure_ascii=False)}\n\n"
     accumulated_reply = _prepend_portfolio_confirmation(accumulated_reply, turn_tool_payloads)
+    accumulated_reply = _append_portfolio_confirmation_preview(accumulated_reply, turn_tool_payloads)
     comparison_line = _portfolio_snapshot_comparison(
         earliest_snapshot, turn_tool_payloads, accumulated_reply
     )

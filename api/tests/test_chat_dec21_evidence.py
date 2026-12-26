@@ -124,6 +124,9 @@ def _stream(monkeypatch, message, replies, results, history=None, telegram_user_
         async def __aenter__(self): return self
         async def __aexit__(self, *_args): return False
         async def post(self, _url, **kwargs):
+            request_payload = kwargs["json"]
+            if request_payload.get("messages", [{}])[0].get("content", "").startswith("Resolve the ongoing task"):
+                return SimpleNamespace(raise_for_status=lambda: None, json=lambda: _reply(json.dumps({"task": message})))
             seen.append(kwargs["json"])
             data = next(scripted)
             code = data if isinstance(data, int) else 200
@@ -450,6 +453,8 @@ def test_telegram_http_fallback_does_not_replay_chat_after_native_started(monkey
     ("uncertain", None, "portfolio_write_not_confirmed"),
 ])
 def test_pipeline_reports_sale_failure_without_resynthesis(monkeypatch, status, tool_code, expected):
+    # This regression exercises a post-confirmation tool failure.
+    monkeypatch.setattr(pipeline, "_verify_portfolio_confirmation", lambda _m, args, *_: (args, "synthetic-confirmed-request"))
     def mocked_write(name, args):
         assert name == "manage_portfolio" and args["operation"] == "sell"
         assert args["symbol"] == "LCSW" and args["quantity"] == 75 and args["price"] == 32.20

@@ -508,19 +508,19 @@ def test_pipeline_degraded_scan_blocks_cache_and_fast_track_skips_tools() -> Non
         # Case A: Canonical preset `vip_accumulation` with empty `get_technical_scan` -> Fast-Track (no tools schema) & NO cache write
         ev_a = asyncio.run(_run_case(
             "أقوى أسهم التجميع والسيولة الذكية اليوم",
-            [{"role": "user", "content": "مرحبا"}, {"role": "assistant", "content": "أهلاً بك"}],
+            [],
         ))
         assert len(captured_requests) == 1
         assert "tools" not in captured_requests[0]
         assert len(cache_writes) == 0
         assert any(e.get("type") == "done" and e.get("cache_key") is None for e in ev_a)
 
-        # Case B: Bare stock ticker inside an ongoing conversation -> Single-Stock Fast-Track (1 LLM call, no tools, caches cleanly)
+        # Case B: Standalone bare stock ticker -> Single-Stock Fast-Track (1 LLM call, no tools, caches cleanly)
         captured_requests.clear()
         cache_writes.clear()
         ev_b = asyncio.run(_run_case(
             "COMI",
-            [{"role": "user", "content": "حلل فوري"}, {"role": "assistant", "content": "إليك تحليل فوري السابق"}],
+            [],
         ))
         assert len(captured_requests) == 1
         assert "tools" not in captured_requests[0]
@@ -1402,7 +1402,7 @@ def test_p2_p3_chart_fast_track_eod_scan_ttl_and_wyckoff_localization():
 
     # 3. Wyckoff raw English phases localize cleanly at the source (zero internal_field_leaked:weak_distribution)
     assert _localize_wyckoff_phase("weak_distribution") == "تصريف ضعيف"
-    assert _localize_wyckoff_phase("strong_accumulation") == "تجميع مؤسسي قوي"
+    assert _localize_wyckoff_phase("strong_accumulation") == "تجميع فني قوي محتمل"
     assert _localize_wyckoff_phase("neutral") == "محايد"
     assert _localize_wyckoff_phase(None) is None
 

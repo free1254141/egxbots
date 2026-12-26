@@ -345,7 +345,7 @@ def test_currency_and_cross_market_isolation_and_missing_price_fail_closed() -> 
         # 5. Selling USD stock does NOT dump USD into EGP cash_balance
         sell_usd = _sync_manage_portfolio(
             user_id="u-usd", operation="sell", symbol="FAITA", quantity=500, price=1.05, user_prompt="سجل بيع 500 FAITA على 1.05"
-        )
+        , portfolio_mutation_authorized=True)
         assert sell_usd["status"] == "success"
         assert sell_usd["currency"] == "$"
         assert sell_usd["trade_summary"]["cash_after"] == pytest.approx(20000.0, abs=0.01)
@@ -511,12 +511,12 @@ def test_manage_portfolio_llm_driven_zero_regex_cash_deduction_and_update() -> N
     with mock.patch("api.agentic_chat.tools_execution._get_sb", return_value=_FakeSB()):
         before = dict(positions[0])
         for invalid in (0, -1):
-            assert _sync_manage_portfolio("u-ahm", "update", symbol="HDBK", quantity=invalid)["status"] == "error"
-            assert _sync_manage_portfolio("u-ahm", "update", symbol="HDBK", price=invalid)["status"] == "error"
-        assert _sync_manage_portfolio("u-ahm", "sell", symbol="HDBK", quantity=63, price=100)["status"] == "error"
+            assert _sync_manage_portfolio("u-ahm", "update", symbol="HDBK", quantity=invalid, portfolio_mutation_authorized=True)["status"] == "error"
+            assert _sync_manage_portfolio("u-ahm", "update", symbol="HDBK", price=invalid, portfolio_mutation_authorized=True)["status"] == "error"
+        assert _sync_manage_portfolio("u-ahm", "sell", symbol="HDBK", quantity=63, price=100, portfolio_mutation_authorized=True)["status"] == "error"
         assert positions[0] == before
         # Dialect/typo/empty prompt must NEVER be blocked by regex
-        res_ded = _sync_manage_portfolio("u-ahm", "deduct_cash", cash_amount=3318.36, user_prompt="خصمو3318.36")
+        res_ded = _sync_manage_portfolio("u-ahm", "deduct_cash", cash_amount=3318.36, user_prompt="خصمو3318.36", portfolio_mutation_authorized=True)
         assert res_ded["status"] == "success"
         assert res_ded["cash_before"] == pytest.approx(11740.81, abs=0.01)
         assert res_ded["cash_after"] == pytest.approx(8422.45, abs=0.01)
@@ -524,7 +524,7 @@ def test_manage_portfolio_llm_driven_zero_regex_cash_deduction_and_update() -> N
         cash_state["cash_balance"] = 10.0
         denied_buy = _sync_manage_portfolio(
             "u-ahm", "buy", symbol="HDBK", quantity=33, price=100.29, deduct_from_cash=True
-        )
+        , portfolio_mutation_authorized=True)
         assert denied_buy["status"] == "error"
         assert positions[0]["quantity"] == 62.0
         assert cash_state["cash_balance"] == 10.0
@@ -533,7 +533,7 @@ def test_manage_portfolio_llm_driven_zero_regex_cash_deduction_and_update() -> N
         # EGP cash-affecting trades require an authenticated atomic transaction context.
         res_buy = _sync_manage_portfolio(
             "u-ahm", "buy", symbol="HDBK", quantity=33, price=100.29, user_prompt="", deduct_from_cash=True
-        )
+        , portfolio_mutation_authorized=True)
         assert res_buy["status"] == "error"
         assert positions[0]["quantity"] == 62.0
         assert cash_state["cash_balance"] == 8422.45
@@ -541,14 +541,14 @@ def test_manage_portfolio_llm_driven_zero_regex_cash_deduction_and_update() -> N
         # Buying USD stock even with deduct_from_cash=True does NOT subtract USD from EGP cash
         res_usd = _sync_manage_portfolio(
             "u-ahm", "buy", symbol="FAITA", quantity=50, price=1.00, user_prompt="", deduct_from_cash=True
-        )
+        , portfolio_mutation_authorized=True)
         assert res_usd["status"] == "success"
         assert res_usd["currency"] == "$"
         assert res_usd["trade_summary"]["cash_after_already_deducted"] is False
         assert res_usd["trade_summary"]["cash_after"] == pytest.approx(8422.45, abs=0.01)
 
         # Updating quantity without price preserves warning note so corrupted average is never unnoticed
-        res_upd = _sync_manage_portfolio("u-ahm", "update", symbol="HDBK", quantity=62, user_prompt="")
+        res_upd = _sync_manage_portfolio("u-ahm", "update", symbol="HDBK", quantity=62, user_prompt="", portfolio_mutation_authorized=True)
         assert res_upd["status"] == "success"
         assert "note_ar" in res_upd and res_upd["trade_summary"]["old_avg_price"] is not None
 
@@ -556,7 +556,7 @@ def test_manage_portfolio_llm_driven_zero_regex_cash_deduction_and_update() -> N
         partial = _sync_manage_portfolio(
             "u-ahm", "buy", symbol="HDBK", quantity=1, price=100.29,
             deduct_from_cash=True,
-        )
+         portfolio_mutation_authorized=True)
         assert partial["status"] == "error"
         assert positions[0]["quantity"] == 62.0
 

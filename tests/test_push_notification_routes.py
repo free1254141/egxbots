@@ -6,23 +6,23 @@ import pytest
 from api import artoro_native_push as push
 
 @pytest.mark.parametrize("service,label,href", [
-    ("daily_recommendations", "VIP_NOTIFY", "/scanner/backtests?tab=active"),
-    ("daily_recommendations_manual", "VIP_NOTIFY", "/scanner/backtests?tab=active"),
+    ("daily_recommendations", "VIP_NOTIFY", "/scanner/backtests?tab=bots"),
+    ("daily_recommendations_manual", "VIP_NOTIFY", "/scanner/backtests?tab=bots"),
     ("recommendation_adjustment", "VIP_NOTIFY", "/scanner/backtests?tab=all"),
     ("recommendation_exit_vip", "VIP_NOTIFY", "/scanner/backtests?tab=closed"),
     ("recommendation_exit", "TELEGRAM_FREE", "/scanner/backtests?tab=closed"),
-    ("short_swings_vip_entry", "VIP_NOTIFY", "/scanner/backtests?tab=short_swings&view=active"),
-    ("short_swings_vip_exit", "VIP_NOTIFY", "/scanner/backtests?tab=short_swings&view=closed"),
-    ("short_swings_free_exit", "TELEGRAM_FREE", "/scanner/backtests?tab=short_swings&view=closed"),
-    ("short_swings_vip_update", "VIP_NOTIFY", "/scanner/backtests?tab=short_swings&view=all"),
-    ("short_swings_free_teaser", "TELEGRAM_FREE", "/scanner/backtests?tab=short_swings&view=all"),
-    ("market_buy_hold", "TELEGRAM_FREE", "/scanner/market"),
-    ("daily_market_outlook_vip", "VIP_NOTIFY", "/scanner/market"),
-    ("daily_market_outlook_free", "TELEGRAM_FREE", "/scanner/market"),
-    ("weekly_performance_report", "VIP_NOTIFY", "/scanner/backtests?tab=analytics"),
-    ("weekly_performance_report_free", "TELEGRAM_FREE", "/scanner/backtests?tab=analytics"),
+    ("short_swings_vip_entry", "VIP_NOTIFY", "/scanner/backtests?tab=short_swings&view=active&market=egx"),
+    ("short_swings_vip_exit", "VIP_NOTIFY", "/scanner/backtests?tab=short_swings&view=closed&market=egx"),
+    ("short_swings_free_exit", "TELEGRAM_FREE", "/scanner/backtests?tab=short_swings&view=closed&market=egx"),
+    ("short_swings_vip_update", "VIP_NOTIFY", "/scanner/backtests?tab=short_swings&view=all&market=egx"),
+    ("short_swings_free_teaser", "TELEGRAM_FREE", "/scanner/backtests?tab=short_swings&view=active&market=egx"),
+    ("market_buy_hold", "TELEGRAM_FREE", "/reports?market=egx"),
+    ("daily_market_outlook_vip", "VIP_NOTIFY", "/reports?market=egx"),
+    ("daily_market_outlook_free", "TELEGRAM_FREE", "/reports?market=egx"),
+    ("weekly_performance_report", "VIP_NOTIFY", "/reports?market=egx"),
+    ("weekly_performance_report_free", "TELEGRAM_FREE", "/reports?market=egx"),
     ("daily_report", "VIP_NOTIFY", "/reports?market=egx"),
-    ("scanner_alert", "VIP_NOTIFY", "/scanner/backtests?tab=fast_scanner&view=all&market=egx"),
+    ("scanner_alert", "VIP_NOTIFY", "/scanner/backtests?tab=fast_scanner&view=active&market=egx"),
 ])
 def test_typed_notification_destination_and_no_paid_copy(monkeypatch, service, label, href):
     dispatch = MagicMock(return_value={"status": "completed"})
@@ -38,7 +38,7 @@ def test_typed_notification_destination_and_no_paid_copy(monkeypatch, service, l
 DAY = "2026-12-22"
 FALLBACK = "/reports?market=egx"
 EXACT = f"/reports/{DAY}/market?market=egx"
-REPORT = {"session_date": DAY, "kind": "market", "job_run_id": "job-1", "content": "verified market report"}
+REPORT = {"session_date": DAY, "kind": "market", "job_run_id": "job-1", "content": "verified market report", "status": "ready", "validation": {"ok": True}}
 JOB = {"id": "job-1", "status": "completed", "job_type": "daily_bot", "started_at": DAY + "T10:00:00+00:00",
        "steps": [{"step": "sync_prices", "status": "success"},
                  {"step": "calculate_indicators", "status": "success"},
@@ -71,12 +71,12 @@ def test_ready_exact_report_path_and_fallback(monkeypatch):
     (REPORT, {**JOB, "steps": [*JOB["steps"][:2], {"step": "refresh_market_status", "status": "failed"}]}),
 ])
 def test_daily_report_only_routes_to_verified_current_ready_record(report, job):
-    assert push._ready_market_report_href(_report_db([report], [job]), DAY) == FALLBACK
+    assert push.report_notification_href(_report_db([report], [job]), DAY, "market") == FALLBACK
 
 
 def test_invalid_report_date_and_dry_run_never_read_db(monkeypatch):
     db = MagicMock()
-    assert push._ready_market_report_href(db, "../admin") == FALLBACK
+    assert push.report_notification_href(db, "../admin", "market") == FALLBACK
     db.table.assert_not_called()
     dispatch = MagicMock()
     monkeypatch.setattr(push, "dispatch_event", dispatch)

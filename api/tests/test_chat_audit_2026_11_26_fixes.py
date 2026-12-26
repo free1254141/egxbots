@@ -158,7 +158,7 @@ def test_manage_portfolio_buy_sell_skip_followup_view_and_trade_summary() -> Non
             quantity=300,
             price=12.01,
             user_prompt="تم شراء 300 سهم AMOC بسعر 12.01",
-        )
+         portfolio_mutation_authorized=True)
     assert res_buy["status"] == "success"
     assert res_buy["skip_followup_view"] is True
     assert res_buy["trade_summary"]["new_quantity"] == pytest.approx(1001.0)
@@ -181,7 +181,7 @@ def test_manage_portfolio_buy_sell_skip_followup_view_and_trade_summary() -> Non
             quantity=50,
             price=18.32,
             user_prompt="تم بيع 50 سهم PRCL بسعر 18.32",
-        )
+         portfolio_mutation_authorized=True)
     assert res_sell["status"] == "error"
     assert state_sell["pos"]["quantity"] == 150.0
     assert state_sell["cash"] == 4038.63

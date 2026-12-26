@@ -59,6 +59,27 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "get_market_sma_screen",
+            "description": "فلترة سوق الأسهم بالكامل بجمع شروط الربحية (صافي ربح وEPS موجبان)، القوة المالية (تقييم مالي 80/100 افتراضياً)، وإغلاق السعر تحت المتوسط الحسابي SMA لعدد محدد من الجلسات المكتملة. استخدمها مباشرة لطلب جدول الشركات الرابحة القوية التي تتداول تحت متوسط آخر N جلسة، بدلاً من get_technical_scan وget_fair_value وget_price_history لقائمة عشوائية. لا تستخدم EMA أو تخمّن تواريخ. تعرض نطاق المسح، عدد المطابقات، العملات وتواريخ البيانات وجودتها؛ ليست توصية شراء.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "market": dict(_MARKET_PARAM_SCHEMA),
+                    "index": {"type": "string", "enum": ["EGX30"], "description": "Restrict to official EGX30 constituents. Never infer membership from memory."},
+                    "start_date": {"type": "string", "description": "Optional YYYY-MM-DD earliest permitted session, retain the requested N-session SMA."},
+                    "end_date": {"type": "string", "description": "Optional YYYY-MM-DD latest completed session. Calculate last N sessions ending at this date, not highs/lows."},
+                    "moving_average_sessions": {"type": "integer", "minimum": 2, "maximum": 250, "description": "عدد جلسات المتوسط الحسابي المطلوب؛ 25 إن كان الطلب 25 جلسة"},
+                    "financial_score_min": {"type": "number", "minimum": 0, "maximum": 100, "description": "حد القوة المالية؛ 80 افتراضياً ما لم يحدد المستخدم معياراً مختلفاً"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "عدد النتائج المعروضة؛ 100 افتراضياً مع إجمالي المطابقات"},
+                    "is_contextual_followup": dict(_FOLLOWUP_PARAM_SCHEMA),
+                },
+                "required": ["moving_average_sessions", "is_contextual_followup"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "search_stocks",
             "description": (
                 "بحث سريع ومباشر في قاعدة بيانات المنصة عن الرمز الرسمي والاسم العربي والإنجليزي لأي شركة أو قائمة أسهم "
