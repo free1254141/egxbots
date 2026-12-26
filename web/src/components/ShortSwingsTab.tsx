@@ -146,7 +146,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
   const isAr = language === "ar";
   const { theme } = useTheme();
   const { market, isSaudi, currencyLabel } = useMarket();
-  const trailLabel = isSaudi ? "EMA20" : "EMA10";
+  const trailLabel = market === "tasi" ? "EMA20" : market === "egx" ? "EMA10" : (isAr ? "حسب السوق" : "market profile");
 
   const [data, setData] = useState<ShortSwingsData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -705,11 +705,11 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
               </span>
               <span className="inline-flex items-center gap-1 px-2.5 py-1 border-2 border-black bg-white text-black text-xs font-black shadow-[2px_2px_0px_#000]">
                 <Zap className="w-3.5 h-3.5 text-amber-600 fill-amber-500" />
-                <span>رصد الزخم والاتجاه الفني (3 - 10 جلسات تداول)</span>
+                <span>{isAr ? "رصد الزخم (3–10 جلسات إرشادي؛ الحد التشغيلي 20)" : "Momentum (indicative 3–10 sessions; 20-session operational cap)"}</span>
               </span>
               <span className="inline-flex items-center gap-1 px-2.5 py-1 border-2 border-black bg-emerald-400 text-black text-xs font-black shadow-[2px_2px_0px_#000]">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>وقف صارم 4% • حماية رأس المال</span>
+                <span>{isAr ? "وقف أولي −4% • التنفيذ غير مضمون" : "Initial stop −4% • fills not guaranteed"}</span>
               </span>
             </div>
 
@@ -718,7 +718,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
             </h1>
 
             <p className="hidden md:block text-xs sm:text-sm font-bold text-zinc-900 leading-relaxed max-w-2xl">
-              منهجية خوارزمية كمية ترصد انفجار السيولة المؤسسية (&gt;140%) بعد كسر قمم تماسك 20 جلسة مع إدارة مخاطر صارمة.
+              {market === "tasi" ? (isAr ? "إعدادات قصيرة خاصة بـTASI؛ تتبع EMA20 بلا هدف +13% ثابت. الحد التشغيلي 20 جلسة." : "TASI-specific short setup; EMA20 trailing, no fixed +13% target. Operational cap: 20 sessions.") : market === "egx" ? (isAr ? "إعدادات قصيرة خاصة بـEGX؛ هدف +13% مع تتبع EMA10. الحد التشغيلي 20 جلسة." : "EGX-specific short setup; +13% target with EMA10 trailing. Operational cap: 20 sessions.") : (isAr ? "قواعد المدى القصير حسب ملف السوق؛ راجع تفاصيل الإشارة قبل الاعتماد عليها." : "Short-system rules follow the selected market profile; check signal details.")}
             </p>
           </div>
 
@@ -765,15 +765,9 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                 <span>{isAr ? "قواعد واستراتيجية الصفقات القصيرة" : "Short Swings Strategy Rules"}</span>
               </div>
               <p className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100 leading-relaxed max-w-4xl">
-                {isSaudi ? (
-                  <>
-                    استراتيجية رقمية انتقائية لا تدخل إلا مع <strong>انفجار السيولة المؤسسية (&gt;140%)</strong> واتساع السوق وتصفيته للتقلبات الحادة (ATR ≤ 2.8% ومسافة من EMA20 ≤ 9%) في اتجاه صاعد (EMA50 صاعد). يتم تأمين الصفقة على مرحلتين (+5.0% لحجز +0.8%، ثم +9.0% لحجز +4.0% بدءاً من الجلسة التالية مع إغلاق إيجابي)، مع تتبع الوقف المتحرك <strong>EMA20</strong> بدون سقف ربح ثابت؛ النتائج التاريخية لا تضمن النتائج المقبلة.
-                  </>
-                ) : (
-                  <>
-                    استراتيجية رقمية صارمة لا تدخل إلا مع <strong>انفجار السيولة المؤسسية (&gt;140%)</strong> بعد كسر قمم تماسك 20 جلسة في اتجاه صاعد (EMA50 صاعد واتساع سوق متماسك). يتم تأمين الصفقة على مرحلتين (+5.0% لحجز +0.8%، ثم +9.0% لحجز +4.0% بدءاً من الجلسة التالية مع إغلاق إيجابي)، مع مستهدف جني أرباح <strong>+13%</strong> أو تتبع الوقف المتحرك <strong>EMA10</strong>؛ النتائج التاريخية لا تضمن النتائج المقبلة.
-                  </>
-                )}
+                {isSaudi
+                  ? (isAr ? <>إعداد قصير خاص بـTASI؛ يتبع الوقف المتحرك <strong>EMA20</strong> ولا يفرض هدف +13% ثابتًا. يُجهّز قفل +0.8% بعد +5% مع إغلاق إيجابي، و+4% بعد +9% للجلسة التالية. الحد التشغيلي 20 جلسة؛ التنفيذ والنتيجة غير مضمونين.</> : <>TASI-specific short setup: EMA20 trailing, no fixed +13% target. A +5% gain with a positive close arms +0.8%, and +9% arms +4% for the next session. The operational cap is 20 sessions; execution and outcome are not guaranteed.</>)
+                  : market === "egx" ? (isAr ? <>إعداد قصير خاص بـEGX؛ يتبع الوقف المتحرك <strong>EMA10</strong> مع هدف +13%. يُجهّز قفل +0.8% بعد +5% مع إغلاق إيجابي، و+4% بعد +9% للجلسة التالية. الحد التشغيلي 20 جلسة؛ التنفيذ والنتيجة غير مضمونين.</> : <>EGX-specific short setup: EMA10 trailing with a +13% target. A +5% gain with a positive close arms +0.8%, and +9% arms +4% for the next session. The operational cap is 20 sessions; execution and outcome are not guaranteed.</>) : (isAr ? <>ملف السوق الحالي يحدد الوقف والهدف؛ لا نفترض قيم EGX أو TASI هنا. الحد التشغيلي المعروض 20 جلسة، والتنفيذ غير مضمون.</> : <>The selected market profile determines stops and targets; EGX/TASI values are not assumed here. The displayed operational cap is 20 sessions; execution is not guaranteed.</>)}
               </p>
             </div>
 
@@ -808,7 +802,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                   <ul className="text-xs font-bold text-zinc-700 dark:text-zinc-300 space-y-2">
                     <li className="flex items-start gap-2">
                       <span className="text-blue-500 font-black">•</span>
-                      <span><strong>المدى الزمني:</strong> أسبوعان إلى شهرين (متوسط 25 - 45 يوماً).</span>
+                      <span><strong>المدى الزمني:</strong> 2–6 أسابيع كأفق إرشادي؛ لا نعرض متوسطًا ثابتًا هنا.</span>
                     </li>
                     <li className="flex items-start gap-2">
                       <span className="text-blue-500 font-black">•</span>
@@ -816,7 +810,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                     </li>
                     <li className="flex items-start gap-2">
                       <span className="text-blue-500 font-black">•</span>
-                      <span><strong>إدارة الوقف:</strong> وقف خسارة واسع نسبياً (-7% إلى -12%) لتحمل تذبذبات السوق العادية.</span>
+                      <span><strong>إدارة الوقف:</strong> وقف فني متغير؛ المرشح الجديد يمر بسقف مسافة 10% وحد أدنى للعائد/المخاطرة 1.5، وليس ضمانًا ضد الخسارة.</span>
                     </li>
                     <li className="flex items-start gap-2">
                       <span className="text-blue-500 font-black">•</span>
@@ -842,11 +836,11 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                   <ul className="text-xs font-bold text-zinc-700 dark:text-zinc-300 space-y-2">
                     <li className="flex items-start gap-2">
                       <span className="text-amber-500 font-black">•</span>
-                      <span><strong>المدى الزمني:</strong> سريع ومكثف (متوسط 2 إلى 6 جلسات، وحتى 20 جلسة كحد أقصى مع استمرار الاتجاه).</span>
+                      <span><strong>المدى الزمني:</strong> 3–10 جلسات كأفق إرشادي؛ الحد التشغيلي الأقصى 20 جلسة، وليس موعد خروج مضمونًا.</span>
                     </li>
                     <li className="flex items-start gap-2">
                       <span className="text-amber-500 font-black">•</span>
-                      <span><strong>الاستراتيجية:</strong> اختراق قمم تماسك 20 جلسة مع انفجار في السيولة المؤسسية (&gt;140% من المتوسط).</span>
+                      <span><strong>الاستراتيجية:</strong> إعدادات دخول قصيرة خاصة بالسوق؛ لا تعني عبارة السيولة إثبات تدفق مؤسسي أو تنفيذ العميل.</span>
                     </li>
                     <li className="flex items-start gap-2">
                       <span className="text-amber-500 font-black">•</span>
@@ -1851,7 +1845,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                         </div>
                         <div>
                           <span className="text-zinc-500 block text-[10px]">
-                            {trade.is_pending_entry ? "الوقف المبدئي (-4%):" : `الوقف المتحرك (${trailLabel}):`}
+                            {trade.is_pending_entry ? "الوقف المبدئي حسب الماسح:" : `الوقف المتحرك (${trailLabel}):`}
                           </span>
                           <span className="font-mono font-black text-amber-600 dark:text-amber-400">
                             {trade.trailing_stop != null ? safeNum(trade.trailing_stop).toFixed(2) : "—"} {currencyLabel}
@@ -3091,7 +3085,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
 
                   <div className="p-3 border-2 border-black bg-amber-50 dark:bg-amber-950/30">
                     <span className="text-[10px] text-amber-700 dark:text-amber-400 font-black uppercase block">
-                      {selectedActiveTrade.is_pending_entry ? "الوقف المبدئي (-4%)" : "الوقف المتحرك (EMA10)"}
+                      {selectedActiveTrade.is_pending_entry ? (isAr ? "الوقف المبدئي حسب الماسح" : "Scanner-specific initial stop") : (isAr ? "الوقف المتحرك (" + trailLabel + ")" : "Trailing stop (" + trailLabel + ")")}
                     </span>
                     <span className="text-base font-black font-mono text-amber-600 dark:text-amber-400 mt-0.5 block">
                       {selectedActiveTrade.trailing_stop != null ? safeNum(selectedActiveTrade.trailing_stop).toFixed(2) : "—"} {currencyLabel}
@@ -3128,11 +3122,11 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                     <p className="text-xs font-bold text-zinc-800 dark:text-zinc-200 leading-relaxed">
                       {selectedActiveTrade.is_pending_entry ? (
                         <span>
-                          تحققت إشارة الشراء الفنية مع إغلاق اليوم بناءً على اختراق قمة تماسك 20 جلسة تداول مع تدفق سيولة مؤسسية تجاوزت <strong>140%</strong>. التنفيذ المقترح مع <strong>افتتاح جلسة الغد</strong> (سعر الإغلاق المرجعي: <strong>{safeNum(selectedActiveTrade.reference_close || selectedActiveTrade.current_price).toFixed(2)} {currencyLabel}</strong>) بشرط ألا يتجاوز الافتتاح فجوة سعرية صاعدة أعلى من <strong>+2.0%</strong>.
+                          تم رصد إعداد دخول معلّق وفق شروط السوق. المرجع <strong>{safeNum(selectedActiveTrade.reference_close || selectedActiveTrade.current_price).toFixed(2)} {currencyLabel}</strong>؛ الدخول مشروط ببيانات الجلسة وقاعدة الفجوة (حتى +2%)، وليس أمرًا منفذًا.
                         </span>
                       ) : (
                         <span>
-                          دخل السهم بتاريخ <strong>{selectedActiveTrade.entry_date}</strong> بسعر <strong>{selectedActiveTrade.entry_price != null ? safeNum(selectedActiveTrade.entry_price).toFixed(2) : "—"} {currencyLabel}</strong> بناءً على إشارة فنية رقمية صارمة: اختراق قمة تماسك 20 جلسة تداول مع تدفق سيولة مؤسسية تجاوزت <strong>140%</strong> من متوسط التداول اليومي.
+                          دخل السهم بتاريخ <strong>{selectedActiveTrade.entry_date}</strong> بسعر <strong>{selectedActiveTrade.entry_price != null ? safeNum(selectedActiveTrade.entry_price).toFixed(2) : "—"} {currencyLabel}</strong> بناءً على إعداد النظام الخاص بالسوق. هذا سجل مرجعي؛ لا يثبت أن العميل نُفّذ له شراء بهذا السعر.
                         </span>
                       )}
                     </p>
@@ -3143,17 +3137,17 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                     <div className="flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                       <h4 className="text-xs font-black uppercase text-amber-900 dark:text-amber-200">
-                        قاعدة الخروج والوقف المتحرك (Trailing Stop EMA10)
+                        {isAr ? "قاعدة الخروج والوقف المتحرك (" + trailLabel + ")" : "Exit and trailing stop (" + trailLabel + ")"}
                       </h4>
                     </div>
                     <p className="text-xs font-bold text-zinc-800 dark:text-zinc-200 leading-relaxed">
                       {selectedActiveTrade.is_pending_entry ? (
                         <span>
-                          مستوى الوقف المبدئي محدد عند <strong>{selectedActiveTrade.trailing_stop != null ? safeNum(selectedActiveTrade.trailing_stop).toFixed(2) : "—"} {currencyLabel}</strong> (-4% من السعر المرجعي). بعد التنفيذ وتأمين الصفقة عند +5.0% (+0.8%) ثم +9.0% (+4.0%)، يبدأ رفع الوقف آلياً مع EMA10 حتى مستهدف +13%.
+                          الوقف الأولي المحدد −4% من المرجع؛ الوقف المسجل حاليًا <strong>{selectedActiveTrade.trailing_stop != null ? safeNum(selectedActiveTrade.trailing_stop).toFixed(2) : "—"} {currencyLabel}</strong>. بعد إغلاق فوق سعر الدخول، بلوغ +5% يجهّز قفل +0.8% للجلسة التالية؛ +9% يجهّز +4%. {market === "tasi" ? "يتبع الوقف EMA20 دون هدف +13% ثابت." : market === "egx" ? "يتبع الوقف EMA10 مع هدف +13%." : "الوقف والهدف حسب ملف السوق."}
                         </span>
                       ) : (
                         <span>
-                          الاستراتيجية تجمع بين <strong>تأمين الأرباح المتدرج ومستهدف +13%</strong> مع ركوب الموجة. مستوى الوقف المتحرك الحالي محدد عند <strong>{selectedActiveTrade.trailing_stop != null ? safeNum(selectedActiveTrade.trailing_stop).toFixed(2) : "—"} {currencyLabel}</strong> ويتبع يومياً المتوسط المتحرك الأسي 10 أيام (EMA10) وحماية الأرباح المتدرجة.
+                          {market === "tasi" ? <>تأمين متدرج مع تتبع EMA20 دون هدف +13% ثابت. الوقف الحالي <strong>{selectedActiveTrade.trailing_stop != null ? safeNum(selectedActiveTrade.trailing_stop).toFixed(2) : "—"} {currencyLabel}</strong>؛ لا يضمن سعر خروج فعليًا.</> : market === "egx" ? <>تأمين متدرج مع هدف +13% وتتبع EMA10. الوقف الحالي <strong>{selectedActiveTrade.trailing_stop != null ? safeNum(selectedActiveTrade.trailing_stop).toFixed(2) : "—"} {currencyLabel}</strong>؛ لا يضمن سعر خروج فعليًا.</> : <>الوقف والهدف حسب ملف السوق؛ الوقف الحالي <strong>{selectedActiveTrade.trailing_stop != null ? safeNum(selectedActiveTrade.trailing_stop).toFixed(2) : "—"} {currencyLabel}</strong> ولا يضمن سعر خروج فعليًا.</>}
                         </span>
                       )}
                     </p>
@@ -3170,15 +3164,15 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                     <p className="text-xs font-bold text-zinc-800 dark:text-zinc-200 leading-relaxed">
                       {selectedActiveTrade.is_pending_entry ? (
                         <span>
-                          ⏳ عند بلوغ +5.0% مع إغلاق إيجابي يُرفع الوقف إلى +0.8% من الجلسة التالية، وعند +9.0% يُرفع إلى +4.0%، مع مستهدف جني أرباح +13%.
+                          ⏳ عند بلوغ +5.0% مع إغلاق إيجابي يُرفع الوقف إلى +0.8% من الجلسة التالية، وعند +9.0% يُجهّز +4.0%. {market === "tasi" ? "يتتبع TASI EMA20 بلا هدف +13% ثابت." : market === "egx" ? "EGX لديه هدف +13% ويتتبع EMA10." : "الوقف والهدف حسب ملف السوق."}
                         </span>
                       ) : selectedActiveTrade.is_breakeven_protected ? (
                         <span className="text-emerald-700 dark:text-emerald-300">
-                          🛡️ <strong>تم تأمين الصفقة:</strong> تم رفع الوقف لحماية الأرباح فوق نقطة الدخول ويواصل التتبع مع EMA10 أو +4.0% فوق الدخول.
+                          🛡️ <strong>تم تأمين الصفقة:</strong> تم رفع الوقف لحماية الأرباح فوق نقطة الدخول ويواصل التتبع مع {trailLabel}. {market === "tasi" ? "بلا هدف +13% ثابت." : market === "egx" ? "مع هدف +13% لـEGX." : "الهدف حسب ملف السوق."}
                         </span>
                       ) : (
                         <span>
-                          ⏳ الصفقة في مرحلة الصعود الأولى. سيتم تأمين الوقف عند +0.8% فور ملامسة +5.0% بإغلاق إيجابي، ثم +4.0% عند +9.0%.
+                          ⏳ الصفقة في مرحلة الصعود الأولى. سيتم تأمين الوقف عند +0.8% فور ملامسة +5.0% بإغلاق إيجابي، ثم +4.0% عند +9.0%. لا يضمن ذلك خروجًا بهذا السعر.
                         </span>
                       )}
                     </p>

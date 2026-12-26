@@ -53,7 +53,7 @@ interface FastScannerTabProps {
 const LEGACY_SCANNER_ALERTS_CACHE_KEY = "egx_scanner_alerts_cache_v2";
 
 export default function FastScannerTab({ isAr = true, isPro = false, initialView = "active" }: FastScannerTabProps) {
-  const { market, currencyLabel } = useMarket();
+  const { market, currencyLabel, isSaudi } = useMarket();
   const legacyCacheKey = `${LEGACY_SCANNER_ALERTS_CACHE_KEY}_${market}`;
   const [viewMode, setViewMode] = useState<TradeView>(initialView);
   useEffect(() => { setViewMode(initialView); }, [initialView]);
@@ -555,7 +555,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
     switch (type) {
       case "volume_surge":
         return {
-          label: isAr ? "سيولة مؤسسية ⚡" : "Volume Surge ⚡",
+          label: isAr ? "رصد السيولة ⚡" : "Volume Surge ⚡",
           pillBg: "bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border-amber-500",
         };
       case "breakout":
@@ -624,11 +624,11 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
               </span>
               <span className="inline-flex items-center gap-1 px-2.5 py-1 border-2 border-black bg-white text-black text-xs font-black shadow-[2px_2px_0px_#000]">
                 <Zap className="w-3.5 h-3.5 text-amber-600 fill-amber-500" />
-                <span>{isAr ? "رادار السيولة والارتداد (1 إلى 4 جلسات)" : "Liquidity & Rebound Radar (1–4 Sessions)"}</span>
+                <span>{market === "tasi" ? (isAr ? "TASI: سيولة/اختراق 6؛ RSI الجديد معطل" : "TASI: volume/breakout 6; new RSI disabled") : market === "egx" ? (isAr ? "EGX: سيولة 4، اختراق 5؛ RSI Runner حتى 15" : "EGX: volume 4, breakout 5; RSI runner up to 15") : (isAr ? "الأفق حسب ملف السوق والإشارة" : "Horizon follows market and signal profile")}</span>
               </span>
               <span className="inline-flex items-center gap-1 px-2.5 py-1 border-2 border-black bg-emerald-400 text-black text-xs font-black shadow-[2px_2px_0px_#000]">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>{isAr ? "تأمين التعادل آلياً عند +2.5%" : "Auto Breakeven at +2.5%"}</span>
+                <span>{market === "tasi" ? (isAr ? "TASI: رصد +2.5% سابق قد يجهّز قفل +0.5%" : "TASI: prior +2.5% may arm +0.5% lock") : market === "egx" ? (isAr ? "EGX: رصد +2.5% سابق قد يجهّز الوقف للدخول" : "EGX: prior +2.5% may arm breakeven") : (isAr ? "الحماية حسب ملف السوق والإشارة" : "Protection follows the market and signal profile")}</span>
               </span>
             </div>
 
@@ -645,8 +645,8 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
 
             <p className="hidden md:block text-xs sm:text-sm font-bold text-zinc-900 leading-relaxed max-w-3xl">
               {isAr
-                ? "منهجية فنية خوارزمية تفحص السوق كل 5 دقائق أثناء الجلسة لرصد تدفقات السيولة المؤسسية (>2.2x)، الاختراقات السعرية المؤكدة، والارتدادات الفنية من مناطق التشبع البيعي مع حماية رأس المال الآلية. لا نرشّح إلا السهم القريب من افتتاح جلسته (≤ +2.5%)، وسعر المزود نفسه متأخر ~15 دقيقة، وكل إشارة تُنشر مع «أقصى سعر دخول» يحفظ نسبة المخاطرة/العائد."
-                : "Algorithmic technical scanner polling every 5 minutes during market hours to detect institutional volume surges, confirmed breakouts, and oversold technical rebounds. Only stocks still within +2.5% of the session open are eligible, the provider itself lags ~15 minutes, and every signal is published with a max entry price that preserves its reward/risk."}
+                ? (market === "tasi" ? "يفحص TASI كل 5 دقائق ببيانات TradingView متأخرة نحو 15 دقيقة. عتبات السيولة/الأهداف/الوقف تتغير حسب الماسح وحالة السوق؛ RSI الجديد غير مفعّل. رصد سابق مؤكد +2.5% قد يجهّز قفل +0.5%؛ لا ضمان تنفيذ أو منع خسارة." : market === "egx" ? "يفحص EGX كل 5 دقائق ببيانات TradingView متأخرة نحو 15 دقيقة. شرط +2.5% من الافتتاح يخص السيولة والاختراق فقط، لا RSI؛ الحد الأقصى للدخول +0.5% فوق الرصد. رصد سابق +2.5% قد يجهّز الوقف للدخول؛ لا ضمان تنفيذ أو منع خسارة." : "يفحص الماسح كل 5 دقائق ببيانات متأخرة نحو 15 دقيقة؛ حدود الدخول والحماية حسب ملف السوق والإشارة. لا ضمان تنفيذ أو منع خسارة.")
+                : (market === "tasi" ? "TASI scans every 5 minutes using TradingView data delayed about 15 minutes. Liquidity, target and stop thresholds vary by scanner and market state; new RSI entries are disabled. A confirmed prior +2.5% gain may arm a +0.5% lock; fills are not guaranteed and losses remain possible." : market === "egx" ? "EGX scans every 5 minutes using TradingView data delayed about 15 minutes. The +2.5% open-distance gate applies only to volume and breakout, not RSI; maximum entry is +0.5% above observation. Prior +2.5% gain may arm breakeven; fills are not guaranteed and losses remain possible." : "The scanner checks every 5 minutes using data delayed about 15 minutes; entry and protection rules follow the selected market and signal profile. Fills and outcomes are not guaranteed.")}
             </p>
             <p className="md:hidden text-xs font-bold text-amber-800 dark:text-amber-300" role="note">
               {isAr ? "تنبيه: سعر المزود متأخر نحو 15 دقيقة عن البورصة." : "Notice: the provider price is about 15 minutes delayed."}
@@ -699,8 +699,8 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
           <div id="fast-strategy-definition" className="border-t-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-4 sm:p-6 space-y-4" dir={isAr ? "rtl" : "ltr"}>
             <p className="text-sm font-bold leading-relaxed text-zinc-900 dark:text-zinc-100">
               {isAr
-                ? "يفحص السوق كل 5 دقائق أثناء الجلسة لرصد تدفقات السيولة المؤسسية (>2.2x)، والاختراقات والارتدادات الفنية. يشترط قرب السعر من افتتاح الجلسة (≤ +2.5%). سعر المزود متأخر نحو 15 دقيقة؛ وكل إشارة تعرض أقصى سعر دخول للحد من تجاوز نطاق المخاطرة."
-                : "The scanner checks every 5 minutes during the session for institutional volume surges (>2.2x), breakouts, and technical rebounds. Price must be within +2.5% of the open. Provider data is about 15 minutes delayed; each signal shows a maximum entry price to limit risk."}
+                ? (market === "tasi" ? "يفحص TASI كل 5 دقائق ببيانات متأخرة نحو 15 دقيقة. الشروط تتغير حسب الماسح وحالة السوق؛ RSI الجديد غير مفعّل. مستويات الحماية لا تضمن تنفيذًا عند سعر الوقف." : market === "egx" ? "يفحص EGX كل 5 دقائق ببيانات متأخرة نحو 15 دقيقة. شرط +2.5% من الافتتاح يخص السيولة والاختراق فقط؛ حد الدخول +0.5% فوق الرصد. مستويات الحماية لا تضمن التنفيذ عند سعر الوقف." : "يفحص الماسح كل 5 دقائق ببيانات متأخرة نحو 15 دقيقة؛ راجع ملف السوق والإشارة للحدود، والتنفيذ غير مضمون.")
+                : (market === "tasi" ? "TASI scans every 5 minutes with roughly 15-minute delayed data. Filters vary by scanner and market state; new RSI entries are disabled. Protection levels do not guarantee fills at the stop price." : market === "egx" ? "EGX scans every 5 minutes with roughly 15-minute delayed data. The +2.5% open-distance gate applies only to volume and breakout; max entry is +0.5% above observation. Protection does not guarantee a fill at the stop price." : "The scanner checks every 5 minutes with roughly 15-minute delayed data; consult the selected market/signal profile. Fills are not guaranteed.")}
             </p>
             <ScannerDefinitionsGuide isAr={isAr} />
           </div>
@@ -926,7 +926,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                 className="w-full h-11 pl-9 pr-4 border-2 border-black dark:border-white bg-zinc-50 dark:bg-zinc-900 text-black dark:text-white font-bold text-xs focus:outline-none appearance-none"
               >
                 <option value="all">{isAr ? "جميع أنواع الرصد" : "All Types"}</option>
-                <option value="volume_surge">{isAr ? "سيولة مؤسسية ⚡" : "Volume Surge ⚡"}</option>
+                <option value="volume_surge">{isAr ? "رصد السيولة ⚡" : "Volume Surge ⚡"}</option>
                 <option value="breakout">{isAr ? "اختراق فني 🚀" : "Breakout 🚀"}</option>
                 <option value="rsi_oversold">{isAr ? "ارتداد RSI 🎯" : "RSI Rebound 🎯"}</option>
               </select>

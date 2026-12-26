@@ -134,8 +134,8 @@ export default function SystemsComparisonTab({
 
         <p className="mt-3 text-xs sm:text-sm font-bold text-zinc-900 leading-relaxed border-t-2 border-black/20 pt-3">
           {isAr
-          ? `يعرض EGX BOTS ثلاثة أنظمة بفترات متابعة مختلفة (${isSaudi ? `تاسي · ${currencyLabel}` : `البورصة المصرية · ${currencyLabel}`}): متوسط (2–6 أسابيع)، قصير (3–10 جلسات)، ورصد سريع. لا تُعرض مقارنة الأداء إلا من نتائج مغلقة موثقة وبأساس عائد معلن؛ الأرشيف المحاكى منفصل عن الإشارات المنشورة.`
-            : `EGX BOTS shows three systems with different horizons (${isSaudi ? `TASI · ${currencyLabel}` : `EGX · ${currencyLabel}`}): medium (2–6 weeks), short (3–10 sessions), and fast radar. Performance is shown only for verified closed outcomes with a declared return basis; historical simulation is kept separate from published signals.`}
+          ? `يعرض EGX BOTS ثلاثة أنظمة بفترات متابعة مختلفة (${market === "tasi" ? `تاسي · ${currencyLabel}` : market === "egx" ? `البورصة المصرية · ${currencyLabel}` : `${market.toUpperCase()} · ${currencyLabel}`}): متوسط (2–6 أسابيع)، قصير (3–10 جلسات)، ورصد سريع. لا تُعرض مقارنة الأداء إلا من نتائج مغلقة موثقة وبأساس عائد معلن؛ الأرشيف المحاكى منفصل عن الإشارات المنشورة.`
+            : `EGX BOTS shows three systems with different horizons (${market === "tasi" ? `TASI · ${currencyLabel}` : market === "egx" ? `EGX · ${currencyLabel}` : `${market.toUpperCase()} · ${currencyLabel}`}): medium (2–6 weeks), short (3–10 sessions), and fast radar. Performance is shown only for verified closed outcomes with a declared return basis; historical simulation is kept separate from published signals.`}
         </p>
       </div>
 
@@ -416,12 +416,12 @@ export default function SystemsComparisonTab({
                 <td className="p-3 border border-black font-black bg-zinc-100 dark:bg-zinc-900 text-black dark:text-white">
                   ⏱️ أفق المتابعة الزمني
                 </td>
-                <td className="p-3 border border-black">2 إلى 6 أسابيع (متوسط 28 يوماً)</td>
+                <td className="p-3 border border-black">{isAr ? "2–6 أسابيع كأفق إرشادي؛ لا نعرض متوسطًا ثابتًا هنا." : "Indicative 2–6-week horizon; no fixed average asserted."}</td>
                 <td className="p-3 border border-black bg-amber-50 dark:bg-amber-950/20 text-black dark:text-white font-black">
-                  3 إلى 10 جلسات (متوسط 4.9 جلسة)
+                  {isAr ? "3–10 جلسات كأفق إرشادي؛ الحد التشغيلي 20 جلسة." : "Indicative 3–10-session horizon; 20-session operational cap."}
                 </td>
                 <td className="p-3 border border-black bg-emerald-50 dark:bg-emerald-950/20 text-black dark:text-white font-black">
-                  1 إلى 4 جلسات (فريم 15 دقيقة)
+                  {market === "tasi" ? (isAr ? "TASI: سيولة/اختراق 6 جلسات؛ RSI الجديد غير مفعّل (Runner مفتوح قد يصل 15)." : "TASI: volume/breakout 6 sessions; new RSI disabled (an open runner may last up to 15).") : market === "egx" ? (isAr ? "EGX: السيولة 4، الاختراق 5، RSI الأساسي 3 جلسات؛ Runner حتى 15." : "EGX: volume 4, breakout 5, RSI base 3 sessions; runner up to 15.") : (isAr ? "أفق الرصد وحدوده حسب السوق؛ راجع ملف الإشارة." : "Market-specific horizons and limits; check each signal profile.")}
                 </td>
               </tr>
 
@@ -429,12 +429,15 @@ export default function SystemsComparisonTab({
                 <td className="p-3 border border-black font-black bg-zinc-100 dark:bg-zinc-900 text-black dark:text-white">
                   🛡️ مستوى إيقاف الخسارة وتأمين التعادل
                 </td>
-                <td className="p-3 border border-black">-8% إلى -12% (وقف فني واسع لتحمل التذبذب)</td>
+                <td className="p-3 border border-black">{isAr ? "وقف فني متغير؛ مرشحو EGX الجدد لهم سقف مسافة 10% وحد أدنى للعائد/المخاطرة 1.5. هذه الشروط لا تمنع الخسارة." : "Variable technical stop; new EGX candidates have a 10% distance cap and 1.5 minimum reward/risk. These do not prevent loss."}</td>
                 <td className="p-3 border border-black bg-amber-50 dark:bg-amber-950/20 text-black dark:text-white font-black">
-                  -4.0% صارم + تأمين +0.8% (+5%) و+4% (+9%) وهدف +13%
+                  {isAr ? "وقف أولي −4%؛ إغلاق فوق الدخول مع +5% يجهّز قفل +0.8% للجلسة التالية، و+9% يجهّز +4%." : "Initial stop −4%; a close above entry with +5% arms +0.8% for next session; +9% arms +4%."}
                 </td>
                 <td className="p-3 border border-black bg-emerald-50 dark:bg-emerald-950/20 text-black dark:text-white font-black">
-                  -2.8% إلى -3.5% + تأمين التعادل آلياً عند +2.5%
+                  {market === "tasi"
+                    ? (isAr ? "TASI: −3.5% للسيولة/الاختراق و−3% لـRSI؛ رصد +2.5% سابق قد يجهّز قفل +0.5%." : "TASI: −3.5% volume/breakout, −3% RSI; a prior +2.5% observation may arm +0.5%.")
+                    : market === "egx" ? (isAr ? "EGX: −3% للسيولة، −3.5% للاختراق، −2.8% لـRSI؛ رصد +2.5% سابق قد يجهّز الوقف للدخول." : "EGX: −3% volume, −3.5% breakout, −2.8% RSI; a prior +2.5% observation may arm breakeven.")
+                    : (isAr ? "الوقف والتأمين حسب ملف الماسح في هذا السوق؛ لا تفترض نسبة موحدة." : "Stop and protection depend on this market's scanner profile; no universal percentage is assumed.")}
                 </td>
               </tr>
 
@@ -444,10 +447,12 @@ export default function SystemsComparisonTab({
                 </td>
                 <td className="p-3 border border-black">مستهدفات سعرية مرحلية (مستهدف أول وثانٍ)</td>
                 <td className="p-3 border border-black bg-amber-50 dark:bg-amber-950/20 text-black dark:text-white font-black">
-                  تتبع موجات الصعود عبر الوقف المتحرك EMA10
+                  {market === "tasi" ? (isAr ? "TASI: تتبع EMA20؛ لا هدف ثابت +13%." : "TASI: EMA20 trailing; no fixed +13% target.") : market === "egx" ? (isAr ? "EGX: هدف +13% مع تتبع EMA10 بعد التأمين." : "EGX: +13% take-profit with EMA10 trailing after protection.") : (isAr ? "الهدف والوقف المتحرك حسب ملف السوق والإشارة." : "Target and trailing stop follow the selected market and signal profile.")}
                 </td>
                 <td className="p-3 border border-black bg-emerald-50 dark:bg-emerald-950/20 text-black dark:text-white font-black">
-                  مستهدف فني سريع (+4.0% إلى +6.0%)
+                  {isSaudi
+                    ? (isAr ? "مستوى T1 حسب النوع +3.8%/+4.5%/+3.5%؛ T1 للـRSI يحمي الـRunner، لا يبيع تلقائيًا." : "T1 by type +3.8%/+4.5%/+3.5%; RSI T1 protects the runner, not an automatic sale.")
+                    : (isAr ? "مستوى T1 حسب النوع +4.5%/+6%/+4%؛ T1 للـRSI يحمي الـRunner، لا يبيع تلقائيًا." : "T1 by type +4.5%/+6%/+4%; RSI T1 protects the runner, not an automatic sale.")}
                 </td>
               </tr>
 
@@ -457,10 +462,10 @@ export default function SystemsComparisonTab({
                 </td>
                 <td className="p-3 border border-black">نماذج فنية كلاسيكية + تقييم الذكاء الاصطناعي الشامل</td>
                 <td className="p-3 border border-black bg-amber-50 dark:bg-amber-950/20 text-black dark:text-white font-black">
-                  انفجار سيولة &gt;140% + اختراق قمة تماسك 20 جلسة
+                  {market === "egx" ? (isAr ? "إعداد دخول حسب شروط النظام؛ لا نفترض معيار حجم موحدًا." : "Entry setup follows the system profile; no universal volume threshold is asserted.") : (isAr ? "إعداد الدخول حسب ملف السوق؛ راجع تفاصيل الإشارة." : "Entry setup follows the market profile; check signal details.")}
                 </td>
                 <td className="p-3 border border-black bg-emerald-50 dark:bg-emerald-950/20 text-black dark:text-white font-black">
-                  3 ماسحات لحظية: سيولة (rVol≥2.2x)، اختراق BB، وارتداد RSI≤28
+                  {market === "tasi" ? (isAr ? "TASI: سيولة واختراق؛ RSI الجديد غير مفعّل. العتبات حسب الاتساع/الكون." : "TASI: volume and breakout; new RSI disabled. Thresholds vary by breadth/universe.") : market === "egx" ? (isAr ? "EGX: سيولة واختراق (Bollinger عند توافره) وارتداد RSI؛ العتبات حسب الاتساع." : "EGX: volume, breakout (Bollinger when available), and RSI rebound; thresholds vary with breadth.") : (isAr ? "تختلف أنواع الماسح والعتبات حسب السوق المحدد." : "Scanner types and thresholds vary by selected market.")}
                 </td>
               </tr>
 
@@ -470,7 +475,7 @@ export default function SystemsComparisonTab({
                 </td>
                 <td className="p-3 border border-black">شارت يومي + تقويم الأداء + تفسير الذكاء الاصطناعي + مشاركة</td>
                 <td className="p-3 border border-black bg-amber-50 dark:bg-amber-950/20 text-black dark:text-white font-black">
-                  شارت مسار EMA10 + تقويم الأداء + فلتر الشريعة + مشاركة
+                  {isAr ? (market === "tasi" ? "شارت مسار EMA20 + تقويم الأداء + فلتر الشريعة + مشاركة" : market === "egx" ? "شارت مسار EMA10 + تقويم الأداء + فلتر الشريعة + مشاركة" : "شارت مسار حسب السوق + تقويم الأداء + مشاركة") : (market === "tasi" ? "EMA20 path chart + performance calendar + Sharia filter + sharing" : market === "egx" ? "EMA10 path chart + performance calendar + Sharia filter + sharing" : "Market-specific path chart + performance calendar + sharing")}
                 </td>
                 <td className="p-3 border border-black bg-emerald-50 dark:bg-emerald-950/20 text-black dark:text-white font-black">
                   شارت 15 دقيقة تفاعلي + تقويم الجلسات + فلتر الشريعة + مشاركة
@@ -505,7 +510,7 @@ export default function SystemsComparisonTab({
               2. إشارات المدى القصير ⚡ (محرك الزخم)
             </span>
             <p className="text-xs text-zinc-300 font-bold leading-relaxed">
-              تلتقط الأسهم التي تخترق مناطق التجميع بسيولة مؤسسية كثيفة، وتتبع موجة الصعود عبر متوسط EMA10 بدون سقف للمستهدفات.
+              {market === "tasi" ? (isAr ? "في TASI يتتبع النظام EMA20 بلا هدف +13% ثابت؛ الأفق 3–10 جلسات إرشادي والحد التشغيلي 20." : "TASI uses EMA20 trailing with no fixed +13% target; 3–10 sessions indicative, 20-session cap.") : market === "egx" ? (isAr ? "في EGX يتتبع النظام EMA10 مع هدف +13%؛ الأفق 3–10 جلسات إرشادي والحد التشغيلي 20." : "EGX uses EMA10 trailing with a +13% target; 3–10 sessions indicative, 20-session cap.") : (isAr ? "المدة وقواعد الوقف والهدف حسب ملف السوق الحالي؛ راجع تفاصيل الإشارة." : "Horizon, stop, and target follow the selected market profile; check signal details.")}
             </p>
           </div>
 
@@ -514,13 +519,13 @@ export default function SystemsComparisonTab({
               3. إشارات الرصد اللحظي 🎯 (رادار الـ 15 دقيقة)
             </span>
             <p className="text-xs text-zinc-300 font-bold leading-relaxed">
-              يراقب الجلسة كل 5 دقائق لرصد التدفقات اللحظية والارتدادات الفنية السريعة مع نقل الوقف لنقطة التعادل فور صعود +2.5%.
+              {market === "tasi" ? (isAr ? "الفحص كل 5 دقائق ببيانات TradingView متأخرة نحو 15 دقيقة؛ عتبات السيولة/الوقف حسب الماسح، وRSI الجديد غير مفعّل. رصد +2.5% سابق قد يجهّز قفل +0.5%؛ التنفيذ غير مضمون." : "TASI checks every 5 minutes using TradingView data delayed about 15 minutes; scanner-specific filters, new RSI disabled. A prior +2.5% observation may arm a +0.5% lock; fills are not guaranteed.") : market === "egx" ? (isAr ? "الفحص كل 5 دقائق ببيانات TradingView متأخرة نحو 15 دقيقة؛ حد الدخول +0.5% فوق الرصد. شرط +2.5% من الافتتاح يخص السيولة والاختراق فقط؛ رصد +2.5% سابق قد يجهّز الوقف للدخول، والتنفيذ غير مضمون." : "EGX checks every 5 minutes using TradingView data delayed about 15 minutes; max entry is +0.5% above observation. The +2.5% open-distance gate applies only to volume/breakout; a prior +2.5% observation may arm breakeven. Fills are not guaranteed.") : (isAr ? "الفحص كل 5 دقائق ببيانات متأخرة نحو 15 دقيقة؛ راجع ملف السوق والإشارة لحدود الدخول والحماية." : "Checks every 5 minutes with about 15-minute delayed data; check the selected market/signal profile for entry and protection limits.")}
             </p>
           </div>
         </div>
 
         <p className="text-[11px] font-bold text-zinc-400 pt-2 border-t border-zinc-800">
-          ⚠️ إخلاء مسؤولية تنظيمي {isSaudi ? "(السوق السعودي - تداول)" : "(FRA)"}: جميع الأرقام والإحصائيات المعروضة أعلاه محسوبة ومستخرجة حياً من سجلات وبيانات المنصة لأغراض البحث والدراسة العلمية، ولا تُعد نصيحة استثمارية أو ضماناً لتحقيق عوائد مستقبلية.
+          ⚠️ {isAr ? `إخلاء مسؤولية تنظيمي (${market === "tasi" ? "تداول" : market === "egx" ? "FRA" : market.toUpperCase()}):` : `Regulatory notice (${market === "tasi" ? "Tadawul" : market === "egx" ? "FRA" : market.toUpperCase()}):`} {isAr ? "الأرقام المعروضة سجلات/بيانات بحثية وليست نصيحة أو ضمان عائد." : "Displayed figures are research records/data, not investment advice or a return guarantee."}
         </p>
       </div>
     </div>

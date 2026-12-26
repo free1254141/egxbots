@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { useMarket } from "@/contexts/MarketContext";
 import {
   Zap,
   ArrowUpRight,
@@ -26,35 +27,36 @@ interface ScannerDefinitionsGuideProps {
 }
 
 export default function ScannerDefinitionsGuide({ isAr = true }: ScannerDefinitionsGuideProps) {
+  const { isSaudi, market } = useMarket();
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<string>("volume_surge");
 
   const definitions = [
     {
       id: "volume_surge",
-      titleAr: "رادار السيولة الذكية والتجميع",
-      titleEn: "Smart Money & Volume Surge",
-      subtitleAr: "انفجار أحجام التداول وتدفق السيولة المؤسسية في مسار صاعد مؤكد",
-      subtitleEn: "Institutional liquidity injection and accumulation in confirmed uptrends",
+      titleAr: "رادار نشاط السيولة والتداول",
+      titleEn: "Volume Activity & Surge",
+      subtitleAr: "رصد ارتفاع نشاط التداول وفق شروط تتبدل حسب السوق واتساعه",
+      subtitleEn: "Detects elevated trading activity using market- and breadth-dependent filters",
       icon: Zap,
       colorBg: "bg-amber-400 text-black",
       badgeClass: "bg-amber-100 text-amber-900 border-amber-500 dark:bg-amber-950 dark:text-amber-200",
       borderAccent: "border-amber-400",
-      formula: "Close ≥ EMA(20)  AND  rVol ≥ 2.2x  AND  Turnover ≥ 400K EGP  AND  Change% ≥ +1.5%  AND  RSI ∈ [35, 72]",
-      formulaAr: "شرط اتجاه صاعد رئيسي (السعر أعلى من متوسط EMA 20) + انفجار سيولة نسبية (rVol ≥ 2.2x) + قيمة تداول لا تقل عن 400 ألف جنيه + صعود فعلي بنسبة +1.5% مع مؤشر RSI معتدل وغير متضخم.",
+      formula: "Market-specific volume profile; filters vary with breadth and eligible universe",
+      formulaAr: "ملف سيولة خاص بالسوق؛ الحدود تتغير مع اتساع السوق والكون المؤهل.",
       explanationAr:
-        "يرصد هذا الإسكانر التدفقات النقدية المؤسسية الحقيقية؛ حيث يشترط وجود تجميع بأحجام تداول تفوق المعدل بـ 120% على الأقل وقيمة تداول تتجاوز 400 ألف جنيه، مع ضرورة أن يكون السعر في اتجاه صاعد فوق متوسط 20 يوماً لضمان عدم الوقوع في مصائد التصريف والأسهم الهابطة.",
+        "هذا ماسح فني وليس إثباتًا لتدفق مؤسسي أو ضمانًا لصعود السعر. شروطه الفعلية تتأثر بالسوق واتساعه، والأسعار المعروضة ليست إثبات تنفيذ.",
       explanationEn:
-        "Tracks confirmed smart money inflows: requiring relative volume ≥ 2.2x, turnover ≥ 400K EGP, and price sustaining above EMA(20) to filter out fake spikes in downtrends.",
+        "This is a technical scanner, not proof of institutional flows or a guarantee of price appreciation. Actual filters depend on market and breadth; displayed prices do not prove execution.",
       tradingTipsAr: [
-        "الهدف الربحي المقترح: +4.5% | وقف الخسارة الأولي: -3.0%.",
-        "تأمين التعادل الذكي (Breakeven): بمجرد وصول السهم إلى ربح +2.5%، يتحول وقف الخسارة تلقائياً إلى سعر الدخول لضمان عدم تحول أي صفقة رابحة إلى خسارة.",
-        "الدخول الأمثل مع اختراق قمة شمعة السيولة الانفجارية في أول 30 دقيقة من ظهور الإشارة مع متابعة عمق دفتر الأوامر."
+        "مستويات T1 والوقف تختلف حسب السوق والماسح؛ لا تضمن سعر خروج أو ربحًا.",
+        "تعديل الوقف لا يضمن التنفيذ عند ذلك السعر؛ قد تحدث فجوات أو انزلاق سعري.",
+        "تحقق من حد الدخول والبيانات قبل أي قرار."
       ],
       tradingTipsEn: [
-        "Target: +4.5% | Initial Stop-Loss: -3.0%.",
-        "Smart Breakeven Protection: Once the trade reaches +2.5% gain, the stop-loss automatically moves to entry price (0.0% risk).",
-        "Optimal entry on breakout above the volume surge candle high with steady bid depth."
+        "T1 and stop levels vary by market and scanner; neither guarantees an exit price or profit.",
+        "A stop adjustment does not guarantee a fill at that level; gaps or slippage may occur.",
+        "Check the entry limit and data before making a decision."
       ],
       scanIntervalAr: "فحص لحظي كل 5 دقائق طوال ساعات جلسة البورصة المصرية.",
     },
@@ -62,27 +64,27 @@ export default function ScannerDefinitionsGuide({ isAr = true }: ScannerDefiniti
       id: "breakout",
       titleAr: "ماسح الاختراقات الفنية وكسر القمم",
       titleEn: "Technical Breakouts & Highs",
-      subtitleAr: "اختراق المقاومات العلوية للبولينجر باند وتجاوز القمم بزخم وسيولة مؤكدة",
-      subtitleEn: "Bollinger Upper Band breakout clearing resistance with confirmed volume",
+      subtitleAr: "رصد إعدادات الاختراق وفق شروط السوق والبيانات المتاحة",
+      subtitleEn: "Breakout setups are evaluated using current market-specific filters",
       icon: ArrowUpRight,
       colorBg: "bg-emerald-400 text-black",
       badgeClass: "bg-emerald-100 text-emerald-900 border-emerald-500 dark:bg-emerald-950 dark:text-emerald-200",
       borderAccent: "border-emerald-500",
-      formula: "Close ≥ BB_Upper  AND  rVol ≥ 1.8x  AND  Turnover ≥ 500K EGP  AND  Change% ≥ +2.5%  AND  Close ≥ EMA(20)",
-      formulaAr: "اختراق حقيقي للشريط العلوي لمؤشر بولينجر باند (BB Upper) مع سيولة قوية (rVol ≥ 1.8x) وقيمة تداول ≥ 500 ألف جنيه وارتفاع لا يقل عن +2.5% مع تأكيد المسار الصاعد فوق EMA(20).",
+      formula: "Market-specific breakout profile; thresholds can vary with market state",
+      formulaAr: "ملف اختراق خاص بالسوق؛ الحدود قد تتغير حسب حالة السوق.",
       explanationAr:
-        "يعتبر اختراق القمم والشريط العلوي لمؤشر بولينجر باند إشارة كلاسيكية لبداية موجة اندفاع سعرية حادة. يضمن هذا الإسكانر استبعاد الاختراقات الوهمية (Fakeouts) عبر فرض شروط سيولة صارمة (500 ألف جنيه كحد أدنى) وزخم نسبي لا يقل عن 1.8 ضعف الطبيعي.",
+        "يرصد إعدادات اختراق فنية، لكنها لا تثبت استمرار الاتجاه ولا تستبعد كل الاختراقات الفاشلة. تحقق من حد الدخول والوقف والبيانات قبل أي قرار.",
       explanationEn:
-        "Detects true bullish breakouts above the upper Bollinger Band with confirmed institutional turnover (≥ 500K EGP) to filter out deceptive fakeouts.",
+        "Detects technical breakout setups, but cannot prove continuation or eliminate failed breakouts. Check entry limits, stops and data before making a decision.",
       tradingTipsAr: [
-        "الهدف الربحي المقترح: +6.0% | وقف الخسارة الأولي: -3.5%.",
-        "تأمين التعادل الذكي (Breakeven): يرتفع وقف الخسارة إلى سعر الشراء فور وصول الربح إلى +2.5% لتأمين رأس المال.",
-        "يفضل الشراء الفوري مع الإغلاق فوق المقاومة، أو الدخول مع إعادة الاختبار (Retest) إذا كان السوق في حالة تذبذب عام."
+        "مستويات T1 والوقف تختلف حسب السوق والماسح؛ لا تضمن سعر خروج أو ربحًا.",
+        "تعديل الوقف لا يضمن التنفيذ عند ذلك السعر؛ قد تحدث فجوات أو انزلاق سعري.",
+        "تحقق من حد الدخول والبيانات قبل أي قرار."
       ],
       tradingTipsEn: [
-        "Target: +6.0% | Initial Stop-Loss: -3.5%.",
-        "Smart Breakeven: Stop-loss automatically moves to breakeven at +2.5% gain.",
-        "Buy breakout directly or on retest of the broken resistance level."
+        "T1 and stop levels vary by market and scanner; neither guarantees an exit price or profit.",
+        "A stop adjustment does not guarantee a fill at that level; gaps or slippage may occur.",
+        "Check the entry limit and data before making a decision."
       ],
       scanIntervalAr: "فحص لحظي كل 5 دقائق طوال ساعات الجلسة.",
     },
@@ -90,27 +92,27 @@ export default function ScannerDefinitionsGuide({ isAr = true }: ScannerDefiniti
       id: "rsi_oversold",
       titleAr: "ماسح التشبع البيعي وصيد القيعان",
       titleEn: "RSI Oversold & Bottom Fishing",
-      subtitleAr: "اقتناص الارتدادات السريعة للأسهم المتشبعة بيعياً مع حماية الهاوية السعرية",
-      subtitleEn: "Precision bottom-fishing for deeply oversold stocks with cliff guard protection",
+      subtitleAr: "ماسح RSI منفصل؛ لا يفتح إشارات جديدة على TASI حاليًا",
+      subtitleEn: "Separate RSI scanner; new TASI RSI entries are currently disabled",
       icon: Target,
       colorBg: "bg-sky-400 text-black",
       badgeClass: "bg-sky-100 text-sky-900 border-sky-500 dark:bg-sky-950 dark:text-sky-200",
       borderAccent: "border-sky-500",
-      formula: "RSI(14) ≤ 28.0  AND  Reversal Change% ≥ +1.0%  AND  Close ≥ EMA(20) × 0.85  AND  Turnover ≥ 250K EGP",
-      formulaAr: "تشبع بيعي عميق وحقيقي (RSI ≤ 28) مع ظهور شمعة ارتداد خضراء مؤكدة (+1.0% على الأقل) وشرط أمان الهاوية (السعر لا يقل عن 85% من متوسط EMA 20 لمنع صيد السكاكين الساقطة).",
+      formula: "RSI scanner; fresh TASI entries are disabled",
+      formulaAr: "ماسح RSI منفصل؛ إشارات RSI الجديدة معطلة على TASI، وقد تظهر سجلات متابعة قديمة.",
       explanationAr:
-        "يحدث التشبع البيعي الحقيقي عندما يصل السهم لمرحلة استنزاف تام للبيع العاطفي. اشترطنا نزول RSI لما دون 28 مع بداية ارتداد سعري فعلي بنسبة 1%+، والأهم هو 'فلتر حماية الهاوية' الذي يستبعد الأسهم المنهارة كلياً التي تكسر متوسطاتها السعرية بعنف وتستمر في السقوط الحر.",
+        "لا يعني التشبع البيعي وحده أن السهم ارتد أو أن الدخول مناسب. على TASI لا تُفتح إشارات RSI جديدة؛ قد تبقى سجلات سابقة للمتابعة فقط.",
       explanationEn:
-        "Catches strong technical bounces from deep oversold levels (RSI ≤ 28) with a confirmed green reversal tick (+1.0%) and a strict cliff guard to avoid falling knives.",
+        "Oversold readings alone do not prove a bounce or suitable entry. New TASI RSI entries are disabled; older records may remain for follow-up only.",
       tradingTipsAr: [
-        "المستهدف الفني الاسترشادي: +4.0% | مستوى إيقاف الخسارة الصارم: -2.8%.",
-        "تأمين التعادل الذكي (Breakeven): يرتفع الوقف لسعر الرصد فورياً بمجرد لمس +2.5% صعود.",
-        "هذه المنهجية مخصصة للارتداد الفني قصير الأجل (Mean Reversion)؛ يُفضل متابعة المستهدفات أو عودة مؤشر RSI لمستوى 45-50."
+        "قراءة RSI وحدها لا تثبت ارتدادًا أو ملاءمة الدخول.",
+        "مستويات T1 والوقف مرجعية وليست تنفيذًا مضمونًا.",
+        "على TASI لا تُفتح إشارات RSI جديدة؛ قد تبقى سجلات قديمة للمتابعة."
       ],
       tradingTipsEn: [
-        "Target: +4.0% | Strict Stop-Loss: -2.8%.",
-        "Smart Breakeven: Stops trail to cost basis at +2.5% gain.",
-        "Quick mean-reversion swing: take profits as RSI rebounds towards 45-50."
+        "An RSI reading alone does not confirm a bounce or suitable entry.",
+        "T1 and stop levels are references, not guaranteed fills.",
+        "New TASI RSI entries are disabled; older records may remain for follow-up."
       ],
       scanIntervalAr: "فحص دوري كل 5 دقائق لحساب مستويات RSI بدقة.",
     },
@@ -124,27 +126,23 @@ export default function ScannerDefinitionsGuide({ isAr = true }: ScannerDefiniti
       colorBg: "bg-rose-500 text-white",
       badgeClass: "bg-rose-100 text-rose-900 border-rose-500 dark:bg-rose-950 dark:text-rose-200",
       borderAccent: "border-rose-500",
-      formula: "Market Breadth ≥ 30%  |  Breakeven at +2.5% Gain  |  Max Active = 8  |  Min Turnover ≥ 400K EGP",
-      formulaAr: "تجميد الشراء آلياً وقت انهيار السوق (Breadth < 30%)، ونقل الوقف لسعر الدخول فورياً عند +2.5% ربح، وحد أقصى 8 صفقات مفتوحة.",
+      formula: "Market and position guards are scanner- and account-specific; no guaranteed fill or loss prevention",
+      formulaAr: "فلاتر السوق وإدارة المراكز خاصة بالماسح والحساب؛ لا تضمن التنفيذ أو منع الخسارة.",
       explanationAr:
-        "الهدف الأساسي للرادار ليس كثرة الصفقات بل استدامة نمو المحفظة وحماية رأس المال. تعتمد المنظومة على 5 حواجز دفاعية حديدية تمنع الشراء أثناء موجات الهبوط العام للسوق وتضمن أن أي صفقة حققت ربحاً مبدئياً لا تتحول أبداً إلى خسارة.",
+        "توجد فلاتر سوق وإدارة مراكز خاصة بكل ماسح، لكنها لا تمنع الخسائر ولا تضمن سعر تنفيذ. حدود المحفظة قد تختلف حسب الحساب والإعدادات.",
       explanationEn:
-        "Engineered for portfolio longevity and aggressive risk containment: market breadth crash lockout (< 30%), automated breakeven stop-trail at +2.5%, maximum of 8 open positions, and institutional liquidity gating.",
+        "Market and position-management filters differ by scanner and account. They cannot prevent losses or guarantee execution at a displayed price.",
       tradingTipsAr: [
-        "حارس اتجاه السوق العام (Market Crash Gate): إذا كانت نسبة الأسهم المتداولة فوق EMA(20) أقل من 30% أو نسبة الأسهم الصاعدة أقل من 25%، يتوقف الرادار فوراً عن فتح أي صفقات شراء جديدة (Cash is King) لحين تعافي السوق، مع الاكتفاء بإدارة وتأمين الصفقات المفتوحة.",
-        "وقف التعادل الذكي (Breakeven Stop): بمجرد أن يحقق السهم ربحاً يصل إلى +2.5%، يرتفع وقف الخسارة فورياً لسعر الشراء لتصبح مخاطرة الصفقة (0.0%).",
-        "سقف الصفقات المفتوحة (Portfolio Cap): لا يسمح الرادار بفتح أكثر من 8 صفقات نشطة في نفس الوقت لمنع تكديس المخاطر وتشتيت رأس المال في فترات تقلب السوق.",
-        "فلتر السيولة والسعر الإلزامي (Turnover Gate): استبعاد أي سهم يقل سعره عن 1.50 ج.م أو تقل قيمة تداوله عن 400,000 جنيه لحمايتك من الأسهم القروشية والميتة.",
-        "فلتر الاتجاه الصارم (Trend Shield): اشتراط تواجد السعر فوق متوسط 20 يوم (EMA 20) لمنع شراء الأسهم الواقعة في مسار هابط رئيسي."
+        "شروط الدخول تختلف حسب السوق وحالة الاتساع؛ راجع تفاصيل الإشارة الحالية.",
+        "أوامر الوقف قد تتأثر بالفجوات والانزلاق ولا تضمن سعر الخروج.",
+        "الحدود المعروضة ليست دليلًا على تنفيذ العميل أو نتيجة مستقبلية."
       ],
       tradingTipsEn: [
-        "Market Crash Gate: Automatically halts new buy signals when market breadth (< 30% above EMA20 or < 25% advancing) indicates a broad market selloff.",
-        "Breakeven Stop: Reaching +2.5% gain immediately adjusts stop-loss to entry price (0.0% capital risk).",
-        "Portfolio Cap: Hard cap of 8 simultaneously open signals prevents overexposure and liquidity dilution.",
-        "Turnover Gate: Minimum price 1.50 EGP and 400K EGP turnover keeps penny-stock traps away.",
-        "Trend Shield: Mandatory Close ≥ EMA(20) prevents catching falling knives in established downtrends."
+        "Entry filters vary by market and breadth; check the current signal details.",
+        "Stops can be affected by gaps and slippage and do not guarantee an exit price.",
+        "Displayed limits do not prove a customer fill or future result."
       ],
-      scanIntervalAr: "مراقبة مستمرة كل ثانية لأوامر الوقف والأهداف.",
+      scanIntervalAr: "فحص المرشحين دوري؛ بيانات المزود متأخرة عن السوق.",
     },
     {
       id: "disclosures",
@@ -178,6 +176,38 @@ export default function ScannerDefinitionsGuide({ isAr = true }: ScannerDefiniti
 
   const currentDef = definitions.find((d) => d.id === activeTab) || definitions[0];
   const Icon = currentDef.icon;
+  const displayedFormulaAr = currentDef.id === "disclosures"
+    ? currentDef.formulaAr
+    : currentDef.id === "volume_surge"
+    ? (market === "tasi" ? "TASI سيولة: T1 +3.8%، وقف −3.5%، حد 6 جلسات؛ الفلاتر متغيرة." : market === "egx" ? "EGX سيولة: T1 +4.5%، وقف −3%، حد 4 جلسات؛ الفلاتر متغيرة." : "ملف السوق يحدد T1 والوقف والمدة؛ راجع تفاصيل الإشارة.")
+    : currentDef.id === "breakout"
+      ? (market === "tasi" ? "TASI اختراق: T1 +4.5%، وقف −3.5%، حد 6 جلسات؛ الفلاتر متغيرة." : market === "egx" ? "EGX اختراق: T1 +6%، وقف −3.5%، حد 5 جلسات؛ الفلاتر متغيرة." : "ملف السوق يحدد T1 والوقف والمدة؛ راجع تفاصيل الإشارة.")
+      : currentDef.id === "rsi_oversold"
+        ? (market === "tasi" ? "TASI: لا إشارات RSI جديدة؛ ملف المتابعة القديم T1 +3.5%، وقف −3%، حد أساسي 5 جلسات." : market === "egx" ? "EGX RSI: T1 +4%، وقف −2.8%، حد أساسي 3 جلسات؛ قد يمتد Runner حتى 15." : "ملف RSI حسب السوق؛ تحقق من أهلية الدخول وتفاصيل الإشارة.")
+        : "فلاتر السوق وإدارة المراكز خاصة بالماسح والحساب؛ لا ضمان للتنفيذ أو منع الخسارة.";
+  const displayedFormulaEn = currentDef.id === "disclosures"
+    ? currentDef.formula
+    : currentDef.id === "volume_surge"
+    ? (market === "tasi" ? "TASI volume: T1 +3.8%, stop −3.5%, max 6 sessions; filters vary." : market === "egx" ? "EGX volume: T1 +4.5%, stop −3%, max 4 sessions; filters vary." : "See the selected market's signal profile for T1, stop, and duration.")
+    : currentDef.id === "breakout"
+      ? (market === "tasi" ? "TASI breakout: T1 +4.5%, stop −3.5%, max 6 sessions; filters vary." : market === "egx" ? "EGX breakout: T1 +6%, stop −3.5%, max 5 sessions; filters vary." : "See the selected market's signal profile for T1, stop, and duration.")
+      : currentDef.id === "rsi_oversold"
+        ? (market === "tasi" ? "TASI: no new RSI entries; legacy follow-up profile T1 +3.5%, stop −3%, base max 5 sessions." : market === "egx" ? "EGX RSI: T1 +4%, stop −2.8%, base max 3 sessions; a runner may extend to 15." : "Check the selected market's RSI eligibility and signal profile.")
+        : "Market and position guards vary by scanner and account; no guaranteed fill or loss prevention.";
+  const displayedExplanation = currentDef.id === "risk_rules"
+    ? (isAr ? "فلاتر السوق وإدارة المراكز تختلف حسب الماسح والسوق والحساب. لا تمنع الخسارة ولا تضمن التنفيذ عند سعر الوقف." : "Market and position filters vary by scanner, market, and account. They cannot prevent losses or guarantee a fill at the stop.")
+    : (isAr ? currentDef.explanationAr : currentDef.explanationEn);
+  const displayedTips = currentDef.id === "disclosures"
+    ? (isAr ? currentDef.tradingTipsAr : currentDef.tradingTipsEn)
+    : currentDef.id === "risk_rules"
+      ? (isAr
+      ? ["شروط الدخول تختلف حسب السوق وحالة الاتساع؛ راجع تفاصيل الإشارة الحالية.", "أوامر الوقف قد تتأثر بالفجوات والانزلاق ولا تضمن سعر الخروج.", "الحدود المعروضة ليست دليلًا على تنفيذ العميل أو نتيجة مستقبلية."]
+      : ["Entry filters vary by market and breadth; check the current signal details.", "Stops can be affected by gaps and slippage and do not guarantee an exit price.", "Displayed limits do not prove a customer fill or future result."])
+    : (isSaudi && currentDef.id === "rsi_oversold"
+      ? (isAr ? ["إشارات RSI الجديدة معطلة على TASI؛ قد تبقى سجلات سابقة للمتابعة.", "لا تعتبر قراءة RSI وحدها إشارة دخول أو ارتداد.", "مستويات T1 والوقف مرجعية ولا تضمن التنفيذ."] : ["New TASI RSI entries are disabled; older records may remain for follow-up.", "An RSI reading alone is not an entry or confirmed bounce.", "T1 and stop levels are references, not guaranteed fills."])
+      : (isAr
+        ? ["ملف الماسح وحدوده يختلفان حسب السوق وحالة الاتساع؛ راجع تفاصيل الإشارة.", "مستويات T1 والوقف لا تضمن ربحًا أو تنفيذًا عند السعر المحدد.", "الأسعار المعروضة مرجعية وليست إثباتًا لتنفيذ العميل."]
+        : ["Scanner thresholds vary by market and breadth; check the signal details.", "T1 and stop levels do not guarantee profit or a fill at the displayed price.", "Displayed prices are references, not proof of a customer fill."]));
 
   return (
     <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-900 shadow-[6px_6px_0px_rgba(0,0,0,1)] dark:shadow-[6px_6px_0px_rgba(255,255,255,1)]" dir={isAr ? "rtl" : "ltr"}>
@@ -255,7 +285,7 @@ export default function ScannerDefinitionsGuide({ isAr = true }: ScannerDefiniti
                   {isAr ? "تأمين التعادل الذكي" : "Breakeven Stop Trail"}
                 </div>
                 <div className="text-[10px] font-bold text-zinc-600 dark:text-zinc-400">
-                  {isAr ? "رفع الوقف لسعر الدخول فور صعود +2.5%" : "Auto trail to entry upon +2.5% gain"}
+                  {isAr ? "مستوى الحماية يختلف حسب الماسح؛ التنفيذ غير مضمون" : "Protection varies by scanner; fills are not guaranteed"}
                 </div>
               </div>
             </div>
@@ -269,7 +299,7 @@ export default function ScannerDefinitionsGuide({ isAr = true }: ScannerDefiniti
                   {isAr ? "سقف صفقات المحفظة" : "Portfolio Exposure Cap"}
                 </div>
                 <div className="text-[10px] font-bold text-zinc-600 dark:text-zinc-400">
-                  {isAr ? "حد أقصى 8 صفقات مفتوحة متزامنة" : "Max 8 concurrent open signals"}
+                  {isAr ? "السقف يتغير حسب السوق والحساب" : "Exposure cap depends on market and account"}
                 </div>
               </div>
             </div>
@@ -283,7 +313,7 @@ export default function ScannerDefinitionsGuide({ isAr = true }: ScannerDefiniti
                   {isAr ? "حماية الاتجاه والسيولة" : "Trend & Liquidity Gate"}
                 </div>
                 <div className="text-[10px] font-bold text-zinc-600 dark:text-zinc-400">
-                  {isAr ? "قيمة تداول ≥ 400K وسعر > EMA 20" : "Turnover ≥ 400K & Close > EMA20"}
+                  {isAr ? "فلاتر السعر والسيولة تختلف حسب السوق" : "Price and liquidity filters vary by market"}
                 </div>
               </div>
             </div>
@@ -329,10 +359,10 @@ export default function ScannerDefinitionsGuide({ isAr = true }: ScannerDefiniti
                   </span>
                 </div>
                 <div className="font-mono font-black text-xs sm:text-sm bg-black text-emerald-400 p-3 border-2 border-black tracking-wide leading-relaxed">
-                  {currentDef.formula}
+                  {isAr ? displayedFormulaAr : displayedFormulaEn}
                 </div>
                 <p className="text-xs font-bold text-zinc-700 dark:text-zinc-300 leading-relaxed">
-                  {isAr ? currentDef.formulaAr : currentDef.formula}
+                  {displayedExplanation}
                 </p>
               </div>
 
@@ -348,7 +378,7 @@ export default function ScannerDefinitionsGuide({ isAr = true }: ScannerDefiniti
                   </span>
                 </div>
                 <p className="text-xs sm:text-sm font-bold text-zinc-800 dark:text-zinc-200 leading-relaxed">
-                  {isAr ? currentDef.explanationAr : currentDef.explanationEn}
+                  {displayedExplanation}
                 </p>
               </div>
             </div>
@@ -360,7 +390,7 @@ export default function ScannerDefinitionsGuide({ isAr = true }: ScannerDefiniti
                 {isAr ? "إرشادات واستراتيجية التداول على هذه الإشارة:" : "Actionable Trading Playbook:"}
               </span>
               <ul className="space-y-2 text-xs font-bold text-zinc-800 dark:text-zinc-200">
-                {(isAr ? currentDef.tradingTipsAr : currentDef.tradingTipsEn).map((tip, idx) => (
+                {displayedTips.map((tip, idx) => (
                   <li key={idx} className="flex items-start gap-2">
                     <span className="h-5 w-5 bg-black text-white dark:bg-white dark:text-black font-mono font-black text-[10px] flex items-center justify-center shrink-0 border border-black mt-0.5">
                       {idx + 1}

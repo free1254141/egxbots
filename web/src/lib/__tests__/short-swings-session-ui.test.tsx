@@ -25,14 +25,15 @@ jest.mock("../../components/TradingViewChartDynamic", () => ({ __esModule: true,
 
 test("saved session and real KPI sample are visible, and a missing return stays unavailable", async () => {
   global.fetch = jest.fn(async () => ({ ok: true, json: async () => ({
-    is_pro: true, as_of: "2026-09-24", phase: "midday", total_active: 1, total_closed: 0,
-    kpis: { total_trades: 1080, profit_factor: 1.93, win_rate_pct: 50.2 }, closed_trades: [],
+    is_pro: true, as_of: "2026-09-24", phase: "midday", display_freshness: "current_verified", total_active: 1, total_closed: 0,
+    published_signal_kpis: { total_trades: 1080, profit_factor: 1.93, win_rate_pct: 50.2 },
+    kpis: { total_trades: 1796 }, closed_trades: [],
     active_trades: [{ symbol: "TEST", entry_date: "2026-09-01", entry_price: 100, current_price: null, return_pct: null }]
   }) } as Response));
   const view = render(<ShortSwingsTab isPro />);
   await waitFor(() => expect(view.getByRole("status").textContent).toContain("2026-09-24"));
   expect(view.getByRole("status").textContent).toContain("مؤقتة حتى الإغلاق");
-  expect(view.getByText("مبني على 1,080 صفقة تاريخية")).toBeTruthy();
+  expect(view.getByText("مبني على 1,080 إشارة منشورة موثقة")).toBeTruthy();
   expect(view.queryByText("1,796")).toBeNull();
   expect(view.getAllByText("—").length).toBeGreaterThan(0);
 });
@@ -42,7 +43,7 @@ import ActiveTradeCard from "../../components/short-swings/ActiveTradeCard";
 
 test("old conflicting quote is unavailable in the card and detail dialog", async () => {
   global.fetch = jest.fn(async () => ({ok: true, json: async () => ({is_pro: true,
-    as_of: "2026-09-24", active_trades: [{symbol:"MFPC",entry_date:"2026-08-31",entry_price:40.921,
+    as_of: "2026-09-24", display_freshness: "current_verified", active_trades: [{symbol:"MFPC",entry_date:"2026-08-31",entry_price:40.921,
     current_price:40.921,return_pct:0,trailing_stop:41.044,is_breakeven_protected:true,ema10_trend:null}], closed_trades: []})} as Response));
   const view = render(<ShortSwingsTab isPro />);
   await view.findAllByText('MFPC');
@@ -54,7 +55,7 @@ test("old conflicting quote is unavailable in the card and detail dialog", async
   expect(view.queryByText("+0.00%")).toBeNull();
   fireEvent.click(view.getByRole("button",{name:"تحديث الإشارات"}));
   await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(2));
-  expect((global.fetch as jest.Mock).mock.calls.every(call => call[0] === "/api/short-swings")).toBe(true);
+  expect((global.fetch as jest.Mock).mock.calls.every(call => call[0] === "/api/short-swings?market=egx")).toBe(true);
 });
 
 test("locked cards never reveal supplied prices or ticker", () => {
@@ -88,8 +89,8 @@ test("closed archive opens the same chart details with exit data", async () => {
       exit_date: "2026-10-11", entry_price: 100, exit_price: 110, return_pct: 10, sessions: 3, reason: "ema10_break" }]
   }) } as Response));
   const view = render(<ShortSwingsTab isPro />);
-  await view.findByRole("button", { name: /أرشيف الصفقات/ });
-  fireEvent.click(view.getByRole("button", { name: /أرشيف الصفقات/ }));
+  await view.findByRole("button", { name: /أرشيف الإشارات/ });
+  fireEvent.click(view.getByRole("button", { name: /أرشيف الإشارات/ }));
   fireEvent.click(view.getByRole("button", { name: "التفاصيل والشارت" }));
   expect(view.getByTestId("short-trade-chart")).toBeTruthy();
   expect(view.getByText("110.000 ج.م")).toBeTruthy();
