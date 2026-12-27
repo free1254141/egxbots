@@ -7,6 +7,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from api.agentic_chat.deterministic_calc import validate_symbol_returned
+from api.agentic_chat.valuation_provenance import valid_ratio_sources
 
 
 _SYMBOL_SUFFIX_RE = re.compile(r"\.(?:CA|SR|SA|DU|AD|QA|KW|BH|OM)$", re.IGNORECASE)
@@ -73,6 +74,12 @@ def _validate_financial_numbers(value: Any, path: str = "result") -> Optional[st
             key_text = str(key).lower()
             child_path = f"{path}.{key}"
             if child is None:
+                continue
+            if key_text == "ratio_sources":
+                # Schema-defined provenance labels are not numbers. Reject any
+                # other shape/alias; never silently skip a malformed subobject.
+                if not valid_ratio_sources(child):
+                    return _INVALID_RESULT_MESSAGE
                 continue
             if key_text in _FINANCIAL_NUMBER_FIELDS:
                 if isinstance(child, dict) and key_text == "fair_value":

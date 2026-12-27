@@ -982,14 +982,14 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                             if dp != "[DONE]":
                                 try:
                                     ev = json.loads(dp)
+                                    if ev.get("type") in ("vision_result", "done"):
+                                        from api.agentic_chat.image_portfolio_evidence import capture_stream_image_evidence
+                                        portfolio_image_evidence = capture_stream_image_evidence(ev, portfolio_image_evidence, allowed=bool(chat_source == "telegram_private" and images and session_id and audit_user_id))
                                     if ev.get("type") == "error":
                                         stream_error = ev.get("detail") or ev.get("message") or "stream_error"
                                         stream_error_code = ev.get("error_code")
                                     elif ev.get("type") == "done":
                                         final_reply = str(ev.get("reply") or "")
-                                        if chat_source == "telegram_private" and isinstance(ev.get("portfolio_image_evidence"), dict):
-                                            from api.agentic_chat.image_portfolio_evidence import sanitize_portfolio_image_evidence
-                                            portfolio_image_evidence = sanitize_portfolio_image_evidence(ev["portfolio_image_evidence"])
                                         tbls = ev.get("tables", [])
                                         if ev.get("cached") is True:
                                             stream_cached = True
@@ -1074,7 +1074,7 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
         common_meta["guard_warnings"] = guard_warnings_list
 
     assistant_meta = dict(common_meta)
-    if portfolio_image_evidence and chat_source == "telegram_private" and not is_fallback_error:
+    if portfolio_image_evidence and chat_source == "telegram_private":
         assistant_meta["portfolio_image_evidence"] = portfolio_image_evidence
     if chat_source == "telegram_private" and session_state is not None and not is_fallback_error and not private_session_state_read_failed:
         state_fields = _private_session_state_fields(
@@ -1156,7 +1156,7 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
             {"role": "user", "content": logged_user_query, "created_at": user_now_iso},
             {"role": "assistant", "content": stored_assistant_hist, "created_at": now_iso},
         ]
-        if portfolio_image_evidence and chat_source == "telegram_private" and not is_fallback_error:
+        if portfolio_image_evidence and chat_source == "telegram_private":
             from uuid import UUID
             try:
                 scoped_session, scoped_owner = str(UUID(str(session_id))), str(UUID(str(audit_user_id)))

@@ -119,3 +119,14 @@ class SamehEvidence(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+def test_verified_cash_equation_and_direct_nonnumeric_correction():
+    from api.agentic_chat import output_guard
+    event = SamehEvidence().draft_plan()
+    out = output_guard.verify_and_guard_reply(
+        "[[ALLOCATION_CONTEXT]]الرقم المذكور غير صحيح؛ راجعت مجاميع الصفوف وخصمت العمولة. إليك المطابقة الحسابية.[[/ALLOCATION_CONTEXT]]",
+        [event],
+    )["reply"]
+    assert "الرقم المذكور غير صحيح" in out
+    assert "133,927.00 + 0.00 − 133,461.90 − 240.63 = 224.47" in out
+    assert "لم تُنفّذ" in out

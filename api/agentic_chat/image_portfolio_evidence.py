@@ -186,6 +186,44 @@ def sanitize_portfolio_image_evidence(value: Any) -> Optional[Dict[str, Any]]:
     return rebuilt
 
 
+def capture_stream_image_evidence(event: Any, prior: Any = None, *, allowed: bool) -> Optional[Dict[str, Any]]:
+    """Retain sanitized evidence independently of the answer's terminal status.
+
+    Only an attachment in an authenticated, private turn may activate this
+    collector. Events from the server's vision parser or final response are
+    accepted; model text, client metadata and group events are not.
+    """
+    if not allowed:
+        return None
+    safe_prior = sanitize_portfolio_image_evidence(prior)
+    if not isinstance(event, dict) or event.get("type") not in ("vision_result", "done"):
+        return safe_prior
+    candidate = sanitize_portfolio_image_evidence(event.get("portfolio_image_evidence"))
+    # An absent or malformed terminal payload cannot erase or replace the evidence
+    # already captured from this turn's vision extraction.
+    return safe_prior or candidate
+
+
+def render_image_evidence_without_market(evidence: Any) -> Optional[str]:
+    """Show only independently validated image rows when market tooling fails."""
+    safe = sanitize_portfolio_image_evidence(evidence)
+    if not safe:
+        return None
+    lines = [
+        "قرأت القيم الظاهرة من الصورة. تعذر إكمال جلب بيانات السوق؛ هذه الأرقام من الصورة فقط، وليست أسعاراً حالية.",
+        "| الرمز | الكمية | متوسط الشراء | سعر اللقطة | القيمة | التكلفة | ربح/خسارة |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for row in safe["positions"]:
+        def cell(key):
+            value = row.get(key)
+            return str(value) if value is not None else "غير ظاهر"
+        lines.append("| " + " | ".join(cell(k) for k in
+                     ("symbol", "quantity", "average_price", "price", "market_value", "cost_basis", "profit_loss")) + " |")
+    lines.append("لم أنفذ أو أسجل أي تعديل في المحفظة.")
+    return ground_portfolio_image_reply("\n".join(lines), safe, current_image=True)
+
+
 def format_portfolio_image_evidence(evidence: Any, *, historical: bool = False) -> Optional[str]:
     safe = sanitize_portfolio_image_evidence(evidence)
     if not safe:

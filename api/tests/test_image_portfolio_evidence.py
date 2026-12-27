@@ -229,3 +229,69 @@ def test_pipeline_done_event_uses_grounded_image_totals(monkeypatch):
     assert "-77,700.00" in done["reply"] and "5,187,600.00" in done["reply"]
     assert "1,155" not in done["reply"] and "COMI" in done["reply"]
     assert not tools and not writes
+
+
+def test_image_evidence_survives_unrelated_terminal_error_without_crossing_scope():
+    from api.agentic_chat.image_portfolio_evidence import capture_stream_image_evidence, render_image_evidence_without_market
+    vision = {"image_type": "portfolio", "symbols": [
+        {"symbol": symbol, "currency": "EGP", "visible_values": {"quantity": qty, "average_price": avg, "price": price}}
+        for symbol, qty, avg, price in (("COMI", 100, 125, 127.8), ("ORWE", 200, 25, 23.4), ("BONY", 1000, 4, 4.08))
+    ]}
+    evidence = build_portfolio_image_evidence(vision, "EGX")
+    event = {"type": "vision_result", "portfolio_image_evidence": evidence}
+    captured = capture_stream_image_evidence(event, allowed=True)
+    assert captured and captured["evidence_id"] == evidence["evidence_id"]
+    assert capture_stream_image_evidence({"type": "done", "reply": "error"}, captured, allowed=True) == captured
+    assert capture_stream_image_evidence({"type": "done", "portfolio_image_evidence": {"bad": True}}, captured, allowed=True) == captured
+    assert capture_stream_image_evidence(event, allowed=False) is None
+    assert capture_stream_image_evidence({"type": "token", "portfolio_image_evidence": evidence}, allowed=True) is None
+    reply = render_image_evidence_without_market(captured)
+    assert all(v in reply for v in ("21,540.00", "21,500.00", "40.00", "COMI", "ORWE", "BONY", "لم أنفذ أو أسجل"))
+    assert "ليست أسعاراً حالية" in reply
+    assert render_image_evidence_without_market({"bad": True}) is None
+
+
+def test_live_failure_replay_image_evidence_sent_before_invalid_market_result(monkeypatch):
+    from api.tests.test_chat_dec21_evidence import _stream, _reply, _call
+    from api.agentic_chat import pipeline
+    from api.agentic_chat.image_portfolio_evidence import capture_stream_image_evidence
+    vision = {"image_type": "portfolio", "symbols": [
+        {"symbol": symbol, "currency": "EGP", "asset_type": "stock",
+         "visible_values": {"quantity": qty, "average_price": avg, "price": price}}
+        for symbol, qty, avg, price in (("COMI", 100, 125, 127.8), ("ORWE", 200, 25, 23.4), ("BONY", 1000, 4, 4.08))
+    ]}
+    async def analyze(**kwargs):
+        return vision, None
+    monkeypatch.setattr(pipeline, "prepare_image_data_url", lambda *_: ("data:image/png;base64,fixture", None))
+    monkeypatch.setattr(pipeline, "analyze_image", analyze)
+    monkeypatch.setattr(pipeline, "reconcile_vision_with_market", lambda v, _db: v)
+    monkeypatch.setattr(pipeline, "_init_supabase", lambda: None)
+    events = []
+    done, _, tools, writes = _stream(
+        monkeypatch, "حلل الصورة فقط ولا تحفظ", [_reply(calls=[_call(1, "get_stock", symbols=["COMI"])])],
+        lambda *_: {"status": "success", "stocks": [{"symbol": "COMI", "close": "invalid"}]},
+        stream_kwargs={"images": ["fixture"], "user_id": "11111111-1111-4111-8111-111111111111",
+                       "session_id": "22222222-2222-4222-8222-222222222222"},
+        event_sink=events,
+    )
+    assert [n for n, _ in tools] == ["get_stock"]
+    assert not writes
+    evidence = None
+    for e in events:
+        if e["type"] in ("vision_result", "done"):
+            evidence = capture_stream_image_evidence(e, evidence, allowed=True)
+    assert evidence and evidence["calculations"]["total_pnl"] == "40.00"
+    assert done["guard_warnings"] == ["tool_validation_error"]
+    assert "21,540.00" in done["reply"] and "تعذر إكمال جلب بيانات السوق" in done["reply"]
+    assert "لم أنفذ أو أسجل" in done["reply"]
+
+
+def test_vision_prompt_distinguishes_snapshot_math_from_current_market():
+    from api.agentic_chat.vision import format_vision_context_for_prompt
+    vision = _thirty_three_positions()
+    for row in vision["symbols"]:
+        row["visible_values"]["average_price"] = float(row["visible_values"]["average_price"])
+    prompt = format_vision_context_for_prompt(vision)
+    assert "قراءة الأرقام الظاهرة في الصورة فقط" in prompt
+    assert "لا تجلب أسعار السوق" in prompt
+    assert "افصل ربح/خسارة اللقطة" in prompt

@@ -2655,15 +2655,9 @@ def _extract_rich_fundamentals(
     # Ratio provenance + calculation-basis verification: record which source
     # field each headline ratio came from, and cross-check price-based
     # ratios against close / per-share inputs when available.
-    _ratio_fields = {
-        "pe_ratio": ("peRatio", "pe_ratio", "trailing_pe"),
-        "pb_ratio": ("pbRatio", "pb_ratio"),
-        "roe_pct": ("roe", "return_on_equity"),
-        "debt_to_equity": ("debtToEquity", "debt_to_equity"),
-        "dividend_yield_pct": ("dividendYield", "dividend_yield"),
-    }
+    from api.agentic_chat.valuation_provenance import RATIO_SOURCE_FIELDS
     ratio_sources = {}
-    for ratio_key, candidates in _ratio_fields.items():
+    for ratio_key, candidates in RATIO_SOURCE_FIELDS.items():
         if ratio_key not in clean:
             continue
         for cand in candidates:

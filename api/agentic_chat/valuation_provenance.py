@@ -1,6 +1,23 @@
 """Evidence checks for valuation snapshots supplied to the chat model."""
 import math
 
+# Shared producer/consumer contract: these values are source-column identifiers,
+# not financial measurements, even when the mapping key is a numeric ratio.
+RATIO_SOURCE_FIELDS = {
+    "pe_ratio": ("peRatio", "pe_ratio", "trailing_pe"),
+    "pb_ratio": ("pbRatio", "pb_ratio"),
+    "roe_pct": ("roe", "return_on_equity"),
+    "debt_to_equity": ("debtToEquity", "debt_to_equity"),
+    "dividend_yield_pct": ("dividendYield", "dividend_yield"),
+}
+
+def valid_ratio_sources(value):
+    return isinstance(value, dict) and all(
+        key in RATIO_SOURCE_FIELDS and isinstance(source, str)
+        and source in RATIO_SOURCE_FIELDS[key]
+        for key, source in value.items()
+    )
+
 
 def _number(value):
     if isinstance(value, bool):

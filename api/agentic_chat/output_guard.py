@@ -2433,12 +2433,18 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
             independent_details = "\n\n**بيانات الأسهم الداخلة في المحاكاة:**\n" + "\n".join(details)
         independent_details += "\n\nتوزيع مستقل للمبلغ المفترض توفره؛ لا يثبت بيع المراكز السابقة أو توفر حصيلتها، ولا يضمن تعويض الخسارة."
     scope_label = "المراكز القابلة للتدوير" if frozen else "المراكز"
+    # An independent allocation has no presumed holdings/sale proceeds. Show
+    # the arithmetic in the same authoritative ledger, not model prose.
+    reconciliation = (
+        f"\n- مطابقة الرصيد بعد العمولة: **{funding:,.2f} + {proceeds:,.2f} − {purchases:,.2f} − {fees:,.2f} = {net:,.2f} {currency}**."
+        if independent and abs(funding + proceeds - purchases - fees - net) <= 0.02 else ""
+    )
     return (
         f"### {title} • أسعار مرجعية مؤرخة {event['priceAsOf']}\n"
         f"- قيمة {scope_label} قبل التدوير: **{before:,.2f}**، والكاش المبدئي المتاح: **{funding:,.2f} {currency}**.\n"
         f"- مبيعات **{proceeds:,.2f}**، مشتريات **{purchases:,.2f}**، عمولة تقديرية **{fees:,.2f}**، "
         f"والكاش بعد العمولة **{net:,.2f} {currency} ({net_pct:.2f}%)**."
-        f"{partial_note}{scope}\n\n"
+        f"{reconciliation}{partial_note}{scope}\n\n"
         f"| السهم | الوزن قبل | الوزن بعد | الإجراء | الكمية | سعر السهم ({currency}) | القيمة ({currency}) |\n"
         "|---|---:|---:|---|---:|---:|---:|\n" + "\n".join(table)
         + ("\n\n**تنبيهات السيولة:** " + "؛ ".join(str(r["executionPlan"]["noteAr"]) for r in rows

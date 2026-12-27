@@ -85,3 +85,41 @@ def test_dsml_fallback_filters_writes_and_tools_outside_active_schema():
     assert [item["function"]["arguments"] for item in _filter_dsml_read_only_calls(calls, schema)] == [
         '{"symbol":"EFIC"}', '{"operation":"view"}'
     ]
+
+
+def test_real_fwry_producer_and_validator_share_ratio_provenance_contract(monkeypatch):
+    """Replay public FWRY source rows from the live failure, without network."""
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from api.agentic_chat import tools_execution as te
+
+    data = json.loads((Path(__file__).parent / "fixtures" / "fwry_source_20261227.json").read_text())
+    class Query:
+        def __init__(self, table):
+            self.table = table
+        def __getattr__(self, name):
+            return lambda *_a, **_k: self
+        def execute(self):
+            return SimpleNamespace(data=data.get(self.table) or [])
+    class DB:
+        def from_(self, table):
+            return Query(table)
+    monkeypatch.setattr(te, "_get_sb", lambda: DB())
+    monkeypatch.setattr(te, "_get_tool_cached", lambda *_a: None)
+    monkeypatch.setattr(te, "_set_tool_cached", lambda *_a: None)
+    monkeypatch.setattr(te, "_egx_session_quotes", lambda *_a: {})
+    monkeypatch.setattr(te, "_lookup_upcoming_dividend", lambda *_a: None)
+    args = {"symbols": ["FWRY"], "market": "EGX"}
+    result = te._sync_get_stock(args["symbols"], market=args["market"])
+    row = result["stocks"][0]
+    assert row["close"] == 17.94
+    assert row["ratio_sources"]["pe_ratio"] == "peRatio"
+    assert row["ratio_sources"]["pb_ratio"] == "pbRatio"
+    def check(value):
+        return _validate_tool_results_before_synthesis([(0, "get_stock", args)], [value], {0: args})
+    assert check(result) is None
+    assert check({"status": "success", "stocks": [dict(row, pe_ratio="peRatio")]}) is not None
+    assert check({"status": "success", "stocks": [dict(row, ratio_sources={"pe_ratio": ["peRatio"]})]}) is not None
+    assert check({"status": "success", "stocks": [dict(row, ratio_sources={"pe_ratio": "pbRatio"})]}) is not None
+    assert check({"status": "success", "stocks": [dict(row, symbol="COMI")]}) is not None

@@ -931,6 +931,9 @@ async def chat_stream_endpoint(
                     if data_part != "[DONE]":
                         try:
                             event = json.loads(data_part)
+                            if event.get("type") in ("vision_result", "done"):
+                                from api.agentic_chat.image_portfolio_evidence import capture_stream_image_evidence
+                                portfolio_image_evidence = capture_stream_image_evidence(event, portfolio_image_evidence, allowed=bool(has_attached_images and session_id and verified_user_id and verified_user_id != "00000000-0000-0000-0000-000000000000"))
                             if event.get("type") == "status":
                                 status_events.append(event)
                             elif event.get("type") == "done":
@@ -944,8 +947,6 @@ async def chat_stream_endpoint(
                                     usage_stats = event.get("usage")
                                 if isinstance(event.get("guard_warnings"), list):
                                     guard_warnings = event.get("guard_warnings")
-                                if isinstance(event.get("portfolio_image_evidence"), dict):
-                                    portfolio_image_evidence = event.get("portfolio_image_evidence")
                         except Exception:
                             pass
                 yield sse_chunk
@@ -1036,6 +1037,9 @@ async def chat_stream_endpoint(
                 if data_part != "[DONE]":
                     try:
                         event = json.loads(data_part)
+                        if event.get("type") in ("vision_result", "done"):
+                            from api.agentic_chat.image_portfolio_evidence import capture_stream_image_evidence
+                            portfolio_image_evidence = capture_stream_image_evidence(event, portfolio_image_evidence, allowed=bool(has_attached_images and session_id and verified_user_id and verified_user_id != "00000000-0000-0000-0000-000000000000"))
                         if event.get("type") == "status":
                             status_events.append(event)
                         elif event.get("type") == "error":
@@ -1058,8 +1062,6 @@ async def chat_stream_endpoint(
                                 usage_stats = event.get("usage")
                             if isinstance(event.get("guard_warnings"), list):
                                 guard_warnings = event.get("guard_warnings")
-                            if isinstance(event.get("portfolio_image_evidence"), dict):
-                                portfolio_image_evidence = event.get("portfolio_image_evidence")
                     except Exception:
                         pass
 

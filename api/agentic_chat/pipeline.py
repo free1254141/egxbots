@@ -63,6 +63,7 @@ from api.agentic_chat.image_portfolio_evidence import (
     ground_portfolio_image_reply,
     format_portfolio_image_evidence,
     sanitize_portfolio_image_evidence,
+    render_image_evidence_without_market,
 )
 from api.agentic_chat.deterministic_calc import validate_symbol_returned
 from api.agentic_chat.tool_evidence import _validate_tool_results_before_synthesis
@@ -2970,7 +2971,12 @@ async def _run_agentic_chat_stream_impl(
                 vision_data.setdefault("uncertainties", []).append(
                     "تعذّر فتح صورة مرفقة (ملف تالف أو صيغة غير مدعومة) وتم تجاهلها."
                 )
-            yield f"data: {json.dumps({'type': 'vision_result', 'data': vision_data}, ensure_ascii=False)}\n\n"
+            # Capture the independently validated image evidence before any
+            # market tool or answer-synthesis failure can abort the turn.
+            vision_event = {"type": "vision_result", "data": vision_data}
+            if portfolio_image_evidence and user_id and session_id and not is_group_context and not is_b2b:
+                vision_event["portfolio_image_evidence"] = portfolio_image_evidence
+            yield f"data: {json.dumps(vision_event, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'vision', 'data': vision_data}, ensure_ascii=False)}\n\n"
 
     # Attachments were sent but nothing usable came back: answer deterministically
@@ -4188,16 +4194,20 @@ async def _run_agentic_chat_stream_impl(
                         error_event["error_code"] = (
                             "portfolio_authenticated_form_required" if needs_web else "portfolio_write_not_confirmed"
                         )
-                    if telegram_user_id is not None or not user_id:
+                    image_fallback = None
+                    if (current_portfolio_image and portfolio_image_evidence
+                            and not successful_writes and not portfolio_write_success
+                            and not is_group_context and not is_b2b
+                            and all(name.startswith(("get_", "search_", "calculate_")) for _, name, _ in prepared_calls)):
+                        image_fallback = render_image_evidence_without_market(portfolio_image_evidence)
+                    if (telegram_user_id is not None or not user_id) and image_fallback is None:
                         yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n"
                     else:
-                        # Emit as a normal reply (not a bare error event) so the
-                        # web UI renders it and the exchange is persisted;
-                        # a bare error event showed the user only the disclaimer
-                        # footer and silently dropped the conversation turn.
-                        error_reply = filter_output(f"⚠️ {_validation_error}")
+                        # An unrelated market failure must not discard a valid
+                        # independently extracted image or misclaim full success.
+                        error_reply = filter_output(image_fallback or f"⚠️ {_validation_error}")
                         yield f"data: {json.dumps({'type': 'token', 'token': error_reply}, ensure_ascii=False)}\n\n"
-                        yield f"data: {json.dumps({'type': 'done', 'reply': error_reply, 'session_id': session_id, 'suggested_buttons': ['💼 فحص محفظتي', '📈 وضع السوق'], 'tables': [], 'latency_ms': int((time.time() - start_time) * 1000), 'is_pro': is_pro, 'remaining_quota': remaining_quota, 'quota_limit': quota_limit, 'cached': False, 'cache_key': None, 'usage': _finalize_usage_cost(usage_acc, cached=False), 'guard_warnings': ['tool_validation_error']}, ensure_ascii=False)}\n\n"
+                        yield f"data: {json.dumps({'type': 'done', 'reply': error_reply, 'session_id': session_id, 'suggested_buttons': ['💼 فحص محفظتي', '📈 وضع السوق'], 'tables': [], 'latency_ms': int((time.time() - start_time) * 1000), 'is_pro': is_pro, 'remaining_quota': remaining_quota, 'quota_limit': quota_limit, 'cached': False, 'cache_key': None, 'usage': _finalize_usage_cost(usage_acc, cached=False), 'guard_warnings': ['tool_validation_error'], 'portfolio_image_evidence': portfolio_image_evidence if current_portfolio_image and not is_group_context and not is_b2b else None}, ensure_ascii=False)}\n\n"
                     yield "data: [DONE]\n\n"
                     return
 

@@ -115,7 +115,7 @@ def _reply(content="", calls=None):
     return {"choices": [{"finish_reason": "tool_calls" if calls else "stop", "message": msg}], "usage": {}}
 
 
-def _stream(monkeypatch, message, replies, results, history=None, telegram_user_id=None, expect_error=False):
+def _stream(monkeypatch, message, replies, results, history=None, telegram_user_id=None, expect_error=False, stream_kwargs=None, event_sink=None):
     seen, tools, writes = [], [], []
     scripted = iter(replies)
 
@@ -150,10 +150,12 @@ def _stream(monkeypatch, message, replies, results, history=None, telegram_user_
 
     async def run():
         return [json.loads(line[6:]) async for line in pipeline.run_agentic_chat_stream(
-            message=message, market="EGX", history=history, user_id=None,
-            telegram_user_id=telegram_user_id,
+            message=message, market="EGX", history=history,
+            telegram_user_id=telegram_user_id, **(stream_kwargs or {}),
         ) if line.startswith("data: ") and "[DONE]" not in line]
     events = asyncio.run(run())
+    if event_sink is not None:
+        event_sink.extend(events)
     if expect_error:
         errors = [e for e in events if e["type"] == "error"]
         assert errors and not [e for e in events if e["type"] == "done"], events
