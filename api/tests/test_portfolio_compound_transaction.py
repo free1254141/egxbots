@@ -95,6 +95,7 @@ def _run_compound(monkeypatch, rpc):
                     {"action": "sell", "symbol": "ALCN"},
                     {"action": "buy", "symbol": "MOED", "quantity": 15},
                 ],
+                portfolio_mutation_authorized=True,
             )
     finally:
         te.reset_portfolio_transaction_context(token)

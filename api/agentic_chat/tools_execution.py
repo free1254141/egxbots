@@ -3165,6 +3165,86 @@ def _indicators_at_quote(
     return _compute_indicators_from_price_rows([bar for bar in bars if (d := _session_day(bar)) and d <= quote_day])
 
 
+def _completed_daily_rows_for_session(
+    rows: List[Dict[str, Any]], session_date: str, is_live_session: bool,
+) -> List[Dict[str, Any]]:
+    """Exclude today's daily bar as a completed close while the market is open."""
+    today = str(session_date or "")[:10]
+    result = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        day = str(row.get("date") or "")[:10]
+        if day and (day < today if is_live_session else day <= today):
+            result.append(row)
+    return sorted(result, key=lambda item: str(item.get("date") or ""), reverse=True)
+
+
+def _egx_index_snapshot_rows(
+    rows: List[Dict[str, Any]], session_date: str, is_live_session: bool,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Return current snapshot rows and a separate prior-dated reference set."""
+    today = str(session_date or "")[:10]
+    snapshots = [
+        row for row in (rows or [])
+        if isinstance(row, dict) and str(row.get("date") or "")[:10] <= today
+    ]
+    snapshots.sort(key=lambda row: str(row.get("date") or ""), reverse=True)
+    prior = _completed_daily_rows_for_session(rows, today, is_live_session)
+    return snapshots, prior
+
+
+def _reconcile_egx_provider_quote(
+    provider_price: Any,
+    provider_change_pct: Any,
+    saved_price_rows: List[Dict[str, Any]],
+    session_date: str,
+) -> Dict[str, Any]:
+    """Anchor a provider change to the latest saved close before today's session.
+
+    The raw TradingView scanner response has no per-symbol trade timestamp, so
+    fetch time cannot validate its ``change`` field as today's move.
+    """
+    price = _safe_price(provider_price)
+    raw_change = _safe_float(provider_change_pct)
+    latest_date = None
+    latest_close = None
+    for row in saved_price_rows or []:
+        if not isinstance(row, dict):
+            continue
+        day = str(row.get("date") or "")[:10]
+        close = _safe_price(row.get("close"))
+        if day and day < str(session_date)[:10] and close is not None and close > 0:
+            if latest_date is None or day > latest_date:
+                latest_date, latest_close = day, close
+    calculated = (
+        round((price - latest_close) / latest_close * 100.0, 2)
+        if price is not None and latest_close else None
+    )
+    # Differences >0.2 percentage points exceed normal two-decimal rounding;
+    # the provider's un-timestamped value must not drive today's ranking.
+    mismatch = bool(
+        calculated is not None and raw_change is not None
+        and abs(raw_change - calculated) > 0.2
+    )
+    consistency = (
+        "no_dated_baseline" if latest_date is None else
+        "provider_change_conflicts_with_saved_close" if mismatch else
+        "consistent_with_saved_close" if raw_change is not None else
+        "recomputed_from_saved_close"
+    )
+    return {
+        # Keep the numeric change unavailable when provider's figure conflicts.
+        # The price remains available as a provider snapshot with caveat.
+        "change_pct": None if mismatch else calculated,
+        "change_pct_recomputed": calculated,
+        "change_pct_reference_date": latest_date,
+        "provider_change_consistency": consistency,
+        "provider_change_mismatch": mismatch,
+        "change_pct_rankable": not mismatch and calculated is not None,
+    }
+
+
 _EGX_QUOTE_LOCK = threading.Lock()
 _EGX_QUOTE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 
@@ -3219,10 +3299,26 @@ def _egx_quote_metadata(quote: Optional[Dict[str, Any]], session: Dict[str, Any]
             "price_type": "provider_snapshot",
             "live_quote_available": True,
             "quote_fetched_at": quote.get("quote_fetched_at"),
+            # Fetching a scanner response during today's session does not prove
+            # that this symbol traded today; TradingView's raw payload has no
+            # per-symbol exchange timestamp.
+            # This is the session in which we fetched a snapshot, not a claim
+            # that this particular symbol traded in that session.
             "quote_observed_session": session["today_str"],
+            "quote_session_status": "fetched_during_session_trade_time_unverified",
             "quote_time": None,
             "final_close_confirmed": False,
-            "price_note_ar": "أحدث سعر متاح من TradingView؛ وقت الجلب ليس وقت الصفقة، وقد تكون البيانات متأخرة وليست إغلاقاً نهائياً.",
+            "change_pct_reference_date": quote.get("change_pct_reference_date"),
+            "provider_change_consistency": quote.get("provider_change_consistency"),
+            "provider_change_mismatch": bool(quote.get("provider_change_mismatch")),
+            "change_pct_rankable": bool(quote.get("change_pct_rankable")),
+            "price_note_ar": (
+                "لقطة TradingView جُلبت أثناء الجلسة، لكن وقت الصفقة الخاص بهذا السهم غير متاح؛ "
+                + ("ونسبة المزود تخالف حسابها مقابل آخر إغلاق محفوظ؛ لا تستخدمها لترتيب حركة اليوم. "
+                   if quote.get("provider_change_mismatch") else "")
+                + "لا يمكن تأكيد أنها حركة اليوم. نسبة التغير مرتبطة بمرجع إغلاق محفوظ ومؤرخ، "
+                "وليست إثباتاً لوقت الصفقة."
+            ),
         }
     return {
         "quote_source": "supabase_saved",
@@ -3456,6 +3552,13 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
             latest_tech = _indicators_at_quote(tech_row, price_rows, quote_day)
             live = live_quotes.get(sym)
             if live:
+                live = {
+                    **live,
+                    **_reconcile_egx_provider_quote(
+                        live.get("close"), live.get("change_pct"), price_rows,
+                        str(egx_session.get("today_str") or ""),
+                    ),
+                }
                 close_price, change_pct = live["close"], live.get("change_pct")
             wyckoff_info = wyckoff_map.get(sym, {})
             scan_day = _session_day({"date": wyckoff_info.get("scan_date")})
@@ -4885,20 +4988,31 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
     egx30_close = None
     egx30_change_pct = None
     m_date = None
+    egx_session = get_exchange_session_state("EGX")
+    market_is_live = bool(egx_session.get("is_live_session"))
+    prior_index_date = None
     try:
         res_egx30 = (sb.from_("stock_prices").select("close,date")
                      .eq("symbol", "EGX30").eq("exchange", "INDX")
-                     .order("date", desc=True).limit(2).execute())
-        if res_egx30.data and len(res_egx30.data) >= 1:
-            egx30_close = _safe_float(res_egx30.data[0].get("close"))
-            m_date = res_egx30.data[0].get("date")
-            if len(res_egx30.data) >= 2:
-                prev = _safe_float(res_egx30.data[1].get("close"))
+                     .order("date", desc=True).limit(4).execute())
+        all_index_rows = res_egx30.data or []
+        index_rows, completed_index_rows = _egx_index_snapshot_rows(
+            all_index_rows, str(egx_session.get("today_str") or ""), market_is_live
+        )
+        prior_index_date = completed_index_rows[0].get("date") if completed_index_rows else None
+        if index_rows:
+            egx30_close = _safe_float(index_rows[0].get("close"))
+            m_date = index_rows[0].get("date")
+            if len(index_rows) >= 2:
+                prev = _safe_float(index_rows[1].get("close"))
                 if prev and egx30_close:
                     egx30_change_pct = round(((egx30_close - prev) / prev) * 100, 2)
     except Exception:
         pass
 
+    current_intraday_snapshot = bool(
+        market_is_live and m_date and str(m_date)[:10] == str(egx_session.get("today_str") or "")[:10]
+    )
     index_close_verified = False
     if m_date:
         try:
@@ -4908,7 +5022,9 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
                         .gte("started_at", f"{m_date}T00:00:00Z")
                         .lt("started_at", f"{m_date}T23:59:59Z")
                         .order("started_at", desc=True).limit(1).execute()).data or []
-            index_close_verified = bool(job_rows and job_rows[0].get("status") == "completed")
+            index_close_verified = bool(
+                not current_intraday_snapshot and job_rows and job_rows[0].get("status") == "completed"
+            )
         except Exception:
             index_close_verified = False
 
@@ -4998,8 +5114,15 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
         "egx30_close": egx30_close if egx30_close is not None else payload.get("egx30_close"),
         "egx30_change_pct": egx30_change_pct if egx30_change_pct is not None else payload.get("egx30_change_pct"),
         "index_close_verified": index_close_verified,
-        "index_quote_label_ar": "إغلاق جلسة مكتملة" if index_close_verified else "آخر لقطة متاحة؛ إغلاق اليوم لم يتأكد بعد",
+        "index_quote_label_ar": (
+            "لقطة من جلسة جارية؛ ليست إغلاقاً نهائياً"
+            if current_intraday_snapshot else
+            "إغلاق جلسة مكتملة" if index_close_verified else
+            "آخر لقطة متاحة؛ إغلاق اليوم لم يتأكد بعد"
+        ),
         "date": m_date or payload.get("date"),
+        "market_session_is_live": market_is_live,
+        "previous_saved_index_date": prior_index_date,
         "breadth_date": b_date,
         "breadth": breadth,
         "breadth_summary": _summarize_breadth(breadth),

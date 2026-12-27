@@ -20,6 +20,7 @@ from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from api.agentic_chat.pipeline import run_agentic_chat_stream, _build_tools_stage_label
+from api.agentic_chat.session_memory import new_session_state, validate_session_state, serialize_session_state
 from api.agentic_chat.vision import prepare_image_data_url
 from api.agentic_chat.tools_execution import _normalize_market_code, _ui_market_label
 from api.agentic_chat.auth_guard import (
@@ -260,7 +261,13 @@ def _merge_history_with_persisted(session_id, user_id, client_history):
     unpersisted exchange erased by a history sync), which breaks short
     follow-ups like «خليه ١٠». Persisted turns are authoritative order;
     client-only turns (newest, not yet persisted) are appended."""
-    client = [m for m in (client_history or []) if isinstance(m, dict) and m.get("content")]
+    client = []
+    for item in (client_history or []):
+        if isinstance(item, dict) and item.get("content"):
+            clean = dict(item)
+            clean.pop("_persisted_chat_row", None)
+            clean.pop("_chat_state_v1", None)
+            client.append(clean)
     if not session_id or not user_id or user_id == "00000000-0000-0000-0000-000000000000":
         return client
     try:
@@ -269,11 +276,17 @@ def _merge_history_with_persisted(session_id, user_id, client_history):
         sb = _sa.supabase
         if sb is None:
             return client
-        rows = (sb.from_("ai_chat_messages").select("role,content,created_at")
+        rows = (sb.from_("ai_chat_messages").select("role,content,created_at,chat_state_v1:metadata->chat_state_v1")
                 .eq("session_id", session_id).eq("user_id", user_id)
                 .order("created_at", desc=True).limit(24).execute()).data or []
-        persisted = [{"role": r.get("role"), "content": r.get("content")}
-                     for r in reversed(rows) if r.get("content") and r.get("role") in ("user", "assistant")]
+        persisted = []
+        for row in reversed(rows):
+            if not row.get("content") or row.get("role") not in ("user", "assistant"):
+                continue
+            item = {"role": row.get("role"), "content": row.get("content"), "_persisted_chat_row": True}
+            if row.get("role") == "assistant" and isinstance(row.get("chat_state_v1"), dict):
+                item["_chat_state_v1"] = validate_session_state(row["chat_state_v1"])
+            persisted.append(item)
     except Exception as e:
         logger.warning(f"[agentic_chat] history merge skipped: {e}")
         return client
@@ -284,7 +297,7 @@ def _merge_history_with_persisted(session_id, user_id, client_history):
     for m in client:
         key = (m.get("role"), str(m.get("content") or "").strip())
         if key not in seen:
-            merged.append({"role": m.get("role"), "content": m.get("content")})
+            merged.append({"role": m.get("role"), "content": m.get("content"), "_persisted_chat_row": False})
             seen.add(key)
     return merged[-24:]
 
@@ -324,6 +337,29 @@ def _load_scoped_portfolio_image_history(session_id: str, user_id: str, history:
     return clean
 
 
+def _load_session_state(session_id: str, user_id: str, recent_history: Any = None) -> Dict[str, Any]:
+    """Read the latest versioned state for this owner and session only."""
+    for item in reversed(recent_history or []):
+        if isinstance(item, dict) and item.get("_persisted_chat_row") is True and isinstance(item.get("_chat_state_v1"), dict):
+            return validate_session_state(item["_chat_state_v1"])
+    if not session_id or not user_id or user_id == "00000000-0000-0000-0000-000000000000":
+        return new_session_state()
+    try:
+        _init_supabase()
+        from api import stock_ai as _sa
+        sb = supabase if supabase is not None else _sa.supabase
+        if sb is None:
+            return new_session_state()
+        rows = (sb.from_("ai_chat_messages").select("chat_state_v1:metadata->chat_state_v1")
+                .eq("session_id", session_id).eq("user_id", user_id).eq("role", "assistant")
+                .not_.is_("metadata->chat_state_v1", "null")
+                .order("created_at", desc=True).limit(1).execute()).data or []
+        return validate_session_state(rows[0].get("chat_state_v1") if rows and isinstance(rows[0], dict) else None)
+    except Exception as exc:
+        logger.warning("[agentic_chat] session state restore skipped: %s", type(exc).__name__)
+        return new_session_state()
+
+
 def _persist_message_background(
     session_id: str,
     user_id: Optional[str],
@@ -339,6 +375,7 @@ def _persist_message_background(
     guard_warnings: Optional[List[str]] = None,
     answer_stages: Optional[List[Dict[str, Any]]] = None,
     portfolio_image_evidence: Optional[Dict[str, Any]] = None,
+    session_state: Optional[Dict[str, Any]] = None,
 ):
     """Save user and assistant messages to ai_chat_messages in background."""
     if user_id == "00000000-0000-0000-0000-000000000000" or not session_id:
@@ -382,6 +419,9 @@ def _persist_message_background(
         }
         if cache_key:
             meta["cache_key"] = cache_key
+        safe_state = serialize_session_state(session_state)
+        if safe_state["task"] or safe_state["portfolio_snapshot"]:
+            meta["chat_state_v1"] = safe_state
         if isinstance(tables, list) and tables:
             meta["tables"] = tables
         if isinstance(usage, dict) and usage:
@@ -818,6 +858,8 @@ async def chat_stream_endpoint(
         _load_scoped_portfolio_image_history, session_id, verified_user_id,
         await asyncio.to_thread(_merge_history_with_persisted, session_id, verified_user_id, body.history)
     )
+    # Client payloads cannot supply state. Restore only from owner-scoped rows.
+    session_state = await asyncio.to_thread(_load_session_state, session_id, verified_user_id, scoped_history)
     model = body.model or "deepseek-chat"
     auto_recs = (body.autonomous_recommendations or body.autonomousRecommendations or False) and user_is_pro
     raw_market = (
@@ -881,6 +923,7 @@ async def chat_stream_endpoint(
                 market=active_market,
                 client_message_id=body.clientMessageId or body.client_message_id,
                 portfolio_access_token=extract_jwt_token(request),
+                session_state=session_state,
             ):
                 line = sse_chunk.strip()
                 if line.startswith("data:"):
@@ -943,6 +986,7 @@ async def chat_stream_endpoint(
                         guard_warnings=guard_warnings,
                         answer_stages=final_answer_stages or None,
                         portfolio_image_evidence=portfolio_image_evidence,
+                        session_state=session_state,
                     )
                 )
 
@@ -984,6 +1028,7 @@ async def chat_stream_endpoint(
             market=active_market,
             client_message_id=body.clientMessageId or body.client_message_id,
             portfolio_access_token=extract_jwt_token(request),
+            session_state=session_state,
         ):
             line = sse_chunk.strip()
             if line.startswith("data:"):
@@ -1051,6 +1096,7 @@ async def chat_stream_endpoint(
                     guard_warnings=guard_warnings,
                     answer_stages=final_answer_stages or None,
                     portfolio_image_evidence=portfolio_image_evidence,
+                    session_state=session_state,
                 )
             )
 

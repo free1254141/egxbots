@@ -7,11 +7,8 @@ Stores and syncs memory with `profiles.custom_ai_rules` in Supabase.
 
 from __future__ import annotations
 
-import re
 from typing import Any, Dict, List, Optional, Tuple
 
-
-SHARIA_RULE_PATTERN = re.compile(r"(?:شريعة|شريعه|شرعي|شرعية|شرعيه|حلال|إسلامي|اسلامي|egx\s*33)", re.IGNORECASE)
 
 SHARIA_FILTER_TOOLS = frozenset({
     "get_recommendations",
@@ -90,27 +87,18 @@ def replace_user_rules(rules: List[str], max_length: int = 2000) -> str:
     return "\n".join(clean_lines)[-max_length:]
 
 
-def is_sharia_preference(rules: Optional[str]) -> bool:
-    """Check if the user standing rules enforce Islamic Sharia compliance."""
-    if not rules:
-        return False
-    return bool(SHARIA_RULE_PATTERN.search(str(rules)))
-
-
 def apply_user_rules_to_tool_args(
     tool_name: str,
     args: Dict[str, Any],
     rules: Optional[str],
 ) -> Dict[str, Any]:
-    """Force deterministic tool filters that a standing rule requires (e.g. sharia_only)."""
-    if not rules:
-        return args
-    next_args = dict(args)
-    if is_sharia_preference(rules) and tool_name in SHARIA_FILTER_TOOLS:
-        # Enforce sharia_only=True unless explicitly specified otherwise by caller
-        if "sharia_only" not in next_args or next_args["sharia_only"] is False:
-            next_args["sharia_only"] = True
-    return next_args
+    """Do not reinterpret free-form user rules in deterministic tool dispatch.
+
+    The model sees the stored rules AND the conversation and chooses explicit
+    tool arguments. A mention of Sharia is not proof of an affirmative filter,
+    and an explicit False must never be changed into True by dispatch.
+    """
+    return dict(args)
 
 
 def build_user_rules_prompt(rules: Optional[str]) -> str:
@@ -122,8 +110,8 @@ def build_user_rules_prompt(rules: Optional[str]) -> str:
         "📌 ذاكرة المستخدم الدائمة (قواعد وتفضيلات مخصصة ومحفوظة من محادثات سابقة بحسابه):\n"
         f"{clean}\n\n"
         "تعليمات الالتزام بذاكرة المستخدم:\n"
-        "1. التزم بهذه القواعد بدقة في كل الردود واستدعاءات الأدوات ما لم يطلب المستخدم صراحةً خلاف ذلك في هذه الرسالة.\n"
-        "2. إذا كانت القواعد تفرض التوافق مع الشريعة الإسلامية، استخدم sharia_only=true دائماً في أدوات التوصيات والمسح الفني واذكر ذلك باختصار.\n"
-        "3. إذا تعارضت القاعدة المحفوظة مع السؤال الحالي، اشرح التعارض باختصار واسأل المستخدم عما إذا كان يريد استثناء هذا الطلب فقط أم تعديل الذاكرة الدائمة.\n"
+        "1. التزم بهذه القواعد بدقة في كل الردود واستدعاءات الأدوات ما لم يطلب المستخدم صراحةً خلاف ذلك في أحدث رسالة أو تصحيح صريح في متابعة الحوار.\n"
+        "2. إذا اختار المستخدم قيد التوافق الشرعي بشكل صريح وما زال سارياً، استخدم sharia_only=true. إذا رفض القيد أو ألغاه، استخدم sharia_only=false. لا تعتبر مجرد ذكر الشريعة أو السؤال عنها قيداً.\n"
+        "3. إذا حسم المستخدم التعارض فطبّق تصريحه الأحدث على الحوار مباشرة. اسأل عن دوام التعديل فقط إذا كان غير واضح، دون إيقاف الإجابة الحالية.\n"
         "4. عند رغبة المستخدم في إضافة أو تعديل أو حذف أي قاعدة من ذاكرته، استدعِ أداة manage_user_preferences فوراً ثم أكّد له ما تم حفظه."
     )

@@ -165,36 +165,44 @@ def test_all_portfolio_operations(monkeypatch):
             assert store["positions"][0]["quantity"] == 245.0
 
             # add without cash deduction
-            add = te._sync_manage_portfolio("u1", "add", symbol="COMI", quantity=10, price=100)
+            add = te._sync_manage_portfolio("u1", "add", symbol="COMI", quantity=10, price=100,
+                                            portfolio_mutation_authorized=True)
             assert add["status"] == "success", add
             assert store["cash"] == 10000.0
 
             # buy deducted from cash (atomic path — the broken one)
             buy = te._sync_manage_portfolio(
-                "u1", "buy", symbol="COMI", quantity=5, price=100, deduct_from_cash=True)
+                "u1", "buy", symbol="COMI", quantity=5, price=100, deduct_from_cash=True,
+                portfolio_mutation_authorized=True)
             assert buy["status"] == "success", buy
             assert store["cash"] == pytest.approx(9500.0)
 
             # priced sell (atomic path — the client's failing case)
-            sell = te._sync_manage_portfolio("u1", "sell", symbol="ABUK", quantity=70, price=70)
+            sell = te._sync_manage_portfolio("u1", "sell", symbol="ABUK", quantity=70, price=70,
+                                             portfolio_mutation_authorized=True)
             assert sell["status"] == "success", sell
             assert store["positions"][0]["quantity"] == 175.0
             assert store["cash"] == pytest.approx(9500.0 + 4900.0)
 
             # update
-            upd = te._sync_manage_portfolio("u1", "update", symbol="COMI", quantity=20, price=90)
+            upd = te._sync_manage_portfolio("u1", "update", symbol="COMI", quantity=20, price=90,
+                                            portfolio_mutation_authorized=True)
             assert upd["status"] == "success", upd
 
             # cash operations
-            assert te._sync_manage_portfolio("u1", "set_cash", cash_amount=20000)["status"] == "success"
+            assert te._sync_manage_portfolio("u1", "set_cash", cash_amount=20000,
+                                             portfolio_mutation_authorized=True)["status"] == "success"
             assert store["cash"] == 20000.0
-            assert te._sync_manage_portfolio("u1", "add_cash", cash_amount=500)["status"] == "success"
+            assert te._sync_manage_portfolio("u1", "add_cash", cash_amount=500,
+                                             portfolio_mutation_authorized=True)["status"] == "success"
             assert store["cash"] == 20500.0
-            assert te._sync_manage_portfolio("u1", "deduct_cash", cash_amount=500)["status"] == "success"
+            assert te._sync_manage_portfolio("u1", "deduct_cash", cash_amount=500,
+                                             portfolio_mutation_authorized=True)["status"] == "success"
             assert store["cash"] == 20000.0
 
             # remove
-            rem = te._sync_manage_portfolio("u1", "remove", symbol="COMI")
+            rem = te._sync_manage_portfolio("u1", "remove", symbol="COMI",
+                                            portfolio_mutation_authorized=True)
             assert rem["status"] == "success", rem
             comi = next(r for r in store["positions"] if r["symbol"] == "COMI")
             assert comi["status"] == "closed_manual"

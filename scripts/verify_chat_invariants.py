@@ -40,7 +40,25 @@ CRITICAL_MODULES = [
 CRITICAL_MODULES = [m for m in CRITICAL_MODULES if m]
 
 OFFLINE_TEST_SUITES = [
+    "tests/test_manage_user_preferences_and_custom_rules.py",
+    "tests/test_sameh_evidence_integrity.py",
     "api/tests/test_image_portfolio_evidence.py",
+    "api/tests/test_session_memory.py",
+    "api/tests/test_private_session_memory.py",
+    "api/tests/test_trial_answer_outcome.py",
+    "tests/test_chat_completion_contract.py",
+    "api/tests/test_level_evidence.py",
+    "api/tests/test_tool_evidence.py",
+    "api/tests/test_chat_context_merge.py",
+    "api/tests/test_chat_write_fastpath_snapshot_anchor.py",
+    "api/tests/test_followup_index_source.py",
+    "api/tests/test_chat_portfolio_continuity.py",
+    "api/tests/test_portfolio_average_edit_confirmation.py",
+    "api/tests/test_portfolio_cash_subcent_and_claim_guard.py",
+    "api/tests/test_portfolio_chat_client_message_id.py",
+    "api/tests/test_portfolio_compound_transaction.py",
+    "api/tests/test_portfolio_update_cash_postgrest_builder.py",
+    "api/tests/test_portfolio_rotation_acceptance.py",
     "api/tests/test_chat_dec21_evidence.py",
     "api/tests/test_chat_entity_evidence_dec21.py",
     "api/tests/test_chat_audit_2026_12_13_fixes.py",
@@ -213,7 +231,10 @@ def _check_architectural_contracts() -> None:
 
 
 def _run_offline_pytest() -> int:
-    suites = [t for t in OFFLINE_TEST_SUITES if (ROOT / t).exists()]
+    missing = [t for t in OFFLINE_TEST_SUITES if not (ROOT / t).is_file()]
+    if missing:
+        raise RuntimeError("Required offline test suites are missing:\n  - " + "\n  - ".join(missing))
+    suites = list(OFFLINE_TEST_SUITES)
     cmd = [sys.executable, "-m", "pytest", *suites, "-q"]
     print(f"[RUN] {' '.join(cmd)}")
     proc = subprocess.run(cmd, cwd=str(ROOT))

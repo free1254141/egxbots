@@ -15,6 +15,8 @@ import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from api.agentic_chat.level_evidence import guard_unsupported_level_claims
+
 _STALE_MENTION_HINTS = ("موقوف", "قديم", "غير محدث", "غير محدّث", "تنبيه شفافية")
 _NUMERIC_EGP_RE = re.compile(r"\d[\d.,]*\s*ج\.م")
 
@@ -2257,7 +2259,7 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
     """Saved-portfolio rotations render directly from reconciled tool data, not generated prose."""
     import math
 
-    event = next((p for p in reversed(tool_payloads or []) if isinstance(p, dict) and p.get("portfolioRotation") is True), None)
+    event = next((p for p in reversed(tool_payloads or []) if isinstance(p, dict) and (p.get("portfolioRotation") is True or (p.get("portfolioRotation") is False and p.get("capitalMode") == "independent" and p.get("status") == "success"))), None)
     if event is None:
         # A bare portfolio lookup cannot establish an execution plan. Preserve unrelated multi-tool replies.
         actual = [p for p in tool_payloads or [] if isinstance(p, dict)]
@@ -2381,10 +2383,58 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
         + f". قيمتها المرجعية **{frozen_value:,.2f} {currency}**، ولم تُحسب منها حصيلة بيع. "
           "الأوزان في الجدول تخص الجزء القابل للتدوير فقط."
     ) if frozen else ""
-    title = "محاكاة تدوير جزئي للمحفظة" if frozen else "محاكاة تدوير المحفظة"
+    independent = event.get("portfolioRotation") is False
+    title = "محاكاة توزيع مبلغ مستقل" if independent else ("محاكاة تدوير جزئي للمحفظة" if frozen else "محاكاة تدوير المحفظة")
+    independent_details = ""
+    if independent:
+        # A dated optimizer allocation is the authoritative price basis;
+        # enrich with exact same-turn market facts only when the quote matches.
+        details = []
+        stocks = [r for p in tool_payloads if isinstance(p, dict)
+                  for r in (p.get("stocks") or []) if isinstance(r, dict)]
+        for row in rows:
+            if row["action"] != "BUY":
+                continue
+            sym = row["symbol"]
+            same = [st for st in stocks if st.get("symbol") == sym
+                    and str(st.get("exchange") or st.get("market") or "").upper() == str(event.get("exchange") or "").upper()
+                    and event.get("exchange")
+                    and _to_pos_float_guard(st.get("close")) == float(row["price"])
+                    and st.get("live_quote_available") is False
+                    and st.get("provider_change_mismatch") is not True
+                    and str(st.get("date") or st.get("price_date") or "")[:10] == str(event["priceAsOf"])[:10]]
+            def consistent_numeric(field, records):
+                vals = {float(st[field]) for st in records if isinstance(st.get(field), (float, int))
+                        and not isinstance(st.get(field), bool) and math.isfinite(st[field])}
+                return next(iter(vals)) if len(vals) == 1 else None
+            daily = consistent_numeric("change_pct", [st for st in same if st.get("change_pct_rankable") is not False])
+            technical = [st for st in same if str(st.get("technical_date") or "")[:10] == str(event["priceAsOf"])[:10]]
+            desc = [sym]
+            if daily is not None:
+                desc.append(f"تغير السعر المرجعي {daily:+.2f}%")
+            rsi = consistent_numeric("rsi_14", technical)
+            rvol = consistent_numeric("r_vol", technical)
+            ema50 = consistent_numeric("ema_50", technical)
+            ema200 = consistent_numeric("ema_200", technical)
+            if rsi is not None and 0 <= rsi <= 100:
+                desc.append(f"RSI {rsi:.1f}")
+            if rvol is not None and rvol >= 0:
+                desc.append(f"السيولة النسبية {rvol:.2f}x")
+            for label, ema in (("EMA50", ema50), ("EMA200", ema200)):
+                if ema is not None and ema > 0:
+                    relation = "فوق" if float(row["price"]) > ema else ("تحت" if float(row["price"]) < ema else "عند")
+                    desc.append(f"{relation} {label}")
+            if isinstance(row.get("fund_score"), (int, float)) and math.isfinite(row["fund_score"]):
+                desc.append(f"التقييم المالي {row['fund_score']:.1f}/100")
+            if row.get("sector"):
+                desc.append(str(row["sector"]))
+            details.append("- " + "، ".join(desc))
+        if details:
+            independent_details = "\n\n**بيانات الأسهم الداخلة في المحاكاة:**\n" + "\n".join(details)
+        independent_details += "\n\nتوزيع مستقل للمبلغ المفترض توفره؛ لا يثبت بيع المراكز السابقة أو توفر حصيلتها، ولا يضمن تعويض الخسارة."
     scope_label = "المراكز القابلة للتدوير" if frozen else "المراكز"
     return (
-        f"### {title} • أسعار جلسة {event['priceAsOf']}\n"
+        f"### {title} • أسعار مرجعية مؤرخة {event['priceAsOf']}\n"
         f"- قيمة {scope_label} قبل التدوير: **{before:,.2f}**، والكاش المبدئي المتاح: **{funding:,.2f} {currency}**.\n"
         f"- مبيعات **{proceeds:,.2f}**، مشتريات **{purchases:,.2f}**، عمولة تقديرية **{fees:,.2f}**، "
         f"والكاش بعد العمولة **{net:,.2f} {currency} ({net_pct:.2f}%)**."
@@ -2394,6 +2444,8 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
         + ("\n\n**تنبيهات السيولة:** " + "؛ ".join(str(r["executionPlan"]["noteAr"]) for r in rows
            if isinstance(r.get("executionPlan"), dict) and r["executionPlan"].get("noteAr"))
            if any(isinstance(r.get("executionPlan"), dict) and r["executionPlan"].get("noteAr") for r in rows) else "")
+        + independent_details
+        + ("\n\n**تنبيه التنويع:** " + str(opt["sectorConcentrationWarningAr"]) if opt.get("sectorConcentrationWarningAr") else "")
         + "\n\nدي محاكاة على أسعار الجلسة المذكورة، مش أسعار تنفيذ مؤكدة. لم تُنفّذ أي عملية."
     )
 
@@ -3029,7 +3081,7 @@ def verify_and_guard_reply(
     """Verify and enforce deterministic factual guardrails on the generated reply."""
     reply, broad_notification_claim_fixed = _guard_broad_notification_stop_claim(reply, tool_payloads)
     rotation_event = any(
-        isinstance(payload, dict) and payload.get("portfolioRotation") is True
+        isinstance(payload, dict) and (payload.get("portfolioRotation") is True or (payload.get("portfolioRotation") is False and payload.get("capitalMode") == "independent" and payload.get("status") == "success"))
         for payload in tool_payloads or []
     )
     # A portfolio view is evidence for an answer, not an answer contract. Replacing
@@ -3042,34 +3094,27 @@ def verify_and_guard_reply(
     ))
     rotation_reply = render_verified_portfolio_rotation(tool_payloads) if (rotation_event or unverified_rotation_claim) else None
     if rotation_reply is not None:
-        return {"reply": rotation_reply, "warnings": [], "block_cache": True, "prepended_warning": False}
-    # Any turn whose only evidence is a portfolio view (possibly alongside
-    # non-level payloads) must not publish invented levels, and the analysis
-    # must never be replaced by a portfolio snapshot. If real level/stock
-    # evidence was fetched, the analysis stands.
-    has_portfolio_view = any(
-        isinstance(p, dict) and p.get("operation") == "view"
-        for p in tool_payloads or []
-    )
-    portfolio_view_only = has_portfolio_view and not _collect_tool_levels(tool_payloads)
-    unsupported_level_number = re.search(
-        r"(?:دعم|مقاوم)[^\n]{0,60}\d|\d[^\n]{0,30}(?:دعم|مقاوم)",
-        reply or "", re.IGNORECASE,
-    )
-    unsupported_level_table = (
-        re.search(r"دعم|مقاوم", reply or "")
-        and re.search(r"\|\s*[A-Z0-9]{2,12}\s*\|\s*\d", reply or "")
-    )
-    if portfolio_view_only and (unsupported_level_number or unsupported_level_table):
-        # A valuation snapshot does not contain verified technical levels. The
-        # model should normally fetch them in the completion retry; if that
-        # failed, do not publish plausible-looking invented numbers.
-        return {
-            "reply": "قرأت أسهم محفظتك، لكن مستويات الدعم والمقاومة لم تُجلب لهذا الرد، فلا أقدر أعرض جدول أرقام موثوق الآن. أعد طلب الجدول وسأجلب المستويات لكل سهم.",
-            "warnings": ["portfolio_levels_without_stock_evidence"],
-            "block_cache": True,
-            "prepended_warning": False,
-        }
+        independent = any(
+            isinstance(p, dict) and p.get("portfolioRotation") is False
+            and p.get("capitalMode") == "independent" and p.get("status") == "success"
+            for p in tool_payloads or [])
+        # Only a deliberately isolated qualitative discussion can accompany an
+        # independent authoritative ledger. Never re-emit competing numerical
+        # scenarios or claims of execution from the draft.
+        prefix = ""
+        if independent and rotation_reply.startswith("### محاكاة توزيع مبلغ مستقل"):
+            start, end = "[[ALLOCATION_CONTEXT]]", "[[/ALLOCATION_CONTEXT]]"
+            raw = str(reply or "")
+            if raw.count(start) == raw.count(end) == 1 and raw.index(start) < raw.index(end):
+                context = raw.split(start, 1)[1].split(end, 1)[0].strip()
+                without_indicators = re.sub(r"\b(?:EMA|SMA|RSI|EGX)\s*\d+\b", "", context, flags=re.I)
+                if context and len(context) <= 2500 and not any(c.isdigit() for c in without_indicators):
+                    other_payloads = [p for p in tool_payloads if not (
+                        isinstance(p, dict) and p.get("portfolioRotation") is False
+                        and p.get("capitalMode") == "independent")]
+                    checked = verify_and_guard_reply(context, other_payloads, market)
+                    prefix = checked["reply"].strip() + "\n\n"
+        return {"reply": prefix + rotation_reply, "warnings": [], "block_cache": True, "prepended_warning": False}
     valuation_reply = _render_verified_fair_value(tool_payloads)
     if valuation_reply is not None:
         return {"reply": valuation_reply, "warnings": [], "block_cache": True, "prepended_warning": False}
@@ -3080,6 +3125,11 @@ def verify_and_guard_reply(
         warnings.append("broad_notification_stop_claim_fixed")
     block_cache = False
     prepended_warning = False
+    if any(isinstance(p, dict) and p.get("operation") == "view" for p in tool_payloads or []):
+        guarded, level_warnings = guard_unsupported_level_claims(guarded, _collect_tool_levels(tool_payloads or []))
+        if level_warnings:
+            warnings.extend(level_warnings)
+            block_cache = True
     def keys(payload):
         return {(str(r.get("exchange") or r.get("market") or "EGX").upper(), str(r.get("symbol") or "").upper())
                 for r in payload.get("stocks", []) if isinstance(r, dict)}

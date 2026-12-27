@@ -96,7 +96,7 @@ def _run(store, **kw):
     with mock.patch.object(te, "_get_sb", return_value=_SB(store)), \
          mock.patch.object(te, "_fetch_compact_portfolio_summary",
                            return_value={"cash_balance": store["cash"]}):
-        return te._sync_manage_portfolio("u1", **kw)
+        return te._sync_manage_portfolio("u1", portfolio_mutation_authorized=True, **kw)
 
 
 def test_cash_ops_with_subcent_balance():

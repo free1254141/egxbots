@@ -78,7 +78,15 @@ def _aggregate(rows: list[Dict[str, Any]]) -> Dict[str, Any]:
     return_pct = None
     if total_pnl is not None and total_cost is not None and total_cost > 0:
         return_pct = str((total_pnl * 100 / total_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    # Use gross losses (not net loss after winners) as the concentration denominator.
+    gross_losses = -sum((x for x in pnl if x is not None and x < 0), Decimal(0))
+    loss_shares = (
+        {row["symbol"]: _money(-value * 100 / gross_losses)
+         for row, value in zip(rows, pnl) if value is not None and value < 0}
+        if pnl_complete and gross_losses > 0 else None
+    )
     return {
+        "loss_share_pct_by_symbol": loss_shares,
         "coverage": {"positions": len(rows), "pnl_rows": sum(x is not None for x in pnl),
                      "value_rows": sum(x is not None for x in values), "cost_rows": sum(x is not None for x in costs)},
         "total_cost": _money(total_cost) if costs_complete and total_cost is not None else None,
@@ -131,7 +139,7 @@ def build_portfolio_image_evidence(vision: Any, market: Optional[str] = None) ->
     mixed_known_currency = len(currencies) > 1 or (currencies and any(not row["currency"] for row in rows))
     if mixed_known_currency:
         math["total_cost"] = math["total_value"] = math["total_pnl"] = math["return_pct"] = None
-        math["winning_pnl"] = math["losing_pnl"] = None
+        math["winning_pnl"] = math["losing_pnl"] = math["loss_share_pct_by_symbol"] = None
         math["mixed_currency"] = True
     else:
         math["currency"] = currency
@@ -203,6 +211,9 @@ def format_portfolio_image_evidence(evidence: Any, *, historical: bool = False) 
         f"القيمة {calc['total_value'] if calc['total_value'] is not None else 'غير مكتملة'} "
         f"({calc.get('currency') or 'العملة غير مثبتة'})."
     )
+    if calc.get("loss_share_pct_by_symbol"):
+        lines.append("مساهمة كل مركز خاسر من إجمالي الخسائر الظاهرة (قبل خصم أرباح المراكز الأخرى): " +
+                     "، ".join(f"{symbol}: {pct}%" for symbol, pct in calc["loss_share_pct_by_symbol"].items()))
     lines.append(
         "لا تعِد حساب هذه المجاميع تقريبياً ولا تنسبها إلى سعر حالي. إذا طلب المستخدم تحليلاً، استخدمها كمجاميع لقطة فقط؛ "
         "إذا طلب حفظاً صريحاً، اسأل عن الكميات ومتوسطات الشراء الناقصة. لا تستخدم buy/add لاستيراد لقطة؛ لا تغيّر الموجود دون مزامنة آمنة مؤكدة. "
@@ -241,6 +252,9 @@ def ground_portfolio_image_reply(reply: str, evidence: Any, *, current_image: bo
         f"- صافي الربح/الخسارة: {fmt(c['total_pnl'])}؛ تغطية {coverage['pnl_rows']}/{coverage['positions']}.\n"
         f"- التكلفة الظاهرة: {fmt(c['total_cost'])}."
     ) if c else "**لا يوجد إجمالي مؤكد للصورة**: بعض الصفوف غير مقروءة أو مكررة؛ سأعرض التحليل المتاح دون اختلاق مجموع."
+    if c and c.get("loss_share_pct_by_symbol"):
+        heading += "\n- توزيع الخسائر الظاهرة: " + "، ".join(
+            f"{symbol}: {pct}%" for symbol, pct in c["loss_share_pct_by_symbol"].items()) + "."
     # This is a fact validator on labeled output, not an intent classifier: remove
     # competing aggregate statements for this screenshot, preserve stock analyses.
     prefixes = (

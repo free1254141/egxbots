@@ -93,7 +93,7 @@ def _run(store, **kw):
     with mock.patch.object(te, "_get_sb", return_value=_StrictSB(store)), \
          mock.patch.object(te, "_fetch_compact_portfolio_summary",
                            return_value={"cash_balance": store["cash"]}):
-        return te._sync_manage_portfolio("u1", **kw)
+        return te._sync_manage_portfolio("u1", portfolio_mutation_authorized=True, **kw)
 
 
 def test_average_update_and_cash_ops_with_strict_builder():
@@ -106,6 +106,7 @@ def test_average_update_and_cash_ops_with_strict_builder():
     r = _run(store, operation="add_cash", cash_amount=1000.0)
     assert r["status"] == "success", r
     assert store["cash"] == 21000.0
+    assert r["cash_after"] == 21000.0
     assert "21000" in _portfolio_write_confirmation([r])
 
     r = _run(store, operation="deduct_cash", cash_amount=1000.0)

@@ -60,27 +60,16 @@ def test_replace_user_rules():
     assert replaced == "- التداول في EGX فقط\n- التركيز على وقف الخسارة"
 
 
-def test_is_sharia_preference_and_tool_args_enforcement():
-    assert user_preferences.is_sharia_preference("- أسهم شرعية فقط") is True
-    assert user_preferences.is_sharia_preference("- التعامل وفق أحكام الشريعة الإسلامية") is True
-    assert user_preferences.is_sharia_preference("- أسهم حلال فقط") is True
-    assert user_preferences.is_sharia_preference("- مؤشر EGX 33") is True
-    assert user_preferences.is_sharia_preference("- مضاربة لحظية سريعة") is False
-    assert user_preferences.is_sharia_preference(None) is False
-
-    # Apply to recommendation tool
-    recs_args = {"timeframe": "open"}
-    enforced = user_preferences.apply_user_rules_to_tool_args(
-        "get_recommendations", recs_args, "- أسهم شرعية فقط"
-    )
-    assert enforced["sharia_only"] is True
-
-    # Do not affect non-filter tools
+def test_model_filters_are_not_overridden_by_free_form_preferences():
+    for rule in ("- أسهم شرعية فقط", "- لا تقيدني بالشريعة", "- ماذا يعني التوافق الشرعي؟"):
+        for args in ({"sharia_only": True}, {"sharia_only": False}, {"status": "open"}):
+            assert user_preferences.apply_user_rules_to_tool_args(
+                "get_recommendations", args, rule
+            ) == args
     stock_args = {"symbols": ["COMI"]}
-    not_enforced = user_preferences.apply_user_rules_to_tool_args(
+    assert user_preferences.apply_user_rules_to_tool_args(
         "get_stock", stock_args, "- أسهم شرعية فقط"
-    )
-    assert "sharia_only" not in not_enforced
+    ) == stock_args
 
 
 def test_build_user_rules_prompt():
@@ -207,80 +196,73 @@ async def test_execute_manage_user_preferences_crud():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.anyio
-async def test_pipeline_injects_user_rules_and_enforces_sharia(monkeypatch):
+@pytest.mark.parametrize("filter_requested", [True, False])
+async def test_pipeline_injects_user_rules_and_enforces_sharia(monkeypatch, filter_requested):
+    """Exercise the actual model-to-dispatch path with a verified standing snapshot."""
+    from api.agentic_chat import customer_standing
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test_key")
-
     captured_payloads = []
-
+    dispatched_args = []
+    messages = [] if filter_requested else [
+        {"role": "user", "content": "أنا مش رابط نفسي بأسهم الشريعه"},
+        {"role": "assistant", "content": "تمام، بدون قيد شرعي."},
+    ]
+    # Two deliberate model decisions, against the same affirmative stored rule.
+    # The correction is in conversation history; dispatch must never invert it.
+    model_args = {"preset":"momentum_and_volume", "sharia_only":filter_requested,
+                  "is_contextual_followup":not filter_requested, "market":"EGX"}
     async def fake_post(self, url, *args, **kwargs):
         payload = kwargs.get("json", {})
         captured_payloads.append(payload)
-        return httpx.Response(
-            200,
-            json={
-                "choices": [
-                    {
-                        "message": {
-                            "role": "assistant",
-                            "content": "تقرير التوصيات الشرعية المعتمدة للمستخدم.",
-                        }
-                    }
-                ]
-            },
-        )
-
-    dispatched_args = {}
-
+        if payload.get("response_format") == {"type":"json_object"} and payload.get("max_tokens")==700:
+            message = {"role":"assistant","content":json.dumps({
+                "task":"momentum screen","predicates":{"sharia_only":filter_requested},
+                "latest_change":"cancel Sharia filter","clarification_needed":False})}
+        elif payload.get("response_format") == {"type": "json_object"}:
+            message = {"role":"assistant", "content":json.dumps({
+                "requires_tools":False,"requires_rephrase":False,"tool_names":[],"reason":"Complete"})}
+        elif not dispatched_args:
+            message = {"role":"assistant", "content":None, "tool_calls":[{
+                "id":"scan1", "type":"function",
+                "function":{"name":"get_technical_scan","arguments":json.dumps(model_args)}
+            }]}
+        else:
+            message = {"role":"assistant","content":"ده مسح الزخم والسيولة المطلوب."}
+        return httpx.Response(200,json={"choices":[{"message":message}]},request=httpx.Request("POST",url))
     async def fake_dispatch(tool_name, arguments, **kwargs):
-        dispatched_args[tool_name] = arguments
-        return {"status": "success"}
-
-    class FakeProfileTable:
-        def select(self, cols):
-            return self
-
-        def eq(self, col, val):
-            return self
-
-        def limit(self, n):
-            return self
-
-        def execute(self):
-            return SimpleNamespace(data=[{"custom_ai_rules": "- أسهم شرعية متوافقة مع الشريعة فقط"}])
-
-    fake_sb = SimpleNamespace(table=lambda name: FakeProfileTable())
-
-    with patch.object(httpx.AsyncClient, "post", new=fake_post), patch.object(
-        pipeline, "dispatch_tool", side_effect=fake_dispatch
-    ), patch.object(pipeline, "_init_supabase"), patch.object(
-        pipeline, "supabase", fake_sb
-    ):
-        events = []
+        dispatched_args.append((tool_name,dict(arguments)))
+        return {"status":"success","stocks":[{"symbol":"COMI" if not filter_requested else "BONY",
+                                                  "close":12.1,"exchange":"EGX"}]}
+    snap = customer_standing.CustomerStandingSnapshot(
+        user_id="user_sharia_123",
+        custom_ai_rules="- أسهم شرعية متوافقة مع الشريعة فقط",
+        has_chat_pro=True,
+    )
+    with patch.object(httpx.AsyncClient,"post",new=fake_post), patch.object(
+        pipeline,"dispatch_tool",new=fake_dispatch
+    ), patch.object(customer_standing,"get_customer_standing",return_value=snap), patch.object(
+        pipeline,"_init_supabase"
+    ), patch.object(pipeline,"supabase",None):
+        events=[]
         async for chunk in pipeline.run_agentic_chat_stream(
             message="رشح لي أفضل فرص السوق اليوم",
-            history=[],
-            images=[],
-            session_id="test_user_rules_sess",
-            user_id="user_sharia_123",
+            history=messages,images=[],
+            session_id=f"test_user_rules_{filter_requested}",user_id=snap.user_id,
         ):
-            s = chunk.strip()
-            if s.startswith("data:") and s[5:].strip() != "[DONE]":
-                events.append(json.loads(s[5:].strip()))
-
-        # Verify prompt injection
-        assert len(captured_payloads) >= 1
-        system_msgs = [
-            m["content"]
-            for m in captured_payloads[0].get("messages", [])
-            if m.get("role") == "system" and isinstance(m.get("content"), str)
-        ]
-        assert any("ذاكرة المستخدم الدائمة" in sm for sm in system_msgs)
-        assert any("أسهم شرعية" in sm for sm in system_msgs)
-
-        # Done event must not be served from public cache
-        done_ev = next((e for e in events if e.get("type") == "done"), None)
-        assert done_ev is not None
-        assert done_ev["cached"] is False
+            line=chunk.strip()
+            if line.startswith("data:") and line[5:].strip()!="[DONE]":
+                events.append(json.loads(line[5:].strip()))
+    planner=next(p for p in captured_payloads if p.get("tools"))
+    system_msgs=[m["content"] for m in planner["messages"]
+                 if m.get("role")=="system" and isinstance(m.get("content"),str)]
+    assert any("ذاكرة المستخدم الدائمة" in sm and "أسهم شرعية" in sm for sm in system_msgs)
+    if not filter_requested:
+        assert any("أنا مش رابط نفسي بأسهم الشريعه" in str(m.get("content",""))
+                   for m in planner["messages"])
+    assert dispatched_args and dispatched_args[0][0]=="get_technical_scan"
+    assert dispatched_args[0][1]["sharia_only"] is filter_requested
+    done=next((e for e in events if e.get("type")=="done"),None)
+    assert done is not None and done["cached"] is False
 
 
 # ---------------------------------------------------------------------------

@@ -362,6 +362,87 @@ def _load_recent_session_history_from_db(session_id: str, limit: int = 10) -> Li
     return out
 
 
+def _private_chat_state_from_history(
+    history: Any, *, session_id: str, owner_id: str
+) -> Optional[Dict[str, Any]]:
+    """Return validated private state only from an exactly scoped assistant row."""
+    from uuid import UUID
+    from api.agentic_chat.session_memory import validate_session_state
+
+    try:
+        wanted_session, wanted_owner = str(UUID(str(session_id))), str(UUID(str(owner_id)))
+        if UUID(wanted_owner).int == 0:
+            return None
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(history, list):
+        return None
+    for row in reversed(history):
+        if not isinstance(row, dict) or row.get("role") != "assistant":
+            continue
+        if row.get("chatStateSessionId") != wanted_session or row.get("chatStateOwnerId") != wanted_owner:
+            continue
+        state = row.get("chat_state_v1")
+        if isinstance(state, dict):
+            return validate_session_state(state)
+    return None
+
+
+_PRIVATE_STATE_READ_FAILED = object()
+
+
+def _load_private_chat_state_from_db(*, session_id: str, owner_id: str) -> Any:
+    """Fallback read for a missing bounded-history anchor; strictly private and owner scoped."""
+    from uuid import UUID
+    from api.agentic_chat.session_memory import validate_session_state
+
+    try:
+        scoped_session, scoped_owner = str(UUID(str(session_id))), str(UUID(str(owner_id)))
+        if UUID(scoped_owner).int == 0:
+            return None
+    except (TypeError, ValueError):
+        return None
+    try:
+        rows = _supabase_request(
+            f"ai_chat_messages?session_id=eq.{scoped_session}&user_id=eq.{scoped_owner}"
+            "&role=eq.assistant&metadata->>chat_source=eq.telegram_private"
+            "&metadata->chat_state_v1=not.is.null&select=metadata&order=created_at.desc&limit=1"
+        )
+    except Exception:
+        return _PRIVATE_STATE_READ_FAILED
+    if rows is None:
+        return _PRIVATE_STATE_READ_FAILED
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        return None
+    metadata = rows[0].get("metadata")
+    if not isinstance(metadata, dict) or metadata.get("chat_source") != "telegram_private":
+        return None
+    state = metadata.get("chat_state_v1")
+    return validate_session_state(state) if isinstance(state, dict) else None
+
+
+def _private_session_state_fields(
+    state: Any, *, session_id: str, owner_id: str, successful: bool
+) -> Dict[str, Any]:
+    """Build scoped persistence fields only after a completed private turn."""
+    if not successful or not isinstance(state, dict):
+        return {}
+    from uuid import UUID
+    from api.agentic_chat.session_memory import serialize_session_state
+
+    try:
+        scoped_session, scoped_owner = str(UUID(str(session_id))), str(UUID(str(owner_id)))
+        if UUID(scoped_owner).int == 0:
+            return {}
+    except (TypeError, ValueError):
+        return {}
+    return {
+        "chat_state_v1": serialize_session_state(state),
+        "chatStateSessionId": scoped_session,
+        "chatStateOwnerId": scoped_owner,
+    }
+
+
 def _unconfirmed_chat_reply(error: Optional[str], error_code: Optional[str]) -> str:
     if error_code == "portfolio_authenticated_form_required":
         return (
@@ -749,6 +830,8 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
     stream_error: Optional[str] = None
     hydrated_chat_history: List[Dict[str, Any]] = []
     portfolio_image_evidence = None
+    session_state: Optional[Dict[str, Any]] = None
+    private_session_state_read_failed = False
     user_chat_lock: Optional[threading.Lock] = None
     acquired_user_lock: bool = False
     if not reply_text:
@@ -807,6 +890,21 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                 ):
                     hydrated_chat_history = _load_recent_session_history_from_db(session_id, limit=24)
                     chat_history = list(hydrated_chat_history)
+                if chat_source == "telegram_private":
+                    from api.agentic_chat.session_memory import new_session_state, validate_session_state
+
+                    session_state = _private_chat_state_from_history(
+                        chat_history, session_id=session_id, owner_id=audit_user_id
+                    )
+                    if session_state is None:
+                        persisted_state = _load_private_chat_state_from_db(
+                            session_id=session_id, owner_id=audit_user_id
+                        )
+                        if persisted_state is _PRIVATE_STATE_READ_FAILED:
+                            private_session_state_read_failed = True
+                            session_state = new_session_state()
+                        else:
+                            session_state = validate_session_state(persisted_state) if persisted_state is not None else new_session_state()
                 # Standalone canonical Telegram prompts/buttons don't carry old conversation history into Fast-Track
                 formatted_history = (
                     []
@@ -876,6 +974,7 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                         telegram_user_id=unlinked_tg_pf_id,
                         block_group_portfolio=(chat_source != "telegram_private"),
                         market=tg_market,
+                        **({"session_state": session_state} if session_state is not None else {}),
                     ):
                         line = sse_chunk.strip()
                         if line.startswith("data:"):
@@ -977,6 +1076,12 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
     assistant_meta = dict(common_meta)
     if portfolio_image_evidence and chat_source == "telegram_private" and not is_fallback_error:
         assistant_meta["portfolio_image_evidence"] = portfolio_image_evidence
+    if chat_source == "telegram_private" and session_state is not None and not is_fallback_error and not private_session_state_read_failed:
+        state_fields = _private_session_state_fields(
+            session_state, session_id=session_id, owner_id=audit_user_id, successful=True
+        )
+        if state_fields:
+            assistant_meta["chat_state_v1"] = state_fields["chat_state_v1"]
 
     logged_user_query = query if (query and query.strip()) else ("📷 صورة مرفقة للتحليل" if (images or image_storage_url) else "")
 
@@ -1061,6 +1166,10 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                                                   "imageEvidenceOwnerId": scoped_owner})
             except (ValueError, TypeError):
                 pass
+        if chat_source == "telegram_private" and session_state is not None and not is_fallback_error and not private_session_state_read_failed:
+            new_turn_entries[-1].update(_private_session_state_fields(
+                session_state, session_id=session_id, owner_id=audit_user_id, successful=True
+            ))
         initial_history = list(state_row.get("chat_history") or []) or list(hydrated_chat_history)
 
         def _persist_tg_state():

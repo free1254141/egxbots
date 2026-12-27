@@ -52,6 +52,15 @@ def test_all_write_ops_confirm_and_view_does_not():
     assert "175" in confirmation and "1500" in confirmation
 
 
+def test_cash_confirmation_requires_success_and_both_balances():
+    assert not _portfolio_write_confirmation([
+        {"status": "success", "operation": "add_cash", "cash_before": 1000}
+    ])
+    assert not _portfolio_write_confirmation([
+        {"status": "error", "operation": "add_cash", "cash_before": 1000, "cash_after": 1500}
+    ])
+
+
 def test_empty_reply_fallback_surfaces_tool_error():
     # «خاليه ١٠» regression: tool errored, model returned empty content,
     # user saw only the disclaimer footer and the turn was not persisted.

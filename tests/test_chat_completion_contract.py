@@ -156,13 +156,16 @@ def test_stop_all_automations_verifies_remaining_and_is_user_scoped(monkeypatch)
     monkeypatch.setattr(scheduled_automations_worker, "sync_automations_cache", lambda: None)
     class Query:
         def __init__(self, db):
-            self.db, self.filters, self.action = db, {}, None
+            self.db, self.filters, self.filters_in, self.action = db, {}, {}, None
         def update(self, data): self.action = data; return self
         def select(self, *_): return self
         def eq(self, key, value): self.filters[key] = value; return self
+        def in_(self, key, values): self.filters_in[key] = set(values); return self
         def limit(self, *_): return self
         def execute(self):
-            matched = [r for r in self.db.rows if all(r.get(k) == v for k, v in self.filters.items())]
+            matched = [r for r in self.db.rows
+                       if all(r.get(k) == v for k, v in self.filters.items())
+                       and all(r.get(k) in values for k, values in self.filters_in.items())]
             if self.action is not None and not self.db.fail_update:
                 for row in matched:
                     row.update(self.action)
