@@ -291,8 +291,69 @@ REVIEWS = json.loads(r'''
   }
 ]
 ''')
+REVIEWS.extend(json.loads(r'''
+[
+  {
+    "id": "AMII_2026-11-09_breakout",
+    "expected": {
+      "status": "stopped_out",
+      "entry_date": "2026-11-09",
+      "entry_price": 10.26,
+      "exit_date": "2026-11-09",
+      "exit_price": 9.95,
+      "updated_at": "2026-11-09T10:30:26Z"
+    },
+    "code": "entry_outside_current_price_basis",
+    "entry_bar": {
+      "open": 8.41,
+      "high": 9.99,
+      "low": 8.41,
+      "close": 9.8
+    },
+    "review_date": "2026-12-27",
+    "version": "egx-scanner-record-review-2026-12-27-v2"
+  },
+  {
+    "id": "AMPI_2026-11-09_breakout",
+    "expected": {
+      "status": "stopped_out",
+      "entry_date": "2026-11-09",
+      "entry_price": 2.52,
+      "exit_date": "2026-11-09",
+      "exit_price": 2.44,
+      "updated_at": "2026-11-15T15:21:10.932872+00:00"
+    },
+    "code": "entry_outside_current_price_basis",
+    "entry_bar": {
+      "open": 2.35,
+      "high": 2.43,
+      "low": 2.31,
+      "close": 2.4
+    },
+    "review_date": "2026-12-27",
+    "version": "egx-scanner-record-review-2026-12-27-v2"
+  },
+  {
+    "id": "TORA_2026-11-12_breakout",
+    "expected": {
+      "status": "stopped_out",
+      "entry_date": "2026-11-12",
+      "entry_price": 60,
+      "exit_date": "2026-11-16",
+      "exit_price": 57.9,
+      "updated_at": "2026-11-16T10:28:52.348949+00:00"
+    },
+    "code": "no_entry_daily_bar",
+    "entry_bar": null,
+    "review_date": "2026-12-27",
+    "version": "egx-scanner-record-review-2026-12-27-v2"
+  }
+]
+'''))
 REVIEW_MAP = {row["id"]: row for row in REVIEWS}
 EXPLANATIONS = {
+    "entry_outside_current_price_basis": "سعر الدخول المسجل خارج نطاق تداول جلسة الدخول؛ لا يمكن اعتماد النتيجة دون تحقق مستقل",
+    "no_entry_daily_bar": "لا توجد شمعة يومية مؤكدة لتاريخ الدخول المسجل؛ سعر الدخول غير متحقق",
     "stale_previous_open": "سعر الخروج المسجل يرجع لافتتاح الجلسة السابقة؛ نتيجة التنفيذ غير متحققة",
     "no_daily_bar": "لا توجد شمعة يومية مؤكدة لتاريخ الخروج المسجل",
     "exit_outside_current_price_basis": "سعر الخروج المسجل لا يطابق نطاق الأسعار المتاح؛ قد يختلف أساس السعر بعد إجراء رأسمالي، وتحتاج النتيجة للتحقق",
@@ -312,6 +373,17 @@ def apply_reviewed_scanner_evidence(active, closed):
             if not isinstance(row, dict):
                 continue
             item = dict(row)
+            # Preserve the recorded historical result, but a recorded zero
+            # under a protection reason is not a hit target. No dispatch fields
+            # or execution evidence are created by this classification.
+            if (not is_active and row.get("status") == "target_hit"
+                    and not isinstance(row.get("return_pct"), bool)
+                    and row.get("return_pct") == 0
+                    and row.get("exit_reason") == "حماية الأرباح / تفعيل وقف التعادل 🛡️"):
+                item.update(status="breakeven", is_breakeven=True,
+                            status_review={"original_status":"target_hit",
+                                "code":"recorded_flat_protection_exit",
+                                "review_date":"2026-12-27"})
             review = REVIEW_MAP.get(row.get("id"))
             prior_review = item.get("historical_review")
             if not review or (isinstance(prior_review, dict) and prior_review.get("version") == REVIEWED_EVIDENCE_VERSION):
@@ -323,8 +395,8 @@ def apply_reviewed_scanner_evidence(active, closed):
                 (revised_active if is_active else revised_closed).append(item)
                 continue
             evidence = {k: deepcopy(v) for k, v in review.items() if k not in {"id", "expected"}}
-            evidence["version"] = REVIEWED_EVIDENCE_VERSION
-            evidence["review_date"] = "2026-12-25"
+            evidence.setdefault("version", REVIEWED_EVIDENCE_VERSION)
+            evidence.setdefault("review_date", "2026-12-25")
             evidence["source"] = "Supabase stock_prices / scanner recorded observation"
             item.update({
                 "historical_review": evidence,
@@ -355,7 +427,24 @@ def project_reviewed_reference_marks(active):
     result = []
     for row in active:
         value = dict(row)
+        reference = value.get("market_close_reference")
         if (value.get("id") == "GBCO_2026-12-20_rsi_oversold"
+                and value.get("entry_price") == 18.3
+                and value.get("updated_at") == "2026-12-24T12:31:29.601335+00:00"
+                and isinstance(reference,dict)
+                and reference.get("symbol") == "GBCO" and reference.get("exchange") == "EGX"
+                and reference.get("basis") == "verified_daily_close_reference_not_fill"
+                and reference.get("date") == "2026-12-27"
+                and reference.get("close") == 18.96
+                and reference.get("price_row_updated_at") == "2026-12-27T15:01:16.150843+00:00"):
+            # This is a dated market reference, not an intraday observation
+            # or lifecycle exit; leave stored price cursor and stop unchanged.
+            value["current_price"] = reference["close"]
+            value["return_pct"] = round((reference["close"]/18.3-1)*100,2)
+            value["net_return_pct"] = round(value["return_pct"]-.5,2)
+            value["current_price_date"] = reference["date"]
+            value["current_price_basis"] = reference["basis"]
+        elif (value.get("id") == "GBCO_2026-12-20_rsi_oversold"
                 and value.get("updated_at") == "2026-12-24T12:31:29.601335+00:00"
                 and value.get("entry_price") == 18.3 and value.get("current_price") == 18.8):
             # Supabase EGX daily close on December 24: 18.75 (actual market bar).

@@ -168,6 +168,7 @@ def get_cairo_now():
         "day": day,
         "hour": now_cairo.hour,
         "minute": now_cairo.minute,
+        "second": now_cairo.second,
         "is_trading_day": is_trading_day,
         "is_trading_hours": is_trading_hours,
         "is_observation_window": is_observation_window,
@@ -1198,6 +1199,7 @@ def step_scanner_lifecycle(
                 "session_observed_low": min(float(p["low"]), float(sig.get("session_observed_low") or p["low"])) if cursor and not new_observation_session else float(p["low"]),
                 "causal_highest_price": causal_highest,
                 "observation_evidence_version": OBSERVATION_EVIDENCE_VERSION,
+                "last_observation_provider": p.get("observation_provider") or TV_PROVIDER,
             })
 
         bar_open_raw = float(p.get("open") or 0.0) if (p and use_daily_ohlc) else 0.0
@@ -1358,6 +1360,8 @@ def step_scanner_lifecycle(
             ema_ref = 0.0
             if p and (not strict_observations or p.get("has_prior_indicators") is not False):
                 ema_ref = float(p.get("ema_10") or 0.0) or float(p.get("ema_20") or 0.0)
+                if strict_observations and p.get("live_features_verified") is False:
+                    ema_ref = 0.0  # no contemporaneous technical evidence for a trend exit
             if strict_observations:
                 updated_sig["ema_trail_evidence"] = "available" if ema_ref > 0 else "missing_valid_indicator_baseline"
             t1_reached = bool(sig.get("t1_reached")) or causal_highest >= target_1
@@ -1556,6 +1560,7 @@ def step_scanner_lifecycle(
                         "price_as_of": entry_observation.isoformat(),
                         "data_delay_seconds": int(bar.get("data_delay_seconds") or data_delay_seconds),
                         "price_source": TV_PRICE_SOURCE,
+                        "observation_provider": bar.get("observation_provider") or TV_PROVIDER,
                         "observation_evidence_version": OBSERVATION_EVIDENCE_VERSION,
                         "entry_state": "pending_observation",
                         "return_pct": None,
@@ -1917,6 +1922,174 @@ def _allows_egx_scanner_entries(baseline_current, live_overlay_applied, cairo, b
                 and cairo["time_str"] < "14:25" and benchmark_gate.get("available"))
 
 
+# Separate bounded snapshot: daily indicators intentionally contain only the
+# latest row. Never use mutable intraday indicators as the previous close.
+EGX_SCANNER_BASELINE_KEY = "scanner_egx_completed_baseline_v1"
+EGX_SCANNER_BASELINE_MIN_COVERAGE = 0.75
+EGX_SCANNER_BASELINE_MIN_SYMBOLS = 80
+_SCANNER_BASELINE_FIELDS = ("symbol", "exchange", "date", "close", "volume",
+                           "change_pct", "vol_sma20", "r_vol", "rsi_14",
+                           "bb_upper", "ema_20", "ema_50")
+
+
+def _previous_egx_session(day):
+    from api.egx_trading_calendar import is_egx_session
+    expected = day - timedelta(days=1)
+    while not is_egx_session(expected):
+        expected -= timedelta(days=1)
+    return expected.isoformat()
+
+
+def _scanner_baseline_cache(session):
+    rows = supabase_get(
+        f"market_cache?cache_key=eq.{EGX_SCANNER_BASELINE_KEY}&country=eq.Egypt&select=payload&limit=1"
+    )
+    payload = rows[0].get("payload") if isinstance(rows, list) and rows else None
+    if not isinstance(payload, dict) or payload.get("session") != session:
+        return None
+    return payload if _scanner_baseline_complete(payload) else None
+
+
+def _scanner_baseline_complete(payload):
+    if not isinstance(payload, dict) or payload.get("version") != 1:
+        return False
+    rows = payload.get("indicators")
+    prices = payload.get("prices")
+    expected = payload.get("expected_symbols")
+    if not isinstance(rows, list) or not isinstance(prices, list) or not isinstance(expected, int):
+        return False
+    if not EGX_SCANNER_BASELINE_MIN_SYMBOLS <= expected <= 500:
+        return False
+    session = payload.get("session")
+    if not isinstance(session, str):
+        return False
+    by_price = {r.get("symbol"): r for r in prices if isinstance(r, dict)}
+    seen = set()
+    for r in rows:
+        if not isinstance(r, dict):
+            return False
+        symbol = r.get("symbol")
+        if not symbol or symbol in seen or not _baseline_indicator_matches(r, by_price.get(symbol), session):
+            return False
+        seen.add(symbol)
+    return (len(rows) == len(prices) == len(by_price)
+            and len(seen) >= max(EGX_SCANNER_BASELINE_MIN_SYMBOLS,
+                                math.ceil(expected * EGX_SCANNER_BASELINE_MIN_COVERAGE)))
+
+
+def _baseline_indicator_matches(row, quote, session):
+    if not quote or row.get("exchange") != "EGX" or quote.get("exchange") != "EGX":
+        return False
+    if row.get("date") != session or quote.get("date") != session or row.get("symbol") != quote.get("symbol"):
+        return False
+    close, volume = _safe_finite_float(row.get("close")), _safe_finite_float(row.get("volume"))
+    pclose, pvol = _safe_finite_float(quote.get("close")), _safe_finite_float(quote.get("volume"))
+    if not all(v is not None and v > 0 for v in (close, volume, pclose, pvol)):
+        return False
+    if not math.isclose(close, pclose, rel_tol=0, abs_tol=0.00005) or volume != pvol:
+        return False
+    opening, high, low = (_safe_finite_float(quote.get(k)) for k in ("open","high","low"))
+    if not all(v is not None and v > 0 for v in (opening,high,low)):
+        return False
+    if high < max(opening,pclose) or low > min(opening,pclose):
+        return False
+    if any((_safe_finite_float(row.get(k)) or 0) <= 0 for k in ("vol_sma20", "ema_20", "ema_50", "bb_upper")):
+        return False
+    rsi = _safe_finite_float(row.get("rsi_14"))
+    return rsi is not None and 0 <= rsi <= 100
+
+
+def load_egx_scanner_baseline(session, *, price_history=None, calculate=None):
+    """Load the exact prior completed session once; warm/recover from daily bulk history.
+
+    The scanner never downloads full history per polling cycle. A daily worker
+    can recover missing rows using its already-loaded history, cut off at the
+    previous close. Only close-job-verified price row versions qualify.
+    """
+    cached = _scanner_baseline_cache(session)
+    if cached is not None:
+        return cached
+    from api.recommendation_freshness import close_quote_health, evidence_from_steps
+    # Read the close job ledger, not raw logs. Its expected universe prevents
+    # twelve surviving rows declaring themselves 100% complete.
+    start = datetime.combine(datetime.fromisoformat(session).date(), datetime.min.time(), CAIRO_TZ)
+    end = start + timedelta(days=1)
+    params = urlencode({"job_type":"eq.daily_bot", "status":"eq.completed",
+                        "started_at":"gte."+start.astimezone(timezone.utc).isoformat(),
+                        "and":"(started_at.lt."+end.astimezone(timezone.utc).isoformat()+")",
+                        "select":"steps,total_symbols", "order":"started_at.desc", "limit":"1"})
+    jobs = supabase_get("daily_job_runs?"+params)
+    empty = {"version":1, "session":session, "indicators":[], "prices":[],
+             "expected_symbols":0, "reason":"verified_close_job_missing"}
+    if not isinstance(jobs, list) or not jobs:
+        return empty
+    try:
+        job = jobs[0]
+        steps = job.get("steps")
+        steps = json.loads(steps) if isinstance(steps,str) else steps
+        if not isinstance(steps,list):
+            return empty
+        evidence = evidence_from_steps(steps)
+        expected = int(job.get("total_symbols") or 0)
+    except (ValueError, TypeError, AttributeError):
+        return empty
+    if not EGX_SCANNER_BASELINE_MIN_SYMBOLS <= expected <= 500:
+        return {**empty,"reason":"expected_universe_missing"}
+    price_rows = supabase_get(
+        f"stock_prices?exchange=eq.EGX&date=eq.{session}"
+        "&select=symbol,exchange,date,open,high,low,close,volume,updated_at&limit=500"
+    )
+    if not isinstance(price_rows,list):
+        return {**empty, "expected_symbols":expected, "reason":"baseline_price_read_failed"}
+    # Exact saved version, not merely a matching date or a morning quote.
+    verified = {r["symbol"]:r for r in price_rows if r.get("symbol")
+                and close_quote_health(r, r["symbol"], session, evidence, require_trading=True) == "verified"}
+    expected = max(expected, len(verified))
+    ind_rows = supabase_get(
+        f"stock_technical_indicators?exchange=eq.EGX&date=eq.{session}&select="
+        + ",".join(_SCANNER_BASELINE_FIELDS) + "&limit=500"
+    ) or []
+    selected = {r["symbol"]:{k:r.get(k) for k in _SCANNER_BASELINE_FIELDS}
+                for r in ind_rows if r.get("symbol")
+                and _baseline_indicator_matches(r,verified.get(r["symbol"]),session)}
+    # Recovery from historical bars only in the daily worker (already loaded).
+    # Keep the exact production indicator maths; do not fill missing values.
+    if price_history is not None and calculate is not None:
+        for symbol, quote in verified.items():
+            if symbol in selected:
+                continue
+            try:
+                hist = price_history.get(symbol)
+                if hist is None or hist.empty:
+                    continue
+                hist = hist.loc[hist.index <= session].sort_index()
+                if hist.empty or hist.index[-1].strftime("%Y-%m-%d") != session:
+                    continue
+                records = calculate(symbol,"EGX",hist)
+                row = records[-1] if records else None
+                if row and _baseline_indicator_matches(row,quote,session):
+                    selected[symbol] = {k:row.get(k) for k in _SCANNER_BASELINE_FIELDS}
+            except Exception as exc:
+                logger.warning("[SCANNER_PY] Prior baseline recovery for %s failed: %s", symbol, type(exc).__name__)
+    result = {"version":1, "session":session, "expected_symbols":expected,
+              "indicators":list(selected.values()),
+              "prices":[verified[sym] for sym in selected],
+              "reason":"baseline_coverage_insufficient"}
+    if _scanner_baseline_complete(result):
+        result["reason"] = "verified_prior_close"
+        # Re-read before replacing the one bounded cache row; no historical
+        # accumulation and no incomplete snapshot can clobber a valid one.
+        concurrent = _scanner_baseline_cache(session)
+        if concurrent is not None:
+            return concurrent
+        stored = supabase_upsert("market_cache", {"cache_key":EGX_SCANNER_BASELINE_KEY,
+                 "country":"Egypt", "payload":result,
+                 "computed_at":datetime.now(timezone.utc).isoformat()}, "cache_key,country")
+        if not stored:
+            logger.warning("[SCANNER_PY] Could not persist valid prior close baseline")
+    return result
+
+
 def _load_egx_cross_system_open_symbols() -> Set[str]:
     """Collect symbols currently open in EGX System 1 (scan_results) or System 2 (Short Swings)."""
     blocked: Set[str] = set()
@@ -1959,9 +2132,10 @@ def _build_cairo_datetime(cairo: Dict[str, Any]) -> datetime:
     date_str = str(cairo.get("date_str") or "")
     hour = int(cairo.get("hour") or 0)
     minute = int(cairo.get("minute") or 0)
+    second = int(cairo.get("second") or 0)
     try:
         base_dt = datetime.strptime(date_str[:10], "%Y-%m-%d")
-        return datetime(base_dt.year, base_dt.month, base_dt.day, hour, minute, tzinfo=CAIRO_TZ)
+        return datetime(base_dt.year, base_dt.month, base_dt.day, hour, minute, second, tzinfo=CAIRO_TZ)
     except Exception:
         return datetime.now(CAIRO_TZ)
 
@@ -2003,40 +2177,167 @@ def _parse_observation_time(value: Any) -> Optional[datetime]:
         return None
 
 
-def _valid_egx_observation(row: Dict[str, Any], now_dt: datetime) -> Optional[datetime]:
-    """Trust only a fresh, per-symbol provider timestamp inside this EGX session."""
-    if row.get("price_as_of_verified") is not True or row.get("ohlc_verified") is not True:
-        return None
+def _egx_observation_rejection(row: Dict[str, Any], now_dt: datetime) -> Optional[str]:
+    """Classify rejection without ever inventing a provider timestamp."""
+    if row.get("price_as_of_verified") is not True:
+        return "missing_provider_timestamp"
+    if row.get("ohlc_verified") is not True:
+        return "invalid_ohlc"
     observed = _parse_observation_time(row.get("price_as_of"))
     if observed is None or now_dt.tzinfo is None:
-        return None
+        return "invalid_timestamp"
     local = observed.astimezone(CAIRO_TZ)
     now_local = now_dt.astimezone(CAIRO_TZ)
     mins = local.hour * 60 + local.minute
-    if (local.date() != now_local.date() or not EGX_SESSION_OPEN_MIN <= mins <= EGX_SESSION_CLOSE_MIN):
-        return None
+    if local.date() != now_local.date():
+        return "wrong_session_date"
+    if not EGX_SESSION_OPEN_MIN <= mins <= EGX_SESSION_CLOSE_MIN:
+        return "outside_session"
     from api.egx_trading_calendar import is_egx_session
     if not is_egx_session(local):
-        return None
+        return "non_trading_date"
     age = (now_dt.astimezone(timezone.utc) - observed).total_seconds()
     delay = _safe_finite_float(row.get("data_delay_seconds"), TV_DATA_DELAY_SECONDS) or TV_DATA_DELAY_SECONDS
-    if age < 0 or age > delay + MAX_OBSERVATION_EXTRA_LAG_SECONDS:
-        return None
+    if age < 0:
+        return "future_timestamp"
+    if age > delay + MAX_OBSERVATION_EXTRA_LAG_SECONDS:
+        return "stale_timestamp"
     close, opening, high, low = (_safe_finite_float(row.get(k)) for k in ("close","open","high","low"))
     if not all(v is not None and v > 0 for v in (close, opening, high, low)):
-        return None
+        return "invalid_ohlc"
     if high < max(opening, close) or low > min(opening, close) or high < low:
-        return None
+        return "invalid_ohlc"
     volume = _safe_finite_float(row.get("volume"))
     if volume is None or volume <= 0:
-        return None
-    return observed
+        return "no_trading_volume"
+    return None
+
+
+def _valid_egx_observation(row: Dict[str, Any], now_dt: datetime) -> Optional[datetime]:
+    return None if _egx_observation_rejection(row, now_dt) else _parse_observation_time(row["price_as_of"])
+
+
+_TV_EGX_QUOTE_FIELDS = ("pro_name","short_name","exchange","update_mode","lp",
+                        "lp_time","open_price","high_price","low_price","volume","chp")
+
+
+def _fetch_egx_timestamped_quotes(symbols, now_utc, diagnostics):
+    """One bounded, unauthenticated TradingView quote snapshot request.
+
+    Quote-cache provides the actual last-price timestamp along with
+    same-response daily OHLCV. Never stamp a different observation.
+    """
+    requested = list(dict.fromkeys("EGX:"+sym for sym in symbols if re.fullmatch(r"[A-Z0-9_-]{1,24}",sym)))[:350]
+    if not requested:
+        return {}
+    url = "https://quotes.tradingview.com/quote_cache_http/snapshot?" + urlencode({"fields":",".join(_TV_EGX_QUOTE_FIELDS)})
+    diagnostics["quote_requested"] = len(requested)
+    diagnostics["quote_batches_ok"] = 0
+    quotes = []
+    # A 231-symbol request was rejected; a 50-symbol batch succeeded.
+    # No retries; bounded to seven calls per existing scanner cycle.
+    for offset in range(0,len(requested),50):
+        batch = requested[offset:offset+50]
+        req = urllib.request.Request(url, data=json.dumps(batch).encode(), method="POST",
+            headers={"Content-Type":"application/json","Origin":"https://www.tradingview.com",
+                     "User-Agent":"Mozilla/5.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=8) as response:
+                raw = response.read(500_001)
+            if len(raw) > 500_000:
+                diagnostics["quote_error"] = "response_too_large"
+                break
+            response_quotes = json.loads(raw)
+            if not isinstance(response_quotes,list):
+                diagnostics["quote_error"] = "invalid_response"
+                break
+            # Reject a response for a different request batch.
+            quotes.extend(q for q in response_quotes if isinstance(q,dict) and q.get("symbol") in batch)
+            diagnostics["quote_batches_ok"] += 1
+        except urllib.error.HTTPError as exc:
+            diagnostics["quote_error"] = f"HTTP_{exc.code}"
+            break
+        except Exception as exc:
+            diagnostics["quote_error"] = type(exc).__name__
+            break
+    out = {}
+    duplicates = set()
+    for quote in quotes:
+        if not isinstance(quote,dict) or quote.get("s") != "ok":
+            continue
+        identity = quote.get("symbol")
+        data = quote.get("data")
+        if identity not in requested or not isinstance(data,dict) or data.get("pro_name") != identity or data.get("exchange") != "EGX":
+            continue
+        symbol = identity.split(":",1)[1]
+        if symbol in out:
+            duplicates.add(symbol)
+            continue
+        mode = str(data.get("update_mode") or "")
+        if mode != "delayed_streaming_900":
+            continue
+        delay = _tv_delay_seconds_from_update_mode(mode)
+        observed = _tv_price_as_of(data.get("lp_time"), now_utc, delay)
+        close, opening, high, low, volume, change = (
+            _safe_finite_float(data.get(key)) for key in
+            ("lp","open_price","high_price","low_price","volume","chp"))
+        if not observed or any(v is None for v in (close,opening,high,low,volume,change)):
+            continue
+        valid_ohlc = bool(close>0 and opening>0 and low>0 and high>=max(opening,close)
+                          and low<=min(opening,close) and volume>0)
+        if not valid_ohlc:
+            continue
+        out[symbol] = {"close":close,"open":opening,"high":high,"low":low,"volume":volume,
+                       "change_pct":change,"price_as_of":observed.isoformat(),"price_as_of_verified":True,
+                       "ohlc_verified":True,"data_delay_seconds":delay,"update_mode":mode,
+                       "observation_provider":"tradingview_quote_cache","live_features_verified":False}
+    for symbol in duplicates:
+        out.pop(symbol,None)
+    diagnostics["quote_timestamped"] = len(out)
+    return out
+
+
+def _scanner_live_features_complete(row):
+    rsi = _safe_finite_float(row.get("rsi_14"))
+    ema10 = _safe_finite_float(row.get("ema_10"))
+    return bool(rsi is not None and 0 < rsi < 100 and ema10 is not None and ema10 > 0)
+
+
+def _combine_egx_quote_and_features(screener, quotes, now_utc):
+    """Use quote OHLCV, retaining screener technical features only on exact match.
+
+    Mismatches remain usable for price-based risk management but cannot open
+    new positions or supply an unverified EMA10 exit.
+    """
+    out = dict(screener)
+    for sym, q in quotes.items():
+        if _egx_observation_rejection(q, now_utc):
+            continue
+        source = screener.get(sym) or {}
+        existing = _valid_egx_observation(source,now_utc)
+        if existing is not None:
+            continue
+        same = bool(source.get("ohlc_verified") and _scanner_live_features_complete(source) and
+                    source.get("data_delay_seconds") == q.get("data_delay_seconds") and
+                    all(_safe_finite_float(source.get(k)) is not None
+                        and math.isclose(float(source[k]),float(q[k]),rel_tol=0,abs_tol=0.000001)
+                        for k in ("close","open","high","low","volume"))
+                    and _safe_finite_float(source.get("change_pct")) is not None
+                    # Quote chp has two decimal places; screener gives full precision.
+                    and math.isclose(float(source["change_pct"]),float(q["change_pct"]),
+                                     rel_tol=0,abs_tol=0.005001))
+        if same:
+            out[sym] = {**source, **q, "change_pct":source["change_pct"], "live_features_verified":True}
+        else:
+            out[sym] = q
+    return out
 
 
 def _fetch_live_tv_market_snapshot(
     market: str,
     limit: int = 350,
     meta: Optional[Dict[str, Any]] = None,
+    *, quote_symbols=None, fallback_symbols=None,
 ) -> Dict[str, Dict[str, float]]:
     """Fetch a single batch live snapshot (price, OHLC, volume, RSI, MAs) from TradingView Screener.
 
@@ -2045,6 +2346,24 @@ def _fetch_live_tv_market_snapshot(
     """
     if "pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST"):
         return {}
+    diagnostics = {}
+    if meta is not None:
+        meta["diagnostics"] = diagnostics
+    priority = sorted({_norm_scanner_symbol(sym) for sym in (fallback_symbols or []) if sym})
+    if quote_symbols is not None:
+        priority = sorted({_norm_scanner_symbol(sym) for sym in quote_symbols if sym})
+
+    def quote_only_on_failure():
+        if market != "egypt" or not priority:
+            return {}
+        rows = _fetch_egx_timestamped_quotes(priority,datetime.now(timezone.utc),diagnostics)
+        fetched = datetime.now(timezone.utc)
+        if meta is not None:
+            meta["fetched_at"] = fetched.isoformat()
+            meta["update_mode"] = "delayed_streaming_900"
+            meta["data_delay_seconds"] = TV_DATA_DELAY_SECONDS
+        return rows
+
     base_columns = (
         "name",
         "close",
@@ -2065,8 +2384,9 @@ def _fetch_live_tv_market_snapshot(
     try:
         from tradingview_screener import Query
     except Exception as exc:
+        diagnostics["screener_error"] = "library_unavailable"
         logger.warning(f"[SCANNER_PY] tradingview_screener unavailable: {exc}")
-        return {}
+        return quote_only_on_failure()
 
     df = None
     used_meta_columns = False
@@ -2077,11 +2397,14 @@ def _fetch_live_tv_market_snapshot(
             used_meta_columns = columns is not base_columns
             break
         except Exception as exc:
+            diagnostics["screener_metadata_error" if columns is not base_columns else "screener_error"] = type(exc).__name__
             logger.warning(f"[SCANNER_PY] Live batch market snapshot ({market}) columns {len(columns)} skipped: {exc}")
             df = None
     if df is None or df.empty:
-        return {}
+        diagnostics["screener_error"] = diagnostics.get("screener_error") or "empty_response"
+        return quote_only_on_failure()
 
+    now_utc = datetime.now(timezone.utc)
     delay_seconds = TV_DATA_DELAY_SECONDS
     update_mode = None
     lp_time = None
@@ -2137,6 +2460,8 @@ def _fetch_live_tv_market_snapshot(
             snap: Dict[str, Any] = {
                 "price_as_of": row_observation.isoformat() if row_observation else None,
                 "price_as_of_verified": bool(row_observation is not None),
+                "observation_provider": "tradingview_screener",
+                "live_features_verified": bool(row_observation is not None),
                 "ohlc_verified": ohlc_verified,
                 "data_delay_seconds": row_delay,
                 "close": close_px,
@@ -2154,7 +2479,28 @@ def _fetch_live_tv_market_snapshot(
             rsi_val = _safe_finite_float(row.get("RSI"))
             if rsi_val is not None and 0.0 < rsi_val < 100.0:
                 snap["rsi_14"] = rsi_val
+            if market == "egypt":
+                snap["live_features_verified"] = bool(row_observation and _scanner_live_features_complete(snap))
             out[sym] = snap
+        if market == "egypt":
+            diagnostics["screener_rows"] = len(out)
+            diagnostics["screener_timestamped"] = sum(bool(r.get("price_as_of_verified")) for r in out.values())
+            targets = priority if quote_symbols is not None else list(dict.fromkeys(priority+sorted(out)))
+            missing = [sym for sym in targets if _egx_observation_rejection(out.get(sym) or {},now_utc)]
+            if missing:
+                quotes = _fetch_egx_timestamped_quotes(missing, now_utc, diagnostics)
+                now_utc = datetime.now(timezone.utc)
+                out = _combine_egx_quote_and_features(out,quotes,now_utc)
+            rejections = {}
+            for row in out.values():
+                reason = _egx_observation_rejection(row,now_utc)
+                if reason:
+                    rejections[reason] = rejections.get(reason,0)+1
+            diagnostics["rejections"] = rejections
+            diagnostics["feature_matched"] = sum(bool(r.get("live_features_verified"))
+                                                  for r in out.values() if r.get("price_as_of_verified"))
+            if meta is not None:
+                meta["fetched_at"] = now_utc.isoformat()
         return out
     except Exception as exc:
         logger.warning(f"[SCANNER_PY] Live batch market snapshot ({market}) skipped: {exc}")
@@ -2164,13 +2510,14 @@ def _fetch_live_tv_market_snapshot(
 def _fetch_live_egx_market_snapshot(
     limit: int = 350,
     meta: Optional[Dict[str, Any]] = None,
+    *, fallback_symbols=None,
 ) -> Dict[str, Dict[str, float]]:
     """Fetch a single batch live EGX snapshot (price, OHLC, volume, RSI, MAs) from TradingView Screener.
 
     The EGX feed is delayed (`update_mode=delayed_streaming_900`), so the snapshot
     also reports how old the price really is. Callers must disclose that delay.
     """
-    return _fetch_live_tv_market_snapshot("egypt", limit=limit, meta=meta)
+    return _fetch_live_tv_market_snapshot("egypt", limit=limit, meta=meta, fallback_symbols=fallback_symbols)
 
 
 def _merge_live_tv_snapshot_into_latest(
@@ -2261,6 +2608,8 @@ def _merge_live_tv_snapshot_into_latest(
         row["r_vol"] = eff_r_vol
         row["r_vol_mode"] = r_vol_mode
         row["is_live_overlay"] = True
+        row["live_features_verified"] = bool(snap.get("live_features_verified", True))
+        row["observation_provider"] = snap.get("observation_provider")
         row["data_delay_seconds"] = int(snap.get("data_delay_seconds") or data_delay_seconds or 0)
         row["price_as_of"] = observation.isoformat() if observation else price_as_of
         row["price_as_of_verified"] = bool(observation is not None)
@@ -2435,25 +2784,13 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
     # A prior completed indicator baseline avoids current-day values that could
     # have been calculated after the delayed observation being evaluated.
     wall_now = _build_cairo_datetime(cairo)
-    from api.egx_trading_calendar import is_egx_session
-    expected_day = wall_now.date() - timedelta(days=1)
-    while not is_egx_session(expected_day):
-        expected_day -= timedelta(days=1)
-    expected_baseline_date = expected_day.isoformat()
-    latest_date_rows = supabase_get(
-        f"stock_technical_indicators?exchange=eq.EGX&date=lt.{cairo['date_str']}&select=date&order=date.desc&limit=1"
-    )
-    actual_baseline_date = latest_date_rows[0].get("date") if latest_date_rows else None
-    baseline_current = actual_baseline_date == expected_baseline_date
+    expected_baseline_date = _previous_egx_session(wall_now.date())
+    baseline = load_egx_scanner_baseline(expected_baseline_date)
+    baseline_current = _scanner_baseline_complete(baseline)
+    actual_baseline_date = baseline.get("session") if baseline_current else None
     as_of_date = expected_baseline_date
-    # A stale/missing baseline must block NEW entries, never prevent risk
-    # management for existing holdings with fresh provider observations.
-    ind_rows = (supabase_get(
-        f"stock_technical_indicators?exchange=eq.EGX&date=eq.{as_of_date}"
-        "&select=symbol,close,change_pct,volume,vol_sma20,r_vol,rsi_14,bb_upper,ema_20,ema_50&limit=300"
-    ) or []) if baseline_current else []
-    baseline_current = baseline_current and bool(ind_rows)
-    price_rows = (supabase_get(f"stock_prices?exchange=eq.EGX&date=eq.{as_of_date}&select=symbol,open,high,low,close,volume&limit=300") or []) if baseline_current else []
+    ind_rows = baseline.get("indicators", []) if baseline_current else []
+    price_rows = baseline.get("prices", []) if baseline_current else []
 
     # Map prices
     price_map: Dict[str, Dict[str, float]] = {}
@@ -2513,12 +2850,22 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
     live_meta: Dict[str, Any] = {}
     live_overlay_count = 0
     if cairo.get("is_observation_window", cairo["is_trading_hours"]) or force:
-        live_snapshot = _fetch_live_egx_market_snapshot(meta=live_meta)
+        held_symbols = [_norm_scanner_symbol(h.get("symbol")) for h in config.get("active_signals") or []]
+        live_snapshot = _fetch_live_egx_market_snapshot(meta=live_meta, fallback_symbols=held_symbols)
+        fetched = _parse_observation_time(live_meta.get("fetched_at"))
+        if fetched is not None and fetched.astimezone(CAIRO_TZ) >= wall_now:
+            wall_now = fetched.astimezone(CAIRO_TZ)
+            minutes = wall_now.hour*60+wall_now.minute
+            same_day = wall_now.date().isoformat() == cairo["date_str"]
+            cairo = {**cairo,"hour":wall_now.hour,"minute":wall_now.minute,"second":wall_now.second,
+                     "time_str":wall_now.strftime("%H:%M"),
+                     "is_trading_hours":bool(same_day and cairo["is_trading_hours"]
+                         and EGX_SESSION_OPEN_MIN <= minutes <= EGX_SESSION_CLOSE_MIN)}
         if live_snapshot:
             latest_by_symbol, live_overlay_count = _merge_live_egx_snapshot_into_latest(
                 latest_by_symbol,
                 live_snapshot,
-                cairo_now=_build_cairo_datetime(cairo),
+                cairo_now=wall_now,
                 today_str=cairo["date_str"],
                 is_trading_hours=bool(cairo["is_trading_hours"]),
                 data_delay_seconds=int(live_meta.get("data_delay_seconds") or TV_DATA_DELAY_SECONDS),
@@ -2526,8 +2873,11 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
                 require_observation=True,
             )
 
-    min_live_required = 50 if len(latest_by_symbol) >= 80 else max(1, len(latest_by_symbol) // 2)
-    live_overlay_applied = bool(live_snapshot and live_overlay_count >= min_live_required)
+    min_live_required = max(50, math.ceil(len(ind_rows) * 0.5))
+    entry_overlay_count = sum(bool(row.get("has_prior_indicators") and row.get("is_live_overlay")
+                             and row.get("live_features_verified", True))
+                              for row in latest_by_symbol.values())
+    live_overlay_applied = bool(live_snapshot and entry_overlay_count >= min_live_required)
     effective_as_of_date = cairo["date_str"] if live_overlay_count else as_of_date
     data_source = TV_PRICE_SOURCE if live_overlay_applied else ("tradingview_partial_observation" if live_overlay_count else "no_fresh_provider_observation")
     data_delay_seconds = int(live_meta.get("data_delay_seconds") or TV_DATA_DELAY_SECONDS)
@@ -2593,7 +2943,7 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         sym: row for sym, row in latest_by_symbol.items()
         if row.get("is_live_overlay") and row.get("price_as_of_verified")
     }
-    eval_universe = {sym: row for sym, row in observation_universe.items() if row.get("has_prior_indicators")}
+    eval_universe = {sym: row for sym, row in observation_universe.items() if row.get("has_prior_indicators") and row.get("live_features_verified", True)}
     closed_ids = {str(x["id"]) for x in current_closed if x.get("id")}
     current_active = [x for x in current_active if not x.get("id") or str(x["id"]) not in closed_ids]
     blocked_fresh = set(cross_open_syms)
@@ -3158,6 +3508,12 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         "indicator_baseline_date": actual_baseline_date,
         "required_indicator_baseline_date": expected_baseline_date,
         "indicator_baseline_current": bool(baseline_current),
+        "baseline_expected_symbols": baseline.get("expected_symbols",0),
+        "baseline_available_symbols": len(baseline.get("indicators") or []),
+        "baseline_reason": baseline.get("reason"),
+        "entry_overlay_count": entry_overlay_count,
+        "entry_overlay_required": min_live_required,
+        "provider_diagnostics": live_meta.get("diagnostics", {}),
         "validated_symbol_count": len(observation_universe),
         "market_benchmark_gate": benchmark_gate,
         "new_entries_allowed": allow_new_entries,
@@ -3176,6 +3532,11 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         "oversold_count": len(final_os),
         "disclosures_count": 0,
         "recipients_count": alerts_dispatched,
+        "baseline_reason": baseline.get("reason"),
+        "baseline_expected_symbols": baseline.get("expected_symbols",0),
+        "baseline_available_symbols": len(baseline.get("indicators") or []),
+        "entry_overlay_count": entry_overlay_count,
+        "provider_diagnostics": live_meta.get("diagnostics", {}),
         "triggered_by": "Python Native Scheduler",
         "stage_results": stage_results,
         "market_benchmark_gate": benchmark_gate,

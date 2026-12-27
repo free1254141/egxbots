@@ -1194,7 +1194,7 @@ def compute_short_swings(
             if needed:
                 try:
                     from api.scanner_alerts_engine import _fetch_live_tv_market_snapshot, _valid_egx_observation
-                    batch = _fetch_live_tv_market_snapshot("egypt", limit=350)
+                    batch = _fetch_live_tv_market_snapshot("egypt", limit=350, quote_symbols=needed)
                     quote_now = dt.datetime.now(ZoneInfo(tz_name))
                     for sym in needed:
                         bar = batch.get(sym) or {}

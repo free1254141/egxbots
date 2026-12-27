@@ -894,7 +894,7 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
         try:
             return _publish_verified(client, entry, outcome)
         except Exception:
-            return {**outcome, "status": "needs_review", "reason": "publish_failed", "_ledger_state": "queued"}
+            return {**outcome, "status": "needs_review", "reason": "publish_failed", "_ledger_state": "publish_retry"}
 
     def process(entries):
         # Manual recovery uses the same deterministic announcement row ID as

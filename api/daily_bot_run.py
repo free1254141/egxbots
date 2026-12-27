@@ -724,45 +724,54 @@ def _batch_upsert_indicators(all_records: List[Dict[str, Any]], batch_size: int 
     """Upsert indicator records in large batches to minimize HTTP requests."""
     if not all_records:
         return
+    failed_records = []
     for i in range(0, len(all_records), batch_size):
         batch = all_records[i:i + batch_size]
         try:
-            # Delete old records for these symbols so we don't accumulate multiple dates, but preserve existing AI scores!
-            batch_symbols = list(set([r["symbol"] for r in batch]))
-            if batch_symbols:
-                existing_scores = {}
+            # Read scores per exchange; never delete before a confirmed upsert.
+            existing_scores = {}
+            unavailable_exchanges = set()
+            for ex in {r.get("exchange") for r in batch}:
+                if not ex:
+                    unavailable_exchanges.add(ex)
+                    continue
+                symbols = list({r["symbol"] for r in batch if r.get("exchange") == ex})
                 try:
-                    res = supabase.table("stock_technical_indicators").select("symbol, king_ai_score, egx_ai_score").in_("symbol", batch_symbols).execute()
-                    if res.data:
-                        for row in res.data:
-                            if row.get("king_ai_score") is not None or row.get("egx_ai_score") is not None:
-                                existing_scores[row["symbol"]] = (row.get("king_ai_score"), row.get("egx_ai_score"))
+                    res = (supabase.table("stock_technical_indicators")
+                           .select("symbol,exchange,date,king_ai_score,egx_ai_score")
+                           .eq("exchange",ex).in_("symbol",symbols)
+                           .order("date",desc=True).limit(1000).execute())
+                    for row in res.data or []:
+                        existing_scores.setdefault((ex,row["symbol"]),
+                            (row.get("king_ai_score"),row.get("egx_ai_score")))
                 except Exception as e_score:
-                    pass
-
-                for rec in batch:
-                    sym = rec.get("symbol")
-                    if sym in existing_scores:
-                        k_s, e_s = existing_scores[sym]
-                        if k_s is not None and rec.get("king_ai_score") is None:
-                            rec["king_ai_score"] = k_s
-                        if e_s is not None and rec.get("egx_ai_score") is None:
-                            rec["egx_ai_score"] = e_s
-
-                supabase.table("stock_technical_indicators").delete().in_("symbol", batch_symbols).execute()
+                    unavailable_exchanges.add(ex)
+                    print(f"[INDICATORS] Score preservation read failed for {ex}: {type(e_score).__name__}")
+            for rec in batch:
+                if rec.get("exchange") in unavailable_exchanges:
+                    failed_records.append((rec.get("exchange"),rec.get("symbol")))
+            batch = [rec for rec in batch if rec.get("exchange") not in unavailable_exchanges]
+            if not batch:
+                continue
+            for rec in batch:
+                scores = existing_scores.get((rec.get("exchange"),rec.get("symbol")), (None,None))
+                for key, score in zip(("king_ai_score","egx_ai_score"),scores):
+                    if score is not None and rec.get(key) is None:
+                        rec[key] = score
             supabase.table("stock_technical_indicators").upsert(batch).execute()
         except Exception as e:
             print(f"[INDICATORS] Batch upsert failed for batch {i//batch_size}: {e}")
-            # Fallback: upsert individually
             for rec in batch:
                 try:
-                    supabase.table("stock_technical_indicators").delete().eq("symbol", rec["symbol"]).execute()
                     supabase.table("stock_technical_indicators").upsert(rec).execute()
                 except Exception as e2:
+                    failed_records.append((rec.get("exchange"),rec.get("symbol")))
                     print(f"[INDICATORS] Individual upsert failed for {rec.get('symbol')}: {e2}")
 
     # Enforce strict 1-row-per-stock constraint across entire table
     prune_technical_indicators_to_latest()
+    if failed_records:
+        raise RuntimeError(f"{len(failed_records)} indicator rows failed to upsert; prior rows retained")
 
 
 def _fetch_technical_snapshot(symbol: str, exchange: str) -> dict:
@@ -4231,6 +4240,24 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                     cache_ttl_seconds=daily_bulk_cache_ttl,
                 )
             
+                # Persist the last completed session before this run replaces
+                # mutable technical snapshots. Recovery uses this SAME bulk
+                # history and cannot inspect bars from the current session.
+                if not dry_run:
+                    try:
+                        from api.scanner_alerts_engine import (
+                            _previous_egx_session, load_egx_scanner_baseline,
+                        )
+                        prior = _previous_egx_session(dt.datetime.now(ZoneInfo("Africa/Cairo")).date())
+                        baseline = load_egx_scanner_baseline(
+                            prior, price_history=daily_bulk_prices,
+                            calculate=calculate_indicators_for_symbol,
+                        )
+                        print(f"[SCANNER_BASELINE] {prior}: {len(baseline.get('indicators', []))}/"
+                              f"{baseline.get('expected_symbols', 0)} {baseline.get('reason')}")
+                    except Exception as baseline_error:
+                        print(f"[SCANNER_BASELINE] Preparation failed: {type(baseline_error).__name__}")
+
                 def _calc_one(sym):
                     try:
                         return sym, calculate_indicators_for_symbol(

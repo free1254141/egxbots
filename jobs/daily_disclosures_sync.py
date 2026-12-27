@@ -180,7 +180,9 @@ def disclosure_step_result(result):
     added = added if type(added) is int and added >= 0 else 0
     detail = f"{status}; added={added}; " + "; ".join(f"{k}={v}" for k, v in counts.items())
     evidence = {"sync_status": status, **counts}
-    for key in ("queue_states", "outcome_reasons", "source_failures", "feed_error", "paid_claim_released", "claim_reason", "diagnostic_codes"):
+    for key in ("queue_states", "outcome_reasons", "source_failures", "feed_error", "paid_claim_released", "claim_reason", "diagnostic_codes",
+                "feed_checked_at", "feed_cairo_day", "latest_discovered_date", "today_discovered",
+                "selected_latest_date", "selected_today_count", "processed_published_latest_date", "processed_published_today_count"):
         if key in result:
             evidence[key] = result[key]
     usage = result.get("usage")
@@ -192,14 +194,23 @@ def disclosure_step_result(result):
                                        "unmetered_calls", "reserved_tokens")
             if type(usage.get(key)) is int and 0 <= usage[key] <= 100_000_000
         }
-    if status in {"live_daily_run_already_claimed", "live_no_new_documents", "shadow"}:
+    queue = result.get("queue_states")
+    unresolved = isinstance(queue, dict) and any(
+        type(queue.get(k)) is int and queue[k] > 0
+        for k in ("queued", "reserved", "source_unavailable", "publish_retry", "needs_review", "multiple_attachments")
+    )
+    evidence["queue_incomplete"] = bool(unresolved)
+    if status == "shadow":
         return True, "Skipped: " + detail, added, evidence
+    if status in {"live_daily_run_already_claimed", "live_no_new_documents"}:
+        checked = bool(result.get("feed_checked_at") and result.get("feed_cairo_day"))
+        return checked and isinstance(queue, dict) and not unresolved, "Skipped: " + detail, added, evidence
     if status != "live":
         return False, detail, added, evidence
     # A completed invocation is not necessarily a successful ingestion.
     incomplete = any(counts.get(k, 0) for k in ("needs_review", "source_unavailable", "publish_failed", "deferred"))
     complete = counts.get("reviewed", 0) == added + counts.get("already_published", 0)
-    return not incomplete and complete and counts.get("reviewed", 0) > 0, detail, added, evidence
+    return not incomplete and not unresolved and complete and counts.get("reviewed", 0) > 0, detail, added, evidence
 
 
 def run_incremental_sync():

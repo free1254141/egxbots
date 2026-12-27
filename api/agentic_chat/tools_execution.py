@@ -3353,11 +3353,30 @@ def _egx_strategy_context(sb, symbols=None, sharia_only=False, only_timeframe=No
                     continue
                 row = dict(
                     {k: item[k] for k in ("entry_date", "entry_time", "updated_at", "scanner_type",
-                     "entry_price", "target_1", "target_2", "target_price", "stop_loss", "t1_reached") if k in item},
+                     "entry_price", "target_1", "target_2", "target_price", "stop_loss") if k in item},
                     symbol=sym, timeframe=label, status="active",
-                    holding_window_min_sessions=1 if label == "لحظية" else 2,
-                    holding_window_max_sessions=3 if label == "لحظية" else 5,
+                    holding_window_min_sessions=1 if label == "لحظية" else 3,
+                    holding_window_max_sessions=4 if label == "لحظية" else 10,
                     same_session_exit_verified=False,
+                    execution_verified=False,
+                )
+                # A historical T1 flag is not proof of an entry or a model target
+                # observation; do not pass it to the model as a naked boolean.
+                row["entry_evidence"] = item.get("entry_evidence") or "reference_entry_unverified"
+                row["outcome_evidence"] = item.get("outcome_evidence") or "unconfirmed"
+                row["target_1_state"] = (
+                    "recorded_target_flag_not_verified" if item.get("t1_reached") is True
+                    else "no_verified_target_observation"
+                )
+                if label == "لحظية" and item.get("t1_reached") is True and row["entry_evidence"] == "post_publication_provider_quote_not_actual_fill":
+                    row["target_1_state"] = "model_target_flag_after_observed_entry_not_actual_fill"
+                for field in ("sessions_count", "max_sessions"):
+                    if type(item.get(field)) is int and item[field] >= 0:
+                        row[field] = item[field]
+                row["evidence_note_ar"] = (
+                    "هذا سجل متابعة/إشارة وليس إثبات تنفيذ. علامة الهدف التاريخية غير الموثقة لا تثبت بلوغ الهدف. "
+                    "حتى الرصد بعد دخول النموذج ليس تنفيذًا عند الوسيط. مدة الاحتفاظ التعريفية ليست المدة المنقضية؛ "
+                    "استخدم sessions_count وmax_sessions إن توفرا."
                 )
                 entry = _safe_price(row.get("entry_price"))
                 if entry is not None and entry > 0:
@@ -3369,7 +3388,7 @@ def _egx_strategy_context(sb, symbols=None, sharia_only=False, only_timeframe=No
         except Exception:
             missing.append(label)
     return {"strategy_signals": signals, "unavailable_strategies": missing,
-            "strategy_note_ar": "اذكر الإشارة النشطة وتوقيتها وإطارها عند تحليل السهم وفسّر اختلافها عن الاتجاه العام. إشارة الارتداد ليست إثبات تجميع. التوصيات التقليدية وحصيلة عددها منفصلة عن هذه الإشارات. إطار 1–3 جلسات لا يثبت خروج T+0 في الجلسة نفسها؛ إشارة 2–5 جلسات منفصلة. الهدف والوقف المنشوران ليسا خطة جديدة بنسبة يحددها المستخدم. لا تنفِ إشارة عند تعذر المصدر."}
+            "strategy_note_ar": "اذكر الإشارة النشطة وتوقيتها وإطارها عند تحليل السهم وفسّر اختلافها عن الاتجاه العام. إشارة الارتداد ليست إثبات تجميع. التوصيات التقليدية وحصيلة عددها منفصلة عن هذه الإشارات. الأفق التعريفي ليس مدة الصفقة المنقضية؛ لا يثبت خروج T+0. استخدم الحقول المثبتة ولا تعتبر علامة الهدف غير الموثقة نجاحًا. الهدف والوقف المنشوران ليسا خطة جديدة بنسبة يحددها المستخدم. لا تنفِ إشارة عند تعذر المصدر."}
 
 
 def _signals_for_stock(context, sym):

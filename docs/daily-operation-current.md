@@ -71,3 +71,8 @@ Consolidated runtime scope: 17 Python files relative to HF ab9d006. All prior lo
 - New short snapshot policy rejects uncertified pre-upgrade EOD results. Short-bar order cannot use pre-entry intraday highs to arm trailing protection; a verified final close below an intraday entry's stop is handled causally at the next executable session. Corporate-action adjusted replay that cannot reconcile the original published entry remains open for review.
 
 - Partial close: retain the exact verified subset only if existing session coverage passes, never use uncertified current rows. The operation is incomplete while unresolved symbols remain; retry only changes in evidence and do not duplicate deliveries. Pending/retried notifications carry immutable trade snapshots; close-pending cohort reservation enforces the original 15 prospective-entry cap across partial close runs without changing morning/midday. No overwrite of published entry identity. Operator metadata identifies unresolved symbols, public metadata gives the count.
+
+
+## ملاحظة مزامنة backend — 27 ديسمبر 2026
+
+المزامنة المحلية المرجعية تجمع ملفات backend الاثني عشر ذات اختلاف المحتوى بين main وHF؛ تفاصيل التحقق ومخاطر التشغيل في `docs/sync-main-hf-2026-12-27.md`. لا تغيّر هذه الخطوة ملفات الواجهة، إعدادات Vercel، جداول Supabase، ولا تشغّل مهام السوق أو الإفصاحات. اختبارات الهدف المرفقة موضعية؛ لا يجوز وصف بوابة المشروع الكاملة بأنها ناجحة.

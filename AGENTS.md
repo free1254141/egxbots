@@ -150,3 +150,8 @@ To stay comfortably inside Vercel Hobby limits (Fluid Active CPU, Fast Origin Tr
 - **EasyKash-Only & FRA Compliance:** EasyKash (`DirectPayV1/pay`) is the sole approved payment gateway — never promote InstaPay or manual external wallets. Keep all copy strictly SaaS analytical tooling for personal research/education per `docs/fra-submission-dossier/` (no advisory/recommendation claims or profit guarantees).
 
 
+
+
+## Git workflow invariant
+
+- The only allowed branch is `main`. Never create or switch to another branch, worktree, or detached working checkout; all agents and reviewers must work directly from the existing `main` checkout.

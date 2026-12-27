@@ -202,7 +202,7 @@ def calculate_budget_reconciliation(
 
     الصيغة: capital + sell_value = buy_value + leftover_cash + fees
     أو: leftover_cash = capital + sell_value − buy_value − fees
-    cash_after_fees = leftover_cash − fees
+    cash_after_fees = leftover_cash
 
     المدخلات:
     - capital: رأس المال المتاح
@@ -223,7 +223,8 @@ def calculate_budget_reconciliation(
         return CalcResult.failure("قيمة المشتريات غير صالحة")
 
     leftover_cash = cap + sell - buy - fee
-    cash_after_fees = leftover_cash - fee
+    # leftover_cash already deducts fees.
+    cash_after_fees = leftover_cash
     budget_match = abs((cap + sell) - (buy + leftover_cash + fee)) < 0.01
 
     return CalcResult.success(

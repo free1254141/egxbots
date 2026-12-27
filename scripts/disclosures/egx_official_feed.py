@@ -247,12 +247,20 @@ def _open_ledger(path):
 def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, prioritize_recent=False):
     """Claim one automated paid preview per Cairo day on a shared persistent path."""
     from contextlib import closing
-    day = ((utc_now or datetime.now(timezone.utc)).astimezone(CAIRO)).date().isoformat()
+    checked_at = (utc_now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    day = checked_at.astimezone(CAIRO).date().isoformat()
     try:
         records = read_feed()
     except (httpx.HTTPError, ValueError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) and str(exc).startswith("official_") else type(exc).__name__
         return {"status": "shadow_official_feed_unavailable", "added": 0, "feed_error": reason[:100]}
+    detected_dates = [str(x.get("published_date")) for x in records if x.get("published_date")]
+    freshness = {
+        "feed_checked_at": checked_at.isoformat(),
+        "feed_cairo_day": day,
+        "latest_discovered_date": max(detected_dates, default=None),
+        "today_discovered": sum(d == day for d in detected_dates),
+    }
     with closing(_open_ledger(path)) as db:
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -264,15 +272,23 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
                 on conflict(announcement_id) do update set
                     payload = excluded.payload,
                     state = case when excluded.state = 'queued' and disclosure_shadow_items.state = 'source_unavailable'
-                                 then 'source_unavailable' else excluded.state end
+                                 then 'source_unavailable' else excluded.state end,
+                    attempt_day = case when disclosure_shadow_items.state = 'needs_review' then null
+                                       else disclosure_shadow_items.attempt_day end,
+                    outcome = case when disclosure_shadow_items.state = 'needs_review' then null
+                                   else disclosure_shadow_items.outcome end
                 where disclosure_shadow_items.state in ('queued','source_unavailable','no_attachment','multiple_attachments')
+                   or (disclosure_shadow_items.state = 'needs_review'
+                       and coalesce(disclosure_shadow_items.attempt_day, '') < ?
+                       and (json_extract(disclosure_shadow_items.payload, '$.source_url') is not json_extract(excluded.payload, '$.source_url')
+                         or json_extract(disclosure_shadow_items.payload, '$.attachments') is not json_extract(excluded.payload, '$.attachments')))
                 """,
                 [(x["announcement_id"], json.dumps(x, ensure_ascii=False),
                   "no_attachment" if not x["source_url"] else
-                  "multiple_attachments" if len(x.get("attachments", [])) > 1 else "queued")
+                  "multiple_attachments" if len(x.get("attachments", [])) > 1 else "queued", day)
                  for x in records],
             )
-            eligible = "state = 'queued' or (state = 'source_unavailable' and attempt_day < ?)"
+            eligible = "state = 'queued' or (state in ('source_unavailable','publish_retry') and coalesce(attempt_day, '') < ?)"
             # Reserve half the bounded daily batch for recent notices; use the
             # remaining slots for backlog. New filings cannot be starved by
             # old unavailable PDFs, and old filings still get a fair turn.
@@ -284,7 +300,7 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
                     select announcement_id, payload from disclosure_shadow_items
                     where ({eligible}) and json_extract(payload, '$.published_date') = ?
                     order by coalesce(attempt_day, ''), announcement_id desc
-                    limit 5
+                    limit 10
                 """, (day, day)).fetchall()
                 prior_rows = db.execute(f"""
                     select announcement_id, payload from disclosure_shadow_items
@@ -293,9 +309,8 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
                              coalesce(attempt_day, ''), announcement_id desc
                     limit ?
                 """, (day, day, 10 - len(today_rows))).fetchall()
-                for i in range(max(len(today_rows), len(prior_rows))):
-                    if i < len(prior_rows): recent.append(prior_rows[i])
-                    if i < len(today_rows): recent.append(today_rows[i])
+                # New session documents receive the recent allocation first.
+                recent = list(today_rows) + list(prior_rows)
             exclude = " and announcement_id not in (" + ",".join("?" for _ in recent) + ")" if recent else ""
             older = db.execute(f"""
                 select announcement_id, payload from disclosure_shadow_items
@@ -311,14 +326,14 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
                 if i < len(older): candidates.append(older[i])
             counts = dict(db.execute("select state, count(*) from disclosure_shadow_items group by state"))
             if not candidates:
-                return {"status": "shadow_no_new_documents", "discovered": len(records), "added": 0, "queue_states": counts}
+                return {"status": "shadow_no_new_documents", "discovered": len(records), "added": 0, "queue_states": counts, **freshness}
             free_passes = db.execute("select attempts from disclosure_shadow_free_passes where cairo_day=?", (day,)).fetchone()
             if prioritize_recent and free_passes and free_passes[0] >= 3:
                 return {"status": "shadow_daily_run_already_claimed", "discovered": len(records), "added": 0,
-                        "queue_states": counts, "claim_reason": "bounded_source_attempts_exhausted"}
+                        "queue_states": counts, "claim_reason": "bounded_source_attempts_exhausted", **freshness}
             claim = db.execute("insert or ignore into disclosure_shadow_days values (?)", (day,))
             if not claim.rowcount:
-                return {"status": "shadow_daily_run_already_claimed", "discovered": len(records), "added": 0, "queue_states": counts}
+                return {"status": "shadow_daily_run_already_claimed", "discovered": len(records), "added": 0, "queue_states": counts, **freshness}
             if prioritize_recent:
                 db.execute("""insert into disclosure_shadow_free_passes values (?, 1)
                     on conflict(cairo_day) do update set attempts=attempts+1""", (day,))
@@ -349,7 +364,14 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
                                  for x in outcomes))
             if free_pass:
                 db.execute("delete from disclosure_shadow_days where cairo_day=?", (day,))
+        selected_dates = [str(x.get("published_date")) for x in entries if x.get("published_date")]
+        published_dates = [str(x.get("published_date")) for x, outcome in zip(entries, outcomes)
+                           if x.get("published_date") and outcome.get("publish_status") in ("published", "already_published")]
         return {"status": "shadow", "added": 0, "discovered": len(records), "reviewed": len(outcomes),
+                **freshness, "selected_latest_date": max(selected_dates, default=None),
+                "selected_today_count": sum(d == day for d in selected_dates),
+                "processed_published_latest_date": max(published_dates, default=None),
+                "processed_published_today_count": sum(d == day for d in published_dates),
                 "paid_claim_released": free_pass,
                 "verified": sum(x.get("status") == "verified" for x in outcomes), "usage": usage,
                 "outcomes": outcomes, "queue_states": dict(db.execute("select state, count(*) from disclosure_shadow_items group by state"))}

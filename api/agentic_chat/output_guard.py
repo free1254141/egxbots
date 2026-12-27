@@ -1611,6 +1611,91 @@ def _verify_screener_prose_claims(
     return "\n".join(lines), warnings, block_cache
 
 
+def _fix_single_stock_current_ema_claim(guarded: str, symbol: str, payloads: List[Dict[str, Any]]) -> Tuple[str, bool]:
+    """Correct an explicit current-price vs EMA claim from one coherent, dated tool row.
+
+    Not an intent router: this only validates answer text. Never combine a price and
+    average from different tool observations; conflicting dates/values fail closed.
+    """
+    import math
+    import datetime
+    rows = []
+    def visit(node, depth=0):
+        if depth > 5:
+            return
+        if isinstance(node, list):
+            for value in node:
+                visit(value, depth + 1)
+        elif isinstance(node, dict):
+            if str(node.get("symbol", "")).strip().upper() == symbol:
+                rows.append(node)
+            for value in node.values():
+                if isinstance(value, (list, dict)):
+                    visit(value, depth + 1)
+    visit(payloads)
+    def positive(value):
+        try:
+            value = float(value)
+            return value if math.isfinite(value) and value > 0 else None
+        except (ValueError, TypeError):
+            return None
+    # Only an answer explicitly quoting the symbol and current price can qualify.
+    if not re.search(rf"(?<![A-Z0-9]){re.escape(symbol)}(?![A-Z0-9])", guarded, re.I):
+        return guarded, False
+    quotes = set()
+    for m in re.finditer(r"السعر(?:\s+(?:الحالي|الأخير))?\s*[:=*]*\s*(\d+(?:\.\d+)?)", guarded):
+        q = positive(m.group(1))
+        if q is not None:
+            quotes.add(q)
+    if len(quotes) != 1:
+        return guarded, False
+    price = next(iter(quotes))
+    # Match only clauses whose subject is explicitly the price. An adjacent
+    # conjunct may follow another verified EMA/VWAP; hypothetical targets are untouched.
+    direct = re.compile(
+        r"(?P<head>(?:^|[\n،؛:])\s*(?:[-*]+\s*)?(?:و)?السعر(?:\s+(?:الحالي|الأخير))?\s*[:=*]*\s*"
+        r"(?:\d+(?:\.\d+)?\s*(?:ج\.م)?\s*)?"
+        r"(?:(?:فوق|تحت|أعلى من|أقل من)\s+(?:VWAP|EMA\s*\d{2,3})\s*\([^\n)]*\)\s+و\s*)?)"
+        r"(?P<dir>فوق|تحت|أعلى من|أقل من)\s+EMA\s*(?P<period>20|50|200)"
+        r"(?:\s*\(\s*(?P<level>\d+(?:\.\d+)?)\s*\))?"
+        r"(?:\s*(?:بـ|بنسبة|ب)\s*(?P<pct>[+−-]?\d+(?:\.\d+)?)\s*%)?",
+        re.I,
+    )
+    changed = False
+    def validate(match):
+        nonlocal changed
+        period = int(match.group("period"))
+        tuples = set()
+        for row in rows:
+            close = positive(row.get("close") if row.get("close") is not None else row.get("current_price"))
+            avg = positive(row.get(f"ema_{period}"))
+            day = str(row.get("date") or "")[:10]
+            try:
+                datetime.date.fromisoformat(day)
+            except ValueError:
+                continue
+            if close is not None and avg is not None:
+                tuples.add((day, close, avg, str(row.get("exchange") or row.get("market") or "").upper()))
+        if len(tuples) != 1:
+            return match.group(0)
+        _, close, avg, _ = next(iter(tuples))
+        if abs(close-price) > 1e-8 or abs(close-avg) < 1e-8:
+            return match.group(0)
+        if match.group("level") is not None and abs(float(match.group("level"))-avg) > 1e-8:
+            return match.group(0)
+        actual_above = close > avg
+        stated_above = match.group("dir") in ("فوق", "أعلى من")
+        if actual_above == stated_above:
+            return match.group(0)
+        direction = "فوق" if actual_above else "تحت"
+        # Report a clearly labelled magnitude relative to the average, not a
+        # naked, ambiguously signed distance-to-target percentage.
+        distance = abs((close-avg)/avg)*100.0
+        changed = True
+        return f"{match.group('head')}{direction} EMA{period} ({avg:g}) بنسبة {distance:.2f}% من قيمة المتوسط"
+    return direct.sub(validate, guarded), changed
+
+
 def _fix_ema_table_distance_signs(
     guarded: str,
     sym: str,
@@ -2024,6 +2109,30 @@ def _align_rsi_label(line: str, pattern: str, replacement: str) -> Tuple[str, bo
 
     new_line = re.sub(pattern, _sub, line)
     return new_line, changed
+
+
+def _fix_explicit_rsi_threshold_claims(text: str) -> Tuple[str, bool]:
+    """Check a literal RSI value and the literal inequality in its adjacent label."""
+    changed = False
+    lines = []
+    pattern = re.compile(r"(?P<rsi>RSI\s*[:=]?\s*(?P<value>\d+(?:\.\d+)?))(?P<context>\s*\([^()\n]{0,80}?)"
+                         r"(?P<neg>ليس\s+)?(?P<rel>أقل|أعلى)\s+من\s+(?P<bound>30|70)(?=\s*\))", re.I)
+    for line in text.splitlines(keepends=True):
+        if len(re.findall(r"\bRSI\b", line, re.I)) != 1:
+            lines.append(line)
+            continue
+        def check(m):
+            nonlocal changed
+            value, bound = float(m.group("value")), float(m.group("bound"))
+            if not 0 <= value <= 100 or value == bound:
+                return m.group(0)
+            true_relation = value < bound if m.group("rel") == "أقل" else value > bound
+            if true_relation == (not bool(m.group("neg"))):
+                return m.group(0)
+            changed = True
+            return f"{m.group('rsi')}{m.group('context')}{'أقل' if value < bound else 'أعلى'} من {m.group('bound')}"
+        lines.append(pattern.sub(check, line))
+    return "".join(lines), changed
 
 
 def _fix_rsi_extreme_labels(text: str) -> Tuple[str, bool]:
@@ -3330,6 +3439,10 @@ def verify_and_guard_reply(
         block_cache = True
 
     # Check 0c: RSI extreme labels must respect the <30 / >70 thresholds.
+    guarded, rsi_threshold_fixed = _fix_explicit_rsi_threshold_claims(guarded)
+    if rsi_threshold_fixed:
+        warnings.append("rsi_threshold_claim_fixed")
+        block_cache = True
     guarded, rsi_labels_fixed = _fix_rsi_extreme_labels(guarded)
     if rsi_labels_fixed:
         warnings.append("rsi_extreme_label_fixed")
@@ -3778,6 +3891,11 @@ def verify_and_guard_reply(
             lvl_banner = f"> ⚠️ **تدقيق المستويات الحتمي ({sym_f}):** {' | '.join(lvl_fixes)} ({curr_f})."
             if "تدقيق المستويات الحتمي" not in guarded:
                 guarded = f"{lvl_banner}\n\n{guarded}"
+
+        guarded, current_ema_fixed = _fix_single_stock_current_ema_claim(guarded, sym_f, tool_payloads)
+        if current_ema_fixed:
+            warnings.append(f"ema_current_price_relation_fixed:{sym_f}")
+            block_cache = True
 
         # Check F2: Inverted Moving-Average Direction Prose Fix (e.g. 'EMA50 (6.49) وEMA200 (6.00) كلها تحت السعر' when close=5.47)
         ema50_f = rec_f.get("ema_50")
