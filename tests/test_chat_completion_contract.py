@@ -12,6 +12,38 @@ from api.agentic_chat import tools_execution
 
 
 @pytest.mark.anyio
+async def test_tool_batch_preserves_context_order_and_isolates_single_failure():
+    from contextvars import ContextVar
+    import anyio
+
+    owner = ContextVar("test_owner")
+    owner.set("private")
+    ready = anyio.Event()
+    calls = []
+
+    async def first():
+        await ready.wait()
+        return await tools_execution._run_sync_tool(lambda *, flag: (owner.get(), flag), flag=7)
+
+    async def last():
+        ready.set()
+        return "last"
+
+    def failed():
+        calls.append(1)
+        raise RuntimeError("tool failure")
+
+    with anyio.fail_after(5):
+        results = await pipeline._gather_tool_results(
+            first(), tools_execution._run_sync_tool(failed), last()
+        )
+    assert results[0] == ("private", 7)
+    assert isinstance(results[1], RuntimeError)
+    assert results[2] == "last"
+    assert calls == [1]
+
+
+@pytest.mark.anyio
 async def test_model_review_requests_levels_for_tool_free_placeholder():
     calls = []
 

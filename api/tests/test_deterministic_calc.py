@@ -44,6 +44,37 @@ class TestStopLoss:
 class TestPositionSize:
     """اختبارات حساب حجم المركز."""
 
+    @pytest.mark.parametrize("cash,expected", [(5509.89, 99), (5509.90, 100), (5509.91, 100)])
+    def test_chat_includes_egx_fees_at_exact_boundary(self, cash, expected):
+        from api.agentic_chat.tools_execution import _sync_calculate_position
+
+        row = _sync_calculate_position("COMI", cash=cash, price=55)
+        assert row["quantity"] == expected
+        assert row["gross_value"] == expected * 55
+        assert row["estimated_fees"] == (9.90 if expected == 100 else 9.80)
+        assert row["total_cost"] <= cash
+        assert row["remaining_cash"] == round(cash - row["total_cost"], 2)
+
+    @pytest.mark.parametrize("cash,price,pct,qty", [
+        (1794, 17.94, 100, 100), (220, 1.1, 50, 100), (109.99, 1.1, 100, 99),
+    ])
+    def test_exact_decimal_sizing(self, cash, price, pct, qty):
+        assert calculate_position_size(cash, price, pct).value == qty
+
+    def test_rounded_commission_matches_the_quoted_cost(self):
+        result = calculate_position_size(1797.23, 17.94, 100, fee_rate=0.0018)
+        assert result.value == 100
+        assert result.details["estimated_fees"] == 3.23
+        assert result.details["remaining_cash"] == 0
+        assert calculate_position_size(1797.22, 17.94, 100, fee_rate=0.0018).value == 99
+
+    @pytest.mark.parametrize("invalid", ["bad", -1, float("nan"), float("inf")])
+    def test_invalid_inputs_fail_closed(self, invalid):
+        assert not calculate_position_size(100, invalid, 100).ok
+        assert not calculate_position_size(100, 10, 100, fee_rate=invalid).ok
+        assert not calculate_budget_reconciliation(100, 80, fees=invalid).ok
+        assert not calculate_budget_reconciliation(100, 80, sell_value=invalid).ok
+
     def test_position_size_basic(self):
         res = calculate_position_size(1000.0, 10.0, 50.0, "ج.م")
         assert res.ok is True
@@ -58,6 +89,10 @@ class TestPositionSize:
 
 class TestBudgetReconciliation:
     """اختبارات مطابقة الميزانية."""
+
+    def test_cash_after_fees_deducts_commission_once(self):
+        result = calculate_budget_reconciliation(133927.32, 113594.16, fees=204.47)
+        assert result.value == result.details["cash_after_fees"] == 20128.69
 
     def test_budget_basic(self):
         res = calculate_budget_reconciliation(1000.0, 800.0, 0.0, 10.0, "ج.م")

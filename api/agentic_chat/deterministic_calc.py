@@ -22,6 +22,8 @@ api/agentic_chat/deterministic_calc.py
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal, DecimalException, ROUND_HALF_UP
+from math import isfinite
 from typing import Any, Dict, Optional, Tuple
 
 __all__ = [
@@ -141,11 +143,14 @@ def calculate_position_size(
     price_per_share: Any,
     max_risk_pct: Any,
     currency: str = "ج.م",
+    *,
+    fee_rate: Any = 0,
 ) -> CalcResult:
     """
     حساب عدد الأسهم القصوى التي يمكن شراؤها من الكاش المتاح.
 
-    الصيغة: shares = floor(cash_available / price_per_share)
+    أكبر كمية تغطي الميزانية قيمتها وعمولتها بعد التقريب لأقرب قرش.
+    fee_rate نسبة عشرية (مثلاً 0.0018).
     الحد الأقصى للنسبة: max_risk_pct من الكاش المتاح.
 
     المدخلات:
@@ -155,32 +160,58 @@ def calculate_position_size(
 
     المخرج: عدد الأسهم والقيمة الإجمالية.
     """
-    cash = _to_float(cash_available, "cash_available")
-    price = _to_float(price_per_share, "price_per_share")
-    pct = _to_float(max_risk_pct, "max_risk_pct")
-
-    if cash is None or cash <= 0:
+    try:
+        cash, price, pct, rate = (
+            Decimal(str(x)) for x in (cash_available, price_per_share, max_risk_pct, fee_rate)
+        )
+    except (DecimalException, ValueError):
+        return CalcResult.failure("مدخلات حساب الكمية غير صالحة")
+    if not cash.is_finite() or cash <= 0:
         return CalcResult.failure("الكاش المتاح غير صالح أو يساوي صفر")
-    if price is None or price <= 0:
+    if not price.is_finite() or price <= 0 or not isfinite(float(price)):
         return CalcResult.failure("سعر السهم غير صالح أو يساوي صفر")
-    if pct is None or pct <= 0 or pct > 100:
+    if not pct.is_finite() or pct <= 0 or pct > 100:
         return CalcResult.failure("النسبة يجب أن تكون بين 0 و 100")
+    if not rate.is_finite() or rate < 0 or rate > 1:
+        return CalcResult.failure("نسبة العمولة غير صالحة")
 
-    max_invest = cash * (pct / 100.0)
-    shares = int(max_invest // price)
-    total_value = shares * price
-    remaining_cash = cash - total_value
+    cent = Decimal("0.01")
+
+    def order_cost(qty: int) -> Tuple[Decimal, Decimal, Decimal]:
+        gross = (price * qty).quantize(cent, rounding=ROUND_HALF_UP)
+        fee = (gross * rate).quantize(cent, rounding=ROUND_HALF_UP)
+        return gross, fee, gross + fee
+
+    try:
+        max_invest = cash * pct / 100
+        # Find the largest affordable order using the same rounded fee as the receipt.
+        # Never increase the budget by an epsilon to compensate for float errors.
+        low, high = 0, int(max_invest // price)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if order_cost(mid)[2] <= max_invest:
+                low = mid
+            else:
+                high = mid - 1
+        shares = low
+        total_value, fees, total_cost = order_cost(shares)
+        remaining_cash = (cash - total_cost).quantize(cent, rounding=ROUND_HALF_UP)
+        quoted_price = price.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    except DecimalException:
+        return CalcResult.failure("القيمة خارج نطاق حساب الكمية")
 
     return CalcResult.success(
         value=shares,
         details={
-            "cash_available": round(cash, 2),
-            "price_per_share": round(price, 4),
-            "max_risk_pct": round(pct, 2),
-            "max_investment": round(max_invest, 2),
+            "cash_available": float(round(cash, 2)),
+            "price_per_share": float(quoted_price),
+            "max_risk_pct": float(round(pct, 2)),
+            "max_investment": float(round(max_invest, 2)),
             "shares": shares,
-            "total_value": round(total_value, 2),
-            "remaining_cash": round(remaining_cash, 2),
+            "total_value": float(total_value),
+            "estimated_fees": float(fees),
+            "total_cost": float(total_cost),
+            "remaining_cash": float(remaining_cash),
             "currency": currency,
         },
     )
@@ -217,10 +248,14 @@ def calculate_budget_reconciliation(
     sell = _to_float(sell_value, "sell_value") if sell_value is not None else 0.0
     fee = _to_float(fees, "fees") if fees is not None else 0.0
 
-    if cap is None or cap < 0:
+    if cap is None or not isfinite(cap) or cap < 0:
         return CalcResult.failure("رأس المال غير صالح")
-    if buy is None or buy < 0:
+    if buy is None or not isfinite(buy) or buy < 0:
         return CalcResult.failure("قيمة المشتريات غير صالحة")
+    if sell is None or not isfinite(sell) or sell < 0:
+        return CalcResult.failure("قيمة المبيعات غير صالحة")
+    if fee is None or not isfinite(fee) or fee < 0:
+        return CalcResult.failure("العمولة غير صالحة")
 
     leftover_cash = cap + sell - buy - fee
     # leftover_cash already deducts fees.

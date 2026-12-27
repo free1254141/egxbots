@@ -1,7 +1,7 @@
 """
 api/agentic_chat/tools_execution.py
 Asynchronous, non-blocking execution of agentic financial tools against Supabase.
-All I/O calls are offloaded via asyncio.to_thread to ensure the FastAPI event loop
+Blocking I/O is offloaded to worker threads to ensure the FastAPI event loop
 never blocks.
 """
 
@@ -68,6 +68,17 @@ except ImportError:
 logger = logging.getLogger("agentic_chat.tools")
 CAIRO_TZ = pytz.timezone("Africa/Cairo")
 RIYADH_TZ = pytz.timezone("Asia/Riyadh")
+
+
+async def _run_sync_tool(func, /, *args, **kwargs):
+    """Keep the asyncio executor in production and support AnyIO's Trio backend."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        from starlette.concurrency import run_in_threadpool
+        return await run_in_threadpool(func, *args, **kwargs)
+    return await asyncio.to_thread(func, *args, **kwargs)
+
 
 _TOOL_CACHE: Dict[str, Dict[str, Any]] = {}
 _TOOL_CACHE_LOCK = threading.Lock()
@@ -3115,7 +3126,7 @@ def _sync_search_stocks(queries: List[str], market: Optional[str] = None) -> Dic
 
 
 async def execute_search_stocks(queries: List[str], market: Optional[str] = None) -> Dict[str, Any]:
-    return await asyncio.to_thread(_sync_search_stocks, queries, market)
+    return await _run_sync_tool(_sync_search_stocks, queries, market)
 
 
 def _session_day(row: Dict[str, Any]) -> Optional[str]:
@@ -4414,12 +4425,12 @@ async def execute_get_stock(symbols: List[str], market: Optional[str] = None) ->
     # The resolver deliberately caps each exchange at 25. Partition an explicit
     # larger tool request rather than silently dropping portfolio symbols.
     if len(symbols) <= 25:
-        return await asyncio.to_thread(_sync_get_stock, symbols, market)
+        return await _run_sync_tool(_sync_get_stock, symbols, market)
     rows, warnings, suggested = [], [], {}
     seen = set()
     bounded = symbols[:50]
     for start in range(0, len(bounded), 25):
-        part = await asyncio.to_thread(_sync_get_stock, bounded[start:start + 25], market)
+        part = await _run_sync_tool(_sync_get_stock, bounded[start:start + 25], market)
         for row in part.get("stocks") or []:
             key = (str(row.get("symbol") or "").upper(), str(row.get("exchange") or row.get("market") or market or "EGX"))
             if key not in seen:
@@ -4766,7 +4777,7 @@ async def execute_get_stock_levels(
     allow_recommendations: Optional[bool] = None,
     market: Optional[str] = None,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(_sync_get_stock_levels, symbols, allow_recommendations, market)
+    return await _run_sync_tool(_sync_get_stock_levels, symbols, allow_recommendations, market)
 
 
 # ---------------------------------------------------------------------------
@@ -5149,7 +5160,7 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
 
 
 async def execute_get_market(market: Optional[str] = None) -> Dict[str, Any]:
-    return await asyncio.to_thread(_sync_get_market, market)
+    return await _run_sync_tool(_sync_get_market, market)
 
 
 # ---------------------------------------------------------------------------
@@ -5436,8 +5447,8 @@ async def execute_get_recommendations(
     strategy: str = "all",
 ) -> Dict[str, Any]:
     if strategy == "intraday":
-        return await asyncio.to_thread(_sync_get_recommendations, status, timeframe, symbols, sharia_only, limit, market, strategy)
-    return await asyncio.to_thread(_sync_get_recommendations, status, timeframe, symbols, sharia_only, limit, market)
+        return await _run_sync_tool(_sync_get_recommendations, status, timeframe, symbols, sharia_only, limit, market, strategy)
+    return await _run_sync_tool(_sync_get_recommendations, status, timeframe, symbols, sharia_only, limit, market)
 
 
 # ---------------------------------------------------------------------------
@@ -5920,7 +5931,7 @@ async def execute_get_technical_scan(
     sharia_only: bool = False,
     market: Optional[str] = None,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(_sync_get_technical_scan, preset, sharia_only, market)
+    return await _run_sync_tool(_sync_get_technical_scan, preset, sharia_only, market)
 
 
 # ---------------------------------------------------------------------------
@@ -6339,7 +6350,7 @@ async def execute_get_accumulation_stocks(
     sharia_only: bool = False,
     market: Optional[str] = None,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(_sync_get_accumulation_stocks, sharia_only, market)
+    return await _run_sync_tool(_sync_get_accumulation_stocks, sharia_only, market)
 
 
 # ---------------------------------------------------------------------------
@@ -6625,7 +6636,7 @@ async def execute_get_news(
     symbols: Optional[List[str]] = None,
     market: Optional[str] = None,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(_sync_get_news, symbols, market)
+    return await _run_sync_tool(_sync_get_news, symbols, market)
 
 
 # ---------------------------------------------------------------------------
@@ -6725,7 +6736,7 @@ def _sync_get_comparison(symbols: List[str]) -> Dict[str, Any]:
 
 
 async def execute_get_comparison(symbols: List[str]) -> Dict[str, Any]:
-    return await asyncio.to_thread(_sync_get_comparison, symbols)
+    return await _run_sync_tool(_sync_get_comparison, symbols)
 
 
 # ---------------------------------------------------------------------------
@@ -7065,7 +7076,7 @@ async def execute_get_fair_value(
     limit: int = 10,
     market: Optional[str] = None,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(_sync_get_fair_value, symbols, mode, sharia_only, limit, market)
+    return await _run_sync_tool(_sync_get_fair_value, symbols, mode, sharia_only, limit, market)
 
 
 # ---------------------------------------------------------------------------
@@ -7235,7 +7246,7 @@ async def execute_get_dividends(
     limit: int = 15,
     market: Optional[str] = None,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(_sync_get_dividends, symbols, upcoming_only, limit, market)
+    return await _run_sync_tool(_sync_get_dividends, symbols, upcoming_only, limit, market)
 
 
 # ---------------------------------------------------------------------------
@@ -7456,7 +7467,7 @@ async def execute_get_sharia_cleanser(
     purification_rate_pct: Optional[float] = None,
     market: Optional[str] = None,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run_sync_tool(
         _sync_get_sharia_cleanser, symbol, shares_count, coupon_per_share, purification_rate_pct, market
     )
 
@@ -7524,9 +7535,7 @@ def _sync_calculate_position(
             }
 
         fee_rate = market_fee_rate(sym_mkt)
-        # Reserve fees so purchases + fees never exceed the cash budget.
-        net_budget = float(cash) / (1.0 + fee_rate)
-        sizing = calculate_position_size(net_budget, fx_rate, 100.0, currency)
+        sizing = calculate_position_size(cash, fx_rate, 100.0, currency, fee_rate=fee_rate)
         if not sizing.ok:
             return {
                 "status": "error",
@@ -7536,9 +7545,10 @@ def _sync_calculate_position(
                 "message": sizing.error,
             }
         shares = int(sizing.value or 0)
-        gross = round(shares * fx_rate, 2)
-        fees = round(gross * fee_rate, 2)
-        total = round(gross + fees, 2)
+        gross = sizing.details["total_value"]
+        fees = sizing.details["estimated_fees"]
+        total = sizing.details["total_cost"]
+        remaining = sizing.details["remaining_cash"]
         return {
             "status": "success",
             "mode": "position_sizing",
@@ -7546,17 +7556,17 @@ def _sync_calculate_position(
             "market": ui_mkt,
             "exchange": sym_mkt,
             "currency": currency,
-            "cash_available": round(float(cash), 2),
+            "cash_available": sizing.details["cash_available"],
             "price": round(fx_rate, 4),
             "fee_rate_pct": round(fee_rate * 100, 3),
             "quantity": shares,
             "gross_value": gross,
             "estimated_fees": fees,
             "total_cost": total,
-            "remaining_cash": round(float(cash) - total, 2),
+            "remaining_cash": remaining,
             "message": (
                 f"لشراء {shares} سهم بسعر {fx_rate} {currency}: القيمة {gross} {currency} + عمولة "
-                f"{fees} {currency} = {total} {currency}، ويتبقى {round(float(cash) - total, 2)} {currency}."
+                f"{fees} {currency} = {total} {currency}، ويتبقى {remaining} {currency}."
             ),
             "source": "deterministic_engine",
         }
@@ -7786,7 +7796,7 @@ async def execute_calculate_position(
     equity: Optional[float] = None,
     cash_target_pct: Optional[float] = None,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run_sync_tool(
         _sync_calculate_position, symbol, quantity, entry_price, total_cost, dca_budget, user_id, cash, price, target_price, stop_price, equity, cash_target_pct
     )
 
@@ -7973,7 +7983,7 @@ async def execute_get_price_traps(
     symbol: Optional[str] = None,
     limit: int = 8,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(_sync_get_price_traps, market, symbol, limit)
+    return await _run_sync_tool(_sync_get_price_traps, market, symbol, limit)
 
 
 # ---------------------------------------------------------------------------
@@ -8231,7 +8241,7 @@ async def execute_calculate_corporate_action(
     market: Optional[str] = None,
     user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run_sync_tool(
         _sync_calculate_corporate_action,
         action_type,
         symbol,
@@ -8254,7 +8264,7 @@ async def execute_get_disclosures(
     limit: int = 10,
     market: Optional[str] = None,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(_sync_get_disclosures, symbol, disclosure_type, limit, market)
+    return await _run_sync_tool(_sync_get_disclosures, symbol, disclosure_type, limit, market)
 
 
 def _resolve_stock_display_name(clean_sym: str, sym_mkt: str) -> str:
@@ -10279,7 +10289,7 @@ async def execute_manage_portfolio(
     portfolio_mutation_authorized: bool = False,
 ) -> Dict[str, Any]:
     effective_tg_id = telegram_user_id if telegram_user_id is not None else _TG_PORTFOLIO_CTX.get()
-    return await asyncio.to_thread(
+    return await _run_sync_tool(
         _sync_manage_portfolio,
         user_id,
         operation,
@@ -11053,7 +11063,7 @@ async def execute_optimize_portfolio(
     capital_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     effective_tg_id = telegram_user_id if telegram_user_id is not None else _TG_PORTFOLIO_CTX.get()
-    result = await asyncio.to_thread(
+    result = await _run_sync_tool(
         _sync_optimize_portfolio,
         user_id,
         symbols,
@@ -11426,7 +11436,7 @@ async def execute_manage_automations(
     automation_id: Optional[str] = None,
     is_active: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run_sync_tool(
         _sync_manage_automations,
         user_id,
         operation,
@@ -11760,7 +11770,7 @@ async def execute_manage_user_preferences(
     rule: Optional[str] = None,
     rules: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(
+    return await _run_sync_tool(
         _sync_manage_user_preferences,
         user_id,
         operation,
@@ -12102,10 +12112,10 @@ async def dispatch_tool(
             )
 
         elif tool_name == "get_price_history":
-            result = await asyncio.to_thread(_sync_get_price_history, {**arguments, "market": arguments.get("market") or eff_default_mkt})
+            result = await _run_sync_tool(_sync_get_price_history, {**arguments, "market": arguments.get("market") or eff_default_mkt})
 
         elif tool_name == "get_market_sma_screen":
-            result = await asyncio.to_thread(_sync_market_sma_screen, {**arguments, "market": arguments.get("market") or eff_default_mkt})
+            result = await _run_sync_tool(_sync_market_sma_screen, {**arguments, "market": arguments.get("market") or eff_default_mkt})
 
         elif tool_name == "get_stock":
             symbols = arguments.get("symbols") or ([arguments["symbol"]] if "symbol" in arguments else [])
@@ -12296,7 +12306,7 @@ async def dispatch_tool(
 
         elif tool_name == "manage_goal":
             from api.agentic_chat.goals import manage_goal
-            result = await asyncio.to_thread(
+            result = await _run_sync_tool(
                 manage_goal, _get_sb(), user_id, arguments.get("operation", "list"),
                 goal_id=arguments.get("goal_id"), kind=arguments.get("kind"),
                 title=arguments.get("title"), target=arguments.get("target"),

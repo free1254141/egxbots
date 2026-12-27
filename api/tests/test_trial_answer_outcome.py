@@ -69,7 +69,7 @@ def local(monkeypatch):
         return None
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "not-a-real-key")
-    monkeypatch.setattr(pipeline.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(pipeline.anyio, "sleep", _no_sleep)
     monkeypatch.setattr(pipeline.httpx, "AsyncClient", _Client)
     monkeypatch.setattr(pipeline, "_review_tool_free_draft", _review)
     monkeypatch.setattr(pipeline, "get_vip_analysis_cache", lambda *_args, **_kw: None)

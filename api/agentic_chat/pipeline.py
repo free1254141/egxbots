@@ -17,6 +17,7 @@ import re
 import time
 from datetime import datetime, timedelta
 from typing import AsyncGenerator, Dict, Any, List, Optional, Sequence, Tuple
+import anyio
 import httpx
 import pytz
 
@@ -90,6 +91,26 @@ from api.agentic_chat.analysis_cache import (
 )
 
 logger = logging.getLogger("agentic_chat")
+
+
+async def _gather_tool_results(*calls) -> List[Any]:
+    """Return ordered tool results, isolating per-tool failures but not cancellation."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        results = [None] * len(calls)
+
+        async def collect(index, call):
+            try:
+                results[index] = await call
+            except Exception as exc:
+                results[index] = exc
+
+        async with anyio.create_task_group() as group:
+            for index, call in enumerate(calls):
+                group.start_soon(collect, index, call)
+        return results
+    return await asyncio.gather(*calls, return_exceptions=True)
 
 
 async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, str],
@@ -2810,7 +2831,7 @@ async def _run_agentic_chat_stream_impl(
     if user_id and not is_group_context and re.search(r"محفظ|هدف|خط[ةط]|portfolio|goal|plan", message, re.IGNORECASE):
         try:
             from api.agentic_chat.tools_execution import _get_sb
-            goal_rows = await asyncio.to_thread(
+            goal_rows = await anyio.to_thread.run_sync(
                 lambda: (_get_sb().from_("user_goals")
                          .select("id,kind,title,target,deadline,status")
                          .eq("user_id", user_id).eq("status", "active")
@@ -2991,7 +3012,7 @@ async def _run_agentic_chat_stream_impl(
         for i in range(0, len(words), 4):
             chunk = " ".join(words[i : i + 4]) + " "
             yield f"data: {json.dumps({'type': 'token', 'token': chunk}, ensure_ascii=False)}\n\n"
-            await asyncio.sleep(0.015)
+            await anyio.sleep(0.015)
 
         total_lat = int((time.time() - start_time) * 1000)
         done_ev = {
@@ -3273,12 +3294,11 @@ async def _run_agentic_chat_stream_impl(
         fast_tool_names = [t_name for t_name, _ in fast_tool_specs]
         yield f"data: {json.dumps({'type': 'status', 'status': 'executing_tools', 'step_id': 'fetch_data', 'message': _build_tools_stage_label(fast_tool_names)}, ensure_ascii=False)}\n\n"
         t_tools_start = time.time()
-        fast_results = await asyncio.gather(
+        fast_results = await _gather_tool_results(
             *[
                 dispatch_tool(t_name, t_args, user_id=user_id, user_prompt=message, default_market=effective_market)
                 for t_name, t_args in fast_tool_specs
             ],
-            return_exceptions=True,
         )
         t_tools = time.time() - t_tools_start
         usage_acc["tool_ms"] = int(usage_acc.get("tool_ms") or 0) + int(t_tools * 1000)
@@ -3409,12 +3429,11 @@ async def _run_agentic_chat_stream_impl(
         preset_tool_names = [t_name for t_name, _ in preset_tool_specs]
         yield f"data: {json.dumps({'type': 'status', 'status': 'executing_tools', 'step_id': 'fetch_data', 'message': _build_tools_stage_label(preset_tool_names)}, ensure_ascii=False)}\n\n"
         t_tools_start = time.time()
-        preset_results = await asyncio.gather(
+        preset_results = await _gather_tool_results(
             *[
                 dispatch_tool(t_name, t_args, user_id=user_id, user_prompt=message, default_market=effective_market)
                 for t_name, t_args in preset_tool_specs
             ],
-            return_exceptions=True,
         )
         t_tools = time.time() - t_tools_start
         usage_acc["tool_ms"] = int(usage_acc.get("tool_ms") or 0) + int(t_tools * 1000)
@@ -3550,13 +3569,13 @@ async def _run_agentic_chat_stream_impl(
                             break
                         if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
                             logger.warning(f"[agentic_chat] DeepSeek HTTP {resp.status_code}, retrying in 1.5s...")
-                            await asyncio.sleep(1.5)
+                            await anyio.sleep(1.5)
                             continue
                         break
                     except (httpx.TimeoutException, httpx.NetworkError) as net_err:
                         if attempt == 0:
                             logger.warning(f"[agentic_chat] DeepSeek network glitch {net_err}, retrying in 1.5s...")
-                            await asyncio.sleep(1.5)
+                            await anyio.sleep(1.5)
                             continue
                         raise
 
@@ -3753,7 +3772,7 @@ async def _run_agentic_chat_stream_impl(
                         for i in range(0, len(words), chunk_size):
                             chunk = " ".join(words[i:i+chunk_size]) + " "
                             yield f"data: {json.dumps({'type': 'token', 'token': chunk}, ensure_ascii=False)}\n\n"
-                            await asyncio.sleep(0.015)
+                            await anyio.sleep(0.015)
                     break
 
                 # -------------------------------------------------------------------
@@ -4031,12 +4050,11 @@ async def _run_agentic_chat_stream_impl(
                             results_by_idx[idx] = exc
                     parallel_calls = pf_reads + other_calls
                     if parallel_calls:
-                        par_res = await asyncio.gather(
+                        par_res = await _gather_tool_results(
                             *[
                                 dispatch_tool(fn_name, fn_args, user_id=user_id, user_prompt=message, default_market=tool_default_mkt)
                                 for _, fn_name, fn_args in parallel_calls
                             ],
-                            return_exceptions=True,
                         )
                         for (idx, _, _), res_item in zip(parallel_calls, par_res):
                             results_by_idx[idx] = res_item
@@ -4065,7 +4083,7 @@ async def _run_agentic_chat_stream_impl(
                         except Exception as exc:
                             results_by_idx[idx] = exc
                     if remaining_calls:
-                        unique_results = await asyncio.gather(
+                        unique_results = await _gather_tool_results(
                             *[
                                 dispatch_tool(
                                     fn_name,
@@ -4076,7 +4094,6 @@ async def _run_agentic_chat_stream_impl(
                                 )
                                 for _, fn_name, fn_args in remaining_calls
                             ],
-                            return_exceptions=True,
                         )
                         for (idx, _, _), r in zip(remaining_calls, unique_results):
                             results_by_idx[idx] = r
@@ -4106,7 +4123,7 @@ async def _run_agentic_chat_stream_impl(
                     try:
                         from api.agentic_chat.goals import evaluate_user_goals
                         from api.agentic_chat.tools_execution import _get_sb
-                        goal_evaluations = await asyncio.to_thread(
+                        goal_evaluations = await anyio.to_thread.run_sync(
                             evaluate_user_goals, _get_sb(), user_id
                         )
                         if goal_evaluations:
@@ -4417,7 +4434,7 @@ async def _run_agentic_chat_stream_impl(
                         )
                         if synth_attempt == 1:
                             break
-                    await asyncio.sleep(0.5)
+                    await anyio.sleep(0.5)
 
                 if synth_resp is not None and synth_resp.status_code == 200:
                     synth_json = synth_resp.json()
@@ -4449,7 +4466,7 @@ async def _run_agentic_chat_stream_impl(
                             if dsml_extra_calls:
                                 logger.warning(f"[agentic_chat] Synthesis emitted DSML fallback ({len(dsml_extra_calls)} calls); executing cleanly")
                                 extra_default_mkt = effective_market if not is_cross_market else ui_exch
-                                extra_results = await asyncio.gather(
+                                extra_results = await _gather_tool_results(
                                     *[
                                         dispatch_tool(
                                             tc.get("function", {}).get("name", ""),
@@ -4460,7 +4477,6 @@ async def _run_agentic_chat_stream_impl(
                                         )
                                         for tc in dsml_extra_calls
                                     ],
-                                    return_exceptions=True,
                                 )
                                 for result_idx, (tc, result) in enumerate(zip(dsml_extra_calls, extra_results)):
                                     fn = tc.get("function", {}) if isinstance(tc, dict) else {}
@@ -4583,7 +4599,7 @@ async def _run_agentic_chat_stream_impl(
                             for i in range(0, len(words), chunk_size):
                                 chunk = " ".join(words[i : i + chunk_size]) + " "
                                 yield f"data: {json.dumps({'type': 'token', 'token': chunk}, ensure_ascii=False)}\n\n"
-                                await asyncio.sleep(sleep_sec)
+                                await anyio.sleep(sleep_sec)
                 else:
                     status_info = f"HTTP {synth_resp.status_code}" if synth_resp is not None else str(last_synth_err)
                     logger.error(f"[agentic_chat] Synthesis error: {status_info}")

@@ -146,7 +146,7 @@ def _stream(monkeypatch, message, replies, results, history=None, telegram_user_
     monkeypatch.setattr(pipeline.httpx, "AsyncClient", Client)
     monkeypatch.setattr(pipeline, "get_vip_analysis_cache", lambda *_a, **_kw: None)
     monkeypatch.setattr(pipeline, "set_vip_analysis_cache", lambda **kw: writes.append(kw))
-    monkeypatch.setattr(pipeline.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(pipeline.anyio, "sleep", no_sleep)
 
     async def run():
         return [json.loads(line[6:]) async for line in pipeline.run_agentic_chat_stream(
