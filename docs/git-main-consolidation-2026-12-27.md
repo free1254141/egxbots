@@ -37,3 +37,13 @@ Backup: `E:/stokscan_backups/main-consolidation-20261227-021033/` (all-refs.bund
 - Continuation runner regression passed with synthetic verified quote/result shapes and no real recommendation generation.
 - Random production follow-up questions and exact responses are in chat-followup-random-live-2026-12-27.md.
 - Runtime SQLite and pytest work directories are ignored; source files remain tracked.
+
+## Completed publication
+
+- Consolidated source commit d3bcb0c3 and historical topic ancestry merge 43d8f9fa are published. Git identity hook deletion handling is recorded in 27ec82b0.
+- Deleted twelve GitHub topic branches and three local topic branches after preserving all tip commits in main ancestry. The only local and GitHub branch is main.
+- The primary project working tree was clean and HEAD equaled origin/main before this documentation update; this documentation update is published and the equality check is repeated afterwards.
+- Production web build completed successfully, including all 872 prerendered pages.
+- Full chat gate passed 488 tests. Scanner selection passed 57 tests. Updated source/inventory fixtures and the continuation runner were verified. Gulf SEO passed four tests; changed-source Python compilation passed sixty files.
+- HF consolidated backend revision 1aec3ef23abb367bdfa2f860454f2cb2cffd98fd is RUNNING, health 200. Forty-three backend Python files from the manifest were synchronized. The final production top-three/table retest passed twice.
+- Exact questions, initial responses and post-fix production responses are in chat-followup-random-live-2026-12-27.md.
