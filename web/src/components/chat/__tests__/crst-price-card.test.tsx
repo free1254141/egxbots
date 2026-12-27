@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { FormattedChatMessage } from "../FormattedChatMessage";
 
@@ -58,9 +58,12 @@ describe("Stock Card Live Price Unification Tests", () => {
 
         render(<FormattedChatMessage role="assistant" content={text} />);
 
-        // 242.80 should be present in both the header and the StockCard (at least 2 occurrences)
-        const priceElements = screen.getAllByText("242.80");
-        expect(priceElements.length).toBeGreaterThanOrEqual(2);
+        // Header retains the complete price/currency and card shows the same live price.
+        expect(screen.getByText("242.80 ج.م", { selector: "bdi" })).toBeInTheDocument();
+        const aalrCard = screen.getByText("#AALR").closest("div.group");
+        expect(aalrCard).not.toBeNull();
+        expect(within(aalrCard as HTMLElement).getByText("242.80")).toBeInTheDocument();
+        expect(within(aalrCard as HTMLElement).queryByText("243.39")).not.toBeInTheDocument();
 
         // Change should be -0.24% on the card
         const changeElements = screen.getAllByText(/-0.24%/);

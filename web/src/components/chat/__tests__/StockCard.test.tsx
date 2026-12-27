@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import React from "react";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import StockCard from "../StockCard";
 import { FormattedChatMessage } from "../FormattedChatMessage";
 
@@ -265,7 +265,10 @@ describe("StockCard Component", () => {
 
         expect(screen.getByText("#ATQA")).toBeTruthy();
         expect(screen.getAllByText("9.05").length).toBeGreaterThan(0);
-        expect(screen.getByText("+0.56%")).toBeTruthy();
+        const atqaCard = screen.getByText("#ATQA").closest("div.group");
+        expect(atqaCard).not.toBeNull();
+        expect(within(atqaCard as HTMLElement).getByText("+0.56%")).toBeTruthy();
+        expect(screen.getAllByText("+0.56%").length).toBeGreaterThanOrEqual(2);
         expect(screen.getAllByText(/تجميع قوي/).length).toBeGreaterThan(0);
         expect(screen.getByText(/EMA 50:/)).toBeTruthy();
     });
@@ -407,7 +410,10 @@ describe("StockCard Component", () => {
         expect(screen.getByText("#ABUK")).toBeTruthy();
         expect(screen.getByText("42.3")).toBeTruthy();
         expect(screen.queryByText("14.0")).toBeNull();
-        expect(screen.getByText(/0\.19x/)).toBeTruthy();
+        const abukCard = screen.getByText("#ABUK").closest("div.group");
+        expect(abukCard).not.toBeNull();
+        expect(within(abukCard as HTMLElement).getByText(/0\.19x/)).toBeTruthy();
+        expect(screen.getAllByText(/0\.19x/).length).toBeGreaterThanOrEqual(2);
         expect(screen.getByText("7.9 : 1")).toBeTruthy();
         expect(screen.getByText("R:R (حالي) 1:7.9")).toBeTruthy();
         expect(screen.queryByText("22.1 : 1")).toBeNull();

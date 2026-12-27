@@ -979,12 +979,12 @@ export function ComparisonMirrorCard({ stocks }: { stocks: CompareStockInput[] }
 
     return (
         <div
-            className="my-2.5 rounded-2xl border border-zinc-200 dark:border-white/15 bg-zinc-50 dark:bg-zinc-900/70 p-3 space-y-2.5 text-right"
+            className="my-2.5 rounded-2xl border border-zinc-200 dark:border-white/15 bg-zinc-50 dark:bg-zinc-900/70 p-3 space-y-2.5 text-right min-w-0 max-w-full"
             dir="rtl"
             data-testid="comparison-mirror-card"
         >
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-1.5 font-black">
+                <div className="flex flex-wrap items-center gap-1.5 font-black min-w-0">
                     <BarChart3 className="w-4 h-4 text-amber-500 shrink-0" />
                     <span>مقارنة بصرية سريعة:</span>
                     <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 font-mono">{a.symbol}</span>
@@ -1026,14 +1026,14 @@ export function ComparisonMirrorCard({ stocks }: { stocks: CompareStockInput[] }
                     const bPct = m.bVal !== undefined ? Math.min(100, Math.max(6, (m.bVal / m.max) * 100)) : 0;
                     return (
                         <div key={m.label} className="space-y-1">
-                            <div className="flex items-center justify-between text-zinc-600 dark:text-zinc-300 font-semibold">
+                            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 text-zinc-600 dark:text-zinc-300 font-semibold min-w-0">
                                 <span>{m.label}</span>
-                                <span dir="ltr" className="font-mono text-[10.5px]">
-                                    <strong className="text-sky-600 dark:text-sky-400">
+                                <span dir="ltr" className="flex flex-wrap gap-x-1.5 items-baseline font-mono text-[11px] max-w-full self-end sm:self-auto">
+                                    <strong className="text-sky-600 dark:text-sky-400 whitespace-nowrap">
                                         {m.aVal !== undefined ? m.fmt(m.aVal) : "—"} {a.symbol}
                                     </strong>
                                     {" vs "}
-                                    <strong className="text-emerald-600 dark:text-emerald-400">
+                                    <strong className="text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
                                         {b.symbol} {m.bVal !== undefined ? m.fmt(m.bVal) : "—"}
                                     </strong>
                                 </span>

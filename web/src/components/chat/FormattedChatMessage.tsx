@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { chatLineDirection, splitChatInlineText } from "./chat-inline-text";
 import { parseMarkdownTable, exportTableToExcel } from "@/lib/excelExport";
 import { FileSpreadsheet, Download, Check, Sparkles, Copy, Share2, Clock, Zap, Briefcase, Loader2, Crown, Lock, AlertCircle, Volume2, VolumeX, FileText, Star, Send } from "lucide-react";
 import { toast } from "sonner";
@@ -1178,7 +1179,7 @@ function renderTableCell(cellText: string) {
     const isNegative = /^[-−–]\s*\d/.test(clean) || /\(\s*[-−–]\s*\d/.test(clean) || clean.includes("🔴") || clean.includes("خسارة");
     if (isNegative) {
         return (
-            <span className="inline-flex items-center font-mono font-bold text-[11px] sm:text-xs text-rose-600 dark:text-rose-400 bg-rose-500/10 dark:bg-rose-500/15 px-1.5 py-0.5 rounded dir-ltr tabular-nums">
+            <span dir={/^\(?\s*[+−–-]\s*\d/.test(clean) ? "ltr" : "auto"} className="inline-flex items-center font-mono font-bold text-[11px] sm:text-xs text-rose-600 dark:text-rose-400 bg-rose-500/10 dark:bg-rose-500/15 px-1.5 py-0.5 rounded dir-ltr tabular-nums">
                 {clean}
             </span>
         );
@@ -1188,7 +1189,7 @@ function renderTableCell(cellText: string) {
     const isPositive = /^\+\s*\d/.test(clean) || /\(\s*\+\s*\d/.test(clean) || clean.includes("🟢") || clean.includes("ربح");
     if (isPositive) {
         return (
-            <span className="inline-flex items-center font-mono font-bold text-[11px] sm:text-xs text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 dark:bg-emerald-500/15 px-1.5 py-0.5 rounded dir-ltr tabular-nums">
+            <span dir={/^\(?\s*[+−–-]\s*\d/.test(clean) ? "ltr" : "auto"} className="inline-flex items-center font-mono font-bold text-[11px] sm:text-xs text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 dark:bg-emerald-500/15 px-1.5 py-0.5 rounded dir-ltr tabular-nums">
                 {clean}
             </span>
         );
@@ -1198,9 +1199,9 @@ function renderTableCell(cellText: string) {
     const isPureNumber = /^[\d,]+(?:\.\d+)?(?:\s*(?:ج\.م|EGP|جنيه|%|٪))?$/.test(clean);
     if (isPureNumber) {
         return (
-            <span className="font-mono text-[11px] sm:text-xs tabular-nums text-zinc-900 dark:text-zinc-100 font-semibold dir-ltr">
+            <bdi dir="ltr" className="font-mono text-[11px] sm:text-xs tabular-nums text-zinc-900 dark:text-zinc-100 font-semibold">
                 {clean}
-            </span>
+            </bdi>
         );
     }
 
@@ -1736,7 +1737,7 @@ function FormattedChatMessageInner({
                 const HeadingTag = `h${headingLevel}` as "h1" | "h2" | "h3" | "h4";
                 
                 return (
-                    <HeadingTag key={idx} className={headingClass} dir="rtl">
+                    <HeadingTag key={idx} className={headingClass} dir={chatLineDirection(headingContent)}>
                         {headingContent.split(/(\*\*.*?\*\*)/g).map((boldPart, bpIdx) => {
                             const isBold = boldPart.startsWith("**") && boldPart.endsWith("**");
                             const cleanBold = isBold ? boldPart.substring(2, boldPart.length - 2) : boldPart;
@@ -1751,7 +1752,8 @@ function FormattedChatMessageInner({
 
             // Bullet check
             const isBullet = trimmedLine.startsWith("- ") || trimmedLine.startsWith("* ") || trimmedLine.startsWith("• ") || trimmedLine.startsWith("•");
-            let lineContent = line;
+            const numberedMarker = trimmedLine.match(/^(\d{1,3}|[٠-٩]{1,3})([.)])\s+/);
+            let lineContent = numberedMarker ? trimmedLine.slice(numberedMarker[0].length) : line;
             if (isBullet) {
                 if (trimmedLine.startsWith("- ") || trimmedLine.startsWith("* ") || trimmedLine.startsWith("• ")) {
                     lineContent = trimmedLine.substring(2);
@@ -1906,36 +1908,22 @@ function FormattedChatMessageInner({
                         const isBold = part.startsWith("**") && part.endsWith("**");
                         const cleanPart = isBold ? part.substring(2, part.length - 2) : part;
 
-                        const subParts = cleanPart.split(/(\d+(?:[,.]\d+)*|\b[A-Z0-9_]{2,10}\b|\$\d+(?:[,.]\d+)*)/g);
-                        const renderedSubParts = subParts.map((sub, sIdx) => {
-                            const upper = sub.toUpperCase();
-                            const isStockSymbol = KNOWN_STOCK_SYMBOLS.has(upper) || /^EGX:\w+/i.test(sub);
-                            const isNumericCurrency = /^(\d+(?:[,.]\d+)*|\$\d+(?:[,.]\d+)*|EGP)$/.test(sub);
-
-                            if (isStockSymbol) {
-                                return (
-                                    <span 
-                                        key={sIdx} 
-                                        dir="ltr" 
-                                        className="inline-block px-1.5 py-0.5 font-mono font-bold text-amber-700 dark:text-amber-300 bg-amber-500/10 dark:bg-black border border-amber-500/20 dark:border-white/30 rounded text-[11px] sm:text-xs mx-0.5"
-                                        style={{ unicodeBidi: "isolate" }}
-                                    >
-                                        {sub}
-                                    </span>
-                                );
-                            } else if (isNumericCurrency) {
-                                return (
-                                    <span 
-                                        key={sIdx} 
-                                        dir="ltr" 
-                                        className="inline-block px-1 py-0.5 font-mono font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 dark:bg-black dark:border dark:border-emerald-500/30 rounded text-[11px] sm:text-xs mx-0.5"
-                                        style={{ unicodeBidi: "isolate" }}
-                                    >
-                                        {sub}
-                                    </span>
-                                );
-                            }
-                            return sub;
+                        // Isolate a complete quoted value, not individual digits. Bidi
+                        // boundaries must keep the sign, unit, parentheses and ticker together.
+                        const renderedSubParts = splitChatInlineText(cleanPart).map((part, sIdx) => {
+                            if (part.kind === "text") return part.text;
+                            const isStockSymbol = part.kind === "latin" && KNOWN_STOCK_SYMBOLS.has(part.text.toUpperCase());
+                            const financial = part.kind === "number" || part.kind === "quote";
+                            return (
+                                <bdi
+                                    key={sIdx}
+                                    dir="ltr"
+                                    className={`[unicode-bidi:isolate] ${financial ? "tabular-nums font-medium" : ""} ${isStockSymbol ? "font-semibold text-amber-700 dark:text-amber-300" : ""}`}
+                                    style={part.text.length <= 24 ? { whiteSpace: "nowrap" } : undefined}
+                                >
+                                    {part.text}
+                                </bdi>
+                            );
                         });
 
                         if (isBold) {
@@ -1949,10 +1937,12 @@ function FormattedChatMessageInner({
             return (
                 <div 
                     key={idx} 
-                    className={`leading-relaxed text-xs sm:text-sm break-words overflow-wrap-anywhere my-1 dir-auto text-zinc-900 dark:text-zinc-100 ${isBullet ? 'flex items-start gap-2 pr-2' : ''} ${isTableLine ? 'font-mono text-[11px] bg-zinc-100/80 dark:bg-black dark:border dark:border-white/20 p-1 rounded overflow-x-auto' : ''}`}
+                    dir={chatLineDirection(lineContent)}
+                    className={`leading-relaxed text-sm [overflow-wrap:anywhere] my-2 text-start text-zinc-900 dark:text-zinc-100 ${isBullet || numberedMarker ? 'flex items-start gap-2' : ''} ${isTableLine ? 'font-mono text-[11px] bg-zinc-100/80 dark:bg-black dark:border dark:border-white/20 p-1 rounded overflow-x-auto' : ''}`}
                 >
-                    {isBullet && <span className="text-emerald-600 dark:text-emerald-400 font-bold mt-1">•</span>}
-                    <div className="flex-1 min-w-0 w-full">
+                    {isBullet && <span className="text-emerald-600 dark:text-emerald-400 font-bold shrink-0 mt-1">•</span>}
+                    {numberedMarker && <bdi dir="ltr" className="shrink-0 tabular-nums font-semibold text-amber-700 dark:text-amber-300">{numberedMarker[1]}{numberedMarker[2]}</bdi>}
+                    <div className="flex-1 min-w-0">
                         {parseTextSpans(lineContent)}
 
                         {isStreaming && isLastLine && (
@@ -1975,7 +1965,7 @@ function FormattedChatMessageInner({
         : ["قارن بـ COMI", "هل في تجميع مؤسسي؟", "شبه ده حصل امتى؟", "قد إيه بعيد عن الحد؟"];
 
     return (
-        <div className="space-y-3 w-full max-w-full min-w-0 text-right overflow-hidden" dir="rtl">
+        <div className="space-y-3 w-full max-w-full min-w-0 text-right" dir="rtl">
             {tables
                 .filter((table) => Array.isArray(table.headers) && table.headers.length > 0 && Array.isArray(table.rows) && table.rows.length > 0)
                 .map((table) => (
@@ -2030,7 +2020,7 @@ function FormattedChatMessageInner({
                         })
                         : [];
                     return (
-                        <div key={bIdx} className="space-y-1 break-words overflow-wrap-anywhere text-xs sm:text-sm leading-relaxed">
+                        <div key={bIdx} className="space-y-1 min-w-0 max-w-full [overflow-wrap:anywhere] text-xs sm:text-sm leading-relaxed">
                             {renderFormattedText(block.content, isLastBlock)}
                             {blockConcepts.map((c) => (
                                 <ConceptDiagramCard key={c} concept={c} />
