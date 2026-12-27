@@ -6,7 +6,7 @@ import time
 import traceback
 import warnings
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -174,6 +174,20 @@ class BotConfig:
 
     # Status
     status: str = "stopped"  # "running" | "stopped"
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "BotConfig":
+        """Build from a stored config dict, ignoring unknown/legacy keys.
+
+        Saved configs can carry keys from older versions (e.g. "model")
+        that are no longer dataclass fields; passing them through raised
+        TypeError and stopped every saved bot from loading.
+        """
+        known = {f.name for f in fields(cls)}
+        dropped = sorted(k for k in data if k not in known)
+        if dropped:
+            print(f"[BotConfig] Ignoring unknown config keys: {dropped}")
+        return cls(**{k: v for k, v in data.items() if k in known})
 
 
 def _read_env(
@@ -4702,7 +4716,7 @@ class BotManager:
                             if config_dict.get(config_key) is None:
                                 config_dict[config_key] = _read_env(env_key)
 
-                        cfg = BotConfig(**config_dict)
+                        cfg = BotConfig.from_dict(config_dict)
                         # Ensure user_id from row overrides if it exists
                         if "user_id" in row and row["user_id"]:
                             cfg.user_id = row["user_id"]

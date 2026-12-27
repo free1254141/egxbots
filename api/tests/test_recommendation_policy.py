@@ -197,7 +197,8 @@ def test_unadjusted_corporate_action_drop_is_blocked_instead_of_false_stop_hit()
         bars=bars,
         entry_date="2026-11-18",
         cursor="2026-11-18",
-        corporate_action_dates=["2026-11-19"],
+        corporate_action_dates=[{"effective_ex_date": "2026-11-19", "factor": 0.64,
+                                 "confirmed": True, "provenance": "official notice"}],
     )
     assert res["status"] == "open"
     assert res["rebased"] is True
@@ -253,7 +254,8 @@ def test_corporate_action_discontinuity_ineg_like_drop_and_valueerror_subclass()
             bars=bars,
             entry_date="2026-11-18",
             cursor="2026-11-18",
-            corporate_action_dates=["2026-11-19"],
+            corporate_action_dates=[{"effective_ex_date": "2026-11-19", "factor": 0.64,
+                                     "confirmed": True, "provenance": "official notice"}],
             rebase_corporate_actions=False,
         )
     assert exc_conf.value.confirmed is True
@@ -266,7 +268,8 @@ def test_corporate_action_discontinuity_ineg_like_drop_and_valueerror_subclass()
         bars=bars + [dict(date="2026-11-22", open=0.401, high=0.415, low=0.395, close=0.410, volume=150000)],
         entry_date="2026-11-18",
         cursor="2026-11-19",
-        corporate_action_dates=["2026-11-19"],
+        corporate_action_dates=[{"effective_ex_date": "2026-11-19", "factor": 0.64,
+                                 "confirmed": True, "provenance": "official notice"}],
     )
     assert replay["rebased"] is False
     assert replay["entry_price"] == 0.389
@@ -278,12 +281,14 @@ def test_confirmed_12pct_gap_down_rebases_when_confirmed_and_stops_when_unconfir
     # Entry at 100 on 2026-09-01, stop at 92; next bar opens at 88 (-12% gap)
     bars = [bar(2, opening=88, high=90, low=87, close=89)]
 
-    rebased = evaluate(bars, corporate_action_dates=["2026-08-03"])
+    # The effective session and documented factor must match the observed gap.
+    rebased = evaluate(bars, corporate_action_dates=[{"effective_ex_date": "2026-09-02",
+        "factor": 0.88, "confirmed": True, "provenance": "official notice"}])
     assert rebased["rebased"] is True
     assert rebased["status"] == "open"
-    assert rebased["entry_price"] == pytest.approx(89.0, abs=0.2)
-    assert rebased["target_price"] == pytest.approx(106.8, abs=0.2)
-    assert rebased["stop_loss"] == pytest.approx(80.1, abs=0.2)
+    assert rebased["entry_price"] == pytest.approx(88.0, abs=0.2)
+    assert rebased["target_price"] == pytest.approx(105.6, abs=0.2)
+    assert rebased["stop_loss"] == pytest.approx(79.2, abs=0.2)
 
     result = evaluate(bars)
     assert result["exit_reason"] == "stop_hit"
@@ -303,18 +308,19 @@ def test_normal_minus_9pct_bar_without_action_is_still_stop_hit():
     assert result["exit_price"] == 90
 
 
-def test_corporate_action_confirmed_window_edges():
+def test_corporate_action_requires_exact_day_verified_factor_and_provenance():
     from api.recommendation_policy import corporate_action_confirmed
 
-    # 2026-09-01 minus 120 days is 2026-05-04; minus 121 days is 2026-05-03
-    assert corporate_action_confirmed("2026-09-01", ["2026-05-03"]) is False
-    assert corporate_action_confirmed("2026-09-01", ["2026-05-04"]) is True
-    assert corporate_action_confirmed("2026-09-01", ["2026-09-02"]) is True
-    assert corporate_action_confirmed("2026-09-01", ["2026-09-03"]) is False
-    assert corporate_action_confirmed("2026-09-01", ["not-a-date", None]) is False
+    record = {"effective_ex_date": "2026-09-02", "factor": 0.88,
+              "confirmed": True, "provenance": "official notice"}
+    assert corporate_action_confirmed("2026-09-02", [record]) is True
+    assert corporate_action_confirmed("2026-09-01", [record]) is False
+    assert corporate_action_confirmed("2026-09-02", ["2026-09-02"]) is False
+    assert corporate_action_confirmed("2026-09-02", [{**record, "confirmed": False}]) is False
+    assert corporate_action_confirmed("2026-09-02", [{**record, "provenance": ""}]) is False
 
 
-def test_multiday_drift_before_confirmed_minus_15pct_action_rebases_and_same_day_cursor():
+def test_multiday_drift_before_confirmed_minus_15pct_action_rebases_on_unprocessed_day():
     from api.recommendation_policy import evaluate_bars, resolve_signal_reference
 
     # Entry at 100 on 2026-09-01, drifts +15% to 115 on 2026-09-02, then confirmed -15% action on 2026-09-03
@@ -329,8 +335,9 @@ def test_multiday_drift_before_confirmed_minus_15pct_action_rebases_and_same_day
         stop=92,
         bars=bars,
         entry_date="2026-09-01",
-        cursor="2026-09-03",
-        corporate_action_dates=["2026-09-03"],
+        cursor="2026-09-02",
+        corporate_action_dates=[{"effective_ex_date": "2026-09-03", "factor": 0.85,
+                                 "confirmed": True, "provenance": "official notice"}],
     )
     assert res["rebased"] is True
     assert res["entry_price"] == pytest.approx(85.0, abs=0.05)
@@ -347,7 +354,8 @@ def test_multiday_drift_before_confirmed_minus_15pct_action_rebases_and_same_day
         "2026-09-01",
         "2026-09-01",
         rebased=True,
-        corporate_action_dates=["2026-09-03"],
+        corporate_action_dates=[{"effective_ex_date": "2026-09-03", "factor": 0.85,
+                                 "confirmed": True, "provenance": "official notice"}],
     )
     assert ref["ok"] is True
     assert ref["reason"] == "verified_rebased_signal_reference"

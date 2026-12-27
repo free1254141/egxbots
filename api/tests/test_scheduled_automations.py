@@ -91,7 +91,7 @@ class TestScheduledAutomationsWorker(unittest.TestCase):
              patch.object(worker, "_resolve_user_telegram", return_value="123456"), \
              patch.object(worker, "_consume_user_quota", return_value=False), \
              patch.object(worker, "send_telegram_direct", return_value=True) as mock_tg, \
-             patch.object(worker, "_supabase_request", return_value=[{"id": fake_auto["id"]}]) as mock_db:
+             patch.object(worker, "_supabase_request", return_value=[{"id": fake_auto["id"], "user_id": fake_auto["user_id"], "is_active": True}]) as mock_db:
 
             res = worker.execute_single_automation(fake_auto)
             self.assertFalse(res["ok"])
@@ -173,7 +173,7 @@ class TestScheduledAutomationsWorker(unittest.TestCase):
             "scheduled_time": "10:00",
         }
         with patch.object(worker, "_is_user_pro", return_value=False), \
-             patch.object(worker, "_supabase_request", return_value=[{"id": fake_auto["id"]}]):
+             patch.object(worker, "_supabase_request", return_value=[{"id": fake_auto["id"], "user_id": fake_auto["user_id"], "is_active": True}]):
 
             res = worker.execute_single_automation(fake_auto)
             self.assertFalse(res["ok"])

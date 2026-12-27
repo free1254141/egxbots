@@ -81,7 +81,8 @@ def test_f1_unauthorized_pro_query_is_masked(client, monkeypatch):
         assert len(body["active_trades"]) == 1
         active = body["active_trades"][0]
         assert active["is_locked"] is True
-        assert active["symbol"] == "CO**"
+        # Recent active identifiers are fully masked; even a prefix is identifying data.
+        assert active["symbol"] == "**"
         assert active["entry_price"] is None
         assert "upgrade_cta" in body
 
@@ -154,6 +155,9 @@ def test_f3_telegram_failure_does_not_mark_sent(telegram_dependencies):
 
     mock_swings = {
         "as_of": session_date, "status": "ok", "phase": "close",
+        "session_complete": True,
+        "data_health": {"policy": engine.EGX_HISTORY_POLICY, "status": "verified",
+                        "close_evidence": "exact_verified_row_versions"},
         "active_trades": [
             {
                 "symbol": "TEST_STOCK", "signal_date": session_date,
@@ -285,7 +289,8 @@ def test_f8_empty_trades_kpis():
     kpis = compute_kpis_from_trades([])
     assert kpis["total_trades"] == 0
     assert kpis["win_rate_pct"] == 0.0
-    assert kpis["profit_factor"] == 0.0
+    # Profit factor has no defined denominator when there are no losing trades.
+    assert kpis["profit_factor"] is None
     assert kpis["total_return_pct"] == 0.0
 
 
@@ -345,7 +350,7 @@ def test_morning_phase_supported_and_isolated_from_midday(telegram_dependencies)
          patch.object(daily_recovery_state, "replace_checkpoint", side_effect=write), \
          patch("api.cache_invalidation.invalidate_cache_tags", return_value={"invalidated": []}), \
          patch("api.short_swings_daily._get_sent_cache_state", return_value={"sent_entries": {}, "sent_exits": {}}), \
-         patch("api.short_swings_daily.compute_short_swings", side_effect=lambda phase="close", **kwargs: {"as_of": session_date, "status": "ok", "phase": phase, "active_trades": [], "closed_trades": []}), \
+         patch("api.short_swings_daily.compute_short_swings", side_effect=lambda phase="close", **kwargs: {"as_of": session_date, "status": "ok", "phase": phase, "data_health": {"policy": engine.EGX_HISTORY_POLICY, "status": "verified"}, "active_trades": [], "closed_trades": []}), \
          patch("api.short_swings_daily._get_supabase_client", return_value=mock_sb), \
          patch("api.daily_bot_run._telegram_recommendation_writes_enabled", return_value=True):
         morning_res = run_daily_short_swings(trigger="scheduled", phase="morning")
@@ -363,24 +368,31 @@ def test_morning_phase_supported_and_isolated_from_midday(telegram_dependencies)
 # Regression Tests: Causal Day-0 Stop, Two-Tier Profit Lock & +13% Take Profit
 # =========================================================================
 def _build_uptrend_rows(symbol: str, start_end_date: str = "2026-10-05", periods: int = 90):
-    import pandas as pd
-    dates = pd.bdate_range(end=start_end_date, periods=periods)
+    import datetime as dt
+    from api.egx_trading_calendar import is_egx_session
+    dates = []
+    day = dt.date.fromisoformat(start_end_date)
+    while len(dates) < periods:
+        if is_egx_session(day):
+            dates.append(day)
+        day -= dt.timedelta(days=1)
+    dates.reverse()
     return [
         {
             "symbol": symbol,
             "exchange": "EGX",
-            "date": day.strftime("%Y-%m-%d"),
+            "date": day.isoformat(),
             "open": 100.0 + i * 0.5,
-            "high": 100.5 + i * 0.5,
-            "low": 99.5 + i * 0.5,
-            "close": 100.2 + i * 0.5,
+            "high": max(100.5 + i * 0.5, 100.2 + i * 0.5 + (0.2, 0.7, -0.3, 1.2)[i % 4] + 0.3),
+            "low": min(99.5 + i * 0.5, 100.2 + i * 0.5 + (0.2, 0.7, -0.3, 1.2)[i % 4] - 0.3),
+            "close": 100.2 + i * 0.5 + (0.2, 0.7, -0.3, 1.2)[i % 4],
             "volume": 100_000.0,
         }
         for i, day in enumerate(dates)
     ]
 
 
-def _run_offline_engine(monkeypatch, tmp_path, rows, now_iso="2026-10-12T16:00:00+02:00", confirmed_action_dates=None):
+def _run_offline_engine(monkeypatch, tmp_path, rows, now_iso="2026-10-12T16:00:00+02:00", confirmed_action_dates=None, published=False):
     import datetime as dt
     import pandas as pd
 
@@ -401,31 +413,61 @@ def _run_offline_engine(monkeypatch, tmp_path, rows, now_iso="2026-10-12T16:00:0
             timedelta=dt.timedelta,
         ),
     )
-    monkeypatch.setitem(sys.modules, "api.stock_ai", types.SimpleNamespace(_init_supabase=lambda: None, supabase=None))
+    session_date = parsed_now.date().isoformat()
+    close_stamp = parsed_now.replace(hour=15, minute=0).astimezone(dt.timezone.utc).isoformat()
+    for row in rows:
+        if row["date"] == session_date:
+            row["updated_at"] = close_stamp
+    verified_quotes = {row["symbol"]: close_stamp for row in rows if row["date"] == session_date}
+
+    # Exercise the normal archive + verified-tail + close-evidence flow, with
+    # both data sources supplied as deterministic in-memory fixtures.
+    monkeypatch.setitem(sys.modules, "api.stock_ai", types.SimpleNamespace(_init_supabase=lambda: None, supabase=object()))
     monkeypatch.setattr("api.hf_history_cache.load_history_snapshot", lambda _: pd.DataFrame(rows))
+    monkeypatch.setattr(engine, "_load_verified_egx_tail", lambda *_args, **_kwargs: (
+        pd.DataFrame(rows), {"policy": engine.EGX_HISTORY_POLICY, "status": "verified",
+                             "unique_rows": len(rows), "expected_rows": len(rows)}))
+    monkeypatch.setattr("api.corporate_actions_engine.load_price_adjusting_action_dates", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr("api.corporate_actions_engine.verify_symbol_corporate_action_live", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(engine, "load_stock_metadata", lambda: {})
-    monkeypatch.setattr(engine, "_load_published_signals", lambda _: [])
+    published_signals = []
+    if published:
+        symbol = rows[0]["symbol"]
+        published_signals = [{
+            "signal_id": f"{symbol}_2026-10-06",
+            "symbol": symbol,
+            "signal_date": "2026-10-06",
+            "reference_close": 151.0,
+            "trigger_type": "fixture breakout",
+            "publication_evidence": {"channel": "vip", "receipts": [{"message_id": 123}]},
+        }]
+    monkeypatch.setattr(engine, "_load_published_signals", lambda _: published_signals)
     monkeypatch.setattr(engine, "_persist_saved_snapshot", lambda *_: True)
     monkeypatch.setattr(engine, "CACHE_PATHS", [tmp_path / "ss_test_cache.json"])
-    return engine.compute_short_swings(phase="close", confirmed_action_dates=confirmed_action_dates)
+    return engine.compute_short_swings(
+        phase="close",
+        confirmed_action_dates=confirmed_action_dates,
+        verified_quotes=verified_quotes,
+        persist=False,
+    )
 
 
-def test_day0_negative_close_blocks_be_and_schedules_eod_stop(monkeypatch, tmp_path):
-    """Spiking +5% on Day 0 before closing below -4% must NOT arm fake stop_be; must exit at next open as stop_loss."""
+def test_day0_negative_close_blocks_be_and_exits_at_open_stop(monkeypatch, tmp_path):
+    """A Day-0 close below the initial stop exits at the next executable open without a fake profit lock."""
     assert "take_profit" in EXIT_REASON_LABELS
     rows = _build_uptrend_rows("REVX", start_end_date="2026-10-05", periods=90)
     # 2026-10-06: strong breakout bar triggering entry on 2026-10-07 open
     rows.append({"symbol": "REVX", "exchange": "EGX", "date": "2026-10-06", "open": 146.0, "high": 152.0, "low": 145.5, "close": 151.0, "volume": 280_000.0})
     # 2026-10-07 (Day 0): opens at 151.0, spikes +7% intraday (161.6), reverses and closes at 142.0 (below -4% initial stop ~145.18)
     rows.append({"symbol": "REVX", "exchange": "EGX", "date": "2026-10-07", "open": 151.0, "high": 161.6, "low": 141.5, "close": 142.0, "volume": 320_000.0})
-    # 2026-10-08 (Day 1): opens lower at 140.0 — pending Day-0 EOD stop closes cleanly at Open with stop_loss
-    rows.append({"symbol": "REVX", "exchange": "EGX", "date": "2026-10-08", "open": 140.0, "high": 143.0, "low": 139.0, "close": 141.0, "volume": 200_000.0})
+    # 2026-10-11 is a later session after the Oct 8-10 closure.
+    rows.append({"symbol": "REVX", "exchange": "EGX", "date": "2026-10-11", "open": 140.0, "high": 143.0, "low": 139.0, "close": 141.0, "volume": 200_000.0})
 
-    result = _run_offline_engine(monkeypatch, tmp_path, rows, now_iso="2026-10-08T16:00:00+02:00")
+    result = _run_offline_engine(monkeypatch, tmp_path, rows, now_iso="2026-10-11T16:00:00+02:00", published=True)
     revx_closed = [t for t in result["closed_trades"] if t["symbol"] == "REVX"]
     assert len(revx_closed) == 1
     assert revx_closed[0]["reason"] == "stop_loss"
-    assert revx_closed[0]["exit_date"] == "2026-10-08"
+    assert revx_closed[0]["exit_date"] == "2026-10-07"
 
 
 def test_two_tier_profit_lock_protects_9pct_gain_from_be_choke(monkeypatch, tmp_path):
@@ -435,10 +477,10 @@ def test_two_tier_profit_lock_protects_9pct_gain_from_be_choke(monkeypatch, tmp_
     rows.append({"symbol": "LOCKX", "exchange": "EGX", "date": "2026-10-06", "open": 146.0, "high": 152.0, "low": 145.5, "close": 151.0, "volume": 280_000.0})
     # 2026-10-07 (Day 0): opens at 151.0 (fill ~151.2265), rallies to 166.5 (+10.1% >= +9%) and closes strongly at 165.0
     rows.append({"symbol": "LOCKX", "exchange": "EGX", "date": "2026-10-07", "open": 151.0, "high": 166.5, "low": 150.5, "close": 165.0, "volume": 350_000.0})
-    # 2026-10-08 (Day 1): retraces intraday down to 154.0 (+1.8%), crossing the +4.0% Tier-2 lock (~157.28)
-    rows.append({"symbol": "LOCKX", "exchange": "EGX", "date": "2026-10-08", "open": 162.0, "high": 163.0, "low": 154.0, "close": 155.0, "volume": 220_000.0})
+    # 2026-10-11 (next EGX session): retraces through the +4.0% Tier-2 lock (~157.28).
+    rows.append({"symbol": "LOCKX", "exchange": "EGX", "date": "2026-10-11", "open": 162.0, "high": 163.0, "low": 154.0, "close": 155.0, "volume": 220_000.0})
 
-    result = _run_offline_engine(monkeypatch, tmp_path, rows, now_iso="2026-10-08T16:00:00+02:00")
+    result = _run_offline_engine(monkeypatch, tmp_path, rows, now_iso="2026-10-11T16:00:00+02:00", published=True)
     closed = [t for t in result["closed_trades"] if t["symbol"] == "LOCKX"]
     assert len(closed) == 1
     assert closed[0]["reason"] == "stop_be"
@@ -452,10 +494,10 @@ def test_causal_take_profit_exits_cleanly_at_13_pct(monkeypatch, tmp_path):
     rows.append({"symbol": "TPX", "exchange": "EGX", "date": "2026-10-06", "open": 146.0, "high": 152.0, "low": 145.5, "close": 151.0, "volume": 280_000.0})
     # 2026-10-07 (Day 0): quiet hold +3%
     rows.append({"symbol": "TPX", "exchange": "EGX", "date": "2026-10-07", "open": 151.0, "high": 156.0, "low": 150.0, "close": 155.0, "volume": 210_000.0})
-    # 2026-10-08 (Day 1): surges to 175.0 (+15.7% above entry ~151.23) -> fills target +13%
-    rows.append({"symbol": "TPX", "exchange": "EGX", "date": "2026-10-08", "open": 156.0, "high": 175.0, "low": 155.0, "close": 172.0, "volume": 380_000.0})
+    # 2026-10-11 (next EGX session): surges to 175.0 -> fills target +13%.
+    rows.append({"symbol": "TPX", "exchange": "EGX", "date": "2026-10-11", "open": 156.0, "high": 175.0, "low": 155.0, "close": 172.0, "volume": 380_000.0})
 
-    result = _run_offline_engine(monkeypatch, tmp_path, rows, now_iso="2026-10-08T16:00:00+02:00")
+    result = _run_offline_engine(monkeypatch, tmp_path, rows, now_iso="2026-10-11T16:00:00+02:00", published=True)
     closed = [t for t in result["closed_trades"] if t["symbol"] == "TPX"]
     assert len(closed) == 1
     assert closed[0]["reason"] == "take_profit"
@@ -499,16 +541,18 @@ def test_short_swings_rebases_open_position_when_confirmed_and_blocks_when_uncon
     rows.append({"symbol": "CAX1", "exchange": "EGX", "date": "2026-10-06", "open": 146.0, "high": 152.0, "low": 145.5, "close": 151.0, "volume": 280_000.0})
     # 2026-10-07 (Day 0): opens and holds normally -> position opened at ~151.23, last close 152.0
     rows.append({"symbol": "CAX1", "exchange": "EGX", "date": "2026-10-07", "open": 151.0, "high": 154.0, "low": 150.0, "close": 152.0, "volume": 220_000.0})
-    # 2026-10-08 (Day 1): -35.5% gap down from 152.0 -> open 95.0, close 98.0
-    rows.append({"symbol": "CAX1", "exchange": "EGX", "date": "2026-10-08", "open": 95.0, "high": 99.0, "low": 94.0, "close": 98.0, "volume": 350_000.0})
+    # 2026-10-11 (next EGX session): gap from 152.0 to 95.0/98.0, matching factor 0.625.
+    rows.append({"symbol": "CAX1", "exchange": "EGX", "date": "2026-10-11", "open": 95.0, "high": 99.0, "low": 94.0, "close": 98.0, "volume": 350_000.0})
 
     # Confirmed corporate action -> rebases and stays OPEN
     res_conf = _run_offline_engine(
         monkeypatch,
         tmp_path,
         rows,
-        now_iso="2026-10-08T16:00:00+02:00",
-        confirmed_action_dates={"CAX1": ["2026-10-08"]},
+        now_iso="2026-10-11T16:00:00+02:00",
+        confirmed_action_dates={"CAX1": [{"date": "2026-10-11", "factor": 0.625,
+                                           "confirmed": True, "provenance": "fixture:executed-action"}]},
+        published=True,
     )
     active = [t for t in res_conf["active_trades"] if t["symbol"] == "CAX1"]
     assert len(active) == 1
@@ -521,11 +565,15 @@ def test_short_swings_rebases_open_position_when_confirmed_and_blocks_when_uncon
         monkeypatch,
         tmp_path,
         rows,
-        now_iso="2026-10-08T16:00:00+02:00",
+        now_iso="2026-10-11T16:00:00+02:00",
         confirmed_action_dates={},
+        published=True,
     )
     assert [t for t in res_unconf["closed_trades"] if t["symbol"] == "CAX1"] == []
-    assert [t for t in res_unconf["active_trades"] if t["symbol"] == "CAX1"] == []
+    unconfirmed_active = [t for t in res_unconf["active_trades"] if t["symbol"] == "CAX1"]
+    assert len(unconfirmed_active) == 1
+    assert unconfirmed_active[0]["basis_review_pending"] is True
+    assert unconfirmed_active[0]["awaiting_executable_quote"] is True
     assert len(res_unconf.get("unconfirmed_discontinuities", [])) == 1
 
 
@@ -536,15 +584,17 @@ def test_short_swings_entry_day_corporate_action_gap_requires_confirmation(monke
     rows.append({"symbol": "CAX2", "exchange": "EGX", "date": "2026-10-06", "open": 146.0, "high": 152.0, "low": 145.5, "close": 151.0, "volume": 280_000.0})
     # 2026-10-07 (Entry Day): gap-down to 95.0 open, 98.0 close
     rows.append({"symbol": "CAX2", "exchange": "EGX", "date": "2026-10-07", "open": 95.0, "high": 99.0, "low": 94.0, "close": 98.0, "volume": 350_000.0})
-    # 2026-10-08: steady hold at 97.0 (above rebased stop ~91.2)
-    rows.append({"symbol": "CAX2", "exchange": "EGX", "date": "2026-10-08", "open": 98.0, "high": 99.0, "low": 96.0, "close": 97.0, "volume": 200_000.0})
+    # 2026-10-11: steady hold at 97.0 (above rebased stop ~91.2)
+    rows.append({"symbol": "CAX2", "exchange": "EGX", "date": "2026-10-11", "open": 98.0, "high": 99.0, "low": 96.0, "close": 97.0, "volume": 200_000.0})
 
     res_conf = _run_offline_engine(
         monkeypatch,
         tmp_path,
         rows,
-        now_iso="2026-10-08T16:00:00+02:00",
-        confirmed_action_dates={"CAX2": ["2026-10-07"]},
+        now_iso="2026-10-11T16:00:00+02:00",
+        confirmed_action_dates={"CAX2": [{"date": "2026-10-07", "factor": 95.0 / 151.0,
+                                           "confirmed": True, "provenance": "fixture:executed-action"}]},
+        published=True,
     )
     active = [t for t in res_conf["active_trades"] if t["symbol"] == "CAX2"]
     assert len(active) == 1
@@ -555,8 +605,9 @@ def test_short_swings_entry_day_corporate_action_gap_requires_confirmation(monke
         monkeypatch,
         tmp_path,
         rows,
-        now_iso="2026-10-08T16:00:00+02:00",
+        now_iso="2026-10-11T16:00:00+02:00",
         confirmed_action_dates={},
+        published=True,
     )
     assert [t for t in res_unconf["active_trades"] if t["symbol"] == "CAX2"] == []
     assert [t for t in res_unconf["closed_trades"] if t["symbol"] == "CAX2"] == []

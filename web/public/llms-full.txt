@@ -40,7 +40,7 @@ Product access and prices are described on the current pricing page.
 - Qatar Stocks (QSE): https://egxbots.com/markets/qatar
 - Gold & Silver (XAUUSD & XAGUSD): https://egxbots.com/markets/gold-silver
 - Egypt & Saudi Stocks Directory: https://egxbots.com/stocks
-- Saudi TASI Directory: https://egxbots.com/stocks?market=tasi
+- Saudi TASI Directory: https://egxbots.com/markets/saudi
 - Individual Stock Page: https://egxbots.com/stocks/{symbol}
 - Daily Report Archive: https://egxbots.com/reports
 - Dated Market Report: https://egxbots.com/reports/{YYYY-MM-DD}/market

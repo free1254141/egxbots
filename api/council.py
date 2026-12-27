@@ -9,7 +9,7 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-from api.model_utils import align_pandas_categories_to_booster, reset_booster_cats
+from api.model_utils import align_pandas_categories_to_booster
 
 # Get logger for uvicorn/fastapi visibility
 logger = logging.getLogger("uvicorn.error")
@@ -168,60 +168,45 @@ class TheCouncil:
         return df
 
     @staticmethod
+    def _align_loaded_meta_member(X: pd.DataFrame, model: Any) -> pd.DataFrame:
+        """Align raw features to this member's own training/PCA/category contract."""
+        pm = model.primary_model
+        booster = pm.booster
+        order = list(booster.feature_name())
+        transformer = getattr(pm, "pca_transformer", None)
+        pca_fields = list(getattr(transformer, "pca_features", None) or [])
+        generated = {f for f in order if pca_fields and f.startswith("PCA_Momentum_")}
+        required = list(dict.fromkeys(
+            [f for f in order if f not in generated] + pca_fields +
+            [f for f in model.meta_feature_names if f not in {"primary_prob", *generated}]
+        ))
+        cats = [f for f in order if f in set(getattr(model, "categorical_features", None) or [])]
+        trained_categories = getattr(booster, "pandas_categorical", None)
+        if trained_categories is not None and len(cats) != len(trained_categories):
+            raise ValueError("Council training categorical metadata incomplete")
+
+        out = X.copy()
+        for field in required:
+            if field not in out.columns:
+                out[field] = "Unknown" if field in cats else 0.0
+        out = out[required].copy()
+        for field in cats:
+            out[field] = out[field].astype("category")
+        # LightGBM and the PCA/meta wrappers own their feature ordering. Do
+        # not reset a cached booster's categories or fabricate numeric labels.
+        return align_pandas_categories_to_booster(out, cats, booster, cats)
+
+    @staticmethod
     def _predict_p1(model: Any, X: pd.DataFrame, *, strict: bool = False) -> np.ndarray:
-        """
-        Return class-1 probability for a model/artifact on aligned X.
-        """
-
-        def _coerce_X_numeric(df: pd.DataFrame) -> pd.DataFrame:
-            out = df.copy()
-            for col in out.columns:
-                try:
-                    if out[col].dtype.name == "category" or out[col].dtype == object:
-                        out[col] = (
-                            out[col].astype("category").cat.codes.astype("float32")
-                        )
-                    else:
-                        if not pd.api.types.is_numeric_dtype(out[col]):
-                            out[col] = pd.to_numeric(out[col], errors="coerce")
-                except Exception:
-                    out[col] = pd.to_numeric(out[col], errors="coerce")
-            out = out.replace([np.inf, -np.inf], np.nan).fillna(0)
-            return out
-
-        def _predict_raw(m: Any, df: pd.DataFrame) -> np.ndarray:
-            if hasattr(m, "predict_proba"):
-                probs = m.predict_proba(df)
-                return (
-                    probs[:, 1]
-                    if getattr(probs, "ndim", 1) == 2
-                    else np.asarray(probs).reshape(-1)
-                )
-            return np.asarray(m.predict(df)).astype(float)
-
-        try:
-            return _predict_raw(model, X)
-        except Exception as e:
-            msg = str(e)
-            if strict or "categorical_feature" not in msg or "do not match" not in msg:
-                raise
-
-            # Recovery path (best-effort): reset booster categorical state and retry on numeric-only frame.
-            try:
-                reset_booster_cats(model)
-                for attr in ["primary_model", "meta_model", "model"]:
-                    child = getattr(model, attr, None)
-                    if child is not None:
-                        reset_booster_cats(child)
-            except Exception:
-                pass
-
-            Xn = _coerce_X_numeric(X)
-            try:
-                return _predict_raw(model, Xn)
-            except Exception:
-                # Final fallback: zero votes instead of crashing the whole council.
-                return np.zeros(len(Xn), dtype=float)
+        """Return class-1 probability without mutating any shared trained model."""
+        if hasattr(model, "predict_proba"):
+            probs = model.predict_proba(X)
+            return (
+                probs[:, 1]
+                if getattr(probs, "ndim", 1) == 2
+                else np.asarray(probs).reshape(-1)
+            )
+        return np.asarray(model.predict(X)).astype(float)
 
     @staticmethod
     def _find_model_data(d: Any) -> Tuple[Optional[dict], Any]:
@@ -297,7 +282,11 @@ class TheCouncil:
 
         if strict and isinstance(model, dict) and model.get("kind") == "meta_labeling_system" and entry_kind != "meta":
             raise ValueError("Configured meta model reconstruction failed")
-        X_aligned = self._align_X_for_artifact(X, artifact_meta)
+        if (entry_kind == "predict_p1" and hasattr(compiled_obj, "meta_feature_names")
+                and hasattr(getattr(compiled_obj, "primary_model", None), "booster")):
+            X_aligned = self._align_loaded_meta_member(X, compiled_obj)
+        else:
+            X_aligned = self._align_X_for_artifact(X, artifact_meta)
 
         if entry_kind == "meta":
             return compiled_obj.predict_proba(X_aligned)[:, 1]

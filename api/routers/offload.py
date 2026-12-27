@@ -2049,9 +2049,10 @@ def _build_index_series(rows: List[Dict[str, Any]], default_source: str) -> List
 
 
 def _load_market_status_payload(market: str) -> Dict[str, Any]:
+    from api.egx_index_identity import normalize_egx_market_status
     found, cached = _MARKET_STATUS_CACHE.get(market)
     if found:
-        return cached
+        return normalize_egx_market_status(cached) if market == "egx" else cached
 
     def _fetch() -> Dict[str, Any]:
         sb = get_market_supabase(market)
@@ -2127,7 +2128,10 @@ def _load_market_status_payload(market: str) -> Dict[str, Any]:
             }
 
         cache_key = "market_status_Saudi Arabia" if market == "tasi" else "market_status_Egypt"
-        res = sb.table("market_cache").select("payload").eq("cache_key", cache_key).limit(1).execute()
+        query = sb.table("market_cache").select("payload").eq("cache_key", cache_key)
+        if market == "egx":
+            query = query.eq("country", "Egypt")
+        res = query.limit(1).execute()
         rows = getattr(res, "data", None) or []
         raw_payload = rows[0].get("payload") if rows else None
 
@@ -2170,7 +2174,7 @@ def _load_market_status_payload(market: str) -> Dict[str, Any]:
                         }
                         for r in reversed(usd_res)
                     ]
-            return safe_payload
+            return normalize_egx_market_status(safe_payload)
 
         cached_payload: Optional[Dict[str, Any]] = None
         if raw_payload:
@@ -2241,7 +2245,10 @@ async def api_market_status(request: Request):
         else {**_private_no_store_headers("daily-market-data"), "Vary": "Cookie, X-Egxbots-Market"}
     )
     try:
-        return JSONResponse(_load_market_status_payload(market), headers=headers)
+        payload = _load_market_status_payload(market)
+        if market == "egx" and not payload.get("available"):
+            headers = {**_private_no_store_headers("daily-market-data"), "Vary": "Cookie, X-Egxbots-Market"}
+        return JSONResponse(payload, headers=headers)
     except Exception as exc:
         print(f"[api/market/status] error: {exc}")
         return JSONResponse({"error": "Market status temporarily unavailable"}, status_code=503, headers=_private_no_store_headers())

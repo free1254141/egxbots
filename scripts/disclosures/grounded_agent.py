@@ -159,8 +159,12 @@ def full_trade_transition_matches(previous, current, document):
 def analyze_document(document, complete, related=()):
     """complete(messages, tools=None) returns an OpenAI-format assistant message."""
     digest = source_hash(document)
-    def review(reason):
-        return {"status": "needs_review", "reason": reason, "source_hash": digest, "facts": {}}
+    phase = "prepare"
+    def review(reason, diagnostic=None):
+        result = {"status": "needs_review", "reason": reason, "source_hash": digest, "facts": {}}
+        if diagnostic:
+            result["diagnostic_code"] = diagnostic
+        return result
     pages = {p["page"]: p["text"] for p in document.get("pages", [])}
     if document.get("source_kind") != "official" or not pages or not any(len(_norm(p)) >= 25 for p in pages.values()):
         return review("official_source_text_unavailable")
@@ -187,6 +191,8 @@ def analyze_document(document, complete, related=()):
                 and 5 <= len(_norm(entry["quote"])) <= 1100 and _norm(entry["quote"]) in _norm(pages[entry["page"]]))
 
     def confirm(proposal):
+        nonlocal phase
+        phase = "proposal_validation"
         if proposal.get("op") not in ("new", "correction", "transition"):
             return review("invalid_operation")
         raw = proposal.get("facts")
@@ -250,8 +256,11 @@ def analyze_document(document, complete, related=()):
             return review("summary_missing")
         data = {"facts": facts, "summary": summary, "pages": pages, "published_date": document.get("published_date"),
                 "op": op, "revision": revision, "previous": previous}
-        verdict = json.loads(complete([{"role": "system", "content": VERIFY},
-                                      {"role": "user", "content": json.dumps(data, ensure_ascii=False)}])["content"])
+        phase = "verify_call"
+        verifier_message = complete([{"role": "system", "content": VERIFY},
+                                     {"role": "user", "content": json.dumps(data, ensure_ascii=False)}])
+        phase = "verify_json"
+        verdict = json.loads(verifier_message["content"])
         if verdict.get("approved") is not True or verdict.get("invalid_fields") != [] or verdict.get("summary_supported") is not True:
             return review("verification_rejected")
         return {"status": "verified", "facts": facts, "evidence": facts, "source_hash": digest,
@@ -261,7 +270,9 @@ def analyze_document(document, complete, related=()):
     repaired = False
     try:
         for _ in range(9):
+            phase = "agent_call"
             result = complete(messages, TOOLS)
+            phase = "tool_decode"
             calls = result.get("tool_calls") or []
             if not calls or len(calls) > 4:
                 return review("invalid_tool_call")
@@ -269,6 +280,7 @@ def analyze_document(document, complete, related=()):
                 return review("multiple_terminal_actions")
             messages.append({"role": "assistant", "content": result.get("content"), "tool_calls": calls})
             for call in calls:
+                phase = "tool_decode"
                 fn = call["function"]["name"]
                 args = json.loads(call["function"]["arguments"])
                 if not isinstance(args, dict):
@@ -299,6 +311,8 @@ def analyze_document(document, complete, related=()):
                                  "content": json.dumps(output, ensure_ascii=False)})
     except BudgetExhausted:
         return review("budget_deferred")
-    except Exception:
-        return review("agent_or_verifier_unavailable")
+    except Exception as exc:
+        # Never store provider payloads, document excerpts, or exception text.
+        # The phase and bounded exception class distinguish transport/decoder bugs.
+        return review("agent_or_verifier_unavailable", phase + ":" + type(exc).__name__[:60])
     return review("tool_budget_exhausted")

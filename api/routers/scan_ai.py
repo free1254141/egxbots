@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from api.stock_ai import _get_exchange_bulk_data, check_local_cache, run_pipeline
+from api.eodhd_policy import is_egx_instrument
 from api.symbols_local import load_symbols_for_country
 
 router = APIRouter(prefix="/scan", tags=["scan"])
@@ -54,7 +55,7 @@ async def scan_ai(
     opts: Optional[ScanAiOptions] = None,
 ):
     api_key = os.getenv("EODHD_API_KEY")
-    if not api_key:
+    if not api_key and not is_egx_instrument(exchange=country):
         raise HTTPException(status_code=500, detail="API Key not configured")
 
     try:
@@ -189,7 +190,7 @@ async def scan_ai(
 @router.post("/ai/single", response_model=Optional[ScanResult])
 async def scan_ai_single(req: SingleScanRequest):
     api_key = os.getenv("EODHD_API_KEY")
-    if not api_key:
+    if not api_key and not is_egx_instrument(req.symbol, req.exchange):
         raise HTTPException(status_code=500, detail="API Key not configured")
 
     if not req.symbol:

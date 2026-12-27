@@ -3920,6 +3920,7 @@ def _load_gcc_metals_directory_with_prices() -> List[Dict[str, Any]]:
             sb.table("stock_technical_indicators")
             .select("symbol,exchange,close,change_pct,rsi_14,date")
             .in_("exchange", exchanges)
+            .order("date", desc=True)
             .limit(500)
             .execute()
         )
@@ -3935,7 +3936,10 @@ def _load_gcc_metals_directory_with_prices() -> List[Dict[str, Any]]:
         ex = str(row.get("exchange") or "").strip().upper()
         sym = str(row.get("symbol") or "").strip().upper()
         if sym:
-            ind_map[f"{ex}:{sym}"] = row
+            key = f"{ex}:{sym}"
+            previous = ind_map.get(key)
+            if previous is None or str(row.get("date") or "") > str(previous.get("date") or ""):
+                ind_map[key] = row
 
     by_sym: Dict[str, Dict[str, Any]] = {}
     for row in getattr(stocks_res, "data", None) or []:
@@ -3960,7 +3964,7 @@ def _load_gcc_metals_directory_with_prices() -> List[Dict[str, Any]]:
             entry["nameAr"] = str(row["name_ar"]).strip()
         if row.get("updated_at"):
             entry["updatedAt"] = str(row["updated_at"])
-        by_sym[sym] = entry
+        by_sym[f"{ex.upper()}:{sym}"] = entry
 
     return sorted(by_sym.values(), key=lambda x: x["symbol"])
 

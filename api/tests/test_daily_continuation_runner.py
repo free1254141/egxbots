@@ -38,11 +38,14 @@ def test_real_runner_completes_missing_close_stages_without_replaying_prices(mon
     monkeypatch.setattr(bot,'_batch_upsert_indicators',lambda *args,**kwargs:None)
     for name in ('update_market_heatmap','_refresh_market_status_cache'):
         monkeypatch.setattr(bot,name,lambda:(True,'updated'))
-    monkeypatch.setattr(bot,'update_open_portfolio_positions',lambda:None)
+    monkeypatch.setattr(bot,'update_open_portfolio_positions',lambda **kwargs:{'blocked':0,'errors':0,'updated':0,'closed':0})
     evaluator=Mock(return_value=dict(total=1,evaluated=1,updated=0,closed=0,adjusted=0,unchanged=1,blocked=0,errors=0,blocked_symbols=[]))
     monkeypatch.setattr(bot,'evaluate_old_recommendations',evaluator)
     monkeypatch.setattr(bot,'retry_pending_recommendation_telegram_events',lambda **kwargs:0)
-    monkeypatch.setattr(bot,'should_reject_new_buys',lambda:{'blocked':True,'reason':'Test market gate'})
+    monkeypatch.setattr(bot,'should_reject_new_buys',lambda:{'blocked':True,'reason':'Test market gate','no_buy_reason':'Test market gate','no_buy_reason_code':'market_gate'})
+    async def no_new_recommendations(**kwargs):
+        return 0
+    monkeypatch.setattr(bot,'generate_daily_recommendations',no_new_recommendations)
     buy_hold_mock=Mock(return_value=True)
     monkeypatch.setattr(bot,'_send_market_buy_hold',buy_hold_mock)
     monkeypatch.setattr(bot,'_notify_vip_telegram',Mock(return_value=True))
@@ -51,7 +54,7 @@ def test_real_runner_completes_missing_close_stages_without_replaying_prices(mon
     monkeypatch.setattr(bot,'_send_daily_market_outlook',lambda *args:True)
     prices=Mock(side_effect=AssertionError('Usable exchange prices must not be replayed'))
     monkeypatch.setattr(bot,'get_smart_sync',prices)
-    monkeypatch.setattr('api.update_ml_scores.update_all_scores',lambda **kwargs:None)
+    monkeypatch.setattr('api.update_ml_scores.update_all_scores',lambda **kwargs:{'success':True,'updated':1,'message':'synthetic update'})
     monkeypatch.setattr('api.news_sentiment_engine.process_exchange_news',lambda *args,**kwargs:(True,1))
     monkeypatch.setattr('api.corporate_actions_engine.process_exchange_corporate_actions',lambda *args,**kwargs:(True,1))
     monkeypatch.setattr('api.short_swings_daily.run_daily_short_swings',lambda **kwargs:{'success':True,'message':'done','count':1})

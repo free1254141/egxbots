@@ -135,7 +135,14 @@ def document_from_pdf(manifest, data, *, ocr=_ocr, budget=None):
         if layout and layout != plain:
             text += "\n\n[PDF layout]\n" + layout
         pages.append({"page": p, "text": text})
-    missing = [p["page"] for p in pages if len("".join(p["text"].split())) < 25]
+    def needs_ocr(page):
+        compact = "".join(page["text"].split())
+        letters = sum(ch.isalpha() for ch in compact)
+        # Some Arabic scanned PDFs have a long but broken text layer
+        # (digits/punctuation only). OCR those too, subject to the same budget.
+        return len(compact) < 25 or letters < 12 or letters < len(compact) * 0.15
+
+    missing = [p["page"] for p in pages if needs_ocr(p)]
     if len(missing) > 8:
         raise ValueError("too many pages need OCR for this run")
     if not missing:
@@ -221,6 +228,7 @@ def read_official_document(manifest, *, session=None, budget=None):
                 except (TimeoutError, ValueError, httpx.HTTPError):
                     continue
             return None
+        _require_sync_disclosure_worker()
         selected = asyncio.run(bounded())
 
     if selected is None:
@@ -262,8 +270,9 @@ def _mirror_links(html_text, symbol, published_date, announcement_code, attachme
         preferred = [path for path, idx in matches if idx == str(attachment_index)]
         if len(preferred) == 1:
             return preferred[0]
-        if preferred:
-            return None
+        # An exact official attachment index is part of the identity. A
+        # sole mismatching mirror attachment is not a valid fallback.
+        return None
     return matches[0][0] if len(matches) == 1 else None
 
 
@@ -278,21 +287,31 @@ def _find_mirror_pdf(entry, *, timeout=10.0):
     if attachments:
         m = re.search(r"_(\d+)\.pdf$", attachments[0], re.I)
         index = m.group(1) if m else "1"
-    index_url = _MIRROR_INDEX.format(symbol=symbol)
-    try:
-        with httpx.Client(timeout=httpx.Timeout(timeout, connect=min(4.0, timeout)), follow_redirects=False) as client:
-            with client.stream("GET", index_url) as response:
-                if response.status_code != 200 or "html" not in response.headers.get("content-type", "").lower():
-                    return None
-                data = bytearray()
-                for chunk in response.iter_bytes():
-                    data.extend(chunk)
-                    if len(data) > _MIRROR_MAX_INDEX_BYTES:
-                        return None
-        path = _mirror_links(data.decode("utf-8", errors="replace"), symbol, published, code, index)
-    except (httpx.HTTPError, OSError, UnicodeError, ValueError):
-        return None
-    return "https://" + _MIRROR_HOST + path if path else None
+    # The exact news page can carry the PDF before the company archive is updated.
+    # Resolve only links already present in either page, never guess a mirror PDF.
+    urls = (_MIRROR_INDEX.format(symbol=symbol), f"https://{_MIRROR_HOST}/ar/news/{code}")
+    deadline = time.monotonic() + timeout
+    for url in urls:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            with httpx.Client(timeout=httpx.Timeout(remaining, connect=min(4.0, remaining)), follow_redirects=False) as client:
+                with client.stream("GET", url) as response:
+                    if response.status_code != 200 or "html" not in response.headers.get("content-type", "").lower():
+                        continue
+                    data = bytearray()
+                    for chunk in response.iter_bytes():
+                        data.extend(chunk)
+                        if len(data) > _MIRROR_MAX_INDEX_BYTES or time.monotonic() >= deadline:
+                            data.clear()
+                            break
+            path = _mirror_links(data.decode("utf-8", errors="replace"), symbol, published, code, index)
+            if path:
+                return "https://" + _MIRROR_HOST + path
+        except (httpx.HTTPError, OSError, UnicodeError, ValueError):
+            continue
+    return None
 
 
 def _read_mirror_pdf_bytes(url, seconds):
@@ -427,6 +446,15 @@ async def _post_deepseek(payload, key, remaining):
             return json.loads(data)
 
 
+def _require_sync_disclosure_worker():
+    """Fail before creating a coroutine or reserving a provider request in an active loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    raise RuntimeError("grounded_disclosure_requires_sync_worker")
+
+
 def deepseek_complete(messages, tools=None, *, budget=None):
     budget = budget or DisclosureRunBudget()
     key = os.getenv("EGX_DISCLOSURES_DEEPSEEK_KEY") or os.getenv("DEEPSEEK_API_KEY") or os.getenv("DEEPSEEK_OFFICIAL_API_KEY")
@@ -440,6 +468,7 @@ def deepseek_complete(messages, tools=None, *, budget=None):
         payload["tools"] = tools
     else:
         payload["response_format"] = {"type": "json_object"}
+    _require_sync_disclosure_worker()
     reserve = budget.reserve(payload)
     allowance = min(28.0, budget.remaining())
     if allowance <= 0:
@@ -868,8 +897,44 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
             return {**outcome, "status": "needs_review", "reason": "publish_failed", "_ledger_state": "queued"}
 
     def process(entries):
-        outcomes = preview_manifest(entries, budget=budget, related_reader=related_reader, read=read_entry,
-                                    publish_verified=publish)
+        # Manual recovery uses the same deterministic announcement row ID as
+        # live publication. A confirmed, unchanged recovered announcement must
+        # not consume a second model call just because the local queue is stale.
+        known = {}
+        ids = {grounded_identifiers(entry.get("announcement_id") or entry["source_url"], "")[0]: entry
+               for entry in entries}
+        try:
+            result = (client.table("egx_disclosures")
+                      .select("id,disclosure_date,title,source_url,metadata")
+                      .in_("id", list(ids)).limit(len(ids)).execute())
+            for existing in result.data or []:
+                entry = ids.get(existing.get("id"))
+                grounding = (existing.get("metadata") or {}).get("grounded_disclosure") or {}
+                if (entry and grounding.get("manual_review") is True
+                        and grounding.get("status") == "verified"
+                        and not grounding.get("manual_review_scope")
+                        and isinstance(entry.get("attachments"), list)
+                        and len(entry["attachments"]) == 1
+                        and grounding.get("announcement_id") == entry.get("announcement_id")
+                        and existing.get("source_url") in list(_source_candidates(entry))
+                        and grounding.get("source_url") == existing.get("source_url")
+                        and isinstance(grounding.get("source_hash"), str)
+                        and re.fullmatch(r"[0-9a-f]{64}", grounding["source_hash"])
+                        and existing.get("disclosure_date") == entry.get("published_date")
+                        and existing.get("title") == entry.get("title")):
+                    known[entry["announcement_id"]] = {
+                        "status": "verified", "reason": "already_published",
+                        "publish_status": "already_published", "_ledger_state": "published",
+                        "row_id": existing["id"], "source_url": existing["source_url"],
+                    }
+        except Exception:
+            # No read proof means no skip. The existing guarded publish path remains.
+            known = {}
+        pending = [entry for entry in entries if entry.get("announcement_id") not in known]
+        remaining = iter(preview_manifest(pending, budget=budget, related_reader=related_reader, read=read_entry,
+                                         publish_verified=publish))
+        outcomes = [known[entry["announcement_id"]] if entry.get("announcement_id") in known else next(remaining)
+                    for entry in entries]
         return outcomes, budget.usage()
 
     kwargs = {"read_feed": read_feed or discover, "prioritize_recent": True}
@@ -893,6 +958,7 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
         state["outcome_reasons"] = dict(Counter(outcome.get("reason") or outcome.get("publish_status")
                                                or outcome.get("status", "unknown") for outcome in outcomes))
         state["source_failures"] = dict(Counter(outcome["source_failure"] for outcome in outcomes if outcome.get("source_failure")))
+        state["diagnostic_codes"] = dict(Counter(outcome["diagnostic_code"] for outcome in outcomes if outcome.get("diagnostic_code")))
         state["publish_failed"] = state["outcome_reasons"].get("publish_failed", 0)
         state["already_published"] = state["outcome_reasons"].get("already_published", 0)
         state["needs_review"] = sum(outcome.get("status") == "needs_review" for outcome in outcomes)

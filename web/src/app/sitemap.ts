@@ -118,6 +118,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   const saudiLandingPages: MetadataRoute.Sitemap = [
     { url: `${baseUrl}/markets`, changeFrequency: 'daily', priority: 0.90 },
+    { url: `${baseUrl}/markets/saudi`, changeFrequency: 'daily', priority: 0.90 },
     { url: `${baseUrl}/markets/uae`, changeFrequency: 'daily', priority: 0.90 },
     { url: `${baseUrl}/markets/qatar`, changeFrequency: 'daily', priority: 0.90 },
     { url: `${baseUrl}/markets/gold-silver`, changeFrequency: 'daily', priority: 0.90 },

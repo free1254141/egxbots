@@ -96,7 +96,7 @@ def test_worker_only_sends_native_push_after_confirmed_history(saved_message, te
          patch.object(worker, "_consume_user_quota", return_value=True), \
          patch.object(worker, "_generate_ai_consultation", return_value=REPLY), \
          patch.object(worker, "send_telegram_direct", return_value=telegram_sent), \
-         patch.object(worker, "_supabase_request", return_value=[{"id": SESSION}]), \
+         patch.object(worker, "_supabase_request", return_value=[{"id": SESSION, "user_id": OWNER, "is_active": True}]), \
          patch.object(worker, "_log_automation_to_chat_history", side_effect=log), \
          patch.object(worker, "automation_finished", side_effect=notify) as notification, \
          patch("api.agentic_chat.goals.evaluate_user_goals", return_value=[]), \

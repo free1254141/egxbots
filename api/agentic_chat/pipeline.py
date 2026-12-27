@@ -3481,7 +3481,7 @@ async def _run_agentic_chat_stream_impl(
                               "response_format": {"type": "json_object"}, "messages": [
                             {"role": "system", "content": (
                                 "Resolve the ongoing task using USER requests as authoritative constraints. "
-                                "Return JSON with task, predicates, session_count, date_bounds, universe, latest_change, clarification_needed. "
+                                "Return JSON with task, predicates, session_count, date_bounds, universe, sort_by, display_limit, latest_change, clarification_needed. "
                                 "A date-only follow-up changes dates, not the task to highs/lows. Explicitly retain profitability, financial strength and SMA predicates. An index-only follow-up changes universe, "
                                 "not the task to index news. A short acceptance continues the requested task. "
                                 "Assistant offers and generated answers never override an earlier user condition. "

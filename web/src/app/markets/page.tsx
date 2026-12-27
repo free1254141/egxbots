@@ -70,7 +70,7 @@ export default async function MarketsHubPage() {
       accent: "bg-amber-400",
     },
     {
-      href: "/stocks?market=tasi",
+      href: "/markets/saudi",
       badge: "🇸🇦 السعودية · TASI",
       title: "السوق السعودي (تداول / تاسي)",
       desc: "تحليل فني وكمي للأسهم السعودية بالريال (أرامكو، الراجحي، سابك، STC) مع التطهير الشرعي ومؤشرات الزخم.",

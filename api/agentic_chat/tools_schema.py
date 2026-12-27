@@ -65,6 +65,7 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "market": dict(_MARKET_PARAM_SCHEMA),
+                    "sort_by": {"type": "string", "enum": ["financial_score", "gap_ascending"], "description": "gap_ascending sorts furthest below SMA first. Carry ordering and limit across follow-ups."},
                     "index": {"type": "string", "enum": ["EGX30"], "description": "Restrict to official EGX30 constituents. Never infer membership from memory."},
                     "start_date": {"type": "string", "description": "Optional YYYY-MM-DD earliest permitted session, retain the requested N-session SMA."},
                     "end_date": {"type": "string", "description": "Optional YYYY-MM-DD latest completed session. Calculate last N sessions ending at this date, not highs/lows."},

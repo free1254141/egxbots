@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Body, Request
 from pydantic import BaseModel, field_validator
 from eodhd import APIClient
+from api.eodhd_policy import is_egx_instrument, allow_eodhd_market_data
 
 import api.stock_ai as stock_ai
 from api.stock_ai import (
@@ -67,11 +68,11 @@ def _load_market_maker_gate(api_key: Optional[str], symbol: str, exchange: str, 
     if any(values.values()):
         return get_distribution_gate(values)
 
-    if not api_key:
+    if not api_key and not is_egx_instrument(symbol, exchange):
         return get_distribution_gate(values)
 
     try:
-        api = APIClient(api_key)
+        api = APIClient(api_key) if api_key and allow_eodhd_market_data(symbol, exchange) else None
         df = get_stock_data_eodhd(
             api,
             symbol,
@@ -503,7 +504,7 @@ def scan_technical(
             ai_prec = None
             ai_sig = None
             if f.use_ai_filter:
-                if not api_key:
+                if not api_key and not is_egx_instrument(symbol, exchange):
                     raise HTTPException(status_code=500, detail="API Key not configured")
                 try:
                     prediction = run_pipeline(
@@ -638,10 +639,10 @@ def scan_technical(
             
     sorted_candidates = cached_candidates + others
     candidates = sorted_candidates[:f.limit]
-    if not api_key:
+    if not api_key and not is_egx_instrument(exchange=f.country):
         raise HTTPException(status_code=500, detail="API Key not configured")
 
-    api = APIClient(api_key)
+    api = APIClient(api_key) if api_key and not is_egx_instrument(exchange=f.country) else None
     
     results = []
     
@@ -845,7 +846,7 @@ def get_scan_dashboard(request: Request, country: str = "Egypt", limit: int = 20
     Returns aggregate indicator performance (win rates) across multiple symbols in a market.
     """
     api_key = os.getenv("EODHD_API_KEY")
-    if not api_key:
+    if not api_key and not is_egx_instrument(exchange=country):
         raise HTTPException(status_code=500, detail="API Key not configured")
 
     try:
@@ -867,7 +868,7 @@ def get_scan_dashboard(request: Request, country: str = "Egypt", limit: int = 20
         # Fallback to first few if none in cache
         candidates = symbols_data[:5]
 
-    api = APIClient(api_key)
+    api = APIClient(api_key) if api_key and not is_egx_instrument(exchange=country) else None
     from api.lib.indicators import calculate_indicator_stats_v2
     from api.stock_ai import run_pipeline
     

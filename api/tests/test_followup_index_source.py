@@ -35,3 +35,17 @@ def test_screen_table_retains_sma_and_official_provenance():
     assert visuals['market_sma_screen'] is payload
     assert tables[0]['sma']==10
     assert visuals['market_sma_screen']['index_membership']['source_url']==module.PAGE
+
+def test_index_limit_applies_after_verified_intersection(monkeypatch):
+    from api.agentic_chat import tools_execution as tools, session_screen
+    monkeypatch.setattr(tools,'_get_sb',lambda:object())
+    monkeypatch.setattr(module,'official_egx30',lambda:{'symbols':['ADIB','MFPC','HELI','ORHD'],'limitations':[]})
+    seen={}
+    def screen(*args,**kwargs):
+        seen.update(kwargs)
+        return {'status':'success','matches':[{'symbol':'MFPC','gap_pct':-3.42},{'symbol':'ADIB','gap_pct':-2.95},{'symbol':'HELI','gap_pct':-2.22},{'symbol':'ORHD','gap_pct':-2.0}], 'truncated':False}
+    monkeypatch.setattr(session_screen,'screen_market_stocks',screen)
+    result=tools._sync_market_sma_screen({'market':'EGX','index':'EGX30','moving_average_sessions':37,'financial_score_min':90,'sort_by':'gap_ascending','limit':3})
+    assert seen['sort_by']=='gap_ascending' and seen['sessions']==37
+    assert [r['symbol'] for r in result['matches']]==['MFPC','ADIB','HELI']
+    assert result['total_matches']==4 and result['returned_matches']==3

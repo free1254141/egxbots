@@ -175,3 +175,13 @@ python jobs/send_founders_emails.py --send --max 35
 | **التقرير** | `GET /api/admin/marketing-report?days=30` (أدمن فقط) من دالة `marketing_campaign_report`. |
 
 الجداول: `marketing_events` وعمود `marketing_message_log.provider_message_id` (migration `20261026001800_marketing_tracking.sql`).
+
+---
+
+## 10. حملة رحلة المستخدم (User Journey) وتنبيه انتهاء الاشتراك
+
+- التوثيق الكامل المنفصل: [`docs/user-journey-campaign.md`](user-journey-campaign.md).
+- **تدقيق المستلمين:** حملات 1 ديسمبر 2026 (`pro_monthly_journey_2026_11` 17 حساباً، `founder_monthly_recap_2026_11` حساب واحد، `sameh_monthly_recap_2026_11` حساب واحد) وصلت لـ**19 حساباً مدفوعاً موثّقاً**. من الـ19 مشتركاً المدفوعين المنتهين حالياً استلم 8 فقط، و**11 لم يستلموا أي تقرير رحلة** (كلهم انتهوا قبل إرسال حملة 1 ديسمبر)؛ التفاصيل والأسماء المموّهة في الملف المنفصل.
+- **تذكير آخر الشهر أُلغي:** [`api/jobs/monthly_journey_admin_reminder.py`](../api/jobs/monthly_journey_admin_reminder.py) أصبح غلاف توافق فقط ولا يفحص آخر الشهر أو ساعة 15:00.
+- **التنبيه الجديد:** [`api/jobs/expired_subscription_admin_alert.py`](../api/jobs/expired_subscription_admin_alert.py) (`expired_subscription_admin_alert`) يعمل **مرة واحدة يومياً** بعد التشغيل الثاني (`close`) الساعة 18:00 القاهرة افتراضياً — **بما في ذلك الجمعة والسبت** — ويفحص اشتراكات **المدفوعين الموثّقين فقط** المنتهية خلال آخر 48 ساعة، ويرسل تنبيهاً واحداً على شات الدعم عبر تيليجرام للأدمن لتجهيز تقرير رحلة العميل ومراجعته ثم إرساله يدوياً بنفس فورمة تقارير 1 ديسمبر 2026. **لا يوجد توليد أو إرسال تلقائي للعميل**.
+- **الاختبارات:** `api/tests/test_expired_subscription_admin_alert.py` (9 اختبارات offline) + `api/tests/test_monthly_journey_admin_reminder.py` (توافق الغلاف)؛ أُضيف الملف إلى `scripts/sync_to_hf_space.py` ولا يحتاج migration.

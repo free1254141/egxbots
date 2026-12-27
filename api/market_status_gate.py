@@ -10,78 +10,57 @@ import datetime as dt
 import json
 import os
 from typing import Any, Dict
+from api.egx_index_identity import normalize_egx_market_status, benchmark_context_current
 
 
 def _market_status_path() -> str:
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "symbols_data", "market_status.json")
 
 
+def _normalize_cached_market_status(payload, updated_at, max_age_hours):
+    stale = True
+    if updated_at:
+        try:
+            parsed = dt.datetime.fromisoformat(str(updated_at).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=dt.timezone.utc)
+            age = dt.datetime.now(dt.timezone.utc) - parsed.astimezone(dt.timezone.utc)
+            stale = not (dt.timedelta(0) <= age <= dt.timedelta(hours=max_age_hours))
+        except (ValueError, TypeError, OverflowError):
+            pass
+    result = normalize_egx_market_status(payload, force_unavailable=stale)
+    result["reason"] = _market_gate_reason(result)
+    return result
+
+
 def load_market_status_cache(max_age_hours: int = 36) -> Dict[str, Any]:
-    """Load cached market status, failing open when missing, stale, or invalid."""
-    status: Dict[str, Any] = {
-        "available": False,
-        "stale": True,
-        "reject_buys": False,
-        "reason": "market status cache unavailable",
-    }
-    
-    # Try loading from Supabase market_cache first
+    """Read actual EGX cache, fail closed if stale or benchmark evidence invalid."""
+    # An unavailable Supabase row can be backed by a validated local cache.
+    # A present but explicitly invalid row is not replaced with a more favorable older local view.
     try:
-        from api.stock_ai import _init_supabase, supabase
-        _init_supabase()
-        if supabase:
-            res = supabase.table("market_cache").select("payload,computed_at").eq("cache_key", "market_status_Egypt").eq("country", "Egypt").maybe_single().execute()
-            if res.data and res.data.get("payload"):
+        from api import stock_ai
+        stock_ai._init_supabase()
+        if stock_ai.supabase:
+            res = (stock_ai.supabase.table("market_cache").select("payload,computed_at")
+                   .eq("cache_key", "market_status_Egypt").eq("country", "Egypt").maybe_single().execute())
+            if res.data and isinstance(res.data.get("payload"), dict):
                 data = res.data["payload"]
-                updated_at = res.data.get("computed_at") or data.get("updated_at")
-                stale = True
-                if updated_at:
-                    try:
-                        parsed = dt.datetime.fromisoformat(str(updated_at).replace("Z", "+00:00"))
-                        if parsed.tzinfo is not None:
-                            parsed = parsed.astimezone(dt.timezone.utc).replace(tzinfo=None)
-                        stale = (dt.datetime.utcnow() - parsed) > dt.timedelta(hours=max_age_hours)
-                    except Exception:
-                        stale = True
-
-                data["available"] = True
-                data["stale"] = stale
-                data["reject_buys"] = bool(data.get("reject_buys")) and not stale
-                data["reason"] = _market_gate_reason(data)
-                return data
+                return _normalize_cached_market_status(data, res.data.get("computed_at") or data.get("updated_at"), max_age_hours)
     except Exception as e_sb:
-        print(f"[MARKET_STATUS] Supabase load failed: {e_sb}")
+        print(f"[MARKET_STATUS] Supabase load failed: {type(e_sb).__name__}")
 
-    # Fallback to local file cache
-    path = _market_status_path()
     try:
-        if not os.path.exists(path):
-            return status
-
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            return status
-
-        updated_at = data.get("updated_at")
-        stale = True
-        if updated_at:
-            try:
-                parsed = dt.datetime.fromisoformat(str(updated_at).replace("Z", "+00:00"))
-                if parsed.tzinfo is not None:
-                    parsed = parsed.astimezone(dt.timezone.utc).replace(tzinfo=None)
-                stale = (dt.datetime.utcnow() - parsed) > dt.timedelta(hours=max_age_hours)
-            except Exception:
-                stale = True
-
-        data["available"] = True
-        data["stale"] = stale
-        data["reject_buys"] = bool(data.get("reject_buys")) and not stale
-        data["reason"] = _market_gate_reason(data)
-        return data
+        path = _market_status_path()
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return _normalize_cached_market_status(data, data.get("updated_at"), max_age_hours)
     except Exception as exc:
-        status["reason"] = f"market status cache read failed: {exc}"
-        return status
+        print(f"[MARKET_STATUS] local read failed: {type(exc).__name__}")
+    result = normalize_egx_market_status({}, force_unavailable=True)
+    result["reason"] = _market_gate_reason(result)
+    return result
 
 
 def should_reject_new_buys(max_age_hours: int = 36) -> Dict[str, Any]:
@@ -122,10 +101,6 @@ def publication_market_gate_problem(gate: Dict[str, Any], session: str) -> str |
     if not gate.get("available") or gate.get("stale"):
         return "market_gate_unavailable"
     context = gate.get("market_context") or {}
-    if context.get("data_incomplete") or context.get("date") != session:
+    if not benchmark_context_current(context, session):
         return "market_gate_data_not_aligned"
-    for name in ("egx30", "egx100"):
-        index = context.get(name) or {}
-        if index.get("date") != session or not index.get("close") or (index.get("sessions") or 0) < 50:
-            return "market_gate_data_not_aligned"
     return None

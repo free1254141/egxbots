@@ -24,8 +24,8 @@ from urllib.parse import urlencode
 
 from api.agentic_chat.intraday_volume import resolve_intraday_r_vol
 from api.recommendation_policy import (
-    corporate_action_confirmed,
-    corporate_action_rebase_factor,
+    corporate_action_factor_matches_gap,
+    corporate_action_verified_factor,
     is_corporate_action_gap,
 )
 
@@ -910,7 +910,10 @@ def resolve_confirmed_action_dates_for_active(
         bar_open_raw = float(p.get("open") or 0.0)
         prior_ref = float(sig.get("current_price") or sig.get("entry_price") or curr_price)
         sym_dates = confirmed_action_dates.setdefault(sym_clean, [])
-        if corporate_action_confirmed(action_date, sym_dates):
+        existing_factor = corporate_action_verified_factor(action_date, sym_dates)
+        if existing_factor is not None and corporate_action_factor_matches_gap(
+            existing_factor, prior_ref, bar_open_raw if bar_open_raw > 0 else None, curr_price
+        ):
             continue
         if is_corporate_action_gap(
             prior_ref,
@@ -920,13 +923,38 @@ def resolve_confirmed_action_dates_for_active(
         ):
             try:
                 verified = verify_symbol_corporate_action_live(sb_client, sym_clean, exchange, action_date)
-                if verified and verified.get("confirmed"):
-                    v_date = str(verified.get("date") or action_date)[:10]
-                    if v_date not in sym_dates:
-                        sym_dates.append(v_date)
+                verified_factor = corporate_action_verified_factor(action_date, [verified]) if verified else None
+                if verified_factor is not None and corporate_action_factor_matches_gap(
+                    verified_factor, prior_ref, bar_open_raw if bar_open_raw > 0 else None, curr_price
+                ):
+                    if verified not in sym_dates:
+                        sym_dates.append(verified)
             except Exception:
                 pass
     return confirmed_action_dates
+
+
+def _attach_protection_exit_dispatch(current_closed: List[Dict[str, Any]], vip_channel: str, now_iso: str) -> List[Dict[str, Any]]:
+    """Queue a newly observed flat exit, never retroactively message archive rows."""
+    queued = []
+    for sig in current_closed:
+        if (sig.get("status") != "breakeven" or sig.get("delivered") is not True
+                or not sig.get("id") or not sig.get("entry_date")):
+            continue
+        dispatch = sig.get("exit_dispatch") or {}
+        event = dispatch.get("protection_exit_v2")
+        if event is None:
+            if (sig.get("exit_recorded_at") != now_iso
+                    or sig.get("outcome_evidence") != "provider_observed_model_exit_not_actual_fill"
+                    or not sig.get("exit_observed_at") or not sig.get("exit_observation_quote")):
+                continue
+            dispatch = sig.setdefault("exit_dispatch", {})
+            event = dispatch.setdefault("protection_exit_v2", {"state": "pending", "channel": vip_channel})
+        # An existing durable pending event may be retried after a worker restart;
+        # claimed/accepted/unknown events retain their existing dedup semantics.
+        if event.get("state") == "pending" and event.get("channel") == vip_channel:
+            queued.append(sig)
+    return queued
 
 
 def step_scanner_lifecycle(
@@ -1175,26 +1203,27 @@ def step_scanner_lifecycle(
         bar_open_raw = float(p.get("open") or 0.0) if (p and use_daily_ohlc) else 0.0
         prior_ref = float(sig.get("current_price") or entry_price)
         sym_clean = str(sym or "").upper().split(".")[0]
-        is_confirmed = corporate_action_confirmed(
+        verified_factor = corporate_action_verified_factor(
             action_date, (confirmed_action_dates or {}).get(sym_clean, ())
         )
+        if verified_factor is not None and not corporate_action_factor_matches_gap(
+            verified_factor, prior_ref, bar_open_raw if bar_open_raw > 0 else None, curr_price
+        ):
+            verified_factor = None
+        is_confirmed = verified_factor is not None
         if (
             p
             and is_price_current
             and not same_entry_day
-            and is_corporate_action_gap(
+            and (is_confirmed or is_corporate_action_gap(
                 prior_ref,
                 bar_open_raw if bar_open_raw > 0 else None,
                 curr_price,
                 confirmed=is_confirmed,
-            )
+            ))
         ):
-            if is_confirmed:
-                factor = corporate_action_rebase_factor(
-                    prior_ref,
-                    bar_open_raw if bar_open_raw > 0 else None,
-                    curr_price,
-                )
+            if verified_factor is not None:
+                factor = verified_factor
                 decimals = 3 if (entry_price * factor) < 20 else 2
                 old_entry = entry_price
                 old_stop = float(sig.get("stop_loss", 0.0))
@@ -1291,9 +1320,11 @@ def step_scanner_lifecycle(
         bar_open = float(p.get("open") or 0.0) if (p and use_daily_ohlc) else 0.0
         hit_stop = (bar_low <= effective_stop) or (curr_price <= effective_stop)
         target_1 = float(sig.get("target_1") or entry_price * 1.04)
-        gapped_to_target = bar_open > 0 and bar_open >= target_1
-
         is_runner = str(sig.get("exit_mode") or "") == "runner"
+        # For fixed-target signals, an opening gap above T1 can establish the
+        # target before the day's later low. T1 is not an exit for runners,
+        # however, so it must never suppress a valid runner stop.
+        gapped_to_target = (not is_runner) and bar_open > 0 and bar_open >= target_1
         if hit_stop and is_price_current and not gapped_to_target:
             if use_daily_ohlc and bar_open > 0 and bar_open <= effective_stop:
                 exit_price = round(min(bar_open, effective_stop), 3 if entry_price < 20 else 2)
@@ -1854,29 +1885,36 @@ def run_scanner_alerts_simulation(
         },
     }
 
-def _is_egx_market_downtrend() -> bool:
-    """Read EGX market regime so System 3 aligns with System 1 market_status_Egypt."""
+def _egx_market_benchmark_gate(session: str) -> Dict[str, Any]:
+    """Distinguish genuine bearish context from unavailable benchmark evidence."""
+    from api.egx_index_identity import normalize_egx_market_status
+    unavailable = {"available": False, "downtrend": False, "reason": "benchmark_context_unavailable"}
     try:
         rows = supabase_get(
             "market_cache?cache_key=eq.market_status_Egypt&country=eq.Egypt&select=payload&limit=1"
         )
-        if rows and isinstance(rows[0].get("payload"), dict):
-            payload = rows[0]["payload"]
-            regime = str(payload.get("regime") or "").strip().lower()
-            if bool(payload.get("reject_buys")) or regime in {"bear", "bearish", "panic", "stressed", "downtrend"}:
-                return True
-            return False
+        if not rows or not isinstance(rows[0].get("payload"), dict):
+            return unavailable
+        payload = rows[0]["payload"]
+        payload = normalize_egx_market_status(payload, session=session)
+        if not payload["available"]:
+            return {**unavailable, "reason": "benchmark_context_stale_or_incomplete"}
+        regime = str(payload.get("regime") or "").strip().lower()
+        bearish = {"bear", "bearish", "panic", "stressed", "downtrend"}
+        if regime not in bearish | {"bull", "bullish", "sideways", "neutral", "range"}:
+            return {**unavailable, "reason": "benchmark_regime_unknown"}
+        # Preserve policy for a *verified* bearish market, including the stricter
+        # oversold opportunity path. Missing evidence is not a bearish regime.
+        return {"available": True, "downtrend": bool(payload.get("reject_buys")) or regime in bearish,
+                "reason": "benchmark_context_verified", "date": session, "regime": regime}
     except Exception as exc:
-        logger.warning(f"[SCANNER_PY] market_status_Egypt check failed: {exc}")
+        logger.warning(f"[SCANNER_PY] market_status_Egypt check failed: {type(exc).__name__}")
+        return unavailable
 
-    try:
-        from api.market_status_gate import load_market_status_cache
 
-        status = load_market_status_cache(max_age_hours=72)
-        regime = str(status.get("regime") or "").strip().lower()
-        return bool(status.get("reject_buys")) or regime in {"bear", "bearish", "panic", "stressed", "downtrend"}
-    except Exception:
-        return False
+def _allows_egx_scanner_entries(baseline_current, live_overlay_applied, cairo, benchmark_gate):
+    return bool(baseline_current and live_overlay_applied and cairo["is_trading_hours"]
+                and cairo["time_str"] < "14:25" and benchmark_gate.get("available"))
 
 
 def _load_egx_cross_system_open_symbols() -> Set[str]:
@@ -2511,7 +2549,8 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         sent_today = {"date": cairo["date_str"], "sent_keys": []}
     sent_keys = set(sent_today.get("sent_keys", []))
 
-    egx_downtrend = _is_egx_market_downtrend()
+    benchmark_gate = _egx_market_benchmark_gate(cairo["date_str"])
+    egx_downtrend = benchmark_gate["downtrend"]
     cross_open_syms = _load_egx_cross_system_open_symbols()
 
     # Only actually current per-symbol observations qualify. Force is a run
@@ -2563,9 +2602,7 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         _norm_scanner_symbol(x.get("symbol")) for x in current_closed
         if x.get("entry_date") == cairo["date_str"]
     )
-    allow_new_entries = bool(
-        baseline_current and live_overlay_applied and cairo["is_trading_hours"] and cairo["time_str"] < "14:25"
-    )
+    allow_new_entries = _allows_egx_scanner_entries(baseline_current, live_overlay_applied, cairo, benchmark_gate)
     eval_res = evaluate_scanner_candidates(
         eval_universe,
         sent_keys=sent_keys,
@@ -2650,7 +2687,8 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         and x.get("exit_recorded_at") == wall_now.astimezone(timezone.utc).isoformat()
         and x.get("delivered") is True
     ]
-    for event, signals in (("entry_cancelled_v2", cancelled_entries), ("target_hit_v2", hit_target_signals), ("stop_loss_v2", stopped_out_signals)):
+    protection_exits = _attach_protection_exit_dispatch(current_closed, vip_channel, wall_now.astimezone(timezone.utc).isoformat())
+    for event, signals in (("entry_cancelled_v2", cancelled_entries), ("target_hit_v2", hit_target_signals), ("stop_loss_v2", stopped_out_signals), ("protection_exit_v2", protection_exits)):
         for sig in signals:
             if sig.get("delivered") is True and sig.get("id"):
                 sig.setdefault("exit_dispatch", {}).setdefault(event, {"state": "pending", "channel": vip_channel})
@@ -2732,6 +2770,40 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
             single_attempt=True,
         )
         confirm_exits(cancel_claims, cancel_result)
+
+    # A flat breakeven/protection exit is not a target win or free-channel
+    # promotion. Deliver one factual VIP closure notice through the same
+    # exact-ID claim/receipt ledger used by all other terminal events.
+    protection_claims = claim_exits(
+        pending_events("protection_exit_v2", vip_channel), vip_channel, "protection_exit_v2"
+    )
+    if protection_claims:
+        if not lease.save(config):
+            return {"ok": False, "error": "scanner_lease_lost_before_protection_exit"}
+        protection_lines = [
+            "🛡️ <b>إغلاق وقائي عند نقطة الدخول — رادار EGX BOTS VIP</b>",
+            "━━━━━━━━━━━━━━━━━━━━",
+        ]
+        for sig, _slot in protection_claims:
+            entry_price = float(sig.get("entry_price") or 0.0)
+            exit_price = float(sig.get("exit_price") or 0.0)
+            ret = float(sig.get("return_pct") or 0.0)
+            protection_lines.append(
+                f"• <b>#{sig.get('symbol')}</b> ({sig.get('exit_date')}) — "
+                f"دخول مرجعي {entry_price:.2f} ← خروج مرصود {exit_price:.2f} ج.م؛ "
+                f"العائد المرجعي {ret:+.2f}% بعد تفعيل وقف نقطة الدخول."
+            )
+        protection_lines.extend([
+            "━━━━━━━━━━━━━━━━━━━━",
+            "هذا إشعار حماية وإغلاق مرجعي، وليس تحقيق هدف أو ربح مضمون.",
+            '📲 <a href="https://egxbots.com/scanner/backtests?tab=fast_scanner">مراجعة سجل الإشارات</a>',
+        ])
+        protection_result = send_telegram_alert(
+            vip_channel, "\n".join(protection_lines),
+            push_service_type="scanner_alert_exit", single_attempt=True,
+        )
+        if not confirm_exits(protection_claims, protection_result):
+            logger.warning("[SCANNER_PY] Protection-exit delivery unconfirmed; retain dispatch lock.")
 
     # Send Follow-Up Target Hit Alerts (VIP & Free channels)
     # Strictly filter hits so we ONLY alert if:
@@ -3087,6 +3159,8 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         "required_indicator_baseline_date": expected_baseline_date,
         "indicator_baseline_current": bool(baseline_current),
         "validated_symbol_count": len(observation_universe),
+        "market_benchmark_gate": benchmark_gate,
+        "new_entries_allowed": allow_new_entries,
         "observation_evidence_version": OBSERVATION_EVIDENCE_VERSION,
         "stage_results": stage_results,
         "alerts_dispatched": alerts_dispatched,
@@ -3104,6 +3178,7 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         "recipients_count": alerts_dispatched,
         "triggered_by": "Python Native Scheduler",
         "stage_results": stage_results,
+        "market_benchmark_gate": benchmark_gate,
     }
 
     past_history = config.get("history") or []
@@ -3135,6 +3210,8 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         "alerts_dispatched": alerts_dispatched,
         "duration_ms": duration_ms,
         "data_source": data_source,
+        "market_benchmark_gate": benchmark_gate,
+        "new_entries_allowed": allow_new_entries,
         "provider": TV_PROVIDER,
         "update_mode": live_meta.get("update_mode"),
         "data_delay_seconds": data_delay_seconds,

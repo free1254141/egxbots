@@ -412,12 +412,14 @@ class TelegramBot:
     def _record_delivery_receipt(self, result: dict, payload: dict) -> None:
         message = result.get("result") if isinstance(result, dict) else None
         message_id = message.get("message_id") if isinstance(message, dict) else None
-        if message_id is None:
+        if type(message_id) is not int or message_id <= 0:
             return
         receipt = {
             "chat_id": payload.get("chat_id"),
             "message_id": message_id,
         }
+        if type(message.get("date")) is int and message["date"] > 0:
+            receipt["message_date"] = message["date"]  # Telegram UTC epoch seconds
         if payload.get("message_thread_id") is not None:
             receipt["message_thread_id"] = payload.get("message_thread_id")
         receipts = getattr(self._delivery_context, "receipts", None)
@@ -1208,6 +1210,11 @@ class TelegramBot:
         try:
             import asyncio
             from api.daily_bot_run import generate_daily_recommendations
+            from api.recommendation_freshness import load_current_close_quote_evidence
+            verified_quotes = load_current_close_quote_evidence(supabase)
+            if not verified_quotes:
+                self._reply(chat_id, "⌛ لم يكتمل التحقق من أسعار إغلاق جلسة البورصة المصرية. لم تُنشأ توصيات على أسعار غير مؤكدة.")
+                return
             
             # Run the async function silently (no status messages sent to Telegram)
             try:
@@ -1215,14 +1222,14 @@ class TelegramBot:
                 if loop.is_running():
                     import concurrent.futures
                     with concurrent.futures.ThreadPoolExecutor() as executor:
-                        future = executor.submit(asyncio.run, generate_daily_recommendations())
+                        future = executor.submit(asyncio.run, generate_daily_recommendations(verified_quotes=verified_quotes))
                         future.result()
                 else:
-                    asyncio.run(generate_daily_recommendations())
+                    asyncio.run(generate_daily_recommendations(verified_quotes=verified_quotes))
             except RuntimeError:
                 import concurrent.futures
                 with concurrent.futures.ThreadPoolExecutor() as executor:
-                    future = executor.submit(asyncio.run, generate_daily_recommendations())
+                    future = executor.submit(asyncio.run, generate_daily_recommendations(verified_quotes=verified_quotes))
                     future.result()
         except Exception as e:
             self._log(f"[/daily] Error generating daily recommendations: {e}")

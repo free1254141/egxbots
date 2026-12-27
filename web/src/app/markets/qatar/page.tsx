@@ -36,7 +36,7 @@ export const metadata: Metadata = {
 };
 
 export default async function QatarMarketPage() {
-  const all = await getPublicGccMetalsDirectoryWithPrices().catch(() => []);
+  const all = await getPublicGccMetalsDirectoryWithPrices();
   const items = all.filter((s) => s.exchange === "QSE");
 
   return (
@@ -49,13 +49,16 @@ export default async function QatarMarketPage() {
       items={items}
       otherMarketLinks={[
         { href: "/markets/uae", label: "🇦🇪 أسهم الإمارات (دبي وأبوظبي)" },
+        { href: "/markets/saudi", label: "🇸🇦 الأسهم السعودية" },
+        { href: "/dividends/qatar", label: "توزيعات أسهم قطر" },
+        { href: "/blogs/uae-dfm-adx-qatar-qse-ai-sharia-stocks-guide", label: "دليل التحليل والشرعي للأسهم الخليجية" },
         { href: "/markets/gold-silver", label: "🥇 الذهب والفضة" },
         { href: "/stocks", label: "🇪🇬🇸🇦 مصر والسعودية" },
       ]}
       faqs={[
         {
           q: "كم عدد الأسهم القطرية المتاحة للتحليل؟",
-          a: "تضم التغطية 50 سهماً مدرجاً في بورصة قطر (QSE) تشمل البنوك والطاقة والصناعة والعقارات والاتصالات ببيانات تاريخية منذ 2010.",
+          a: `تضم القائمة الحالية ${items.length} شركة متاحة من بورصة قطر. قد تتغير التغطية ويختلف تاريخ السعر بين الشركات؛ راجع تاريخ كل سهم، والبيانات ليست بثًا لحظيًا.`,
         },
         {
           q: "كيف أستخدم الذكاء الاصطناعي لتحليل أسهم قطر؟",

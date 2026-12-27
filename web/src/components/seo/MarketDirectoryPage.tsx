@@ -28,6 +28,12 @@ export default function MarketDirectoryPage({
   faqs,
   otherMarketLinks,
 }: MarketDirectoryPageProps) {
+  const market = canonicalUrl.endsWith("/saudi") ? "saudi" : canonicalUrl.endsWith("/qatar") ? "qatar" : canonicalUrl.endsWith("/uae") ? "uae" : null;
+  const sources = market === "saudi" ? [{ href: "https://www.saudiexchange.sa/", label: "تداول السعودية" }]
+    : market === "qatar" ? [{ href: "https://www.qe.com.qa/", label: "بورصة قطر" }]
+    : market === "uae" ? [{ href: "https://www.dfm.ae/", label: "سوق دبي المالي" }, { href: "https://www.adx.ae/", label: "سوق أبوظبي للأوراق المالية" }] : [];
+  const dates = items.map((item) => item.priceDate).filter((date): date is string => Boolean(date && /^\d{4}-\d{2}-\d{2}/.test(date))).sort();
+  const latestPriceDate = dates.at(-1);
   const structuredData = {
     "@context": "https://schema.org",
     "@graph": [
@@ -180,6 +186,13 @@ export default function MarketDirectoryPage({
       </section>
 
       {/* FAQ Section */}
+      {market && <section className="mb-8 space-y-3 rounded border border-zinc-500 p-5" aria-label="منهجية البيانات والمصادر">
+        <h2 className="text-lg font-bold">منهجية البيانات وحدود استخدامها</h2>
+        <p>المعروض آخر بيانات محفوظة متاحة، وليس بث أسعار لحظيًا. تاريخ كل سهم يخص بياناته، وقد تختلف التغطية أو تتأخر بعض الشركات. غياب السعر لا يعني أن قيمته صفر.</p>
+        {latestPriceDate && <p>أحدث تاريخ سعر ضمن هذه القائمة: <time dateTime={latestPriceDate}>{latestPriceDate}</time>. هذا لا يعني تحديث كل الأسهم بنفس التاريخ.</p>}
+        <p>المؤشرات الفنية تلخّص الأسعار التاريخية؛ لا تتنبأ بالنتائج ولا تضمن عائدًا. راجع الإفصاحات الرسمية، ومنهجية التقييم، وتاريخ البيانات قبل استخدامها في بحثك.</p>
+        <p>للمراجعة المستقلة، المصادر الرسمية للسوق: {sources.map((source) => <a key={source.href} href={source.href} rel="noopener noreferrer" target="_blank" className="mx-2 underline">{source.label}</a>)}. هذه روابط مرجعية وليست ادعاءً بأن كل حقل منقول مباشرة من البورصة.</p>
+      </section>}
       {faqs.length > 0 && (
         <section className="border-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-950 p-6 shadow-[6px_6px_0px_0px_rgba(0,0,0,1)]">
           <h2 className="text-lg font-black text-black dark:text-white mb-4">أسئلة شائعة</h2>

@@ -33,44 +33,37 @@ def test_history_or_midday_does_not_count_as_close_success(monkeypatch, row, rea
     assert actual['failure_details']['A.EGX']['reason'] == reason
 
 
-def test_current_readback_repairs_with_one_alternate_and_no_symbol_swap(monkeypatch):
-    saved = {}
-    calls = []
-    monkeypatch.setattr(verification, '_read', lambda *args: dict(saved))
-    def alternate(client, symbol, session):
-        calls.append(symbol)
-        saved[symbol] = bar(symbol)
-        return 'EODHD_current_session_saved'
-    monkeypatch.setattr(verification, '_eodhd_session_quote', alternate)
-    actual = verification.verify_daily_prices(None, result('AUTO', 'GBCO'), SESSION, START)
-    assert sorted(calls) == ['AUTO', 'GBCO']
-    assert actual['success'] == 2 and actual['failure_details'] == {}
-    assert actual['coverage']['session'] == SESSION
-
-
-def test_no_bar_is_visible_and_not_retried_again_in_same_phase(monkeypatch):
+def test_missing_current_session_stays_unverified_without_paid_fallback(monkeypatch):
+    monkeypatch.setattr('requests.get', lambda *args, **kwargs: pytest.fail('unexpected paid HTTP fallback'))
     monkeypatch.setattr(verification, '_read', lambda *args: {})
-    monkeypatch.setattr(verification, '_eodhd_session_quote', lambda *args: 'EODHD_missing_current_session')
+    actual = verification.verify_daily_prices(None, result('AUTO', 'GBCO'), SESSION, START)
+    assert actual['success'] == 0
+    assert set(actual['failure_details']) == {'AUTO.EGX', 'GBCO.EGX'}
+    assert actual['coverage']['alternate_attempted'] == 0
+    assert actual['verified_quotes'] == {}
+
+
+def test_no_bar_is_visible_and_left_for_existing_bounded_recovery(monkeypatch):
+    monkeypatch.setattr(verification, '_read', lambda *args: {})
     actual = verification.verify_daily_prices(None, result('EPPK'), SESSION, START)
     assert actual['success'] == 0
-    assert not actual['failure_details']['EPPK.EGX']['retryable']
-    assert 'sync_prices' not in plan_recovery([{'step': 'sync_prices', 'status': 'failed',
-                                              'details': 'Synced 0/1 symbols',
-                                              'failure_details': actual['failure_details']}], 'close')
+    assert actual['failure_details']['EPPK.EGX']['retryable']
+    assert 'sync_prices' in plan_recovery([{'step': 'sync_prices', 'status': 'failed',
+                                            'details': 'Synced 0/1 symbols',
+                                            'failure_details': actual['failure_details']}], 'close')
 
 
-def test_transport_failure_can_use_existing_one_time_recovery(monkeypatch):
+def test_unresolved_price_remains_eligible_for_existing_bounded_recovery(monkeypatch):
     monkeypatch.setattr(verification, '_read', lambda *args: {})
-    monkeypatch.setattr(verification, '_eodhd_session_quote', lambda *args: 'EODHD_HTTP_503')
     actual = verification.verify_daily_prices(None, result('A'), SESSION, START)
     assert actual['failure_details']['A.EGX']['retryable']
 
 
-def test_alternate_write_success_still_requires_valid_readback(monkeypatch):
+def test_no_alternate_write_can_certify_missing_readback(monkeypatch):
     monkeypatch.setattr(verification, '_read', lambda *args: {})
-    monkeypatch.setattr(verification, '_eodhd_session_quote', lambda *args: 'EODHD_current_session_saved')
     actual = verification.verify_daily_prices(None, result('A'), SESSION, START)
     assert actual['success'] == 0
+    assert actual['coverage']['alternate_attempted'] == 0
 
 
 def test_failure_removes_observed_entry_quote(monkeypatch):
@@ -99,15 +92,13 @@ def test_read_is_projected_batched_and_bounded():
     assert [len(batch) for batch in requests] == [100, 100, 75]
 
 
-def test_fallback_cap_and_no_nested_recovery(monkeypatch):
+def test_no_paid_fallback_attempts_for_large_unresolved_batch(monkeypatch):
+    monkeypatch.setattr('requests.get', lambda *args, **kwargs: pytest.fail('unexpected paid HTTP fallback'))
     monkeypatch.setattr(verification, '_read', lambda *args: {})
-    calls = []
-    monkeypatch.setattr(verification, '_eodhd_session_quote',
-                        lambda client, symbol, session: calls.append(symbol) or 'EODHD_missing_current_session')
     actual = verification.verify_daily_prices(None, result(*(str(i) for i in range(100))), SESSION, START)
-    assert len(calls) == 80 and actual['success'] == 0
+    assert actual['coverage']['alternate_attempted'] == 0 and actual['success'] == 0
     verification.verify_daily_prices(None, result('A'), SESSION, START, fallback=False)
-    assert len(calls) == 80
+    assert not hasattr(verification, '_eodhd_session_quote')
 
 
 def test_actual_price_writer_advances_refresh_time_and_rejects_invalid_bars():

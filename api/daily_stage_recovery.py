@@ -13,6 +13,7 @@ ORDER = ('sync_prices', 'calculate_indicators', 'ml_scores_update', 'precompute_
          'refresh_market_status_for_gate', 'update_positions', 'evaluate_recommendations',
          'generate_recommendations', 'short_swings_daily')
 MIDDAY = set(ORDER) - {'update_positions', 'evaluate_recommendations', 'generate_recommendations'}
+EGX_JOB_TYPES = {'morning': 'daily_morning', 'midday': 'daily_midday', 'close': 'daily_bot'}
 
 # Short-swings can safely operate on the usable subset when a provider leaves
 # a few symbols without prices. It still requires a successful indicator pass;
@@ -34,9 +35,61 @@ def clear_egx_candle_cache():
             cache.pop(key, None)
 
 
+def _price_ready_for_phase(step, phase):
+    from api.price_sync_policy import price_sync_usable
+    from api.daily_continuation import phase_min_coverage
+    return price_sync_usable(step, min_coverage=phase_min_coverage(phase))
+
+
+def merge_exchange_price_recovery(previous, result, selected, session, *, full_universe=False):
+    """Reconcile verified symbol identities, never substitute a retry denominator."""
+    from api.price_sync_policy import price_sync_coverage
+    selected = set(selected)
+    original = set(previous.get("failed_symbols") or [])
+    original_details = dict(previous.get("failure_details") or {})
+    retry_results = result.get("results") or {}
+    recovered = {symbol for symbol in selected if (retry_results.get(symbol) or {}).get("success") is True}
+    retry_failures = {symbol: (result.get("failure_details") or {}).get(symbol, {"reason": "unverified_recovery", "retryable": True})
+                      for symbol in selected - recovered}
+    original_coverage = price_sync_coverage(previous)
+    previous_session = (previous.get("coverage") or {}).get("session")
+    if original_coverage and len(original) == original_coverage[1] - original_coverage[0] and selected <= original and (not previous_session or previous_session == session):
+        total = original_coverage[1]
+        unresolved = original - recovered
+        failures = {symbol: retry_failures.get(symbol, original_details.get(symbol, {"reason":"unresolved_original_failure","retryable":True}))
+                    for symbol in unresolved}
+        done = total - len(unresolved)
+    elif full_universe and selected and (not original_coverage or original_coverage[1] == len(selected)):
+        total = len(selected)
+        unresolved = selected - recovered
+        failures = retry_failures
+        done = len(recovered)
+    else:
+        # Cannot certify full coverage from this subset. Preserve initial
+        # effective exchange result; don't publish a misleading n/m fraction.
+        return {"success": False, "count": len(recovered),
+                "details": f"Recovered {len(recovered)}/{len(selected)} prices; full exchange coverage unverified",
+                "recovery_coverage": {"scope":"subset","success":len(recovered),"total":len(selected),"session":session},
+                "failed_symbols": sorted(original | (selected-recovered)), "failure_details": {**original_details, **retry_failures}}
+    # Merge independently verified exact row versions, never infer success
+    # from coverage or the absence of failure identities.
+    evidence = dict(previous.get("verified_quotes") or {}) if previous_session == session and not full_universe else {}
+    for ticker in selected:
+        evidence.pop(ticker.rsplit(".", 1)[0], None)
+    retry_evidence = result.get("verified_quotes") or {}
+    evidence.update((symbol, retry_evidence[symbol]) for symbol in
+                    (ticker.rsplit(".", 1)[0] for ticker in recovered) if symbol in retry_evidence)
+    coverage = {"scope":"exchange","success":done,"total":total,"session":session,
+                "recovered_symbols":len(recovered),"retry_total":len(selected)}
+    return {"success": bool(total) and done == total, "count": done,
+            "details": f"Synced {done}/{total} symbols (recovered {len(recovered)}/{len(selected)})",
+            "coverage": coverage, "failed_symbols": sorted(unresolved), "failure_details": failures,
+            "verified_quotes": evidence}
+
+
 def plan_recovery(steps, phase):
     latest = {s['step']: s for s in effective_daily_steps(steps)}
-    allowed = MIDDAY if phase == 'midday' else set(ORDER)
+    allowed = MIDDAY if phase in {'morning','midday'} else set(ORDER)
     failed = {name for name, s in latest.items()
               if s.get('status') in {'failed', 'started'} and name in allowed}
     price_failures = latest.get('sync_prices', {}).get('failure_details')
@@ -45,10 +98,9 @@ def plan_recovery(steps, phase):
         failed.discard('sync_prices')  # Both sources exhausted for this phase.
     # Refresh derived data after repairing incomplete prices; otherwise old
     # indicators can be tagged as fresh alongside the repaired price snapshot.
-    from api.price_sync_policy import price_sync_usable
     # A small provider gap leaves dependents valid; only cascade when prices
     # were unusable, otherwise successful stages would be falsely re-failed.
-    if 'sync_prices' in failed and not price_sync_usable(latest.get('sync_prices')):
+    if 'sync_prices' in failed and not _price_ready_for_phase(latest.get('sync_prices'), phase):
         failed.update({'calculate_indicators', 'ml_scores_update', 'precompute_heatmap',
                        'refresh_market_status_for_gate', 'short_swings_daily'} & allowed)
         if phase == 'close':
@@ -65,27 +117,27 @@ def execute_stage(name, phase, job_id, previous):
     from api import daily_bot_run as bot
     if name == 'sync_prices':
         symbols = bot._filter_active_symbols(bot._fetch_egx_symbols())
-        selected = previous.get('failed_symbols') or [f'{s}.EGX' for s in symbols]
+        universe = list(dict.fromkeys(f'{s}.EGX' for s in symbols))
+        selected = list(dict.fromkeys(previous.get('failed_symbols') or universe))
         failures = previous.get('failure_details')
         if isinstance(failures, dict):
             selected = [symbol for symbol in selected if failures.get(symbol, {}).get('retryable', True)]
         if not selected:
             return {'success': False, 'count': 0,
-                    'details': 'Recovery withheld: alternate source confirmed no current bar; revisit next phase',
+                    'details': 'Recovery withheld: no retryable symbols remain; revisit next phase',
                     'execution_started': False, 'withheld': True,
                     'failed_symbols': previous.get('failed_symbols', [])}
         verification_start = datetime.now(timezone.utc)
         result = bot.get_smart_sync().sync_exchange_prices('EGX', selected, max_days=365, refresh_latest=True)
         from api.daily_price_verification import verify_daily_prices
         from api.recommendation_freshness import expected_session
-        # The original stage already tried EODHD; don't repeat alternate calls.
-        result = verify_daily_prices(bot.supabase, result, expected_session(), verification_start, fallback=False)
+        session = expected_session()
+        # Reuse only the verified free-provider result. Never invoke EODHD.
+        result = verify_daily_prices(bot.stock_ai.supabase, result, session, verification_start, fallback=False)
         bot.stock_ai.clear_exchange_bulk_cache('EGX')
         clear_egx_candle_cache()
-        failed = [sym for sym, res in result.get('results', {}).items() if not res.get('success')]
-        return {'success': bool(selected) and result.get('success') == len(selected),
-                'count': result.get('success', 0), 'details': f"Recovered {result.get('success',0)}/{len(selected)} prices",
-                'failed_symbols': failed, 'failure_details': result.get('failure_details', {})}
+        return merge_exchange_price_recovery(previous, result, selected, session,
+                                             full_universe=set(selected) == set(universe))
     if name == 'calculate_indicators':
         from concurrent.futures import ThreadPoolExecutor
         symbols = bot._filter_active_symbols(bot._fetch_egx_symbols())
@@ -105,8 +157,8 @@ def execute_stage(name, phase, job_id, previous):
                 'details': f'{len(rows)} indicator records; {len(failures)} failures'}
     if name == 'ml_scores_update':
         from api.update_ml_scores import update_all_scores
-        update_all_scores(bulk_cache_ttl_seconds=7200)
-        return {'success': True, 'details': 'Updated ML scores', 'count': 0}
+        result = update_all_scores(bulk_cache_ttl_seconds=7200)
+        return {'success': bool(result.get('success')), 'details': result.get('message', 'ML score update unavailable'), 'count': result.get('updated', 0)}
     elif name == 'precompute_heatmap':
         ok, message = bot.update_market_heatmap()
         return {'success': ok, 'details': message, 'count': 0}
@@ -114,17 +166,18 @@ def execute_stage(name, phase, job_id, previous):
         ok, message = bot._refresh_market_status_cache()
         return {'success': ok, 'details': message, 'count': 0}
     elif name == 'update_positions':
-        bot.update_open_portfolio_positions()
-        return {'success': True, 'details': 'Updated portfolio positions', 'count': 0}
+        result = bot.update_open_portfolio_positions(verified_quotes=previous.get('verified_quotes'))
+        return {'success': not (result['blocked'] or result['errors']),
+                'details': json.dumps(result, ensure_ascii=False), 'count': result['updated'] + result['closed']}
     elif name == 'evaluate_recommendations':
-        result = bot.evaluate_old_recommendations(return_report=True)
+        result = bot.evaluate_old_recommendations(return_report=True, verified_quotes=previous.get('verified_quotes'))
         return {'success': not (result['blocked'] or result['errors']),
                 'details': json.dumps(result, ensure_ascii=False), 'count': result['evaluated']}
     elif name == 'generate_recommendations':
         from api.daily_job_scheduler import get_scheduler_state
         gate = bot.should_reject_new_buys()
         count = asyncio.run(bot.generate_daily_recommendations(model_name=get_scheduler_state().get('model_filter', 'adaptive'),
-                           bulk_cache_ttl_seconds=7200, run_context=gate))
+                           bulk_cache_ttl_seconds=7200, run_context=gate, verified_quotes=previous.get("verified_quotes")))
         # Never report a technical/data failure as a completed recovered stage;
         # the bounded retry budget must reflect that the decision was not made.
         technical = bool(not count and bot.is_technical_no_buy(gate.get('no_buy_reason_code')))
@@ -132,7 +185,8 @@ def execute_stage(name, phase, job_id, previous):
         return {'success': not technical, 'details': details, 'count': count or 0}
     elif name == 'short_swings_daily':
         from api.short_swings_daily import run_daily_short_swings
-        result = run_daily_short_swings(trigger='retry', phase=phase, job_run_id=job_id)
+        result = run_daily_short_swings(trigger='retry', phase=phase, job_run_id=job_id,
+                                        verified_quotes=previous.get('verified_quotes') if phase == 'close' else None)
         return {'success': result.get('success', False), 'details': result.get('message',''), 'count': result.get('count',0)}
     else:
         raise ValueError('Unsupported recovery stage')
@@ -174,7 +228,7 @@ def retry_failed_daily_stages(now):
     from api.daily_job_scheduler import _due_phase
     from api import stock_ai
     phase = _due_phase(now)
-    if not phase:
+    if phase not in EGX_JOB_TYPES:
         return None
     stock_ai._init_supabase()
     client = stock_ai.supabase
@@ -182,7 +236,7 @@ def retry_failed_daily_stages(now):
         return None
     start = now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
     query = (client.table('daily_job_runs').select('id,status,steps,started_at')
-             .eq('job_type', 'daily_midday' if phase == 'midday' else 'daily_bot')
+             .eq('job_type', EGX_JOB_TYPES[phase])
              .gte('started_at', start.isoformat()).lt('started_at', (start+timedelta(days=1)).isoformat())
              .order('started_at', desc=True).limit(1).execute())
     job = (query.data or [None])[0]
@@ -259,22 +313,31 @@ def retry_failed_daily_stages(now):
             raise
         # Market-data consumers must not run over a still-incomplete price sync or indicator calculation.
         from api.price_sync_policy import price_sync_usable
-        if name in REQUIRES_PRICES and not price_sync_usable(latest.get('sync_prices')):
+        if name in REQUIRES_PRICES and not _price_ready_for_phase(latest.get('sync_prices'), phase):
             result = {'success': False, 'details': 'Price sync incomplete; dependent recovery withheld', 'count': 0}
         elif name in REQUIRES_INDICATORS and latest.get('calculate_indicators', {}).get('status') != 'success':
             result = {'success': False, 'details': 'Indicators incomplete; dependent recovery withheld', 'count': 0}
         else:
             try:
-                result = execute_stage(name, phase, job['id'], latest.get(name, {}))
+                previous = latest.get(name, {})
+                if phase == 'close' and name in {'update_positions', 'evaluate_recommendations', 'generate_recommendations', 'short_swings_daily'}:
+                    from api.recommendation_freshness import evidence_from_steps
+                    previous = {**previous, 'verified_quotes': evidence_from_steps(list(latest.values()))}
+                result = execute_stage(name, phase, job['id'], previous)
             except Exception as error:
                 result = {'success': False, 'details': str(error)[:400], 'count': 0}
         status = 'success' if result.get('success') else 'failed'
         append_step(client, job, {'step': name, 'status': status, **{k: v for k, v in result.items() if k != 'success'}})
-        if not (name == 'sync_prices' and status != 'success') or price_sync_usable({'status': status, **result}):
-            # A failed one-symbol-subset recovery must not erase the original
-            # coverage figure that dependents are gated on.
-            latest[name] = {'status': status, 'details': result.get('details'), 'count': result.get('count')}
-        if status == 'success':
+        previous_step = latest.get(name, {})
+        if name != 'sync_prices' or (result.get("coverage") or {}).get("scope") == "exchange":
+            # Full exchange reconciliation is authoritative even if some prices
+            # remain unavailable. Keep coverage and unresolved identities.
+            latest[name] = {"step": name, "status": status,
+                            "sequence": max((s.get("sequence", 0) for s in latest.values()), default=0) + 1,
+                            **{k:v for k,v in result.items() if k!="success"}}
+        if status == 'success' or (name == 'sync_prices' and result.get("coverage")
+                                  and _price_ready_for_phase(latest.get(name), phase)
+                                  and int(result["coverage"].get("success",0)) > int((previous_step.get("coverage") or {}).get("success",0))):
             changed.append(name)
         replace_checkpoint(client, key, {'status': status, 'attempts': 1, 'stage': name, 'phase': phase}, claim)
     if changed:

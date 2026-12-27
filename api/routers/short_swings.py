@@ -107,7 +107,25 @@ def get_short_swings(
     if mkt_norm == "tasi":
         data = _get_saudi_short_swings(refresh=refresh)
     else:
-        data = classify_egx_display_snapshot(compute_short_swings(persist=False)) if refresh else get_cached_short_swings()
+        if refresh:
+            from api.recommendation_freshness import load_current_close_quote_evidence
+            try:
+                evidence = load_current_close_quote_evidence(get_market_supabase("egx"))
+            except Exception:
+                evidence = {}
+            if evidence:
+                data = classify_egx_display_snapshot(compute_short_swings(persist=False, verified_quotes=evidence))
+            else:
+                data = dict(get_cached_short_swings())
+                if data.get("display_freshness") in {"current_verified", "current_partial"}:
+                    data["display_freshness"] = "previous_verified"
+                data["active_trades"] = []
+                data["total_active"] = None
+                data["session_complete"] = False
+                data["data_health"] = {**(data.get("data_health") or {}),
+                                       "reason": "awaiting_verified_session_price"}
+        else:
+            data = get_cached_short_swings()
     from zoneinfo import ZoneInfo
     cutoff_date = (dt.datetime.now(ZoneInfo("Africa/Cairo")).date() - dt.timedelta(days=15)).isoformat()
     metadata = {k: data.get(k) for k in ("display_freshness", "expected_session", "performance_basis",
@@ -115,7 +133,12 @@ def get_short_swings(
     health = data.get("data_health")
     if isinstance(health, dict):
         metadata["data_health"] = {k: health.get(k) for k in ("policy","status","reason","tail_end",
-                                                              "calendar_sessions","current_live_symbols")}
+                                                              "calendar_sessions","current_live_symbols",
+                                                              "close_evidence","close_verified_symbols")}
+        if isinstance(health.get("close_unresolved_symbols"), dict):
+            metadata["data_health"]["close_unresolved_count"] = len(health["close_unresolved_symbols"])
+            if is_internal:
+                metadata["data_health"]["close_unresolved_symbols"] = health["close_unresolved_symbols"]
     def should_lock(entry_date, pending):
         if pending:
             return True

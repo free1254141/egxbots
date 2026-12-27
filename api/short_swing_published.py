@@ -7,11 +7,17 @@ LEDGER_KEY = 'short_swings_published_signals'
 
 def load_published_signals(client):
     row = read_checkpoint(client, LEDGER_KEY)
-    return list(((row or {}).get('payload') or {}).get('signals', {}).values())
+    signals = ((row or {}).get('payload') or {}).get('signals', {}).values()
+    return [s for s in signals if (s.get('publication_evidence') or {}).get('channel') != 'free']
 
 
 def record_published_signal(client, trade, evidence):
     """First publication fixes the signal date/reference; retries cannot rewrite it."""
+    if evidence.get("channel") != "vip" or not any(
+        type(r.get("message_id")) is int and r["message_id"] > 0
+        for r in evidence.get("receipts", []) if isinstance(r, dict)
+    ):
+        raise ValueError("Actionable publication needs a VIP Telegram receipt")
     date = trade.get('signal_date')
     symbol = trade.get('symbol')
     reference = trade.get('reference_close') or trade.get('entry_price')
@@ -30,12 +36,16 @@ def record_published_signal(client, trade, evidence):
         if observed.astimezone(ZoneInfo('Africa/Cairo')).date().isoformat() != trade['entry_date']:
             raise ValueError('Observed publication must match its Cairo entry session')
         signal.update(entry_kind='intraday_observed', entry_mode='intraday', entry_date=trade['entry_date'],
-                      entry_price=float(trade['entry_price']), reference_close=float(trade['entry_price']), observed_at=observed.isoformat())
+                      entry_price=float(trade['entry_price']), reference_close=float(trade['entry_price']), observed_at=observed.isoformat(),
+                      price_as_of=trade.get("price_as_of"), data_delay_seconds=trade.get("data_delay_seconds"))
     for _ in range(2):
         old = read_checkpoint(client, LEDGER_KEY)
         signals = dict(((old or {}).get('payload') or {}).get('signals', {}))
         if identity in signals:
-            return signals[identity]
+            existing = signals[identity]
+            if (existing.get("publication_evidence") or {}).get("channel") != "free":
+                return existing
+            # A legacy masked teaser was never an actionable publication.
         signals[identity] = signal
         if replace_checkpoint(client, LEDGER_KEY, {'signals': signals}, old):
             return signal

@@ -345,7 +345,7 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
             # same unavailable attachment on the same Cairo day.
             free_pass = (prioritize_recent and len(outcomes) == len(candidates)
                          and isinstance(usage, dict) and type(usage.get("calls")) is int and usage["calls"] == 0
-                         and all(x.get("reason") in {"source_read_failed", "budget_not_started", "related_context_unavailable"}
+                         and all(x.get("reason") in {"source_read_failed", "budget_not_started", "related_context_unavailable", "already_published"}
                                  for x in outcomes))
             if free_pass:
                 db.execute("delete from disclosure_shadow_days where cairo_day=?", (day,))

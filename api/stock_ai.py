@@ -22,6 +22,7 @@ import yfinance as yf
 import json
 import httpx
 from eodhd import APIClient
+from api.eodhd_policy import allow_eodhd_market_data, is_egx_instrument, egx_ticker
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import precision_score
 from supabase import create_client, Client
@@ -737,6 +738,7 @@ def _infer_symbol_exchange(ticker: str, exchange_hint: Optional[str] = None) -> 
     market_to_ex = {
         "egypt": "EGX",
         "egx": "EGX",
+        "eg": "EGX",
         "ca": "EGX",
         "cc": "EGX",
         "cairo": "EGX",
@@ -1683,6 +1685,10 @@ def get_supabase_symbols(country: Optional[str] = None) -> List[Dict[str, Any]]:
 
 def _candidate_symbols(ticker: str, exchange: Optional[str] = None) -> List[str]:
     t = ticker.strip().upper()
+    if is_egx_instrument(t, exchange) and not t.endswith(".INDX") and (exchange or "." in t or ":" in t):
+        if "." in t and not is_egx_instrument(t):
+            raise ValueError("Ticker and Egyptian exchange hint disagree")
+        return [egx_ticker(t)]
     if "." in t:
         return [t]
     
@@ -1905,7 +1911,11 @@ def get_stock_data_eodhd(
         if force_local:
             return pd.DataFrame() # Return empty instead of raising error if cloud-only
 
-    # No cloud data, try API
+    # EGX history comes only from our archive, Supabase, and TradingView.
+    if not allow_eodhd_market_data(ticker, exchange) or api is None:
+        return pd.DataFrame()
+
+    # No cloud data, try API for explicitly identified non-EGX markets.
     try:
         eodhd_ticker = _normalize_eodhd_ticker(ticker)
         df = api.get_eod_historical_stock_market_data(
@@ -2006,6 +2016,11 @@ def update_stock_data(
     source: 'eodhd'
     """
     print(f"DEBUG IN UPDATE: Ticker: {ticker}, Source received: {source}")
+    if source.lower() == "eodhd" and is_egx_instrument(ticker) and not ticker.upper().endswith(".INDX"):
+        from api.tradingview_integration import fetch_tradingview_prices
+        return fetch_tradingview_prices(egx_ticker(ticker), max_days=max_days)
+    if source.lower() == "eodhd" and not allow_eodhd_market_data(ticker):
+        return False, "Explicit market required for EODHD price updates"
     if source.lower() != "eodhd":
         return False, "Only EODHD is supported for price updates"
     if api is None:
@@ -2436,6 +2451,8 @@ def get_company_fundamentals(
 
     now_ts = int(dt.datetime.utcnow().timestamp())
     src = (source or "auto").lower()
+    if src == "eodhd" and is_egx_instrument(ticker):
+        src = "auto"
 
     def _has_core_metrics(d: Dict[str, Any]) -> bool:
         if not isinstance(d, dict):
@@ -2562,6 +2579,8 @@ def get_company_fundamentals(
         return None
 
     def _try_eodhd() -> Any:
+        if not allow_eodhd_market_data(ticker):
+            return None
         api_key = os.getenv("EODHD_API_KEY")
         if not api_key:
             return None
@@ -3874,7 +3893,7 @@ def run_pipeline(
     buy_threshold: float = 0.45,
     use_volatility_label: bool = False,
 ) -> Dict[str, Any]:
-    api = APIClient(api_key)
+    api = APIClient(api_key) if api_key and allow_eodhd_market_data(ticker, exchange) else None
 
     last_error: Optional[Exception] = None
     prices_ai: Optional[pd.DataFrame] = None

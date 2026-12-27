@@ -71,6 +71,7 @@ def test_verified_intraday_quote_publishes_max_entry_and_delay():
     now = datetime(2026, 12, 9, 11, 30, tzinfo=ZoneInfo('Africa/Cairo'))
     quote = {
         'verified': True,
+        'market_timestamp_verified': True,
         'price': 20.0,
         'volume': 10_000,
         'date': now.date().isoformat(),
@@ -84,8 +85,7 @@ def test_verified_intraday_quote_publishes_max_entry_and_delay():
     assert result['price_as_of'] == '2026-12-09T09:15:00+00:00'
     assert result['max_entry_price'] == pytest.approx(20.1)
 
-    # Missing provider metadata falls back to the documented 15-minute delay.
+    # A receipt timestamp cannot replace a missing provider market timestamp.
     fallback = _verified_intraday_quote({**quote, 'data_delay_seconds': None, 'price_as_of': None}, now)
-    assert fallback['data_delay_seconds'] == 900
-    assert fallback['price_as_of'] is None
+    assert fallback is None
 

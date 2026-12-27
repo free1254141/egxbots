@@ -16,6 +16,8 @@ import pandas as pd
 import requests
 from dotenv import load_dotenv
 from eodhd import APIClient
+from api.eodhd_policy import allow_eodhd_market_data, is_egx_instrument, egx_ticker
+from api.egx_index_identity import resolve_egx_benchmark, tradingview_index_rows
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
@@ -411,7 +413,7 @@ def update_batch(req: UpdateRequest, background_tasks: BackgroundTasks):
     if not isinstance(max_workers, int) or max_workers <= 0:
         max_workers = int(os.getenv("ADMIN_MAX_WORKERS", "8"))
 
-    if price_source == "eodhd" and not api_key:
+    if req.updatePrices and price_source == "eodhd" and not api_key and any(allow_eodhd_market_data(s, req.country) for s in req.symbols):
         raise HTTPException(status_code=500, detail="EODHD_API_KEY not set")
 
     client = APIClient(api_key) if api_key else None
@@ -478,7 +480,11 @@ def update_batch(req: UpdateRequest, background_tasks: BackgroundTasks):
         ok = True
         msg = ""
         saw_unauthorized = False
-        if price_source == "tradingview":
+        egypt = is_egx_instrument(sym, req.country)
+        if egypt and "." in sym and not is_egx_instrument(sym):
+            return sym, False, "Ticker and Egyptian market disagree", False
+        effective_source = "tradingview" if egypt and price_source == "eodhd" else price_source
+        if effective_source == "tradingview":
             from api.tradingview_integration import fetch_tradingview_prices
 
             tf = getattr(req, "timeframe", "1d") or "1d"
@@ -488,12 +494,12 @@ def update_batch(req: UpdateRequest, background_tasks: BackgroundTasks):
                 return {"ok": False, "message": "BINANCE/crypto market support has been removed"}
 
             ok, msg = fetch_tradingview_prices(
-                sym, max_days=req.maxPriceDays, timeframe=tf
+                egx_ticker(sym) if egypt else sym, max_days=req.maxPriceDays, timeframe=tf
             )
 
             # General EODHD fallback for any stock if TV fails
             if not ok:
-                if client:
+                if client and allow_eodhd_market_data(sym, req.country):
                     print(
                         f"DEBUG: TradingView failed for {sym}. Attempting EODHD fallback..."
                     )
@@ -511,10 +517,14 @@ def update_batch(req: UpdateRequest, background_tasks: BackgroundTasks):
                         print(f"DEBUG: EODHD fallback failed for {sym}: {ee}")
                         msg = f"TV: {msg} | EODHD fallback exception: {ee}"
                 else:
-                    msg = f"TV: {msg} | EODHD fallback skipped (API key not set)"
-        elif price_source == "eodhd":
+                    msg = f"TV: {msg} | EODHD fallback unavailable or disallowed for this market"
+        elif effective_source == "eodhd":
+            paid_symbol = sym
+            if "." not in sym and req.country:
+                clean, exch = stock_ai._infer_symbol_exchange(sym, req.country)
+                paid_symbol = f"{clean}.{exch}"
             ok, msg = update_stock_data(
-                client, sym, source="eodhd", max_days=req.maxPriceDays
+                client, paid_symbol, source="eodhd", max_days=req.maxPriceDays
             )
         else:
             # Fallback to Supabase check
@@ -758,14 +768,26 @@ def sync_index(req: IndexSyncRequest, background_tasks: BackgroundTasks):
     Syncs a market index (e.g., EGX30.INDX) from EODHD or TradingView.
     """
 
+    try:
+        identity = resolve_egx_benchmark(req.symbol, req.exchange)
+        if identity:
+            from_date = pd.Timestamp(req.from_date).date()
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    effective_source = "tradingview" if req.source.lower() == "eodhd" and is_egx_instrument(req.symbol, req.exchange) else req.source.lower()
+    target_symbol = identity[0] if identity else req.symbol
+
     def _do_sync():
         try:
-            print(f"Starting index sync for {req.symbol} via {req.source}...")
+            print(f"Starting index sync for {target_symbol} via {effective_source}...")
 
             df = None
 
             # --- EODHD Source ---
-            if req.source.lower() == "eodhd":
+            if effective_source == "eodhd":
+                if not allow_eodhd_market_data(req.symbol, req.exchange):
+                    print("EODHD index sync requires an explicit non-EGX market")
+                    return
                 api_token = os.getenv("EODHD_API_KEY")
                 if not api_token:
                     print("Error: EODHD_API_KEY not found.")
@@ -794,7 +816,7 @@ def sync_index(req: IndexSyncRequest, background_tasks: BackgroundTasks):
                     df["date"] = pd.to_datetime(df["date"])
 
             # --- TradingView Source ---
-            elif req.source.lower() == "tradingview":
+            elif effective_source == "tradingview":
                 try:
                     from tvDatafeed import Interval, TvDatafeed
                 except ImportError:
@@ -826,6 +848,10 @@ def sync_index(req: IndexSyncRequest, background_tasks: BackgroundTasks):
                         tv_exchange = "TVC"  # S&P 500 is often on TVC
                         tv_symbol = "SPX"
 
+                # Benchmark provider identity takes precedence over any generic default.
+                if identity:
+                    _, tv_symbol, tv_exchange = identity
+
                 # Final fallback: infer exchange from original raw symbol for EGX indices
                 if not tv_exchange and sym_up.startswith("EGX"):
                     tv_exchange = "EGX"
@@ -849,6 +875,14 @@ def sync_index(req: IndexSyncRequest, background_tasks: BackgroundTasks):
                 if tv_df is None or tv_df.empty:
                     print(f"Error: No data found for {req.symbol} on {req.exchange}")
                     return
+
+                if identity:
+                    records = tradingview_index_rows(tv_df, tv_symbol)
+                    records = [row for row in records if row["date"] >= from_date.isoformat()]
+                    if not records:
+                        print(f"No validated benchmark data for {target_symbol}; existing rows retained")
+                        return
+                    tv_df = pd.DataFrame(records)
 
                 # Clean and standardize
                 df = tv_df.reset_index()
@@ -874,18 +908,8 @@ def sync_index(req: IndexSyncRequest, background_tasks: BackgroundTasks):
                 print(f"Error: No dataframe created for {req.symbol}")
                 return
 
-            # Sync to Supabase
-            # Use the EXACT requested symbol as the ID (e.g. EGX30.INDX)
-            # CAUTION: If user passed just "EGX30" for TV, we might want to suffix it?
-            # User request implies they might manage the suffix manually or we trust input.
-            # Assuming input symbol is the target ID.
-
-            target_symbol = req.symbol
-            # If using TV, user might send "EGX30" but we want "EGX30.INDX".
-            # Let's enforce .INDX if it looks like an index and lacks it, strictly for indices?
-            # Or trust the user. Let's trust the user input, but ensure we map
-            # the EODHD symbol (which usually has .INDX) correctly.
-
+            # Known EGX benchmark aliases always write to the canonical INDX key.
+            # Explicit other-market inputs retain their previous target identifier.
             _init_supabase()
             from api.stock_ai import sync_df_to_supabase
 
@@ -902,7 +926,9 @@ def sync_index(req: IndexSyncRequest, background_tasks: BackgroundTasks):
     background_tasks.add_task(_do_sync)
     return {
         "status": "queued",
-        "message": f"Sync started for {req.symbol} from {req.source}",
+        "message": f"Sync started for {target_symbol} from {effective_source}",
+        "source": effective_source,
+        "symbol": target_symbol,
     }
 
 
@@ -1428,7 +1454,7 @@ def recalculate_indicators(
                 # 2. Get historical data (force local if we already have it, otherwise fetch)
                 # We need enough history for SMA_200 (at least 200 days)
                 df = get_stock_data_eodhd(
-                    client, full_symbol, from_date="2023-01-01", exchange=e
+                    client if allow_eodhd_market_data(symbol, req.exchange) else None, full_symbol, from_date="2023-01-01", exchange=e
                 )
 
                 if df is None or df.empty:
@@ -3620,6 +3646,17 @@ def get_ai_brain_symbol_data(symbol: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/eodhd-quota")
+def read_eodhd_quota():
+    """Administrator-only, zero API-call account allowance check.
+
+    Never exposes the API token or unrelated account/profile fields.
+    """
+    from api.egx_inventory import fetch_eodhd_quota
+    token = os.getenv("EODHD_API_KEY") or os.getenv("EODHD_API_TOKEN")
+    return JSONResponse(fetch_eodhd_quota(token), headers={"Cache-Control": "private, no-store"})
+
+
 @router.post("/update-symbols-inventory")
 async def update_symbols_inventory(
     background_tasks: BackgroundTasks, country: Optional[str] = None
@@ -3703,6 +3740,8 @@ async def update_symbols_inventory(
                 if should_fetch:
                     try:
                         sym_url = f"https://eodhd.com/api/exchange-symbol-list/{ex_code}?api_token={api_key}&fmt=json"
+                        if c_name.lower() == 'egypt':
+                            sym_url += "&delisted=0"
                         print(f"Fetching symbol list for {ex_code} ({c_name})...")
                         with urllib.request.urlopen(sym_url, timeout=60) as sresp:
                             syms = json.loads(sresp.read().decode("utf-8"))
@@ -3723,9 +3762,18 @@ async def update_symbols_inventory(
 
                             if c_name.lower() == 'egypt':
                                 from api.egx_inventory import refresh_egx_inventory
-                                inv_ok, _, inv_message = refresh_egx_inventory(base_dir, rows=syms, client=stock_ai.supabase)
+                                from api.daily_bot_run import _mark_non_listed_egx_symbols
+                                stock_ai._init_supabase()
+                                if stock_ai.supabase is None:
+                                    print("[INVENTORY] Durable listing storage unavailable; existing inventory retained")
+                                    continue
+                                inv_ok, inv_symbols, inv_message = refresh_egx_inventory(base_dir, rows=syms, client=stock_ai.supabase)
                                 if not inv_ok:
                                     print(inv_message)
+                                    continue
+                                mark_ok, mark_message, _ = _mark_non_listed_egx_symbols(inv_symbols)
+                                if not mark_ok:
+                                    print("[INVENTORY] Listing flags failed to reconcile; check before publication")
                                     continue
                             else:
                                 # Other country inventories keep their existing naming convention.
@@ -4229,25 +4277,14 @@ def send_telegram_recommendations():
             web_origin,
         )
         delivered = _notify_central_telegram(message, "daily_recommendations_manual")
-        if not delivered:
-            return {"status": "failed", "message": "Telegram did not confirm delivery."}
-        
-        # Update the cache
+        from api.daily_bot_run import _add_medium_delivery, _telegram_receipts_with_ids
+        receipts = _telegram_receipts_with_ids(delivered)
+        if not delivered or not receipts:
+            return {"status": "unconfirmed", "message": "No full Telegram receipt; check the channel before retrying."}
+
         cache_res = supabase.table("market_cache").select("payload").eq("cache_key", "telegram_recommendations_sent").maybe_single().execute()
         payload = cache_res.data["payload"] if (cache_res.data and cache_res.data.get("payload")) else {"sent_dates": []}
-        if current_date not in payload.get("sent_dates", []):
-            payload.setdefault("sent_dates", []).append(current_date)
-        deliveries = payload.setdefault("deliveries", {})
-        if not isinstance(deliveries, dict):
-            deliveries = {}
-            payload["deliveries"] = deliveries
-        deliveries[current_date] = {
-            "batch_id": recs[0].get("batch_id") if recs else None,
-            "recommendation_ids": [str(row.get("id")) for row in recs if row.get("id")],
-            "symbols": [str(row.get("symbol")) for row in recs if row.get("symbol")],
-            "receipts": getattr(delivered, "receipts", []) or [],
-            "manual": True,
-        }
+        _add_medium_delivery(payload, current_date, recs, receipts, manual=True)
         supabase.table("market_cache").upsert({
             "cache_key": "telegram_recommendations_sent",
             "country": "Egypt",

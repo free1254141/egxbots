@@ -14,6 +14,8 @@ from typing import List, Dict, Any, Tuple, Optional
 import requests
 import pandas as pd
 import numpy as np
+from api.egx_index_identity import (resolve_egx_benchmark, tradingview_index_rows,
+                                    validated_index_rows, expected_index_session, benchmark_context_current, index_series_duplicate)
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +85,7 @@ def fetch_egx_symbols_free() -> Tuple[bool, List[str], str]:
 def fetch_eod_data_free(symbol: str, period: str = "6mo") -> List[Dict[str, Any]]:
     """
     Fetch EOD data using free providers.
-    Falls back to hardcoded/simulated data if APIs are unavailable.
+    Returns no rows if the exact instrument is unavailable; never substitutes another index.
     
     Args:
 
@@ -94,47 +96,31 @@ def fetch_eod_data_free(symbol: str, period: str = "6mo") -> List[Dict[str, Any]
     """
     records = []
     
-    # 1. Try TradingView (tvDatafeed) for EGX indices first since Yahoo Finance has no historical data for them
-    tv_symbol_map = {
-        "EGX30.INDX": ("EGX30", "EGX"),
-        "EGX100.INDX": ("EGX100EWI", "EGX"),
-    }
-    
-    if symbol in tv_symbol_map:
+    # Resolve one canonical benchmark identity, irrespective of input alias.
+    try:
+        identity = resolve_egx_benchmark(symbol)
+    except ValueError:
+        return []
+    if identity:
+        symbol, tv_sym, tv_exch = identity
         try:
             from tvDatafeed import TvDatafeed, Interval
             tv = TvDatafeed()
-            tv_sym, tv_exch = tv_symbol_map[symbol]
-            
-            period_bars = {
-                "1mo": 25,
-                "3mo": 75,
-                "6mo": 150,
-                "1y": 300,
-                "2y": 600,
-                "5y": 1500,
-                "10y": 3000,
-                "max": 5000
-            }
-            n_bars = period_bars.get(period, 180)
-            
-            df = tv.get_hist(symbol=tv_sym, exchange=tv_exch, interval=Interval.in_daily, n_bars=n_bars)
-            if df is not None and not df.empty:
-                df = df.reset_index()
-                for _, row in df.iterrows():
-                    records.append({
-                        "date": row["datetime"].strftime("%Y-%m-%d"),
-                        "open": round(float(row.get("open", 0)), 6),
-                        "high": round(float(row.get("high", 0)), 6),
-                        "low": round(float(row.get("low", 0)), 6),
-                        "close": round(float(row.get("close", 0)), 6),
-                        "volume": int(row.get("volume", 0))
-                    })
-                if records:
-                    logger.info(f"Fetched {len(records)} EOD records for {symbol} ({tv_sym}) from tvDatafeed")
-                    return records
+            period_bars = {"1mo": 25, "3mo": 75, "6mo": 150, "1y": 300,
+                           "2y": 600, "5y": 1500, "10y": 3000, "max": 5000}
+            df = tv.get_hist(symbol=tv_sym, exchange=tv_exch, interval=Interval.in_daily,
+                             n_bars=period_bars.get(period, 180))
+            records = tradingview_index_rows(df, tv_sym)
+            if records:
+                logger.info(f"Fetched {len(records)} EOD records for {symbol} ({tv_sym}) from tvDatafeed")
+                return records
         except Exception as tv_e:
-            logger.warning(f"tvDatafeed fetch failed for {symbol}: {tv_e}")
+            logger.warning(f"tvDatafeed fetch failed for {symbol}: {type(tv_e).__name__}")
+        # Yahoo has no equivalent EGX100EWI series. Retain only exact stored
+        # EGX100 candles in the caller; never return EGX30 as a proxy.
+        if symbol == "EGX100.INDX":
+            return []
+        records = []
 
     # 2. Fallback/Standard yfinance route
     try:
@@ -144,7 +130,6 @@ def fetch_eod_data_free(symbol: str, period: str = "6mo") -> List[Dict[str, Any]
         # Map EODHD symbols to yfinance symbols
         symbol_map = {
             "EGX30.INDX": "^CASE30",         # Cairo Composite Stock Index (EGX30)
-            "EGX100.INDX": "^CASE30",        # Fallback to EGX30 (no EGX100 in yfinance)
             "USDEGP.FOREX": "EGP=X",
             "USDEGP": "EGP=X",
             "FCMD": "ICMI.CA",
@@ -194,6 +179,8 @@ def fetch_eod_data_free(symbol: str, period: str = "6mo") -> List[Dict[str, Any]
                         
                     if chart_res and len(chart_res) > 0:
                         data = chart_res[0]
+                        if identity and str((data.get("meta") or {}).get("symbol") or "").upper() != yf_symbol.upper():
+                            raise ValueError("Yahoo benchmark identity mismatch")
                         timestamps = data.get("timestamp", [])
                         indicators = data.get("indicators", {}).get("quote", [{}])[0]
                         if timestamps and indicators:
@@ -227,6 +214,8 @@ def fetch_eod_data_free(symbol: str, period: str = "6mo") -> List[Dict[str, Any]
                         except (ValueError, TypeError):
                             continue
                     
+                    if identity:
+                        records = validated_index_rows(records)
                     if records:
                         logger.info(f"Fetched {len(records)} EOD records for {symbol} ({yf_symbol}) via fallback")
                         return records
@@ -412,7 +401,7 @@ def get_market_status_free(from_date: str = None, period: str = "1y") -> Dict[st
     Strategy:
     1. Try Supabase first (reliable, cached data)
     2. Fall back to yfinance if available
-    3. Use sensible defaults if all else fails
+    3. Return unavailable/stale status if exact index data is incomplete
     """
     if from_date is None:
         # Calendar-year reset loses the rolling trend history in January.
@@ -426,26 +415,18 @@ def get_market_status_free(from_date: str = None, period: str = "1y") -> Dict[st
 
     # 1. Fetch existing historical index/forex data from Supabase first (single fetch, no loops)
     logger.info("Seeding market status history from Supabase...")
+    supabase = None
     try:
-        from api.stock_ai import _init_supabase, supabase
-        _init_supabase()
+        from api import stock_ai
+        stock_ai._init_supabase()
+        supabase = stock_ai.supabase
         if supabase:
             # Fetch EGX30 history (180 days is max 180 rows, no pagination loop needed)
             try:
                 res = supabase.table("stock_prices").select("date,open,high,low,close,volume").eq("symbol", "EGX30").eq("exchange", "INDX").gte("date", from_date).order("date", desc=False).execute()
                 all_data = res.data or []
                 if all_data:
-                    egx30_data = [
-                        {
-                            "date": r["date"],
-                            "open": float(r.get("open", 0)),
-                            "high": float(r.get("high", 0)),
-                            "low": float(r.get("low", 0)),
-                            "close": float(r.get("close", 0)),
-                            "volume": int(r.get("volume", 0))
-                        }
-                        for r in all_data
-                    ]
+                    egx30_data = validated_index_rows(all_data)
                     logger.info(f"Loaded {len(egx30_data)} EGX30 history rows from Supabase")
             except Exception as e:
                 logger.debug(f"Supabase EGX30 history fetch failed: {e}")
@@ -475,44 +456,45 @@ def get_market_status_free(from_date: str = None, period: str = "1y") -> Dict[st
                 res = supabase.table("stock_prices").select("date,open,high,low,close,volume").eq("symbol", "EGX100").eq("exchange", "INDX").gte("date", from_date).order("date", desc=False).execute()
                 all_data = res.data or []
                 if all_data:
-                    egx100_data = [
-                        {
-                            "date": r["date"],
-                            "open": float(r.get("open", 0)),
-                            "high": float(r.get("high", 0)),
-                            "low": float(r.get("low", 0)),
-                            "close": float(r.get("close", 0)),
-                            "volume": int(r.get("volume", 0))
-                        }
-                        for r in all_data
-                    ]
+                    egx100_data = validated_index_rows(all_data)
                     logger.info(f"Loaded {len(egx100_data)} EGX100 history rows from Supabase")
             except Exception as e:
                 logger.debug(f"Supabase EGX100 history fetch failed: {e}")
     except Exception as e:
         logger.debug(f"Supabase history connection failed: {e}")
 
+    # Never propagate malformed/future index rows out of the stored fallback.
+    session = expected_index_session()
+    egx30_data = validated_index_rows(egx30_data, latest_day=session)
+    egx100_data = validated_index_rows(egx100_data, latest_day=session)
+    index_sources = {"egx30": "supabase" if egx30_data else "unavailable",
+                     "egx100": "supabase" if egx100_data else "unavailable"}
+
     # 2. Fetch fresh recent data from free providers and merge to append the latest days
     logger.info("Merging latest business days from free providers...")
     try:
-        fresh_egx30 = fetch_eod_data_free("EGX30.INDX", period=period)
+        fresh_egx30 = validated_index_rows(fetch_eod_data_free("EGX30.INDX", period=period), latest_day=session)
         if fresh_egx30:
             # Merge by date (overwrites/adds to Supabase history)
             merged = {r["date"]: r for r in egx30_data}
             for r in fresh_egx30:
                 merged[r["date"]] = r
             egx30_data = [merged[d] for d in sorted(merged.keys())]
+            if any(row["date"] == session for row in fresh_egx30):
+                index_sources["egx30"] = "free_provider"
             logger.info(f"EGX30 merged to {len(egx30_data)} rows after fetch")
     except Exception as e:
         logger.warning(f"EGX30 merge failed: {e}")
 
     try:
-        fresh_egx100 = fetch_eod_data_free("EGX100.INDX", period=period)
+        fresh_egx100 = validated_index_rows(fetch_eod_data_free("EGX100.INDX", period=period), latest_day=session)
         if fresh_egx100:
             merged = {r["date"]: r for r in egx100_data}
             for r in fresh_egx100:
                 merged[r["date"]] = r
             egx100_data = [merged[d] for d in sorted(merged.keys())]
+            if any(row["date"] == session for row in fresh_egx100):
+                index_sources["egx100"] = "tradingview:EGX100EWI"
             logger.info(f"EGX100 merged to {len(egx100_data)} rows after fetch")
     except Exception as e:
         logger.warning(f"EGX100 merge failed: {e}")
@@ -547,6 +529,19 @@ def get_market_status_free(from_date: str = None, period: str = "1y") -> Dict[st
     except Exception as breadth_error:
         logger.warning(f"Market breadth calculation failed: {breadth_error}")
     context = market_context(egx30_data, egx100_data, breadth)
+    duplicate = index_series_duplicate(egx30_data, egx100_data)
+    if duplicate:
+        index_sources = {"egx30": "identity_unverified", "egx100": "identity_unverified"}
+        # Do not distribute or persist duplicated benchmark series.
+        egx30_data, egx100_data = [], []
+    if not benchmark_context_current(context, session):
+        context["data_incomplete"] = True
+        context["reject_buys"] = True
+        context["market_stress"] = False  # missing data is not evidence of market distress
+        context["regime"] = "unavailable"
+        if duplicate:
+            context["egx30"], context["egx100"] = {}, {}
+        context["reasons"] = list(dict.fromkeys([*(context.get("reasons") or []), "index_data_unavailable_or_stale"]))
     regime = context["regime"]
     reject_buys = context["reject_buys"]
     egx30_return = (context["egx30"].get("return_1d_pct") or 0.0) / 100.0
@@ -559,6 +554,9 @@ def get_market_status_free(from_date: str = None, period: str = "1y") -> Dict[st
         "egx30_return": egx30_return,
         "reject_buys": reject_buys,
         "market_context": context,
+        "index_sources": index_sources,
+        "index_identity_conflict": duplicate,
+        "expected_index_session": session,
         "updated_at": dt.datetime.utcnow().isoformat(),
         "source": "free_providers"
     }

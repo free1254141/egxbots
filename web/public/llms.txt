@@ -47,7 +47,7 @@ Product access and prices are described on the current pricing page.
 - **ARTORO AI Chatbot (Direct)**: https://egxbots.com/chat
 - **Regional & Gulf Markets Hub (All 5 Markets)**: https://egxbots.com/markets
 - **Egyptian Exchange (EGX) Directory**: https://egxbots.com/stocks
-- **Saudi Exchange (TASI) Directory**: https://egxbots.com/stocks?market=tasi
+- **Saudi Exchange (TASI) Directory**: https://egxbots.com/markets/saudi
 - **UAE Stocks Directory (Dubai DFM & Abu Dhabi ADX)**: https://egxbots.com/markets/uae
 - **Qatar Stock Exchange (QSE) Directory**: https://egxbots.com/markets/qatar
 - **Gold & Silver Technical Hub (XAUUSD & XAGUSD)**: https://egxbots.com/markets/gold-silver

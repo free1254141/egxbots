@@ -13,6 +13,12 @@ const nextConfig = {
   async redirects() {
     return [
       {
+        source: '/stocks',
+        has: [{ type: 'query', key: 'market', value: 'tasi' }],
+        destination: '/markets/saudi',
+        permanent: true,
+      },
+      {
         // Existing ARTORO APKs open this URL. Open Home without mounting the chat.
         source: '/chat',
         has: [{ type: 'query', key: 'source', value: 'twa' }],

@@ -42,14 +42,16 @@ def test_provider_error_never_leaks_token_or_replaces_inventory(tmp_path, monkey
 def cache_client(snapshot=None, fail_write=False):
     store={'payload':snapshot}
     class Query:
+        def __init__(self, name): self.name=name
         def select(self,fields): assert fields=='payload'; return self
-        def eq(self,key,value): assert key=='cache_key'; return self
+        def eq(self,key,value): assert key in ('cache_key','country'); return self
         def limit(self,n): assert n==1; return self
-        def upsert(self,row):
+        def upsert(self,row,**kwargs):
+            if self.name != "market_cache": return self
             if fail_write: raise RuntimeError('Persistence unavailable')
             store['payload']=row['payload']; return self
         def execute(self): return SimpleNamespace(data=[{'payload':store['payload']}] if store['payload'] else [])
-    return SimpleNamespace(table=lambda name:Query()),store
+    return SimpleNamespace(table=lambda name:Query(name)),store
 
 
 def test_weekly_snapshot_survives_ephemeral_rebuild_without_another_provider_call(tmp_path, monkeypatch):

@@ -1,8 +1,7 @@
-"""Verify stored session bars; bounded EODHD recovery, never ticker guessing."""
-from concurrent.futures import ThreadPoolExecutor
+"""Verify session bars after the TradingView refresh; fail closed on missing prices."""
 from datetime import datetime, timezone
 
-from api.recommendation_freshness import quote_health, _eodhd_session_quote
+from api.recommendation_freshness import quote_health
 
 
 def _read(client, symbols, session):
@@ -36,27 +35,22 @@ def verify_daily_prices(client, result, session, since, *, fallback=True):
     outcomes = result['results']
     symbols = list(dict.fromkeys(key.rsplit('.', 1)[0] for key in outcomes))
     rows = _read(client, symbols, session)
-    unresolved = [symbol for symbol in symbols if _health(rows.get(symbol), session, since) != 'verified']
+    # Preserve the caller contract, but do not spend EODHD quota or repeat
+    # the entire refresh here. Missing bars remain eligible for the existing
+    # targeted recovery phase; they cannot certify a current-session price.
     alternate = {}
-    # One alternate provider request per unresolved symbol. At most 80 requests,
-    # two concurrent workers, each transport bounded to 12s; no nested retries.
-    if fallback and unresolved:
-        selected = unresolved[:80]
-        with ThreadPoolExecutor(max_workers=2, thread_name_prefix='session-repair') as pool:
-            alternate = dict(zip(selected, pool.map(
-                lambda symbol: _eodhd_session_quote(client, symbol, session), selected)))
-        rows = _read(client, symbols, session)
     verified = 0
     for ticker, original in outcomes.items():
         symbol = ticker.rsplit('.', 1)[0]
         reason = _health(rows.get(symbol), session, since)
+        if reason == 'verified' and original.get('success') is not True:
+            reason = 'current_session_source_unconfirmed'
         ok = reason == 'verified'
         verified += int(ok)
         source_message = alternate.get(symbol)
         # A genuine no-bar answer is terminal for this phase, not a claim of
         # delisting. Revisit next scheduled phase; don't replay 0/N immediately.
-        retryable = not ok and source_message not in {
-            'EODHD_missing_current_session', 'EODHD_HTTP_404', 'EODHD_not_configured'}
+        retryable = not ok
         outcomes[ticker] = {**original, 'success': ok,
                             'provider_success': original['success'],
                             'reason': reason, 'retryable': retryable,
@@ -68,9 +62,9 @@ def verify_daily_prices(client, result, session, since, *, fallback=True):
     result['coverage'] = {'scope': 'exchange', 'success': verified, 'total': len(outcomes),
                           'session': session, 'verified_after': since.isoformat(),
                           'alternate_attempted': len(alternate),
-                          'alternate_recovered': [symbol for symbol, status in alternate.items()
-                              if status == 'EODHD_current_session_saved'
-                              and _health(rows.get(symbol), session, since) == 'verified']}
+                          'alternate_recovered': []}
+    result['verified_quotes'] = {ticker.rsplit('.', 1)[0]: outcome['refreshed_at']
+                                 for ticker, outcome in outcomes.items() if outcome['success']}
     result['failure_details'] = {ticker: outcome for ticker, outcome in outcomes.items()
                                  if not outcome['success']}
     # Failed verification must not leave a quote eligible for an intraday entry.

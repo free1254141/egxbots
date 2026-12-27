@@ -751,9 +751,19 @@ def enrich_derived_metrics(data: Dict[str, Any], last_close: Optional[float] = N
         if -150 <= roa <= 150:
             out["roa"] = round(roa, 2)
 
-    if out.get("netMargin") is None and ni is not None and rev and rev > 0:
+    if ni is not None and rev and rev > 0:
+        # Always derive the headline net margin from the same revenue /
+        # net-income pair we store and display. Source-reported margins
+        # (e.g. TradingView net_margin) can come from a different period
+        # tier (TTM vs FY fallback picked per-field) or, for banks, from
+        # operating income net of interest rather than total revenue —
+        # CIEB stored 41.8% while its own NI/revenue is 28.1%. Keep the
+        # reported figure for provenance, but never as the headline.
         nm = (ni / rev) * 100.0
         if -300 <= nm <= 200:
+            reported_nm = _clean_float(out.get("netMargin"))
+            if reported_nm is not None and abs(reported_nm - nm) > max(3.0, abs(reported_nm) * 0.15):
+                out["netMarginReported"] = round(reported_nm, 2)
             out["netMargin"] = round(nm, 2)
 
     if out.get("debtToEquity") is None and debt is not None and eq and eq > 0:

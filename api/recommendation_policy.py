@@ -3,7 +3,7 @@
 Policy changes are explicit and versioned. This is an execution policy, not a
 claim that an old trained model was trained with identical labels or barriers.
 """
-from datetime import date, timedelta
+from datetime import date
 from math import isfinite
 
 POLICY_VERSION = "fixed_barriers_v2"
@@ -12,7 +12,6 @@ MAX_STOP_LOSS_DISTANCE = 0.10
 MAX_CORPORATE_ACTION_DROP = 0.25
 CONFIRMED_ACTION_GAP = 0.08
 MAX_CORPORATE_ACTION_JUMP = 0.35
-CORPORATE_ACTION_LOOKBACK_DAYS = 120
 
 
 class CorporateActionDiscontinuity(ValueError):
@@ -31,22 +30,77 @@ class CorporateActionDiscontinuity(ValueError):
         )
 
 
-def corporate_action_confirmed(day: str, action_dates) -> bool:
-    """Return True if any known corporate action date falls within [-120d, +1d] of day."""
-    try:
-        day_date = date.fromisoformat(str(day)[:10])
-    except (ValueError, TypeError):
-        return False
-    min_date = day_date - timedelta(days=CORPORATE_ACTION_LOOKBACK_DAYS)
-    max_date = day_date + timedelta(days=1)
-    for raw in action_dates or ():
+def _verified_action_records(records):
+    """Yield only evidence carrying an exact effective date and documented factor.
+
+    Legacy date-only values, publication dates, and unverified/classified notices
+    are intentionally insufficient to change a recommendation's price basis.
+    """
+    if isinstance(records, dict):
+        # Only a single evidence record (or a per-symbol record list) is valid.
+        if any(k in records for k in ("date", "effective_ex_date", "ex_date")):
+            records = [records]
+        else:
+            return
+    if not isinstance(records, (list, tuple, set)):
+        return
+    for record in records:
+        if not isinstance(record, dict) or record.get("confirmed") is not True:
+            continue
+        raw_day = record.get("date") or record.get("effective_ex_date") or record.get("ex_date") or record.get("effective_date")
         try:
-            action_date = date.fromisoformat(str(raw)[:10])
+            action_day = date.fromisoformat(str(raw_day)[:10]).isoformat()
         except (ValueError, TypeError):
             continue
-        if min_date <= action_date <= max_date:
-            return True
-    return False
+        raw_factor = record.get("factor")
+        factor = None if isinstance(raw_factor, bool) else positive(raw_factor)
+        provenance = record.get("provenance") or record.get("source") or record.get("source_url") or record.get("url")
+        if factor is None or factor == 1.0 or not provenance:
+            continue
+        yield action_day, factor, record
+
+
+def corporate_action_verified_factor(day: str, records):
+    """Return the one documented multiplier for this exact effective session.
+
+    Conflicting factors are ambiguous and therefore return None. No date-window,
+    publication-date, title, or market-price inference is permitted here.
+    """
+    try:
+        exact_day = date.fromisoformat(str(day)[:10]).isoformat()
+    except (ValueError, TypeError):
+        return None
+    factors = [factor for action_day, factor, _ in _verified_action_records(records) or ()
+               if action_day == exact_day]
+    if not factors:
+        return None
+    first = factors[0]
+    if any(abs(factor - first) > 1e-9 for factor in factors[1:]):
+        return None
+    return first
+
+
+def corporate_action_confirmed(day: str, action_records) -> bool:
+    """True only when exact-day evidence includes one unambiguous factor."""
+    return corporate_action_verified_factor(day, action_records) is not None
+
+
+def corporate_action_factor_matches_gap(factor, prior_close, opening, close) -> bool:
+    """Observed price must favor the authoritative adjusted basis, not raw.
+
+    Compare the opening price (or, when absent, close) to both bases. The
+    adjusted basis must fit within 10% and beat raw by at least 2 percentage
+    points. A factor is never inferred from either observed price.
+    """
+    if isinstance(factor, bool):
+        return False
+    factor, prior_close = positive(factor), positive(prior_close)
+    observed = positive(opening) if opening is not None else positive(close)
+    if factor is None or factor == 1 or prior_close is None or observed is None:
+        return False
+    raw_error = abs(observed / prior_close - 1.0)
+    adjusted_error = abs(observed / (prior_close * factor) - 1.0)
+    return adjusted_error <= 0.10 and raw_error - adjusted_error >= 0.02
 
 
 def is_corporate_action_gap(
@@ -152,9 +206,11 @@ def resolve_signal_reference(entry, bars, published_date, price_date=None, max_a
             b_open = positive(bar.get("open")) if bar.get("open") is not None else None
             if b_close is None or prev_close is None:
                 continue
-            confirmed = corporate_action_confirmed(str(bar.get("date", ""))[:10], corporate_action_dates or ())
-            if is_corporate_action_gap(prev_close, b_open, b_close, confirmed=confirmed):
-                cum_factor *= corporate_action_rebase_factor(prev_close, b_open, b_close)
+            day = str(bar.get("date", ""))[:10]
+            factor = corporate_action_verified_factor(day, corporate_action_dates or ())
+            confirmed = factor is not None
+            if corporate_action_factor_matches_gap(factor, prev_close, b_open, b_close):
+                cum_factor *= factor
                 ref_scaled = positive(reference.get("close")) * cum_factor
                 if price_basis_matches(entry, ref_scaled, tolerance=0.03):
                     return dict(ok=True, reason="verified_rebased_signal_reference", price_date=day, close=reference.get("close"))
@@ -232,8 +288,9 @@ def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions
     prior_close = positive(by_date[prior_bars[-1]].get("close")) if prior_bars else None
     if prior_close is None:
         prior_close = entry
-    entry_ref_close = prior_close
-    cum_bar_factor = 1.0
+    raw_entry_reference = prior_close
+    processed_factor = 1.0
+    prior_basis_checked = False
     session_dates = sorted(day for day in by_date if day > entry_date and
                            (by_date[day].get("volume") is None or float(by_date[day]["volume"]) > 0))
     result = dict(status="open", exit_price=None, exit_reason=None, closed_on=None,
@@ -248,9 +305,14 @@ def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions
             raise ValueError(f"Invalid OHLC on {day}")
         if bar.get("open") is not None and (opening is None or not low <= opening <= high):
             raise ValueError(f"Invalid opening price on {day}")
+        if day > cursor and not prior_basis_checked:
+            if processed_factor != 1.0 and not price_basis_matches(entry, raw_entry_reference * processed_factor, tolerance=0.03):
+                raise ValueError("Persisted recommendation does not match verified corporate-action basis")
+            prior_basis_checked = True
         if max_corporate_action_drop is not None and prior_close is not None and prior_close > 0:
-            confirmed = corporate_action_confirmed(day, corporate_action_dates or ())
-            if is_corporate_action_gap(
+            factor = corporate_action_verified_factor(day, corporate_action_dates or ())
+            confirmed = corporate_action_factor_matches_gap(factor, prior_close, opening, close)
+            if confirmed or is_corporate_action_gap(
                 prior_close,
                 opening,
                 close,
@@ -261,34 +323,37 @@ def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions
                     raise CorporateActionDiscontinuity(
                         day, prior_close, opening, close, confirmed=confirmed
                     )
-                factor = corporate_action_rebase_factor(prior_close, opening, close)
-                unscaled_entry_ref = entry_ref_close * cum_bar_factor
-                scaled_entry_ref = unscaled_entry_ref * factor
-                needs_barrier_rebase = abs(entry / unscaled_entry_ref - 1.0) <= abs(entry / scaled_entry_ref - 1.0)
-                cum_bar_factor *= factor
                 for prev_day, prev_bar in by_date.items():
                     if prev_day < day:
                         for price_key in ("open", "high", "low", "close"):
                             val = positive(prev_bar.get(price_key))
                             if val is not None:
                                 prev_bar[price_key] = val * factor
-                if needs_barrier_rebase:
-                    decimals = 3 if (entry * factor) < 2.0 else 2
-                    old_entry, old_target, old_stop = entry, target, stop
-                    entry = round(entry * factor, decimals)
-                    target = round(target * factor, decimals)
-                    stop = round(stop * factor, decimals)
-                    result["entry_price"] = entry
-                    result["target_price"] = target
-                    result["stop_loss"] = stop
-                    result["rebased"] = True
-                    result["rebase_factor"] = round(result["rebase_factor"] * factor, 6)
-                    result.setdefault("rebased_day", day)
-                    if not any(
-                        isinstance(adj, dict) and adj.get("type") == "corporate_action_rebase" and adj.get("effective_after") == day
-                        for adj in result["adjustments"]
-                    ):
-                        result["adjustments"].append(dict(
+                if day <= cursor:
+                    # The cursor means this historical event was already evaluated.
+                    # Normalize only local bars; persisted levels must never be scaled twice.
+                    processed_factor *= factor
+                    prior_close = close
+                    continue
+                if not price_basis_matches(entry, raw_entry_reference * processed_factor, tolerance=0.03):
+                    raise ValueError("Recommendation entry does not match verified pre-event price basis")
+                processed_factor *= factor
+                decimals = 3 if (entry * factor) < 2.0 else 2
+                old_entry, old_target, old_stop = entry, target, stop
+                entry = round(entry * factor, decimals)
+                target = round(target * factor, decimals)
+                stop = round(stop * factor, decimals)
+                result["entry_price"] = entry
+                result["target_price"] = target
+                result["stop_loss"] = stop
+                result["rebased"] = True
+                result["rebase_factor"] = round(result["rebase_factor"] * factor, 6)
+                result.setdefault("rebased_day", day)
+                if not any(
+                    isinstance(adj, dict) and adj.get("type") == "corporate_action_rebase" and adj.get("effective_after") == day
+                    for adj in result["adjustments"]
+                ):
+                    result["adjustments"].append(dict(
                             type="corporate_action_rebase",
                             old_entry=old_entry,
                             new_entry=entry,
@@ -305,13 +370,19 @@ def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions
                             confirmed=confirmed,
                             reason_ar=f"تعديل تلقائي لمستويات التوصية بعد حدث رأسمالي / تقسيم (معامل {factor:.4f})",
                             reason_en=f"Automatic price rebase after corporate action / split (factor {factor:.4f})",
-                        ))
+                    ))
         prior_close = close
         if day <= cursor:
             continue
         result.update(cursor=day, last_close=close, sessions_held=session)
         exit_price, reason = None, None
-        if low <= stop:
+        # A gap through a target was already executable at the open. Evaluate it
+        # before the daily low so a later intraday reversal cannot erase the fill.
+        if opening is not None and opening >= target:
+            exit_price, reason = target, "target_hit"
+        elif opening is not None and opening <= stop:
+            exit_price, reason = opening, "stop_hit"
+        elif low <= stop:
             exit_price = min(opening, stop) if opening is not None else stop
             reason = "stop_hit"
         elif high >= target:
@@ -349,6 +420,8 @@ def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions
             result["adjustments"].append(adjustment)
             stop = adjustment["new_stop"]
             result["stop_loss"] = stop
+    if not prior_basis_checked and processed_factor != 1.0 and not price_basis_matches(entry, raw_entry_reference * processed_factor, tolerance=0.03):
+        raise ValueError("Persisted recommendation does not match verified corporate-action basis")
     # Policy activation may happen after this session was already evaluated.
     # Raise tomorrow's stop without re-evaluating today's intraday barriers.
     if result["last_close"] is None and by_date and cursor in by_date:

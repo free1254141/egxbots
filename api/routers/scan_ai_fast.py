@@ -129,6 +129,8 @@ def _get_exchange_fundamentals_map(exchange: str) -> Dict[str, Dict[str, Any]]:
                     data = {}
             col_fund_score = row.get("fund_score")
             sector_val = str(data.get("sector") or data.get("Sector") or "").strip()
+            industry_val = data.get("industry") or data.get("Industry")
+            industry_val = industry_val.strip() if isinstance(industry_val, str) else ""
             fmap[symbol] = {
                 "peRatio": data.get("peRatio"),
                 "eps": data.get("eps"),
@@ -136,6 +138,7 @@ def _get_exchange_fundamentals_map(exchange: str) -> Dict[str, Dict[str, Any]]:
                 "marketCap": data.get("marketCap"),
                 "fund_score": col_fund_score if col_fund_score is not None else data.get("fund_score") or data.get("fundamental_score"),
                 "sector": sector_val or "Unknown",
+                "industry": industry_val or "Unknown",
                 "isListed": data.get("isListed"),
                 "listingStatus": data.get("listingStatus"),
             }
@@ -167,6 +170,22 @@ def _explicit_listing_inactive(row, fund):
                 str(src.get("listingStatus") or "").strip().lower() in {"delisted", "suspended"}):
             return True
     return False
+
+
+def _inventory_freshness_problem(inventory_meta, required_session):
+    """Weekly inventory needs a real observation no more than two weeks old."""
+    from zoneinfo import ZoneInfo
+    try:
+        expected = datetime.date.fromisoformat(required_session)
+        observed = datetime.datetime.fromisoformat(inventory_meta["observed_at"])
+        if observed.tzinfo is None:
+            raise ValueError("Missing timezone")
+        age = (expected - observed.astimezone(ZoneInfo("Africa/Cairo")).date()).days
+        if age < 0:
+            return "publication_inventory_invalid", age
+        return ("publication_inventory_stale" if age > 14 else None), age
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return "publication_inventory_invalid", None
 
 
 class FastScanResult(Dict[str, Any]):
@@ -480,6 +499,7 @@ def _process_symbol(
         # Merge fundamentals and sector returns BEFORE massive features to match training pipeline
         feat['symbol'] = sym
         symbol_sector = "Unknown"
+        symbol_industry = "Unknown"
         if fundamentals_map:
             fund = fundamentals_map.get(sym.upper()) or fundamentals_map.get(sym)
             if fund:
@@ -487,6 +507,7 @@ def _process_symbol(
                 fund_data = {key: fund.get(key) for key in ["peRatio", "eps", "dividendYield", "marketCap", "fund_score"]}
                 feat = feat.assign(**fund_data)
                 symbol_sector = fund.get("sector", "Unknown") or "Unknown"
+                symbol_industry = fund.get("industry") or "Unknown"
         
         feat["sector"] = symbol_sector
         
@@ -503,6 +524,8 @@ def _process_symbol(
                 feat["sector_avg_return"] = pd.Series(date_keys, index=feat.index).map(sec_map)
 
         feat = _get_massive_features_cached(sym, ex or "EGX", feat)
+        # Categorical fundamentals are independent of the OHLC feature cache.
+        feat = feat.assign(industry=symbol_industry)
 
         # 2. Market Context
         if market_df is not None:
@@ -552,6 +575,9 @@ def _process_symbol(
         candidate = candidate.iloc[[-1]].copy()
 
         _ensure_feature_columns(candidate, predictors)
+        # Preserve raw categories/PCA inputs before the base member alignment;
+        # KING may have different category levels than the primary model.
+        council_candidate = candidate.copy() if council else None
         available_predictors = [p for p in predictors if p in candidate.columns]
         primary_booster = getattr(model, "_primary_booster", None) or getattr(getattr(model, "primary_model", None), "booster", None)
         cat_cols = [c for c in (getattr(model, "categorical_features", None) or ["sector"]) if c in candidate.columns]
@@ -628,8 +654,8 @@ def _process_symbol(
         detailed_votes = {}
         if council:
             # Evaluate weighted consensus and per-model votes in a single inference pass
-            scores, votes = (council.evaluate(candidate, strict=True)
-                             if diagnostic is not None and pred == 1 else council.evaluate(candidate))
+            scores, votes = (council.evaluate(council_candidate, strict=True)
+                             if diagnostic is not None and pred == 1 else council.evaluate(council_candidate))
             if diagnostic is not None and pred == 1:
                 if len(scores) != 1 or not np.isfinite(scores[0]) or not 0.0 <= float(scores[0]) <= 1.0:
                     raise ValueError("Invalid configured council score")
@@ -981,6 +1007,12 @@ def fast_scan(
     try:
         if strict_scan:
             symbols_data, inventory_meta = _load_strict_egx_universe()
+            inventory_problem, inventory_age = _inventory_freshness_problem(inventory_meta, required_session)
+            inventory_meta = {**inventory_meta, "age_days": inventory_age}
+            if inventory_problem:
+                return {"results": [], "scanned_count": 0, "scan_health": {
+                    "complete": False, "reason": inventory_problem,
+                    "inventory": inventory_meta, "inventory_age_days": inventory_age}}
         else:
             symbols_data = load_symbols_for_country(country)
     except Exception as e:

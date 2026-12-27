@@ -8,6 +8,7 @@ import datetime as dt
 from typing import Any, Optional, Tuple
 
 import pandas as pd
+from api.eodhd_policy import allow_eodhd_market_data, is_egx_instrument, egx_ticker
 
 VALID_PROVIDERS = ("tradingview", "eodhd")
 
@@ -61,6 +62,9 @@ def fetch_eodhd_intraday_prices(
     start_date: Optional[dt.date] = None,
     end_date: Optional[dt.date] = None,
 ) -> Tuple[bool, str]:
+    if not allow_eodhd_market_data(symbol):
+        from api.tradingview_integration import fetch_tradingview_prices
+        return fetch_tradingview_prices(egx_ticker(symbol), timeframe=timeframe, start_date=start_date, end_date=end_date)
     try:
         from eodhd import APIClient
     except ImportError:
@@ -166,7 +170,7 @@ def fetch_intraday_prices(
     """Fetch intraday bars using the selected provider."""
     prov = normalize_provider(provider)
 
-    if prov == "eodhd":
+    if prov == "eodhd" and allow_eodhd_market_data(symbol):
         return fetch_eodhd_intraday_prices(
             symbol,
             timeframe=timeframe,
@@ -176,7 +180,7 @@ def fetch_intraday_prices(
 
     from api.tradingview_integration import fetch_tradingview_prices
 
-    tv_symbol = _to_tv_ticker(symbol)
+    tv_symbol = egx_ticker(symbol) if is_egx_instrument(symbol) else _to_tv_ticker(symbol)
     return fetch_tradingview_prices(
         tv_symbol,
         max_days=max_days,

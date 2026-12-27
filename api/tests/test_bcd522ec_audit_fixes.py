@@ -437,7 +437,8 @@ def test_fetch_market_indicators_brief_uses_valid_columns_and_deterministic_tags
     assert "تحت EMA200 🔴" in brief
     assert "دعم 0.365" in brief
     assert "مقاومة 0.425" in brief
-    assert "وقف محسوب 0.331" in brief
+    assert "وقف محسوب 0.358" in brief
+    assert "وقف التوصية المفتوحة (مستقل عن وقف التحليل): 0.331" in brief
     assert "تحذير مالي" in brief
     assert "r_vol" not in brief
 

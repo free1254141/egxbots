@@ -85,7 +85,14 @@ def _mark_non_listed_egx_symbols(active_symbols: List[str]) -> Tuple[bool, str, 
                 if not symbol:
                     continue
                 is_listed = symbol in active_set
-                data = row.get("data") if isinstance(row.get("data"), dict) else {}
+                data = row.get("data")
+                if isinstance(data, str):
+                    try:
+                        data = json.loads(data)
+                    except (ValueError, TypeError):
+                        continue
+                if not isinstance(data, dict):
+                    continue
                 prev_listed = data.get("isListed")
                 prev_status = data.get("listingStatus")
                 next_status = "listed" if is_listed else "not_in_eodhd_inventory"
@@ -1573,6 +1580,7 @@ def _recommendation_decision_log_entry(audit: Dict[str, Any]) -> Dict[str, Any]:
         "market_mode": audit.get("market_mode"),
         "market_gate_reason": audit.get("market_gate_reason"),
         "model": audit.get("model"),
+        "model_card_provenance": audit.get("model_card_provenance"),
         "published": audit.get("published"),
         "top_candidates": [
             {key: row.get(key) for key in (
@@ -1773,46 +1781,6 @@ def _profit_protection_policy():
                 minimum_distance_pct=3, trigger_pct=5)
 
 
-def _backadjust_stock_prices(client: Any, symbol: str, exchange: str, before_day: str, factor: float, start_day: str) -> None:
-    """Back-adjust historical stock_prices bars prior to a corporate-action ex-date so charts remain continuous."""
-    if not client or not before_day or not factor or factor == 1.0:
-        return
-    try:
-        rows = (
-            client.table("stock_prices")
-            .select("date,open,high,low,close")
-            .eq("symbol", symbol)
-            .eq("exchange", exchange)
-            .gte("date", start_day)
-            .lt("date", before_day)
-            .order("date", desc=False)
-            .limit(500)
-            .execute()
-        ).data or []
-        for row in rows:
-            day_str = str(row.get("date") or "")[:10]
-            if not day_str:
-                continue
-            patch = {}
-            for key in ("open", "high", "low", "close"):
-                raw = row.get(key)
-                if raw is not None:
-                    scaled = float(raw) * factor
-                    dec = 4 if scaled < 5.0 else 3
-                    patch[key] = round(scaled, dec)
-            if patch:
-                (
-                    client.table("stock_prices")
-                    .update(patch)
-                    .eq("symbol", symbol)
-                    .eq("exchange", exchange)
-                    .eq("date", row.get("date"))
-                    .execute()
-                )
-    except Exception as exc:
-        print(f"[EVALUATE] Non-fatal stock_prices back-adjust failed for {symbol}: {exc}")
-
-
 def _cancel_recommendation_for_corporate_action(
     rec: dict,
     details: dict,
@@ -1942,7 +1910,7 @@ def _cancel_recommendation_for_corporate_action(
         return False
 
 
-def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=None, unverified_symbols=None):
+def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=None, unverified_symbols=None, verified_quotes=None):
     """
     Evaluate public EGX recommendations using the versioned bar policy.
     Legacy rows preserve their published barriers and do not receive a newly
@@ -1995,6 +1963,9 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
     try:
         from api.routers.scan_tech import _fetch_company_fundamentals
         from api.market_strategy import market_context, sector_snapshot
+        from api.egx_index_identity import validated_index_rows, benchmark_context_current
+        from api.recommendation_freshness import expected_session
+        evaluation_session = expected_session()
         pairs = [(str(r["symbol"]).upper(), str(r.get("exchange") or "EGX")) for r in open_recs]
         funds = _fetch_company_fundamentals(pairs)
         for symbol, exchange in pairs:
@@ -2006,14 +1977,16 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
         ).order("captured_at", desc=True).limit(1000).execute().data or []
         index_history = {}
         for index_symbol in ("EGX30", "EGX100"):
-            index_rows = supabase.table("stock_prices").select("date,close").eq("symbol", index_symbol).eq(
+            index_rows = supabase.table("stock_prices").select("date,open,high,low,close,volume").eq("symbol", index_symbol).eq(
                 "exchange", "INDX"
-            ).order("date", desc=True).limit(60).execute().data or []
-            index_history[index_symbol] = index_rows
+            ).lte("date", evaluation_session).order("date", desc=True).limit(60).execute().data or []
+            index_history[index_symbol] = validated_index_rows(index_rows, latest_day=evaluation_session)
         context = market_context(index_history.get("EGX30", []), index_history.get("EGX100", []))
-        sector_state = sector_snapshot(snapshots, market_stress=bool(context.get("market_stress")))
+        # A technical lack of index evidence is not a bearish exit signal.
+        sector_context_valid = benchmark_context_current(context, evaluation_session)
+        sector_state = sector_snapshot(snapshots, market_stress=sector_context_valid and bool(context.get("market_stress")))
         current = sector_state.get("date")
-        if current and context.get("date") == current:
+        if sector_context_valid and current == evaluation_session:
             current_risk = {
                 sector: {**state, "market": context}
                 for sector, state in sector_state.get("sectors", {}).items()
@@ -2044,6 +2017,8 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
         print(f"[EVALUATE] Corporate action dates unavailable; continuing with hard gap detector: {ca_err}")
         action_dates_by_symbol = {}
 
+    from api.recommendation_freshness import close_quote_health, expected_session
+    session = expected_session()
     print(f"[EVALUATE] Smart-evaluating {len(open_recs)} open recommendations...")
     updated_count = 0
 
@@ -2069,7 +2044,7 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
         # Fetch price history
         p_res = (
             supabase.table("stock_prices")
-            .select("symbol,exchange,date,open,high,low,close,volume")
+            .select("symbol,exchange,date,open,high,low,close,volume,updated_at")
             .eq("symbol", symbol)
             .eq("exchange", exchange)
             .gte("date", (dt.date.fromisoformat(created_at_date) - dt.timedelta(days=60)).isoformat())
@@ -2078,7 +2053,22 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
         )
 
         archived = archived_by_symbol.get(str(symbol).upper())
-        merged_prices = merge_snapshot_with_live(archived, p_res.data)
+        session_rows = [row for row in (p_res.data or []) if str(row.get("date") or "")[:10] == session]
+        current = session_rows[0] if len(session_rows) == 1 else None
+        health = close_quote_health(current, symbol, session, verified_quotes)
+        if symbol in (unverified_symbols or []):
+            health = "awaiting_verified_session_price"
+
+        def eligible_history(frame):
+            if frame.empty:
+                return frame
+            # Repaired/archived bars cannot replace the current verified DB
+            # row. Exclude future rows and re-insert only that exact evidence.
+            past = frame.loc[(frame["date"] < pd.Timestamp(session))
+                             & frame["symbol"].eq(symbol) & frame["exchange"].eq(exchange)]
+            return merge_snapshot_with_live(past, [current]) if health == "verified" else past
+
+        merged_prices = eligible_history(merge_snapshot_with_live(archived, p_res.data))
         from api.recommendation_policy import CorporateActionDiscontinuity, evaluate_bars, resolve_signal_reference
         details = rec.get("rich_details") if isinstance(rec.get("rich_details"), dict) else {}
         existing_adjustments_raw = rec.get("adjustments") if isinstance(rec.get("adjustments"), list) else []
@@ -2090,8 +2080,18 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
         sym_action_dates = list(action_dates_by_symbol.get(str(symbol).upper(), []))
         def as_bars(frame):
             return frame.assign(date=frame["date"].dt.strftime("%Y-%m-%d")).to_dict("records") if not frame.empty else []
+        def reference_bars(frame):
+            bars = as_bars(frame)
+            if already_rebased:
+                lifecycle = details.get("evaluation") or {}
+                persisted_cursor = lifecycle.get("last_evaluated_date") or lifecycle.get("initial_review_cursor")
+                if not persisted_cursor:
+                    return []
+                bars = [bar for bar in bars if bar["date"] <= str(persisted_cursor)[:10]]
+            return bars
+
         reference = resolve_signal_reference(
-            entry_price, as_bars(merged_prices), created_at_date, price_date,
+            entry_price, reference_bars(merged_prices), created_at_date, price_date,
             rebased=already_rebased, corporate_action_dates=sym_action_dates,
         )
         if not reference["ok"] or merged_prices.empty or merged_prices.date.max() < pd.Timestamp(created_at_date):
@@ -2100,27 +2100,17 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
             if repair.get("status") != "verified":
                 block(rec, "history_repair_failed", details)
                 continue
+            merged_prices = eligible_history(merged_prices)
             reference = resolve_signal_reference(
-                entry_price, as_bars(merged_prices), created_at_date, price_date,
+                entry_price, reference_bars(merged_prices), created_at_date, price_date,
                 rebased=already_rebased, corporate_action_dates=sym_action_dates,
             )
         prices = merged_prices.assign(
             date=merged_prices["date"].dt.strftime("%Y-%m-%d")
         ).to_dict("records") if not merged_prices.empty else []
         if not prices:
-            block(rec, "missing_price_history", details)
+            block(rec, health if health != "verified" else "missing_price_history", details)
             continue
-
-        if symbol in (unverified_symbols or []):
-            # A failed close refresh must not reuse a cached midday candle as EOD.
-            from api.recommendation_freshness import expected_session
-            prices = [row for row in prices if str(row['date'])[:10] < expected_session()]
-            if not prices:
-                block(rec, 'awaiting_verified_session_price', details)
-                continue
-
-        from api.recommendation_freshness import expected_session, quote_health
-        health = quote_health(prices[-1], expected_session())
 
         # 🚫 Handle delisted/suspended stocks by closing them
         latest_close = float(prices[-1]["close"])
@@ -2186,9 +2176,8 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                 verified_ca_meta = None
 
             if verified_ca_meta and verified_ca_meta.get("confirmed"):
-                v_date = str(verified_ca_meta.get("date") or ca.day)[:10]
-                if v_date not in sym_action_dates:
-                    sym_action_dates.append(v_date)
+                if verified_ca_meta not in sym_action_dates:
+                    sym_action_dates.append(verified_ca_meta)
                 try:
                     outcome = evaluate_bars(
                         entry=entry_price, target=target_price, stop=stop_loss, bars=prices,
@@ -2278,14 +2267,6 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                 "original_barriers",
                 {"entry_price": entry_price, "target_price": target_price, "stop_loss": stop_loss},
             )
-            rebased_day = outcome.get("rebased_day")
-            factor_val = float(outcome.get("rebase_factor") or 1.0)
-            if rebased_day and factor_val != 1.0:
-                try:
-                    start_adj = (dt.date.fromisoformat(created_at_date) - dt.timedelta(days=120)).isoformat()
-                except Exception:
-                    start_adj = created_at_date
-                _backadjust_stock_prices(supabase, symbol, exchange, rebased_day, factor_val, start_adj)
         details = {**details, "evaluation": lifecycle,
                    "data_health": dict(reason="verified" if float(prices[-1].get("volume") or 0) > 0 else "no_trading_volume", checked_on=today)}
 
@@ -2453,128 +2434,140 @@ def _split_symbol_exchange(raw_symbol: str, default_exchange: str = "EGX") -> Tu
     return base_symbol, exchange, full_symbol
 
 
-def update_open_portfolio_positions():
-    """
-    Update only open portfolio positions with the latest market price and P/L details.
-    Closed positions are intentionally ignored so the bot never re-manages them.
-    """
+def update_open_portfolio_positions(verified_quotes=None):
+    """Monitor legacy bot positions only; never mutate the user portfolio ledger."""
+    from math import isfinite
+    from zoneinfo import ZoneInfo
+    from api.recommendation_freshness import close_quote_health, expected_session
+    session = expected_session()
     res = supabase.table("positions").select("*").eq("status", "open").execute()
     open_positions = res.data or []
-    if not open_positions:
-        print("[POSITIONS] No open portfolio positions to update.")
-        return
+    report = dict(total=len(open_positions), updated=0, closed=0, blocked=0, errors=0, skipped_personal=0)
 
-    print(f"[POSITIONS] Updating {len(open_positions)} open portfolio positions...")
     for pos in open_positions:
-        raw_symbol = pos.get("symbol")
-        if not raw_symbol:
-            print(f"[POSITIONS] Missing symbol for position {pos.get('id')}. Skipping.")
+        # Only live_bot's documented scanner sources are bot lifecycle rows.
+        # Do not trust bot_managed: an older daily run stamped that on every
+        # open row, including positions created by the user or ARTORO.
+        source = str(pos.get("source") or "").strip().lower()
+        if source not in {"ai_scanner", "tech_scanner"}:
+            report["skipped_personal"] += 1
             continue
-
-        base_symbol, exchange, full_symbol = _split_symbol_exchange(raw_symbol)
-        price_res = (
-            supabase.table("stock_prices")
-            .select("date,open,high,low,close,volume")
-            .eq("symbol", base_symbol)
-            .eq("exchange", exchange)
-            .order("date", desc=True)
-            .limit(1)
-            .execute()
-        )
-        if not price_res.data:
-            price_res = (
-                supabase.table("stock_prices")
-                .select("date,open,high,low,close,volume")
-                .eq("symbol", base_symbol)
-                .order("date", desc=True)
-                .limit(1)
-                .execute()
-            )
-
-        if not price_res.data:
-            print(f"[POSITIONS] No latest price found for {full_symbol}. Skipping.")
+        raw_symbol = str(pos.get("symbol") or "").strip()
+        metadata = dict(pos["metadata"]) if isinstance(pos.get("metadata"), dict) else {}
+        base_symbol, suffix, _ = _split_symbol_exchange(raw_symbol, default_exchange="")
+        base_symbol = base_symbol.upper()
+        identities = {str(value).strip().upper() for value in
+                      (suffix, pos.get("exchange"), metadata.get("exchange")) if value and str(value).strip()}
+        if not base_symbol or identities != {"EGX"} or ("." in raw_symbol and not suffix):
+            report["blocked"] += 1
+            print(f"[POSITIONS] Missing/conflicting EGX identity for {raw_symbol}; leave open.")
             continue
-
-        latest = price_res.data[0]
-        current_price = float(latest.get("close") or 0.0)
-        if current_price <= 0.0:
-            print(f"[POSITIONS] Latest close <= 0 for {full_symbol}. Skipping.")
-            continue
-
-        # 🚫 Skip delisted/suspended stocks
-        latest_price_date = latest.get("date", "")
+        exchange = "EGX"
+        full_symbol = f"{base_symbol}.{exchange}"
         try:
-            days_since = (dt.datetime.now() - dt.datetime.strptime(str(latest_price_date)[:10], "%Y-%m-%d")).days
-            if days_since > 30:
-                print(f"[POSITIONS] Skipping {full_symbol} — last data {days_since} days ago (stale/delisted)")
-                continue
-        except Exception:
-            pass
+            entry_at = dt.datetime.fromisoformat(str(pos.get("entry_at") or "").replace("Z", "+00:00"))
+            if entry_at.tzinfo is None:
+                raise ValueError("Entry timestamp has no offset")
+            entry_day = entry_at.astimezone(ZoneInfo("Africa/Cairo")).date().isoformat()
+            entry_price = float(pos["entry_price"])
+            if not isfinite(entry_price) or entry_price <= 0:
+                raise ValueError("Invalid entry price")
+            target_price = float(pos["target_price"]) if pos.get("target_price") is not None else None
+            stop_price = float(pos["stop_price"]) if pos.get("stop_price") is not None else None
+            if any(not isfinite(x) or x <= 0 for x in (stop_price, target_price) if x is not None):
+                raise ValueError("Invalid barriers")
+            if stop_price is not None and target_price is not None and stop_price >= target_price:
+                raise ValueError("Inverted barriers")
+            cursor = metadata.get("last_verified_session")
+            if cursor:
+                cursor = dt.date.fromisoformat(str(cursor)).isoformat()
+        except (KeyError, TypeError, ValueError):
+            report["blocked"] += 1
+            print(f"[POSITIONS] No trustworthy entry, barriers or cursor for {full_symbol}; leave open for review.")
+            continue
 
-        entry_val = pos.get("entry_price")
-        entry_price = float(entry_val) if entry_val is not None else current_price
-        if entry_price <= 0.0:
-            entry_price = current_price
+        if cursor == session:
+            continue
+        if session <= entry_day or (cursor and cursor > session):
+            report["blocked"] += 1
+            continue
+        try:
+            rows = (
+                supabase.table("stock_prices").select("symbol,exchange,date,open,high,low,close,volume,updated_at")
+                .eq("symbol", base_symbol).eq("exchange", exchange).eq("date", session).limit(1).execute()
+            ).data or []
+        except Exception as error:
+            print(f"[POSITIONS] Quote read failed for {full_symbol}: {type(error).__name__}")
+            report["errors"] += 1
+            continue
+        latest = rows[0] if rows else None
+        health = close_quote_health(latest, base_symbol, session, verified_quotes, require_trading=True)
+        if health != "verified":
+            print(f"[POSITIONS] Leave {full_symbol} open for review: {health}")
+            report["blocked"] += 1
+            continue
 
+        opening, hi, lo, current_price = (float(latest[key]) for key in ("open", "high", "low", "close"))
         change_pct = ((current_price - entry_price) / entry_price) * 100.0
-        metadata = pos.get("metadata") or {}
         metadata.update({
-            "bot_managed": True,
-            "symbol_base": base_symbol,
-            "exchange": exchange,
-            "entry_price": round(entry_price, 6),
-            "current_price": round(current_price, 6),
-            "price_change_pct": round(change_pct, 4),
-            "latest_price_date": latest.get("date"),
-            "latest_open": latest.get("open"),
-            "latest_high": latest.get("high"),
-            "latest_low": latest.get("low"),
-            "latest_volume": latest.get("volume"),
-            "last_portfolio_update": dt.datetime.utcnow().isoformat(),
+            "bot_managed": True, "symbol_base": base_symbol, "exchange": exchange,
+            "entry_price": round(entry_price, 6), "current_price": round(current_price, 6),
+            "price_change_pct": round(change_pct, 4), "latest_price_date": session,
+            "last_verified_session": session, "latest_open": opening, "latest_high": hi,
+            "latest_low": lo, "latest_volume": latest["volume"],
+            "last_portfolio_update": dt.datetime.now(dt.timezone.utc).isoformat(),
         })
 
-        # Check target/stop loss exit conditions
-        target_price = pos.get("target_price")
-        stop_price = pos.get("stop_price")
-        
-        hi = float(latest.get("high") or current_price)
-        lo = float(latest.get("low") or current_price)
-        
-        exited = False
-        exit_price = current_price
-        status_val = "open"
-        exit_reason = ""
-        
-        # Stop loss check (pessimistic / risk-first check)
-        if stop_price is not None and lo <= float(stop_price):
-            exited = True
-            exit_price = float(stop_price)
-            status_val = "hit_stop"
-            exit_reason = "hit_stop"
-        elif target_price is not None and hi >= float(target_price):
-            exited = True
-            exit_reason = "hit_target"
-            exit_price = float(target_price)
-            status_val = "hit_target"
+        # A known opening speaks before either intraday barrier. Otherwise, if
+        # both were touched on an unordered daily candle, use risk-first.
+        exit_price, status_val = current_price, "open"
+        if stop_price is not None and opening <= stop_price:
+            exit_price, status_val = opening, "hit_stop"
+        elif target_price is not None and opening >= target_price:
+            exit_price, status_val = opening, "hit_target"
+        elif stop_price is not None and lo <= stop_price:
+            exit_price, status_val = stop_price, "hit_stop"
+        elif target_price is not None and hi >= target_price:
+            exit_price, status_val = target_price, "hit_target"
+        exited, exit_reason = status_val != "open", status_val
+
+        def persist(update):
+            query = supabase.table("positions").update(update).eq("id", pos["id"]).eq("status", "open")
+            # A stale read must not overwrite a concurrently edited position.
+            keys = ("symbol", "user_id", "entry_at", "entry_price", "target_price", "stop_price", "updated_at", "source")
+            if "exchange" in pos:
+                keys += ("exchange",)
+            for key in keys:
+                value = pos.get(key)
+                query = query.is_(key, "null") if value is None else query.eq(key, value)
+            rows = query.execute().data or []
+            return (len(rows) == 1 and rows[0].get("id") == pos["id"]
+                    and rows[0].get("status") == status_val)
 
         if exited:
             pnl_pct = ((exit_price - entry_price) / entry_price) * 100.0
             metadata["exit_reason"] = exit_reason
             metadata["exit_price"] = round(exit_price, 6)
             metadata["exit_pnl_pct"] = round(pnl_pct, 4)
-            metadata["exit_at"] = dt.datetime.utcnow().isoformat()
-            
+            metadata["exit_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+            metadata["exit_session"] = session
+
             update_data = {
                 "status": status_val,
                 "status_price": exit_price,
-                "status_at": dt.datetime.utcnow().isoformat(),
+                "status_at": metadata["exit_at"],
                 "metadata": metadata,
-                "updated_at": dt.datetime.utcnow().isoformat(),
+                "updated_at": metadata["exit_at"],
             }
             try:
-                supabase.table("positions").update(update_data).eq("id", pos["id"]).eq("status", "open").execute()
+                if not persist(update_data):
+                    report["blocked"] += 1
+                    print(f"[POSITIONS] Exit update unconfirmed for {full_symbol}; no alert sent.")
+                    continue
+                report["closed"] += 1
                 print(f"[POSITIONS] Exited position {raw_symbol}: {exit_reason} at {exit_price:.4f} ({pnl_pct:+.2f}%)")
             except Exception as upd_err:
+                report["errors"] += 1
                 print(f"[POSITIONS] Exit update failed for {raw_symbol}: {upd_err}")
                 continue
 
@@ -2628,19 +2621,19 @@ def update_open_portfolio_positions():
                 print(f"[POSITIONS] Telegram exit notification failed for {raw_symbol}: {e_notify}")
         else:
             update_data = {
-                "entry_price": entry_price,
                 "status_price": current_price,
                 "metadata": metadata,
-                "updated_at": dt.datetime.utcnow().isoformat(),
+                "updated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
             }
-            if not pos.get("entry_at"):
-                update_data["entry_at"] = pos.get("added_at") or dt.datetime.utcnow().isoformat()
-
             try:
-                supabase.table("positions").update(update_data).eq("id", pos["id"]).eq("status", "open").execute()
-                print(f"[POSITIONS] Updated {raw_symbol}: current={current_price:.4f}, change={change_pct:+.2f}%")
+                if persist(update_data):
+                    report["updated"] += 1
+                else:
+                    report["blocked"] += 1
             except Exception as upd_err:
+                report["errors"] += 1
                 print(f"[POSITIONS] Update failed for {raw_symbol}: {upd_err}")
+    return report
 
 
 def generate_arabic_rationale(result: dict) -> dict:
@@ -2876,6 +2869,8 @@ TECHNICAL_NO_BUY_CODES = frozenset({
     "market_gate_unavailable",
     "market_gate_data_not_aligned",
     "model_scan_unavailable",
+    "publication_inventory_stale",
+    "publication_inventory_invalid",
     "model_index_unavailable",
     "data_health_unavailable",
     "sector_check_unavailable",
@@ -2883,6 +2878,22 @@ TECHNICAL_NO_BUY_CODES = frozenset({
     "publication_not_accepted",
     "council_unavailable",
 })
+
+
+def _model_card_matches_artifact(card, model_name, models_dir):
+    """Never derive model calibration from an unbound sidecar."""
+    import hashlib
+    from api.model_utils import safe_model_path
+    expected = card.get("artifact_sha256") if isinstance(card, dict) else None
+    if (not isinstance(expected, str) or len(expected) != 64
+            or not isinstance(model_name, str) or "/" in model_name or "\\" in model_name):
+        return False
+    try:
+        path = safe_model_path(model_name, models_dir)
+        with open(path, "rb") as artifact:
+            return hashlib.file_digest(artifact, "sha256").hexdigest() == expected.lower()
+    except (OSError, ValueError):
+        return False
 
 
 def is_technical_no_buy(code) -> bool:
@@ -3019,6 +3030,7 @@ async def generate_daily_recommendations(
     bulk_cache_ttl_seconds: Optional[int] = None,
     run_context: Optional[Dict[str, Any]] = None,
     preview_only: bool = False,
+    verified_quotes: Optional[Dict[str, str]] = None,
 ):
     """
     Rank EGX candidates and publish only within the configured public capacity.
@@ -3058,6 +3070,8 @@ async def generate_daily_recommendations(
         audit["market_gate_reason"] = reason_txt
         if not preview_only:
             return no_buy("market_gate_blocked", reason_txt)
+    if not verified_quotes:
+        return no_buy("data_health_unavailable", "لم تتوفر أسعار إغلاق مؤكدة من تحديث هذه الجلسة لتقييم مرشحي الشراء.")
     try:
         _init_supabase()
         now_utc = dt.datetime.now(dt.timezone.utc)
@@ -3168,6 +3182,13 @@ async def generate_daily_recommendations(
             if os.path.exists(cpath):
                 with open(cpath, "r", encoding="utf-8") as cf:
                     cdata = json.load(cf)
+                # A card copied from a candidate is not the selected binary's
+                # calibration evidence. Only explicitly hash-bound cards can
+                # override the thresholds configured by the runtime model.
+                if not _model_card_matches_artifact(cdata, resolved_model, os.path.join(base_dir, "api", "models")):
+                    audit["model_card_provenance"] = "unbound_candidate_card"
+                    continue
+                audit["model_card_provenance"] = "artifact_sha256_verified"
                 calibrated_preset = cdata.get("feature_preset") or cdata.get("featurePreset")
                 raw_th = cdata.get("optimal_threshold") or cdata.get("buyThreshold") or (cdata.get("training") or {}).get("threshold")
                 if isinstance(raw_th, (int, float)) and 0.05 < float(raw_th) < 0.95:
@@ -3198,10 +3219,13 @@ async def generate_daily_recommendations(
     raw_candidate_count = len(results)
     audit["scan_health"] = scan_resp.get("scan_health") or {}
     if not audit["scan_health"].get("complete"):
+        inventory_problem = audit["scan_health"].get("reason")
+        if inventory_problem in {"publication_inventory_stale", "publication_inventory_invalid"}:
+            return no_buy(inventory_problem, "تعذر تأكيد حداثة قائمة الأسهم المعتمدة من مزود البيانات؛ لم تصدر توصية بسبب نقص دليل الإدراج وليس إشارة رفض من النموذج.")
         return no_buy("model_scan_unavailable", "لم يكتمل فحص بيانات السوق والنماذج؛ لا يمكن اعتبار غياب النتائج قرار رفض حقيقي.")
     from api.recommendation_freshness import eligible_candidates
     try:
-        results, audit['data_rejected'] = eligible_candidates(supabase, results, session)
+        results, audit['data_rejected'] = eligible_candidates(supabase, results, session, verified_quotes=verified_quotes)
     except Exception as eligibility_error:
         return no_buy('data_health_unavailable', f'تعذر التحقق من حداثة بيانات المرشحين: {type(eligibility_error).__name__}')
     from api.recommendation_policy import candidate_assessment
@@ -3210,7 +3234,8 @@ async def generate_daily_recommendations(
     if not results:
         if raw_candidate_count:
             data_reasons = {row.get("reason") for row in audit.get("data_rejected", [])}
-            if data_reasons & {"missing_current_session", "invalid_current_ohlc", "invalid_volume", "stale_indicator_snapshot"}:
+            if data_reasons & {"missing_current_session", "invalid_current_ohlc", "invalid_volume", "stale_indicator_snapshot",
+                               "awaiting_verified_session_price", "mismatched_quote_identity", "candidate_price_not_verified"}:
                 return no_buy("data_health_unavailable", "تعذر تأكيد بيانات مرشحي النموذج لنفس جلسة التقييم.")
             return no_buy("candidate_eligibility_rejected", "وجد النموذج مرشحين، لكنهم لم يستوفوا شروط الإدراج أو السيولة المؤكدة.")
         if audit["scan_health"].get("liquidity_only"):
@@ -3383,6 +3408,25 @@ async def generate_daily_recommendations(
     # Sort by risk_adjusted_return descending to prioritize safer risk-reward profiles
     results.sort(key=lambda x: x.get("risk_adjusted_return", 0.0), reverse=True)
 
+    # Long-running model/sector stages may outlive a quote replacement.
+    # Re-check the exact certified row versions immediately before publication.
+    from api.recommendation_freshness import _current_quotes, candidate_close_health
+    try:
+        candidate_symbols = [str(item.get("symbol") or "").split(".")[0].upper() for item in results]
+        latest_quotes = _current_quotes(supabase, list(dict.fromkeys(candidate_symbols)), session)
+        checked = []
+        for item, candidate_symbol in zip(results, candidate_symbols):
+            reason = candidate_close_health(item, latest_quotes.get(candidate_symbol), session, verified_quotes)
+            if reason == "verified":
+                checked.append(item)
+            else:
+                audit.setdefault("data_rejected", []).append({"symbol": candidate_symbol, "reason": reason})
+        results = checked
+    except Exception:
+        return no_buy("data_health_unavailable", "تعذر إعادة تأكيد أسعار الإغلاق قبل النشر.")
+    if not results:
+        return no_buy("data_health_unavailable", "تغيرت بيانات أسعار الإغلاق الموثقة قبل النشر؛ لم تنشأ توصيات.")
+
     if preview_only:
         def _rr(item):
             entry_p = float(item.get("last_close") or 0.0)
@@ -3468,6 +3512,7 @@ async def generate_daily_recommendations(
                     "sector_context": res_item.get("sector_context") or {},
                     "execution": "published_close_reference_not_broker_fill",
                     "entry_liquidity": res_item.get("entry_liquidity"),
+                    "close_verified_at": verified_quotes.get(str(symbol).split(".")[0].upper()),
                 },
                 "evaluation": {"last_evaluated_date": str(res_item.get("date") or dt.datetime.now(dt.timezone.utc).date().isoformat())[:10]},
             },
@@ -3576,8 +3621,9 @@ async def generate_daily_recommendations(
 
 
 def _refresh_market_status_cache():
-    """Prefetch last 180 days of EGX30, EGX100, and USD/EGP using FREE data providers (yfinance)."""
+    """Refresh exact benchmark history with free providers; missing series fail closed."""
     from api.free_data_provider import get_market_status_free
+    from api.egx_index_identity import benchmark_context_current, expected_index_session, index_series_duplicate
     
     base_dir = os.path.dirname(os.path.abspath(__file__))
     
@@ -3587,6 +3633,18 @@ def _refresh_market_status_cache():
         egx30_data = res_data.get("egx30", [])
         egx100_data = res_data.get("egx100", [])
         usdegp_data = res_data.get("usdegp", [])
+        context = res_data.get("market_context") or {}
+        duplicate_indices = bool(res_data.get("index_identity_conflict")) or index_series_duplicate(egx30_data, egx100_data)
+        gate_ready = benchmark_context_current(context, expected_index_session()) and not duplicate_indices
+        if duplicate_indices:
+            res_data["egx30"], res_data["egx100"] = [], []
+            res_data["index_identity_conflict"] = True
+            context["egx30"], context["egx100"] = {}, {}
+        if not gate_ready:
+            res_data["reject_buys"] = True
+            res_data["regime"] = "unavailable"
+            context.update(data_incomplete=True, reject_buys=True, market_stress=False, regime="unavailable")
+            res_data["market_context"] = context
 
         regime = res_data.get("regime", "sideways")
         egx30_return = res_data.get("egx30_return", 0.0)
@@ -3602,9 +3660,10 @@ def _refresh_market_status_cache():
         print(f"[MARKET_STATUS] Market status cache successfully saved to {cache_path}")
 
         # Save to market_cache table in Supabase
+        cache_persisted = False
         try:
-            from api.stock_ai import _init_supabase as _init_sb, supabase as _sb
-            _init_sb()
+            stock_ai._init_supabase()
+            _sb = stock_ai.supabase
             if _sb:
                 _sb.table("market_cache").upsert({
                     "cache_key": "market_status_Egypt",
@@ -3612,18 +3671,20 @@ def _refresh_market_status_cache():
                     "payload": res_data,
                     "computed_at": dt.datetime.now(dt.timezone.utc).isoformat()
                 }).execute()
+                cache_persisted = True
                 print("[MARKET_STATUS] Market status successfully upserted to market_cache in Supabase")
         except Exception as se_cache:
             print(f"[MARKET_STATUS] Failed to upsert to market_cache table in Supabase: {se_cache}")
 
         # Upsert index rows to Supabase so the runtime fallback always has fresh data
+        failed_index_writes = set()
         try:
-            from api.stock_ai import _init_supabase as _init_sb, supabase as _sb
-            _init_sb()
+            stock_ai._init_supabase()
+            _sb = stock_ai.supabase
             if _sb:
                 INDEX_META = [
-                    ("EGX30", "INDX", egx30_data),
-                    ("EGX100", "INDX", egx100_data),
+                    ("EGX30", "INDX", [] if duplicate_indices else egx30_data),
+                    ("EGX100", "INDX", [] if duplicate_indices else egx100_data),
                     ("USDEGP", "FOREX", usdegp_data),
                 ]
                 
@@ -3671,10 +3732,13 @@ def _refresh_market_status_cache():
                             _sb.table("stock_prices").upsert(chunk, on_conflict="symbol,exchange,date").execute()
                             total_upserted += len(chunk)
                         except Exception as ue:
+                            if idx_exchange == "INDX":
+                                failed_index_writes.add(idx_symbol)
                             print(f"[MARKET_STATUS] Index upsert chunk failed for {idx_symbol}: {ue}")
                 if total_upserted:
                     print(f"[MARKET_STATUS] Upserted {total_upserted} index price rows to Supabase")
         except Exception as ie:
+            failed_index_writes.add("index_write_unavailable")
             print(f"[MARKET_STATUS] Index Supabase upsert skipped: {ie}")
         
         # Update macro history correlation cache
@@ -3744,6 +3808,10 @@ def _refresh_market_status_cache():
         except Exception as me:
             print(f"[MARKET_STATUS] Error updating macro correlation cache: {me}")
             
+        if not cache_persisted or failed_index_writes:
+            return False, "Market status persistence incomplete (cache or index write failed)"
+        if not gate_ready:
+            return False, "Market status saved fail-closed: exact benchmark data incomplete, duplicate, or stale"
         return True, "Market status cache updated successfully (using FREE data providers)"
     except Exception as e:
         print(f"[MARKET_STATUS] Error fetching market status: {e}")
@@ -3841,9 +3909,12 @@ def update_market_heatmap():
 async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sync: bool = False, trigger: str = "manual", phase: str = "close", resume_job_id: str = None):
     if phase not in {"morning", "midday", "close"}:
         raise ValueError("Invalid daily job phase")
-    print(f"--- Daily Bot Run Job Started: {dt.datetime.now()} ---")
     if dry_run:
-        print("[DRY RUN] Simulation mode — no actual trades will be executed.")
+        # Production job helpers write to the database and may send messages.
+        # A safe dry-run must not initialize or execute any production stage.
+        return {"status": "dry_run", "outcome": "not_executed", "phase": phase,
+                "message": "Read-only dry-run: no stages executed; use isolated fixtures for full replay."}
+    print(f"--- Daily Bot Run Job Started: {dt.datetime.now()} ---")
     if model_filter:
         print(f"[FILTER] Running only for model: {model_filter}")
     if skip_sync:
@@ -3944,14 +4015,14 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
         if not resume_job_id:
             return True
         from api.daily_continuation import stage_decision
-        action, reason = stage_decision(steps_log, step_name)
+        action, reason = stage_decision(steps_log, step_name, phase)
         if action == 'blocked':
             _append_step_log(step_name, 'blocked', reason, 0, {'execution_started': False})
         print(f'[DAILY-CONTINUATION] {step_name}: {action} — {reason}')
         return action == 'execute'
 
     def _record_step(step_name: str, success: bool, details: str = "", count: int = 0, failed_symbols=None,
-                     coverage=None, provider_success=None, failure_details=None):
+                     coverage=None, provider_success=None, failure_details=None, verified_quotes=None):
         started_at = active_steps.pop(step_name, None)
         status = "success" if success else "failed"
         if success and str(details or "").strip().lower().startswith("skipped"):
@@ -3960,7 +4031,7 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
         if failed_symbols is not None:
             extra['failed_symbols'] = failed_symbols
         for field, value in (('coverage', coverage), ('provider_success', provider_success),
-                             ('failure_details', failure_details)):
+                             ('failure_details', failure_details), ('verified_quotes', verified_quotes)):
             if value is not None:
                 extra[field] = value
         if started_at is not None:
@@ -3980,16 +4051,26 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
             # except Exception as e_alert:
             #     print(f"[TELEGRAM_ALERT] Failed to send immediate step failure alert: {e_alert}")
 
+    def _close_quote_evidence():
+        from api.recommendation_freshness import evidence_from_steps
+        evidence = evidence_from_steps(steps_log)
+        if critical_lane is not None:
+            unresolved = set(critical_lane.unverified_symbols)
+            evidence = {key: stamp for key, stamp in evidence.items() if key not in unresolved}
+            evidence.update(critical_lane.verified_quotes)
+        return evidence
+
     def _finish_critical_prices():
         nonlocal critical_lane, evaluation
         if critical_lane is None:
             return
         results = critical_lane.finish()
+        verified_quotes = critical_lane.verified_quotes
         critical_lane = None
         repaired = [sym for sym, result in results.items() if result['verified'] and result['fetched']]
         unresolved = [sym for sym, result in results.items() if not result['verified']]
         _record_step('critical_recommendation_prices', not unresolved,
-                     json.dumps(results, ensure_ascii=False), len(results) - len(unresolved), failed_symbols=unresolved)
+                     json.dumps(results, ensure_ascii=False), len(results) - len(unresolved), failed_symbols=unresolved, verified_quotes=verified_quotes)
         if repaired:
             try:
                 stock_ai.clear_exchange_bulk_cache('EGX')
@@ -4006,7 +4087,7 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
             if pending and phase == 'close' and _stage_needed('evaluate_recommendations_late'):
                 _start_step('evaluate_recommendations_late', 'Review only repaired open recommendations')
                 try:
-                    late = evaluate_old_recommendations(return_report=True, symbols=pending)
+                    late = evaluate_old_recommendations(return_report=True, symbols=pending, verified_quotes=_close_quote_evidence())
                 except Exception as repair_error:
                     _record_step('evaluate_recommendations_late', False, type(repair_error).__name__)
                     return
@@ -4021,28 +4102,18 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
     try:
         # Initial status insert
         _persist_job("running")
-        # 0. Refresh EGX inventory weekly only for scheduled runs
-        if phase == "close" and _should_run_weekly_inventory(trigger):
-            print("\n>>> STEP 0: Refreshing EGX listed symbols inventory from EODHD...")
+        # 0. Inventory refresh is an independent early-UTC weekly job.
+        # Close only reads its evidence; no late paid retry after consuming quota.
+        if phase == "close":
             if _stage_needed('sync_inventory'):
-                _start_step("sync_inventory", "Refreshing EGX listed symbols inventory from EODHD")
-                try:
-                    inv_ok, inv_symbols, inv_msg = _sync_latest_egx_inventory_from_eodhd()
-                    _record_step("sync_inventory", inv_ok, inv_msg, len(inv_symbols))
-                    print(f"[INVENTORY] {inv_msg}")
-
-                    if inv_ok and inv_symbols and not inv_msg.startswith("Skipped"):
-                        _start_step("mark_non_listed", "Marking symbols not present in latest EGX inventory")
-                        mark_ok, mark_msg, mark_count = _mark_non_listed_egx_symbols(inv_symbols)
-                        _record_step("mark_non_listed", mark_ok, mark_msg, mark_count)
-                        print(f"[LISTING] {mark_msg}")
-                except Exception as e:
-                    _record_step("sync_inventory", False, str(e)[:200], 0)
-                    print(f"[INVENTORY] Error: {e}")
+                _start_step("sync_inventory", "Checking early weekly EGX inventory evidence")
+                from api.egx_inventory import weekly_inventory_status
+                inv_ok, inv_count, inv_msg = weekly_inventory_status(stock_ai.supabase)
+                _record_step("sync_inventory", inv_ok, inv_msg, inv_count)
+                print(f"[INVENTORY] {inv_msg}")
         else:
             if _stage_needed('sync_inventory'):
-                _record_step("sync_inventory", True, "Skipped - weekly scheduled refresh only", 0)
-            print("\n>>> STEP 0: Skipping EGX inventory refresh today (weekly scheduled run only).")
+                _record_step("sync_inventory", True, "Skipped - independent early weekly inventory worker", 0)
 
         # Fundamentals move slower than prices and indicators. Refresh them
         # once per quarter, in the Sunday close run, when the oldest persisted
@@ -4114,9 +4185,10 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                                                  if not outcome.get('success')],
                                  coverage=sync_result.get('coverage'),
                                  provider_success=sync_result.get('provider_success'),
-                                 failure_details=sync_result.get('failure_details'))
+                                 failure_details=sync_result.get('failure_details'),
+                                 verified_quotes=sync_result.get('verified_quotes'))
                 except Exception as e:
-                    _record_step("sync_prices", False, str(e)[:200], 0)
+                    _record_step("sync_prices", False, str(e)[:200], 0, verified_quotes={})
                     print(f"[SYNC] Error: {e}")
         else:
             print("\n>>> STEP 1: Skipping price sync (--skip-sync).")
@@ -4129,7 +4201,10 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                 from api.recommendation_freshness import CriticalPriceLane, expected_session
                 from api.daily_job_outcome import effective_daily_steps
                 price_result = next((s for s in effective_daily_steps(steps_log) if s['step']=='sync_prices'), {})
-                critical_lane = CriticalPriceLane(stock_ai.supabase, job_run_id, expected_session(), price_result.get('failed_symbols'))
+                critical_lane = CriticalPriceLane(
+                    stock_ai.supabase, job_run_id, expected_session(), price_result.get('failed_symbols'),
+                    verified_quotes=price_result.get('verified_quotes'), require_close=phase == 'close',
+                )
             except Exception as critical_error:
                 _record_step('critical_recommendation_prices', False, str(critical_error)[:300])
 
@@ -4211,6 +4286,7 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                 swings_res = run_daily_short_swings(
                     trigger=trigger, dry_run=dry_run, phase=phase, job_run_id=job_run_id,
                     observed_quotes=observed_quotes,
+                    verified_quotes=_close_quote_evidence() if phase == "close" else None,
                 ) if (phase == "close" or prices_ok or indicators_ok) else {
                     "success": False, "message": "No usable price/indicator data; intraday short monitoring withheld"}
                 _record_step("short_swings_daily", swings_res.get("success", False),
@@ -4224,8 +4300,9 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
             _start_step("ml_scores_update", "Calculating KING and EGX model scores for all stocks")
             try:
                 from api.update_ml_scores import update_all_scores
-                update_all_scores(bulk_cache_ttl_seconds=daily_bulk_cache_ttl)
-                _record_step("ml_scores_update", True, "Successfully updated AI ML Scores in DB", 1)
+                ml_result = update_all_scores(bulk_cache_ttl_seconds=daily_bulk_cache_ttl)
+                _record_step("ml_scores_update", bool(ml_result.get("success")),
+                             ml_result.get("message", "ML score update unavailable"), ml_result.get("updated", 0))
             except Exception as e:
                 _record_step("ml_scores_update", False, str(e)[:200], 0)
                 print(f"[ML_SCORES] Error updating scores: {e}")
@@ -4298,13 +4375,8 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
             # Only shared site data and short-position monitoring run intraday.
             # Ordinary portfolio/recommendation lifecycle and LLM reports stay EOD.
             _finish_critical_prices()
-            phase_min_cov: Optional[float] = None
-            if phase == "morning":
-                try:
-                    raw_cov = float(os.getenv("PRICE_SYNC_MORNING_MIN_COVERAGE", "0.65"))
-                    phase_min_cov = min(1.0, max(0.05, raw_cov)) if raw_cov == raw_cov else 0.65
-                except (TypeError, ValueError):
-                    phase_min_cov = 0.65
+            from api.daily_continuation import phase_min_coverage
+            phase_min_cov = phase_min_coverage(phase)
             if _stage_needed('cache_revalidation'):
                 _start_step('cache_revalidation', 'Refresh successful intraday datasets')
                 try:
@@ -4328,8 +4400,9 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
         if _stage_needed('update_positions'):
             _start_step("update_positions", "Updating open portfolio positions")
             try:
-                update_open_portfolio_positions()
-                _record_step("update_positions", True, "Positions updated", 0)
+                positions = update_open_portfolio_positions(verified_quotes=_close_quote_evidence())
+                _record_step("update_positions", not (positions['blocked'] or positions['errors']),
+                             json.dumps(positions, ensure_ascii=False), positions['updated'] + positions['closed'])
             except Exception as e:
                 _record_step("update_positions", False, str(e)[:200], 0)
                 print(f"[POSITIONS] Error: {e}")
@@ -4340,7 +4413,7 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
             _start_step("evaluate_recommendations", "Evaluating open/old recommendations")
             try:
                 evaluation = evaluate_old_recommendations(return_report=True,
-                    unverified_symbols=critical_lane.unverified_symbols if critical_lane is not None else [])
+                    verified_quotes=_close_quote_evidence())
                 _record_step("evaluate_recommendations", not (evaluation["blocked"] or evaluation["errors"]),
                              json.dumps(evaluation, ensure_ascii=False), evaluation["evaluated"])
             except Exception as e:
@@ -4385,6 +4458,7 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                     model_name=model_filter,
                     bulk_cache_ttl_seconds=daily_bulk_cache_ttl,
                     run_context=market_gate_context,
+                    verified_quotes=_close_quote_evidence(),
                 )
                 no_buy_code = market_gate_context.get("no_buy_reason_code")
                 technical_block = bool(not generated_count and is_technical_no_buy(no_buy_code))
@@ -4468,13 +4542,13 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
             if _stage_needed('weekly_performance_report'):
                 _record_step("weekly_performance_report", True, "Skipped - scheduled Sunday only", 0)
 
-        # 8. Refresh Market Status (EGX30, EGX100, USD/EGP indices) from EODHD
-        print("\n>>> STEP 8: Prefetching and refreshing Market Status cache from EODHD...")
+        # 8. Refresh Market Status (EGX30, EGX100, USD/EGP indices) from free providers
+        print("\n>>> STEP 8: Prefetching and refreshing Market Status cache from free providers...")
         if _stage_needed('refresh_market_status'):
             if gate_refreshed_market_status:
                 _record_step("refresh_market_status", True, "Reused fresh market status from Step 4.5", 0)
             else:
-                _start_step("refresh_market_status", "Refreshing Market Status cache from EODHD")
+                _start_step("refresh_market_status", "Refreshing Market Status cache from free providers")
                 try:
                     ok, msg = _refresh_market_status_cache()
                     _record_step("refresh_market_status", ok, msg, 0)

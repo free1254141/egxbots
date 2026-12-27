@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from math import isfinite
+from api.egx_index_identity import index_series_duplicate
 from typing import Any, Dict, Iterable, List
 
 
@@ -58,9 +59,11 @@ def index_metrics(rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def market_context(egx30_rows, egx100_rows, breadth: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    egx30_rows, egx100_rows = list(egx30_rows or []), list(egx100_rows or [])
     egx30, egx100 = index_metrics(egx30_rows), index_metrics(egx100_rows)
+    duplicate_indices = index_series_duplicate(egx30_rows, egx100_rows)
     breadth = dict(breadth or {})
-    same_session = bool(egx30.get("date") and egx30.get("date") == egx100.get("date"))
+    same_session = bool(not duplicate_indices and egx30.get("date") and egx30.get("date") == egx100.get("date"))
     data_incomplete = not same_session or min(int(egx30.get("sessions") or 0), int(egx100.get("sessions") or 0)) < 11
 
     def metric(index: Dict[str, Any], key: str, fallback: float = 0.0) -> float:
@@ -115,6 +118,8 @@ def market_context(egx30_rows, egx100_rows, breadth: Dict[str, Any] | None = Non
     reasons = []
     if data_incomplete:
         reasons.append("incomplete_or_misaligned_index_data")
+    if duplicate_indices:
+        reasons.append("duplicate_index_series")
     if one_day_panic:
         reasons.append("one_day_panic")
     if five_day_selloff:

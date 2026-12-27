@@ -1,8 +1,7 @@
 """Current-session eligibility and a bounded parallel lane for open recommendations."""
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date, datetime, timedelta, timezone
-from math import isfinite
-import os
+from math import isfinite, isclose
 import json
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -116,12 +115,31 @@ def load_current_close_quote_evidence(client, session=None):
 def _current_quotes(client, symbols, session):
     if not symbols:
         return {}
-    rows = (client.table('stock_prices').select('symbol,date,open,high,low,close,volume')
+    rows = (client.table('stock_prices').select('symbol,exchange,date,open,high,low,close,volume,updated_at')
             .eq('exchange', 'EGX').eq('date', session).in_('symbol', list(symbols)).limit(500).execute()).data or []
     return {r['symbol']: r for r in rows}
 
 
-def eligible_candidates(client, candidates, session):
+def candidate_close_health(row, quote, session, verified_quotes):
+    symbol = str(row.get('symbol') or '').split('.')[0].upper()
+    raw_symbol = str(row.get('symbol') or '')
+    exchange = str(row.get('exchange') or 'EGX').upper()
+    if exchange != 'EGX' or ('.' in raw_symbol and raw_symbol.rsplit('.', 1)[-1].upper() != 'EGX'):
+        return 'mismatched_quote_identity'
+    reason = close_quote_health(quote, symbol, session, verified_quotes, require_trading=True)
+    if reason != 'verified':
+        return reason
+    if str(row.get('date') or '')[:10] != session:
+        return 'stale_indicator_snapshot'
+    try:
+        if not isclose(float(row['last_close']), float(quote['close']), rel_tol=0.0, abs_tol=0.00005):
+            return 'candidate_price_not_verified'
+    except (KeyError, TypeError, ValueError):
+        return 'candidate_price_not_verified'
+    return 'verified'
+
+
+def eligible_candidates(client, candidates, session, *, verified_quotes=None):
     from api.symbols_local import _find_latest_file, _default_symbols_dir
     from api.egx_inventory import restore_inventory
     restore_inventory(_default_symbols_dir(), client)
@@ -140,9 +158,7 @@ def eligible_candidates(client, candidates, session):
     accepted, rejected = [], []
     for row in candidates:
         symbol = str(row.get('symbol') or '').split('.')[0].upper()
-        reason = quote_health(quotes.get(symbol), session, require_trading=True)
-        if reason == 'verified' and str(row.get('date') or '')[:10] != session:
-            reason = 'stale_indicator_snapshot'
+        reason = candidate_close_health(row, quotes.get(symbol), session, verified_quotes)
         fund = funds.get(symbol, {})
         if fund.get('isListed') is False or str(fund.get('listingStatus', '')).lower() in {'delisted', 'suspended'}:
             reason = 'listing_not_eligible'
@@ -157,34 +173,9 @@ def eligible_candidates(client, candidates, session):
     return accepted, rejected
 
 
-def _eodhd_session_quote(client, symbol, session):
-    """One authenticated alternate-source request for an unresolved open trade."""
-    token=os.getenv('EODHD_API_KEY') or os.getenv('EODHD_API_TOKEN')
-    if not token:
-        return 'EODHD_not_configured'
-    try:
-        import requests
-        response=requests.get(f'https://eodhd.com/api/eod/{symbol}.EGX',
-            params={'api_token':token,'fmt':'json','period':'d','from':session,'to':session},timeout=12)
-        if response.status_code!=200:
-            return f'EODHD_HTTP_{response.status_code}'
-        rows=response.json()
-        current=next((r for r in rows if quote_health(r,session)=='verified'),None) if isinstance(rows,list) else None
-        if current is None:
-            return 'EODHD_missing_current_session'
-        row={k:current[k] for k in ('date','open','high','low','close')}
-        row.update(symbol=symbol,exchange='EGX',volume=int(current.get('volume') or 0),
-                   adjusted_close=current.get('adjusted_close', current['close']),
-                   updated_at=datetime.now(ZoneInfo('UTC')).isoformat())
-        client.table('stock_prices').upsert(row,on_conflict='symbol,exchange,date').execute()
-        return 'EODHD_current_session_saved'
-    except Exception as error:
-        return 'EODHD_' + type(error).__name__  # Never log a token-bearing request URL.
-
-
 class CriticalPriceLane:
-    def __init__(self, client, job_id, session, failed_symbols=None):
-        self.client, self.session = client, session
+    def __init__(self, client, job_id, session, failed_symbols=None, *, verified_quotes=None, require_close=True):
+        self.client, self.session, self.require_close = client, session, require_close
         rows = (client.table('scan_results').select('symbol,exchange').eq('status', 'open')
                 .eq('is_public', True).eq('exchange', 'EGX').limit(100).execute()).data or []
         symbols = sorted({r['symbol'] for r in rows})
@@ -193,8 +184,11 @@ class CriticalPriceLane:
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='critical-quotes')
         failed = {s.split('.')[0] for s in (failed_symbols or [])}
         for symbol in symbols:
-            if quote_health(quotes.get(symbol), session) == 'verified' and symbol not in failed:
-                self.results[symbol] = {'verified': True, 'fetched': False}
+            row = quotes.get(symbol)
+            accepted = (close_quote_health(row, symbol, session, verified_quotes) if require_close
+                        else quote_health(row, session))
+            if accepted == 'verified' and symbol not in failed:
+                self.results[symbol] = {'verified': True, 'fetched': False, 'updated_at': row.get('updated_at')}
             else:
                 self.futures[symbol] = self.pool.submit(self._repair, symbol, job_id)
 
@@ -203,24 +197,35 @@ class CriticalPriceLane:
         try:
             existing = read_checkpoint(self.client, key)
             if existing:
+                completed = existing.get('payload') or {}
+                stamp = completed.get('updated_at')
+                if self.require_close and completed.get('status') == 'verified' and stamp:
+                    row = _current_quotes(self.client, [symbol], self.session).get(symbol)
+                    if close_quote_health(row, symbol, self.session, {symbol: stamp}) == 'verified':
+                        return {'verified': True, 'fetched': False, 'updated_at': stamp}
                 return {'verified': False, 'fetched': False, 'reason': 'attempt_already_claimed'}
             claim = replace_checkpoint(self.client, key, {'status': 'running', 'attempts': 1}, None)
             if not claim:
                 return {'verified': False, 'fetched': False, 'reason': 'claim_unavailable'}
             from api.tradingview_integration import fetch_tradingview_prices
             # Exactly one provider attempt, including its bounded Yahoo fallback.
+            started = datetime.now(timezone.utc)
             ok, message = fetch_tradingview_prices(f'{symbol}.EGX', max_days=150, refresh_latest=True)
-            reason = quote_health(_current_quotes(self.client, [symbol], self.session).get(symbol), self.session)
-            if reason!='verified' or not ok:
-                alternate=_eodhd_session_quote(self.client,symbol,self.session)
-                if alternate=='EODHD_current_session_saved':
-                    reason=quote_health(_current_quotes(self.client,[symbol],self.session).get(symbol),self.session)
-                elif reason=='verified':
-                    reason='current_session_source_unconfirmed'
-                ok=ok or alternate=='EODHD_current_session_saved'
-                message=f'{message}; {alternate}'
+            row = _current_quotes(self.client, [symbol], self.session).get(symbol)
+            stamp = _stamp((row or {}).get('updated_at'))
+            reason = quote_health(row, self.session)
+            if reason == 'verified':
+                if not ok:
+                    reason = 'current_session_source_unconfirmed'
+                elif not stamp or stamp < started:
+                    reason = 'session_not_refreshed'
+                elif self.require_close:
+                    reason = close_quote_health(row, symbol, self.session, {symbol: row.get('updated_at')})
+            if reason != 'verified':
+                message = f'{message}; EGX EODHD fallback disabled (inventory only)'
             result = {'verified': reason == 'verified', 'fetched': bool(ok), 'reason': reason,
-                      'provider_message': str(message)[:500]}
+                      'provider_message': str(message)[:500],
+                      'updated_at': row.get('updated_at') if reason == 'verified' else None}
             replace_checkpoint(self.client, key, {'status': 'verified' if result['verified'] else 'unverified',
                                                   'attempts': 1, **result}, claim)
             print(f'[CRITICAL-QUOTES] {symbol}: {reason}; provider_success={ok}')
@@ -235,6 +240,13 @@ class CriticalPriceLane:
             self.results[symbol] = future.result()
         self.pool.shutdown(wait=False)
         return self.results
+
+    @property
+    def verified_quotes(self):
+        results = dict(self.results)
+        results.update((symbol, future.result()) for symbol, future in self.futures.items() if future.done())
+        return {symbol: result['updated_at'] for symbol, result in results.items()
+                if result['verified'] and result.get('updated_at')}
 
     @property
     def unverified_symbols(self):

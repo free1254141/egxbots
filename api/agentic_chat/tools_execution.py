@@ -11824,16 +11824,18 @@ def _sync_last_sessions_history(arguments: Dict[str, Any], symbols: list[str]) -
 
 
 def _sync_market_sma_screen(arguments: Dict[str, Any]) -> Dict[str, Any]:
-    from api.agentic_chat.session_screen import ScreenArgumentError, screen_market_stocks
+    from api.agentic_chat.session_screen import ScreenArgumentError, screen_market_stocks, bounded_count
     market = _normalize_market_code(arguments.get("market") or get_active_market_context())
     sb = _get_sb() if market == "EGX" else _get_sb_for_market(market)
     if sb is None:
         return {"status": "no_data", "market": market, "matches": [],
                 "message": "مصدر بيانات السوق المطلوب غير متاح."}
     try:
+        requested_limit = bounded_count(arguments.get("limit", 100), 1, 100)
         result = screen_market_stocks(
             sb, market, sessions=arguments.get("moving_average_sessions", 25),
             start_date=arguments.get("start_date"), end_date=arguments.get("end_date"),
+            sort_by=arguments.get("sort_by", "financial_score"),
             min_score=arguments.get("financial_score_min", 80), limit=100 if arguments.get("index") else arguments.get("limit", 100),
         )
         if arguments.get("index"):
@@ -11842,10 +11844,13 @@ def _sync_market_sma_screen(arguments: Dict[str, Any]) -> Dict[str, Any]:
             try:
                 from api.agentic_chat.index_constituents import restrict_screen
                 result = restrict_screen(result)
+                result["matches"] = result["matches"][:requested_limit]
+                result["returned_matches"] = len(result["matches"])
+                result["truncated"] = result["total_matches"] > len(result["matches"])
             except (ValueError, httpx.HTTPError) as exc:
                 return {"status": "error", "message": "Official EGX30 membership could not be verified; do not infer a list.", "matches": []}
         return result
-    except ScreenArgumentError:
+    except (ScreenArgumentError, ValueError):
         return _price_history_arg_error(
             "حدد سوقاً مدعوماً وعدد جلسات صحيحاً من 2 إلى 250، وتقييماً مالياً من 0 إلى 100."
         )
@@ -11872,6 +11877,7 @@ def _sync_get_price_history(arguments: Dict[str, Any]) -> Dict[str, Any]:
     if start > end or (end - start).days > 366:
         return _price_history_arg_error("الفترة التاريخية يجب ألا تتجاوز سنة وأن تكون البداية قبل النهاية.")
     market = _normalize_market_code(arguments.get("market") or get_active_market_context())
+
     sb = _get_sb() if market == "EGX" else _get_sb_for_market(market)
     if sb is None:
         return {"status": "error", "message": "مصدر الأسعار التاريخية لهذا السوق غير متاح."}

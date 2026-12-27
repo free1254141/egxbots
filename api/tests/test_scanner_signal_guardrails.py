@@ -57,12 +57,13 @@ def test_kpis_publish_net_numbers_and_skip_undelivered_signals():
     assert kpis["net_profit_factor"] < kpis["profit_factor"]
 
 
-def test_legacy_rows_without_delivery_flag_are_counted_not_dropped():
+def test_legacy_rows_without_delivery_flag_are_excluded_as_unknown_delivery():
     kpis = compute_scanner_signals_kpis(
         [{"symbol": "OLD", "return_pct": 2.0}, {"symbol": "NEW", "return_pct": 1.0, "delivered": True}],
         [],
     )
-    assert kpis["counted_closed"] == 2
+    assert kpis["counted_closed"] == 1
+    assert kpis["total_closed"] == 2
     assert kpis["legacy_unknown_delivery"] == 1
 
 
@@ -300,11 +301,11 @@ def test_provider_delay_comes_from_update_mode():
     assert eng._tv_delay_seconds_from_update_mode(None) == eng.TV_DATA_DELAY_SECONDS
 
 
-def test_price_as_of_rejects_future_timestamps_and_falls_back_to_delay():
+def test_price_as_of_never_fabricates_provider_time_from_delay():
     now = datetime(2026, 12, 9, 11, 45, tzinfo=timezone.utc)
     future = now.replace(hour=13).timestamp()
     past = now.replace(hour=11, minute=30).timestamp()
 
     assert eng._tv_price_as_of(past, now, 900) == datetime(2026, 12, 9, 11, 30, tzinfo=timezone.utc)
-    assert eng._tv_price_as_of(future, now, 900) == datetime(2026, 12, 9, 11, 30, tzinfo=timezone.utc)
-    assert eng._tv_price_as_of(None, now, 900) == datetime(2026, 12, 9, 11, 30, tzinfo=timezone.utc)
+    assert eng._tv_price_as_of(future, now, 900) is None  # delayed-feed metadata is not a fabricated observation time
+    assert eng._tv_price_as_of(None, now, 900) is None  # delay is metadata; absent provider time stays unknown

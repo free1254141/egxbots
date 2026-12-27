@@ -27,9 +27,18 @@ project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
+
+def _rsi_from_smoothed_averages(gain, loss):
+    rs = gain / loss.replace(0, np.nan)
+    rsi = 100.0 - (100.0 / (1.0 + rs))
+    # A one-way uptrend has zero average loss and maximum (not neutral) RSI.
+    rsi = rsi.mask((gain > 0) & (loss == 0), 100.0)
+    rsi = rsi.mask((gain == 0) & (loss > 0), 0.0)
+    return rsi.mask((gain == 0) & (loss == 0), 50.0).fillna(50.0)
+
 from api.recommendation_policy import (
-    corporate_action_confirmed,
-    corporate_action_rebase_factor,
+    corporate_action_factor_matches_gap,
+    corporate_action_verified_factor,
     is_corporate_action_gap,
 )
 from api.short_swing_published import load_published_signals as _load_published_signals
@@ -72,7 +81,7 @@ MIN_BREADTH_DELTA5 = -0.02
 
 # Operational data health, not strategy/entry filters. A 45-day overlap repairs
 # recent archived candles; snapshots older than 90 days need a separate repair.
-EGX_HISTORY_POLICY = "egx-short-history-v2"
+EGX_HISTORY_POLICY = "egx-short-history-v3-close-evidence"
 EGX_HISTORY_CORRECTION_DAYS = 45
 EGX_HISTORY_MAX_TAIL_DAYS = 90
 EGX_HISTORY_PAGE_SIZE = 1000
@@ -247,7 +256,7 @@ def _load_verified_egx_tail(client, archive_date, session_date, page_size=EGX_HI
     previous_day = None
     seen = set()
     offset = 0
-    fields = "symbol,exchange,date,open,high,low,close,volume"
+    fields = "symbol,exchange,date,open,high,low,close,volume,updated_at"
     while expected is None or offset < expected:
         q = client.table("stock_prices")
         q = q.select(fields, count="exact") if offset == 0 else q.select(fields)
@@ -290,6 +299,41 @@ def _load_verified_egx_tail(client, archive_date, session_date, page_size=EGX_HI
     return pd.DataFrame(rows), {"policy": EGX_HISTORY_POLICY, "status": "verified",
                                "tail_start": start, "tail_end": session_date,
                                "expected_rows": expected, "unique_rows": len(rows)}
+
+
+def egx_close_evidence_fingerprint(evidence):
+    """Deterministic comparison of exact readback identities, not row counts."""
+    import hashlib
+    normalized = sorted((str(symbol), str(stamp)) for symbol, stamp in (evidence or {}).items())
+    return hashlib.sha256(json.dumps(normalized, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _verify_egx_final_session(live_frame, session_date, verified_quotes):
+    """Keep only current-session rows matching certified exact readbacks."""
+    from api.recommendation_freshness import close_quote_health
+    if not verified_quotes or live_frame.empty:
+        raise ShortHistoryUnavailable("missing_verified_close_evidence")
+    current = live_frame[live_frame["date"] == session_date]
+    valid_indices = []
+    unresolved = {}
+    for idx, row in current.iterrows():
+        symbol = row["symbol"]
+        health = close_quote_health(row.to_dict(), symbol, session_date, verified_quotes)
+        if health == "verified":
+            valid_indices.append(idx)
+        else:
+            unresolved[symbol] = health
+    for symbol in set(verified_quotes) - set(current["symbol"]):
+        unresolved[symbol] = "verified_close_row_missing"
+    if not valid_indices:
+        raise ShortHistoryUnavailable("no_verified_current_close_rows")
+    filtered = pd.concat([live_frame[live_frame["date"] != session_date], current.loc[valid_indices]], ignore_index=True)
+    certified_versions = {row["symbol"]: row["updated_at"] for _, row in current.loc[valid_indices].iterrows()}
+    return filtered, {"close_evidence": "exact_verified_row_versions",
+                      "close_certified_fingerprint": egx_close_evidence_fingerprint(certified_versions),
+                      "close_input_evidence_fingerprint": egx_close_evidence_fingerprint(verified_quotes),
+                      "close_verified_symbols": len(valid_indices),
+                      "close_unresolved_symbols": dict(sorted(unresolved.items()))}
 
 
 def _verify_egx_session_coverage(frame, live_frame, session_date):
@@ -729,6 +773,22 @@ def _verified_intraday_quote(quote, now_cairo, close_minutes: int = 870):
         return None
 
 
+def _bounded_pending_candidates(candidates, published_symbols, reserved_symbols, cap=15):
+    """Limit distinct names including previously persisted and claimed entries."""
+    allocated = set(published_symbols or ()) | set(reserved_symbols or ())
+    seen = set()
+    result = []
+    for row in candidates:
+        symbol = row["symbol"]
+        if symbol in seen:
+            continue
+        if symbol in allocated or len(allocated) < cap:
+            allocated.add(symbol)
+            seen.add(symbol)
+            result.append(row)
+    return result
+
+
 def compute_short_swings(
     *,
     phase: str = None,
@@ -736,8 +796,10 @@ def compute_short_swings(
     exchange: str = "EGX",
     preloaded_df: Optional[pd.DataFrame] = None,
     preloaded_meta: Optional[Dict[str, Dict[str, Any]]] = None,
-    confirmed_action_dates: Optional[Dict[str, List[str]]] = None,
+    confirmed_action_dates: Optional[Dict[str, List[Any]]] = None,
     persist: bool = True,
+    verified_quotes: Optional[Dict[str, str]] = None,
+    reserved_entry_symbols=None,
 ) -> Dict[str, Any]:
     """Generates the latest active and closed short swings with dynamic performance stats."""
     from zoneinfo import ZoneInfo
@@ -848,6 +910,16 @@ def compute_short_swings(
                 raise ShortHistoryUnavailable("live_source_unavailable")
             max_archive_date = str(df["date"].max())
             live, data_health = _load_verified_egx_tail(supabase, max_archive_date, session_date)
+            if phase == "close":
+                live, close_health = _verify_egx_final_session(live, session_date, verified_quotes)
+                data_health.update(close_health)
+                # Archive may contain current-day bars not present in the certified
+                # subset; these must never be used in place of an exact readback.
+                archive_current = set(df.loc[df["date"] == session_date, "symbol"])
+                verified_current = set(live.loc[live["date"] == session_date, "symbol"])
+                for symbol in archive_current - verified_current:
+                    data_health["close_unresolved_symbols"].setdefault(symbol, "archive_current_without_verified_close")
+                df = df[df["date"] != session_date]
             df = pd.concat([df, live], ignore_index=True)
             df = df.drop_duplicates(subset=["symbol", "date"], keep="last")
             df = df.sort_values(["symbol", "date"]).reset_index(drop=True)
@@ -893,9 +965,7 @@ def compute_short_swings(
         rsi_delta = c.diff()
         rsi_gain = rsi_delta.clip(lower=0.0).ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
         rsi_loss = (-rsi_delta.clip(upper=0.0)).ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
-        rsi_rs = rsi_gain / rsi_loss.replace(0, np.nan)
-        rsi14 = 100.0 - (100.0 / (1.0 + rsi_rs))
-        g["rsi14"] = rsi14.where(~((rsi_gain == 0) & (rsi_loss == 0)), 50.0).fillna(50.0)
+        g["rsi14"] = _rsi_from_smoothed_averages(rsi_gain, rsi_loss)
 
         g["vol_ma20"] = v.rolling(20).mean()
         g["turnover"] = (c * v).rolling(20).mean()
@@ -1183,28 +1253,27 @@ def compute_short_swings(
             for k, v in (confirmed_action_dates or {}).items()
         }
 
-    _live_ca_cache: Dict[Tuple[str, str], Optional[str]] = {}
+    _live_ca_cache: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
 
-    def _confirm_ca_live_if_needed(sym_clean: str, day_str: str) -> bool:
+    def _confirm_ca_live_if_needed(sym_clean: str, day_str: str) -> Optional[Dict[str, Any]]:
         if not persist or ca_client is None or not sym_clean or not day_str:
-            return False
+            return None
         cache_key = (sym_clean, day_str)
         if cache_key in _live_ca_cache:
-            return _live_ca_cache[cache_key] is not None
+            return _live_ca_cache[cache_key]
         try:
             from api.corporate_actions_engine import verify_symbol_corporate_action_live
             verified = verify_symbol_corporate_action_live(ca_client, sym_clean, ex, day_str)
         except Exception:
             verified = None
-        if verified and verified.get("confirmed"):
-            v_date = str(verified.get("date") or day_str)[:10]
-            _live_ca_cache[cache_key] = v_date
+        if verified and corporate_action_verified_factor(day_str, [verified]) is not None:
+            _live_ca_cache[cache_key] = verified
             sym_list = confirmed_action_dates_map.setdefault(sym_clean, [])
-            if v_date not in sym_list:
-                sym_list.append(v_date)
-            return True
+            if verified not in sym_list:
+                sym_list.append(verified)
+            return verified
         _live_ca_cache[cache_key] = None
-        return False
+        return None
 
     positions = {}
     closed_trades = []
@@ -1237,6 +1306,11 @@ def compute_short_swings(
                 p["pending"] = "max_time"
 
             if not b or b.volume <= 0 or b.high == b.low:
+                # A current row withheld for missing close evidence is not a
+                # nontrading fill or a basis for modeled expiry either.
+                if (not is_saudi and phase == "close" and day == session_date
+                        and data_health is not None and not b):
+                    continue
                 # Stock is not trading today or missing bar
                 p["missing_sessions"] = p.get("missing_sessions", 0) + 1
                 # Actually published EGX positions are not historical simulations.
@@ -1261,14 +1335,44 @@ def compute_short_swings(
             p["missing_sessions"] = 0
 
             sym_clean = str(sym).upper().split(".")[0]
-            is_confirmed = corporate_action_confirmed(
-                day, confirmed_action_dates_map.get(sym_clean, ())
-            )
-            if age >= 1 and is_corporate_action_gap(p.get("last"), b.open, b.close, confirmed=is_confirmed):
-                if not is_confirmed:
-                    is_confirmed = _confirm_ca_live_if_needed(sym_clean, day)
-                if is_confirmed:
-                    factor = corporate_action_rebase_factor(p.get("last"), b.open, b.close)
+            action_records = confirmed_action_dates_map.get(sym_clean, ())
+            verified_factor = corporate_action_verified_factor(day, action_records)
+            # An immutable published observation may be on the original price
+            # basis while the historical candles have already been adjusted.
+            # A verified split alone does not prove which history basis is
+            # correct. Do not close against incomparable entry/market prices.
+            if (not is_saudi and age >= 1 and p.get("published")
+                    and p.get("entry_kind") == "intraday_observed"
+                    and verified_factor is not None
+                    and not corporate_action_factor_matches_gap(verified_factor, p.get("last"), b.open, b.close)
+                    and corporate_action_factor_matches_gap(verified_factor, p["entry_price"], b.open, b.close)
+                    and corporate_action_factor_matches_gap(verified_factor, p["entry_price"], None, p.get("last"))):
+                p["basis_review_pending"] = True
+                p["basis_review_date"] = day
+                p["basis_review_reason"] = "published_entry_history_already_adjusted"
+                p["pending"] = None  # Prior bar's inferred stop was on a suspect basis.
+                unconfirmed_discontinuities.append({
+                    "symbol": sym, "entry_date": p["date"], "event_date": day,
+                    "prior_close": p.get("last"), "close": b.close,
+                    "reason": p["basis_review_reason"],
+                    "documented_factor": verified_factor,
+                })
+                continue
+            if verified_factor is not None and not corporate_action_factor_matches_gap(
+                verified_factor, p.get("last"), b.open, b.close
+            ):
+                verified_factor = None
+            is_confirmed = verified_factor is not None
+            if age >= 1 and (is_confirmed or is_corporate_action_gap(p.get("last"), b.open, b.close, confirmed=is_confirmed)):
+                if verified_factor is None:
+                    verified_record = _confirm_ca_live_if_needed(sym_clean, day)
+                    verified_factor = corporate_action_verified_factor(day, [verified_record]) if verified_record else None
+                    if verified_factor is not None and not corporate_action_factor_matches_gap(
+                        verified_factor, p.get("last"), b.open, b.close
+                    ):
+                        verified_factor = None
+                if verified_factor is not None:
+                    factor = verified_factor
                     old_entry = p["entry_price"]
                     p["entry_price"] = round(old_entry * factor, 4)
                     p["sl_price"] = round(p["sl_price"] * factor, 4)
@@ -1331,14 +1435,23 @@ def compute_short_swings(
             limit_price = s["close"]
             entry_rebase_factor = 1.0
             s_sym_clean = str(s["symbol"]).upper().split(".")[0]
-            is_confirmed_entry = corporate_action_confirmed(
-                day, confirmed_action_dates_map.get(s_sym_clean, ())
-            )
-            if s.get("entry_kind") != "intraday_observed" and b and is_corporate_action_gap(limit_price, b.open, b.close, confirmed=is_confirmed_entry):
-                if not is_confirmed_entry:
-                    is_confirmed_entry = _confirm_ca_live_if_needed(s_sym_clean, day)
-                if is_confirmed_entry:
-                    factor = corporate_action_rebase_factor(limit_price, b.open, b.close)
+            entry_action_records = confirmed_action_dates_map.get(s_sym_clean, ())
+            entry_verified_factor = corporate_action_verified_factor(day, entry_action_records)
+            if entry_verified_factor is not None and not corporate_action_factor_matches_gap(
+                entry_verified_factor, limit_price, b.open if b else None, b.close if b else None
+            ):
+                entry_verified_factor = None
+            is_confirmed_entry = entry_verified_factor is not None
+            if s.get("entry_kind") != "intraday_observed" and b and (is_confirmed_entry or is_corporate_action_gap(limit_price, b.open, b.close, confirmed=is_confirmed_entry)):
+                if entry_verified_factor is None:
+                    verified_record = _confirm_ca_live_if_needed(s_sym_clean, day)
+                    entry_verified_factor = corporate_action_verified_factor(day, [verified_record]) if verified_record else None
+                    if entry_verified_factor is not None and not corporate_action_factor_matches_gap(
+                        entry_verified_factor, limit_price, b.open if b else None, b.close if b else None
+                    ):
+                        entry_verified_factor = None
+                if entry_verified_factor is not None:
+                    factor = entry_verified_factor
                     old_limit = limit_price
                     limit_price = limit_price * factor
                     entry_rebase_factor = round(factor, 6)
@@ -1412,14 +1525,32 @@ def compute_short_swings(
             p["last_date"] = day
             p["missing_sessions"] = 0
             age = i - p["index"]
-            if p.get('entry_kind') == 'intraday_observed' and age == 0:
-                # Daily high/low include time before observation. No inferred
-                # stop, peak or breakeven from that ambiguous entry-day candle.
+            if age == 0 and not p.get("opened_at_open"):
+                # The daily range can precede an inferred limit fill or an
+                # observed intraday entry. Never use it to arm profit locks,
+                # record peaks, or claim a target/stop execution.
+                final_session = day < session_date or phase == "close"
+                if p.get("entry_kind") == "intraday_observed":
+                    # A known final close after the observation is causal;
+                    # prior extrema cannot establish a fill or a stop hit.
+                    try:
+                        from api.egx_trading_calendar import EGX_SESSION_CLOSE
+                        close_time = dt.datetime.combine(
+                            dt.date.fromisoformat(day), EGX_SESSION_CLOSE, ZoneInfo(tz_name))
+                        observed_time = dt.datetime.fromisoformat(str(p.get("observed_at") or "").replace("Z", "+00:00"))
+                        final_session = final_session and observed_time.tzinfo is not None and observed_time < close_time
+                    except (ValueError, TypeError):
+                        final_session = False
+                if final_session and b.close <= p["sl_price"] and not p.get("pending"):
+                    p["pending"] = "stop_loss"
                 continue
 
-            # First: Evaluate defensive stop loss against current session's low
-            # For positions entered in earlier sessions (age >= 1)
-            if age >= 1 and b.low <= p["sl_price"]:
+            # An entry executed at the opening auction has a fully post-entry
+            # session candle, so its same-day stop is observable. A limit fill
+            # inferred only from the daily low (and an intraday observed entry)
+            # does not: daily extrema may precede the actual fill.
+            same_day_open_entry = age == 0 and bool(p.get("opened_at_open"))
+            if (age >= 1 or same_day_open_entry) and b.low <= p["sl_price"]:
                 # Realistic Gap Fill Policy:
                 # If market opened at or below stop loss (gap-down below stop), execute at open with slippage.
                 # Otherwise, execute at stop price. In all cases, fill price cannot exceed b.high.
@@ -1429,7 +1560,7 @@ def compute_short_swings(
                     raw_fill = max(b.low, p["sl_price"]) * (1 - 0.0015)
                 fill_price = max(b.low * (1 - 0.0015), min(b.high, raw_fill))
                 reason_code = "stop_be" if p["be_active"] else "stop_loss"
-                _record_closed_trade(sym, p, day, fill_price, age, reason_code)
+                _record_closed_trade(sym, p, day, fill_price, max(1, age), reason_code)
                 del positions[sym]
                 continue
 
@@ -1458,7 +1589,7 @@ def compute_short_swings(
                 p["pending_sl"] = max(p.get("pending_sl") or 0.0, p["entry_price"] * (1 + BE_LOCK_PCT))
 
             # Day-0 EOD stop guard: exit next open when entry session closes below initial -4% stop.
-            if age == 0 and b.close <= p["sl_price"] and not p.get("pending"):
+            if age == 0 and (day < session_date or phase == "close") and b.close <= p["sl_price"] and not p.get("pending"):
                 p["pending"] = "stop_loss"
 
             # If already breakeven-secured and close falls below trailing MA (EMA20 for TADAWUL, EMA10 for EGX), exit next open
@@ -1486,14 +1617,22 @@ def compute_short_swings(
     seen_symbols = set()
     today_rows = []
     for published in published_signals:
-        if published['signal_date'] == last_date and published.get('entry_kind') != 'intraday_observed':
+        if (published['signal_date'] == last_date and published.get('entry_kind') != 'intraday_observed'
+                and published.get('entry_mode') != 'intraday'):
             bar = market.get((published['symbol'], last_date))
             today_rows.append({'symbol': published['symbol'], 'close': published['reference_close'],
                                'ema10': bar.ema10 if bar else published['reference_close'],
                                'ema20': bar.ema20 if bar else published['reference_close'],
                                'sig_type': published.get('trigger_type') or 'إشارة منشورة محفوظة',
                                'published': True})
-    today_rows.extend(today_signals_df.head(15).to_dict('records'))
+    today_published = {p["symbol"] for p in published_signals
+                       if p.get("signal_date") == last_date and p.get("entry_kind") != "intraday_observed"
+                       and p.get("entry_mode") != "intraday"}
+    if is_saudi:
+        today_rows.extend(today_signals_df.head(15).to_dict('records'))
+    else:
+        today_rows.extend(_bounded_pending_candidates(
+            today_signals_df.to_dict('records'), today_published, reserved_entry_symbols))
     # Allow actionable pending signals for the upcoming open when last_date is session_date,
     # or overnight/weekend before the next session opens (within 4 days, before 15:00 Cairo time).
     is_recent_close = (last_date == session_date) or (
@@ -1594,10 +1733,18 @@ def compute_short_swings(
                 "last_verified_close": round(float(p["last"]), 3),
                 "last_verified_date": p.get("last_date") or p["date"],
                 "basis_review_pending": bool(p.get("basis_review_pending")),
-                "basis_review_date": p.get("basis_review_date")} if waiting_quote else {}),
+                "basis_review_date": p.get("basis_review_date"),
+                "basis_review_reason": p.get("basis_review_reason")} if waiting_quote else {}),
             "is_pending_entry": False,
             "as_of": last_date
         })
+
+    if not is_saudi and phase == "close" and data_health is not None:
+        unresolved = data_health["close_unresolved_symbols"]
+        for trade in active_output:
+            if trade.get("published") is True and (trade["symbol"], session_date) not in market:
+                unresolved.setdefault(trade["symbol"], "published_position_awaiting_verified_close")
+        data_health["close_unresolved_symbols"] = dict(sorted(unresolved.items()))
 
     # Sort active output: pending signals first, then by return descending
     active_output.sort(key=lambda t: (0 if t.get("is_pending_entry") else 1, -float(t.get("return_pct", 0) or 0)))
@@ -1642,7 +1789,8 @@ def compute_short_swings(
         "total_closed": len(closed_trades),
         "as_of": last_date,
         "phase": phase,
-        "session_complete": phase == "close",
+        "session_complete": phase == "close" and not bool((data_health or {}).get("close_unresolved_symbols")),
+        "today_published_entry_symbols": sorted(today_published),
         "computed_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "signal_audit": signal_audit,
         "rebased_corporate_actions": rebased_trades[-50:],
@@ -1708,7 +1856,7 @@ def classify_egx_display_snapshot(data, now=None):
     phase_ok = value.get("phase") in {"morning", "midday"} if intraday else value.get("phase") == "close"
     current = validated and value.get("as_of") == expected and phase_ok
     value["expected_session"] = expected
-    value["display_freshness"] = ("current_verified" if current else "previous_verified" if validated
+    value["display_freshness"] = (("current_partial" if value.get("phase") == "close" and not value.get("session_complete") else "current_verified") if current else "previous_verified" if validated
                                    else "legacy_unverified" if value.get("as_of") and value.get("status") == "ok"
                                    else "unavailable")
     if not current:

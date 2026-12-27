@@ -180,9 +180,18 @@ def disclosure_step_result(result):
     added = added if type(added) is int and added >= 0 else 0
     detail = f"{status}; added={added}; " + "; ".join(f"{k}={v}" for k, v in counts.items())
     evidence = {"sync_status": status, **counts}
-    for key in ("queue_states", "outcome_reasons", "source_failures", "feed_error", "paid_claim_released", "claim_reason"):
+    for key in ("queue_states", "outcome_reasons", "source_failures", "feed_error", "paid_claim_released", "claim_reason", "diagnostic_codes"):
         if key in result:
             evidence[key] = result[key]
+    usage = result.get("usage")
+    if isinstance(usage, dict):
+        # Only aggregate, bounded numeric counters from the run; not prompts or replies.
+        evidence["usage"] = {
+            key: usage[key] for key in ("calls", "prompt_tokens", "prompt_cache_hit_tokens",
+                                       "prompt_cache_miss_tokens", "completion_tokens",
+                                       "unmetered_calls", "reserved_tokens")
+            if type(usage.get(key)) is int and 0 <= usage[key] <= 100_000_000
+        }
     if status in {"live_daily_run_already_claimed", "live_no_new_documents", "shadow"}:
         return True, "Skipped: " + detail, added, evidence
     if status != "live":

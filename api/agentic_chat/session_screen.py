@@ -164,9 +164,11 @@ def average_row(symbol: str, observations: dict[str, Decimal], days: list[str],
 
 
 def screen_market_stocks(sb, market: str, *, sessions=25, min_score=80,
-                         limit=100, now: datetime | None = None, start_date=None, end_date=None) -> dict:
+                         limit=100, now: datetime | None = None, start_date=None, end_date=None, sort_by="financial_score") -> dict:
     """Screen the market's active traded symbols; financial score is a screen, not an investment verdict."""
     try:
+        if sort_by not in ("financial_score", "gap_ascending"):
+            raise ValueError("unsupported screen ordering")
         sessions = bounded_count(sessions, 2, 250)
         limit = bounded_count(limit, 1, 100)
         cutoff = decimal_value(min_score)
@@ -289,7 +291,7 @@ def screen_market_stocks(sb, market: str, *, sessions=25, min_score=80,
             "financial_snapshot_date": fund_date, "financial_age_days": financial_age,
             "quality_flags": flags,
         })
-    matches.sort(key=lambda row: (-row["financial_score"], row["gap_pct"], row["symbol"]))
+    matches.sort(key=(lambda row: (row["gap_pct"], row["symbol"])) if sort_by == "gap_ascending" else (lambda row: (-row["financial_score"], row["gap_pct"], row["symbol"])))
     eligible_complete = len(complete_symbols & set(eligible))
     full_coverage = len(observed_fundamentals) == len(stocks) and eligible_complete == len(eligible)
     return {

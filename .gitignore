@@ -148,3 +148,9 @@ scripts/*.json
 *neon-dryad*.json
 service_account*.json
 *credentials*.json
+
+# Ephemeral grounded-disclosure runtime database
+/egx_grounded_disclosures.sqlite*
+
+# Isolated pytest work directories
+/.pytest_*/

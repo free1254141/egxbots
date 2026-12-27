@@ -743,6 +743,30 @@ def _retry_saudi_stages(now_riyadh):
             _scheduler_state["saudi_status"] = "idle"
 
 
+def _run_early_inventory_if_due(now_utc, enabled, active_days, last_slot):
+    """One in-process call per eligible date; durable worker owns cross-process dedupe."""
+    if not enabled:
+        return last_slot
+    from api.egx_inventory import early_inventory_slot
+    slot = early_inventory_slot(now_utc, active_days)
+    if slot is None or slot == last_slot:
+        return last_slot
+    try:
+        from api import stock_ai
+        from api.daily_bot_run import _mark_non_listed_egx_symbols
+        from api.egx_inventory import run_early_inventory_refresh
+        stock_ai._init_supabase()
+        directory = os.path.join(os.path.dirname(__file__), "..", "symbols_data")
+        result = run_early_inventory_refresh(directory, stock_ai.supabase,
+                                              _mark_non_listed_egx_symbols, now=now_utc,
+                                              active_days=active_days)
+        # Only the sanitized, bounded audit outcome is logged.
+        print(f"[INVENTORY] Early weekly attempt: {result}")
+    except Exception as exc:
+        print(f"[INVENTORY] Early weekly attempt failed: {type(exc).__name__}")
+    return slot
+
+
 def _scheduler_worker():
     global _scheduler_state, _last_recommendation_retry_at, _last_vip_revocation_at, _last_subscription_reminders_at, _last_marketing_lifecycle_at, _last_short_swings_retry_at, _last_easykash_reconcile_at, _last_abandoned_recovery_at, _last_founder_winback_at, _last_expired_subscription_alert_date
     print("[DAILY-JOB-SCHEDULER] Worker started.")
@@ -765,12 +789,18 @@ def _scheduler_worker():
     founder_winback_interval = _positive_interval_seconds("FOUNDER_WINBACK_INTERVAL_SECONDS", 21600, 3600)
     # Once-daily admin alert after the second (close) run, including Fri/Sat.
     expired_alert_run_minutes = _expired_subscription_alert_run_minutes()
+    last_inventory_slot = None
 
     while not _stop_event.is_set():
         try:
             with _scheduler_lock:
                 enabled = _scheduler_state["enabled"]
                 active_days = _scheduler_state.get("active_days", [0, 1, 2, 3, 6])
+
+            # Run before other periodic jobs, after the EODHD UTC quota reset.
+            last_inventory_slot = _run_early_inventory_if_due(
+                _now_utc(), enabled, active_days, last_inventory_slot,
+            )
 
             # Retry delivery is a separate operational concern from the daily
             # evaluator. Keep it alive even when the daily job is paused.

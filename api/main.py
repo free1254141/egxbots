@@ -88,6 +88,7 @@ from pydantic import BaseModel, Field
 from api.adaptive_model_selector import recommend_model_from_pool
 
 from api.stock_ai import run_pipeline
+from api.eodhd_policy import allow_eodhd_market_data, is_egx_instrument, egx_ticker
 
 from api.symbols_local import list_countries, search_symbols
 from api.health import router as health_router
@@ -1002,6 +1003,8 @@ def _fetch_price_yahoo(ticker: str) -> float:
 
 
 def _fetch_price_eodhd(ticker: str, api_key: str) -> float:
+    if not allow_eodhd_market_data(ticker):
+        raise ValueError("EODHD price requires an explicit non-EGX market")
 
     eodhd_ticker = ticker
 
@@ -1243,6 +1246,8 @@ def _fetch_eod_history_eodhd(
     ticker: str, api_key: str, from_date: str, to_date: str
 
 ) -> List[Dict[str, Any]]:
+    if not allow_eodhd_market_data(ticker):
+        raise ValueError("EODHD history requires an explicit non-EGX market")
 
     eodhd_ticker = ticker
 
@@ -1376,7 +1381,7 @@ def evaluate_open_positions_history(req: EvaluatePositionsRequest):
 
         try:
 
-            api_client = APIClient(api_key) if api_key else None
+            api_client = APIClient(api_key) if api_key and allow_eodhd_market_data(symbol) else None
 
             df_loaded = get_stock_data_eodhd(
 
@@ -1751,159 +1756,35 @@ _LAST_REFRESH_TRIGGERED = 0.0
 
 def update_market_status_cache():
     global _MARKET_STATUS_CACHE
-    import os as _os
     import time as _time
-    import datetime as _dt
-    import urllib.request as _urllib_request
-    import json as _json
-
-    # Use the same broad-market engine as the daily recommendation job so the
-    # public market endpoint cannot drift back to an EGX30-only decision.
-    base_dir = _os.path.dirname(_os.path.abspath(__file__))
-    cache_path = _os.path.join(base_dir, "symbols_data", "market_status.json")
+    cache_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "symbols_data", "market_status.json")
     try:
         from api.free_data_provider import get_market_status_free
-
-        res_data = get_market_status_free(period="1y")
-        if isinstance(res_data.get("market_context"), dict) and res_data["market_context"].get("date"):
-            _os.makedirs(_os.path.dirname(cache_path), exist_ok=True)
-            with open(cache_path, "w", encoding="utf-8") as f:
-                _json.dump(res_data, f, ensure_ascii=False, indent=2)
-            _MARKET_STATUS_CACHE["status"] = (_time.time(), res_data)
-            print("Background: Unified market status cache successfully refreshed.")
-            return
-    except Exception as unified_error:
-        print(f"Background: Unified market status refresh failed; using legacy fallback: {unified_error}")
-
-    api_key = _os.getenv("EODHD_API_KEY")
-    if not api_key:
-        return
-
-    base_dir = _os.path.dirname(_os.path.abspath(__file__))
-    cache_path = _os.path.join(base_dir, "symbols_data", "market_status.json")
-
-    from_date = (_dt.datetime.utcnow() - _dt.timedelta(days=180)).strftime("%Y-%m-%d")
-    to_date = _dt.datetime.utcnow().strftime("%Y-%m-%d")
-
-    egx30_data = []
-    egx100_data = []
-
-
-    # Fetch EGX30
-    try:
-        url = f"https://eodhd.com/api/eod/EGX30.INDX?api_token={api_key}&fmt=json&period=d&order=a&from={from_date}&to={to_date}"
-        req = _urllib_request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with _urllib_request.urlopen(req, timeout=8) as resp:
-            egx30_data = _json.loads(resp.read().decode("utf-8"))
-    except Exception as e:
-        print(f"Background: Error fetching EGX30 from EODHD: {e}")
-
-    # Fetch EGX100
-    try:
-        url = f"https://eodhd.com/api/eod/EGX100.INDX?api_token={api_key}&fmt=json&period=d&order=a&from={from_date}&to={to_date}"
-        req = _urllib_request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with _urllib_request.urlopen(req, timeout=8) as resp:
-            egx100_data = _json.loads(resp.read().decode("utf-8"))
-    except Exception as e:
-        print(f"Background: Error fetching EGX100 from EODHD: {e}")
-
-    # If EGX30 is empty, try Supabase fallback
-    if not egx30_data or (isinstance(egx30_data, list) and len(egx30_data) == 0):
-        try:
-            from api.stock_ai import _init_supabase, supabase as _supabase
-            _init_supabase()
-            if _supabase:
-                all_data = []
-                page_size = 1000
-                offset = 0
-                while True:
-                    res = _supabase.table("stock_prices").select("date,open,high,low,close,volume").eq("symbol", "EGX30").eq("exchange", "INDX").order("date", desc=False).range(offset, offset + page_size - 1).execute()
-                    if not res.data:
-                        break
-                    all_data.extend(res.data)
-                    if len(res.data) < page_size:
-                        break
-                    offset += page_size
-                if all_data:
-                    filtered = [r for r in all_data if from_date <= r["date"] <= to_date]
-                    if filtered:
-                        egx30_data = filtered
-        except Exception as se:
-            print(f"Background: Supabase fallback for EGX30 failed: {se}")
-
-    # If Supabase didn't work, try local JSON file
-    if not egx30_data or (isinstance(egx30_data, list) and len(egx30_data) == 0):
-        try:
-            index_path = _os.path.join(base_dir, "symbols_data", "EGX30-INDEX.json")
-            if _os.path.exists(index_path):
-                with open(index_path, "r", encoding="utf-8") as f:
-                    local_data = _json.loads(f.read())
-                if isinstance(local_data, list) and len(local_data) > 0:
-                    filtered = [r for r in local_data if from_date <= r.get("date", "") <= to_date]
-                    if filtered:
-                        egx30_data = filtered
-        except Exception as le:
-            print(f"Background: Local JSON fallback for EGX30 failed: {le}")
-
-    # If we don't have EGX30 data, skip cache update
-    if not egx30_data:
-        print("Background: EGX30 data missing. Skipping cache refresh.")
-        return
-
-    # Calculate current regime based on EGX30
-    regime = "sideways"
-    egx30_return = 0.0
-    if egx30_data and isinstance(egx30_data, list):
-        try:
-            egx30_data.sort(key=lambda x: x["date"])
-            if len(egx30_data) >= 2:
-                close_today = float(egx30_data[-1]["close"])
-                close_prev = float(egx30_data[-2]["close"])
-                egx30_return = (close_today - close_prev) / close_prev
-                from api.egx30_fetcher import get_market_regime
-                regime = get_market_regime(egx30_return)
-        except Exception as e:
-            print(f"Background: Error calculating market regime: {e}")
-
-    res_data = {
-        "egx30": egx30_data,
-        "egx100": egx100_data,
-
-        "regime": regime,
-        "egx30_return": egx30_return,
-        "reject_buys": regime == "panic",
-        "updated_at": _dt.datetime.utcnow().isoformat()
-    }
-
-    try:
-        _os.makedirs(_os.path.dirname(cache_path), exist_ok=True)
+        from api.egx_index_identity import normalize_egx_market_status
+        data = normalize_egx_market_status(get_market_status_free(period="1y"))
+        if not _market_status_cache_usable(data):
+            return _fail_closed_market_status(data)
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
         with open(cache_path, "w", encoding="utf-8") as f:
-            _json.dump(res_data, f, ensure_ascii=False, indent=2)
-        _MARKET_STATUS_CACHE["status"] = (_time.time(), res_data)
-        print("Background: Market status cache successfully refreshed.")
-    except Exception as e:
-        print(f"Background: Error writing local market status cache: {e}")
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        _MARKET_STATUS_CACHE["status"] = (_time.time(), data)
+        return data
+    except Exception as error:
+        print(f"Unified free market status refresh failed: {type(error).__name__}")
+        return _fail_closed_market_status({})
 
 
 def _market_status_cache_usable(data):
-    if not isinstance(data, dict):
-        return False
-    context = data.get("market_context")
-    if not isinstance(context, dict) or not context.get("date"):
-        return False
+    from api.egx_index_identity import normalize_egx_market_status
     try:
-        market_day = dt.date.fromisoformat(str(context["date"])[:10])
-        return (dt.datetime.now(dt.timezone.utc).date() - market_day).days <= 7
-    except (TypeError, ValueError):
+        return normalize_egx_market_status(data)["available"]
+    except (ValueError, TypeError):
         return False
 
 
 def _fail_closed_market_status(data):
-    payload = dict(data) if isinstance(data, dict) else {}
-    payload["reject_buys"] = True
-    payload["stale"] = True
-    payload["stale_reason"] = "Market context cache is incomplete or out of date"
-    return payload
+    from api.egx_index_identity import normalize_egx_market_status
+    return normalize_egx_market_status(data, force_unavailable=True)
 
 
 @app.get("/market/status")
@@ -1914,6 +1795,7 @@ def get_market_status(background_tasks: BackgroundTasks):
     import datetime as _dt
     import urllib.request as _urllib_request
     import json as _json
+    from api.egx_index_identity import normalize_egx_market_status
 
     now = _time.time()
 
@@ -1926,13 +1808,13 @@ def get_market_status(background_tasks: BackgroundTasks):
                 background_tasks.add_task(update_market_status_cache)
             return _fail_closed_market_status(data)
         if now - ts < 24 * 3600:
-            return data
+            return normalize_egx_market_status(data)
         else:
             # Memory expired, return it immediately and refresh in background
             if now - _LAST_REFRESH_TRIGGERED > 300:
                 _LAST_REFRESH_TRIGGERED = now
                 background_tasks.add_task(update_market_status_cache)
-            return data
+            return normalize_egx_market_status(data)
 
     # 2. Check local file cache fallback (avoid EODHD hits if recent enough, e.g. 24 hours)
     base_dir = _os.path.dirname(_os.path.abspath(__file__))
@@ -1958,123 +1840,15 @@ def get_market_status(background_tasks: BackgroundTasks):
                 if now - _LAST_REFRESH_TRIGGERED > 300:
                     _LAST_REFRESH_TRIGGERED = now
                     background_tasks.add_task(update_market_status_cache)
-            return file_fallback_data
+            return normalize_egx_market_status(file_fallback_data)
         except Exception as e:
             print(f"Error reading local market status cache: {e}")
 
-    # 3. Fetch from EODHD synchronously ONLY if no cache file exists at all
-    api_key = _os.getenv("EODHD_API_KEY")
-    if not api_key:
-        if file_fallback_data:
-            return file_fallback_data
-        from fastapi import HTTPException
-        raise HTTPException(status_code=500, detail="EODHD API key not set")
-
-    from_date = (_dt.datetime.utcnow() - _dt.timedelta(days=180)).strftime("%Y-%m-%d")
-    to_date = _dt.datetime.utcnow().strftime("%Y-%m-%d")
-
-    egx30_data = []
-    egx100_data = []
-
-
-    # Fetch EGX30
-    try:
-        url = f"https://eodhd.com/api/eod/EGX30.INDX?api_token={api_key}&fmt=json&period=d&order=a&from={from_date}&to={to_date}"
-        req = _urllib_request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with _urllib_request.urlopen(req, timeout=5) as resp:
-            egx30_data = _json.loads(resp.read().decode("utf-8"))
-    except Exception as e:
-        print(f"Error fetching EGX30 from EODHD: {e}")
-
-    # Fetch EGX100
-    try:
-        url = f"https://eodhd.com/api/eod/EGX100.INDX?api_token={api_key}&fmt=json&period=d&order=a&from={from_date}&to={to_date}"
-        req = _urllib_request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with _urllib_request.urlopen(req, timeout=5) as resp:
-            egx100_data = _json.loads(resp.read().decode("utf-8"))
-    except Exception as e:
-        print(f"Error fetching EGX100 from EODHD: {e}")
-
-    # If EGX30 is empty, try Supabase fallback
-    if not egx30_data or (isinstance(egx30_data, list) and len(egx30_data) == 0):
-        try:
-            from api.stock_ai import _init_supabase, supabase as _supabase
-            _init_supabase()
-            if _supabase:
-                all_data = []
-                page_size = 1000
-                offset = 0
-                while True:
-                    res = _supabase.table("stock_prices").select("date,open,high,low,close,volume").eq("symbol", "EGX30").eq("exchange", "INDX").order("date", desc=False).range(offset, offset + page_size - 1).execute()
-                    if not res.data:
-                        break
-                    all_data.extend(res.data)
-                    if len(res.data) < page_size:
-                        break
-                    offset += page_size
-                if all_data:
-                    filtered = [r for r in all_data if from_date <= r["date"] <= to_date]
-                    if filtered:
-                        egx30_data = filtered
-        except Exception as se:
-            print(f"Supabase fallback for EGX30 failed: {se}")
-
-    # If Supabase didn't work, try local JSON file
-    if not egx30_data or (isinstance(egx30_data, list) and len(egx30_data) == 0):
-        try:
-            index_path = _os.path.join(base_dir, "symbols_data", "EGX30-INDEX.json")
-            if _os.path.exists(index_path):
-                with open(index_path, "r", encoding="utf-8") as f:
-                    local_data = _json.loads(f.read())
-                if isinstance(local_data, list) and len(local_data) > 0:
-                    filtered = [r for r in local_data if from_date <= r.get("date", "") <= to_date]
-                    if filtered:
-                        egx30_data = filtered
-        except Exception as le:
-            print(f"Local JSON fallback for EGX30 failed: {le}")
-
-    if (not egx30_data or not egx100_data) and file_fallback_data:
-        print("One or more EGX index fetches failed, falling back to cached market status")
-        return file_fallback_data
-
-    # Calculate current regime based on EGX30
-    regime = "sideways"
-    egx30_return = 0.0
-    if egx30_data and isinstance(egx30_data, list):
-        try:
-            egx30_data.sort(key=lambda x: x["date"])
-            if len(egx30_data) >= 2:
-                close_today = float(egx30_data[-1]["close"])
-                close_prev = float(egx30_data[-2]["close"])
-                egx30_return = (close_today - close_prev) / close_prev
-                from api.egx30_fetcher import get_market_regime
-                regime = get_market_regime(egx30_return)
-        except Exception as e:
-            print(f"Error calculating market regime: {e}")
-
-    res_data = {
-        "egx30": egx30_data,
-        "egx100": egx100_data,
-
-        "regime": regime,
-        "egx30_return": egx30_return,
-        "reject_buys": regime == "panic",
-        "updated_at": _dt.datetime.utcnow().isoformat()
-    }
-
-    # Save to local file cache
-    try:
-        _os.makedirs(_os.path.dirname(cache_path), exist_ok=True)
-        with open(cache_path, "w", encoding="utf-8") as f:
-            _json.dump(res_data, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"Error writing local market status cache: {e}")
-
-    _MARKET_STATUS_CACHE["status"] = (now, res_data)
-    return res_data
-
-
-
+    # One bounded cold-cache refresh, using the same unified free provider.
+    if now - _LAST_REFRESH_TRIGGERED > 300:
+        _LAST_REFRESH_TRIGGERED = now
+        return update_market_status_cache()
+    return _fail_closed_market_status(file_fallback_data or {})
 
 
 @app.get("/models/local")
@@ -2634,7 +2408,7 @@ def predict(req: PredictRequest):
 
     api_key = os.getenv("EODHD_API_KEY")
 
-    if (not req.force_local) and (not api_key):
+    if (not req.force_local) and (not api_key) and allow_eodhd_market_data(req.ticker, req.exchange):
 
         raise HTTPException(status_code=500, detail="EODHD_API_KEY is not configured")
 
@@ -2730,7 +2504,27 @@ def get_price(
 
     try:
 
-        if source == "eodhd" and api_key:
+        if is_egx_instrument(t):
+            # Reuse ARTORO's bounded, session-aware TradingView quote accessor.
+            from api.agentic_chat.tools_execution import _egx_session_quotes
+            symbol = egx_ticker(t).split(".")[0]
+            index = t.endswith(".INDX") or symbol.startswith("EGX")
+            try:
+                quote = None if index else _egx_session_quotes([symbol]).get(symbol)
+            except Exception:
+                quote = None
+            if quote:
+                return {"ticker": t, "price": quote["close"], "source": "tradingview", "asOf": quote["quote_fetched_at"], "priceType": "provider_snapshot"}
+            from api import stock_ai
+            stock_ai._init_supabase()
+            if stock_ai.supabase is not None:
+                rows = (stock_ai.supabase.table("stock_prices").select("date,close")
+                        .eq("symbol", symbol).eq("exchange", "INDX" if index else "EGX")
+                        .order("date", desc=True).limit(1).execute()).data or []
+                if rows and rows[0].get("date") and rows[0].get("close") and float(rows[0]["close"]) > 0:
+                    return {"ticker": t, "price": float(rows[0]["close"]), "source": "supabase", "asOf": rows[0]["date"], "priceType": "last_recorded_close"}
+            raise ValueError("EGX price unavailable")
+        if source == "eodhd" and api_key and allow_eodhd_market_data(t):
 
             price = _fetch_price_eodhd(t, api_key)
 

@@ -2984,12 +2984,50 @@ def _verified_multi_stock_rr(reply: str, payloads: List[Dict[str, Any]]) -> Tupl
     return '\n'.join(kept).strip() + '\n\n' + '\n'.join(lines), True
 
 
+_BROAD_NOTIFICATION_STOP_RE = re.compile(
+    r"(?:كل|جميع)\s+(?:الإشعارات|التنبيهات|رسائل\s+التنبيه)|"
+    r"(?:أوقفت|تم\s+إيقاف)\s+(?:كل|جميع)\s+(?:الإشعارات|التنبيهات|الرسائل)|"
+    r"تم\s+إيقاف\s+(?:الرسائل\s+التلقائية|الإشعارات|التنبيهات)|"
+    r"مش\s+هتوصلك\s+(?:رسائل|إشعارات|تنبيهات)",
+    re.IGNORECASE,
+)
+
+
+def _guard_broad_notification_stop_claim(
+    reply: str, tool_payloads: List[Dict[str, Any]]
+) -> Tuple[str, bool]:
+    """Keep scheduled-automation results from being overstated as global notification changes."""
+    relevant = [
+        p for p in (tool_payloads or [])
+        if isinstance(p, dict) and p.get("operation") in ("disable_all", "stop_all")
+    ]
+    if not _BROAD_NOTIFICATION_STOP_RE.search(reply or ""):
+        return reply or "", False
+    successful = [p for p in relevant if p.get("status") == "success"]
+    success = bool(successful)
+    in_flight = max((int(p.get("in_flight_count") or 0) for p in successful), default=0)
+    if success and in_flight:
+        safe = (
+            "تم تعطيل مواعيد الاستشارات المجدولة. كان هناك تشغيل جارٍ عند التعطيل؛ "
+            "رغم إعادة فحص الحالة قبل الإرسال، قد يكتمل طلب بدأ إرساله بالفعل. "
+            "هذا لا يعني إيقاف الإشعارات العامة."
+        )
+    elif success:
+        safe = "تم تعطيل مواعيد الاستشارات المجدولة فقط؛ لم أؤكد إيقاف الإشعارات العامة."
+    else:
+        safe = "لا يوجد تأكيد موثق لإيقاف الإشعارات أو المهام المجدولة."
+    lines = [line for line in (reply or "").splitlines() if not _BROAD_NOTIFICATION_STOP_RE.search(line)]
+    kept = "\n".join(lines).strip()
+    return ((kept + "\n\n") if kept else "") + safe, True
+
+
 def verify_and_guard_reply(
     reply: str,
     tool_payloads: List[Dict[str, Any]],
     market: str = "EGX",
 ) -> Dict[str, Any]:
     """Verify and enforce deterministic factual guardrails on the generated reply."""
+    reply, broad_notification_claim_fixed = _guard_broad_notification_stop_claim(reply, tool_payloads)
     rotation_event = any(
         isinstance(payload, dict) and payload.get("portfolioRotation") is True
         for payload in tool_payloads or []
@@ -3038,6 +3076,8 @@ def verify_and_guard_reply(
     unavailable = [p for p in tool_payloads if isinstance(p, dict) and p.get("comparison_ready") is False]
     guarded = str(reply or "")
     warnings: List[str] = []
+    if broad_notification_claim_fixed:
+        warnings.append("broad_notification_stop_claim_fixed")
     block_cache = False
     prepended_warning = False
     def keys(payload):

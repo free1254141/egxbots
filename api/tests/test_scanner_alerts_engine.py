@@ -196,12 +196,12 @@ def test_evaluate_scanner_candidates_quality_filters_and_sniper_regime():
 
 def test_compute_scanner_signals_kpis_excludes_flat_breakeven_from_losses():
     closed = [
-        {"return_pct": 4.5, "max_gain_pct": 5.0},
-        {"return_pct": 3.5, "max_gain_pct": 4.0},
-        {"return_pct": -2.5, "max_gain_pct": 0.5},
-        {"return_pct": 0.0, "max_gain_pct": 2.8},
-        {"return_pct": 0.0, "max_gain_pct": 3.1},
-        {"return_pct": 0.0, "max_gain_pct": 2.6},
+        {"return_pct": 4.5, "max_gain_pct": 5.0, "delivered": True},
+        {"return_pct": 3.5, "max_gain_pct": 4.0, "delivered": True},
+        {"return_pct": -2.5, "max_gain_pct": 0.5, "delivered": True},
+        {"return_pct": 0.0, "max_gain_pct": 2.8, "delivered": True},
+        {"return_pct": 0.0, "max_gain_pct": 3.1, "delivered": True},
+        {"return_pct": 0.0, "max_gain_pct": 2.6, "delivered": True},
     ]
     kpis = compute_scanner_signals_kpis(closed, [])
     assert kpis["total_closed"] == 6
@@ -381,7 +381,7 @@ def test_scanner_flat_breakeven_not_reported_as_target_hit_and_empty_kpis_zero()
     empty_kpis = compute_scanner_signals_kpis([], [])
     assert empty_kpis["win_rate_pct"] == 0.0
     assert empty_kpis["strict_win_rate_pct"] == 0.0
-    assert empty_kpis["profit_factor"] == 0.0
+    assert empty_kpis["profit_factor"] is None
 
 
 def test_scanner_egx_breakout_hardening_regime_gate_and_cross_system_dedup():
@@ -504,7 +504,7 @@ def test_scanner_lifecycle_rebases_when_confirmed_and_freezes_when_unconfirmed()
         now_iso="2026-11-19T12:30:00Z",
         causal_be_prev_only=True,
         intraday_live=False,
-        confirmed_action_dates={"INEG": ["2026-11-19"]},
+        confirmed_action_dates={"INEG": [{"date": "2026-11-19", "factor": 0.63, "confirmed": True, "provenance": "fixture:verified-corporate-action"}]},
     )
     assert len(active_c) == 1
     assert active_c[0]["entry_price"] == pytest.approx(12.6, abs=0.05)
@@ -565,12 +565,14 @@ def test_scanner_holds_stale_prior_day_entries_and_filters_runaway_live_gap(monk
         "day": 1, "hour": 10, "minute": 15, "is_trading_day": True, "is_trading_hours": True,
         "time_str": "10:15", "date_str": "2026-12-01",
     })
+    saved_states = []
     sent_texts = []
-    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt, **kwargs: sent_texts.append(txt) or True)
+    monkeypatch.setattr(eng, "send_telegram_alert", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("stale baseline must not dispatch")))
     monkeypatch.setattr(eng, "acquire_dispatch_slot", lambda **_kw: (True, "lock-1"))
     monkeypatch.setattr(eng, "confirm_dispatch_slot", lambda *_a: None)
     monkeypatch.setattr(eng, "supabase_upsert", lambda *_a, **_kw: True)
-    monkeypatch.setattr(eng, "_is_egx_market_downtrend", lambda: False)
+    monkeypatch.setattr(eng, "_egx_market_benchmark_gate", lambda _date: {"available": True, "downtrend": False})
+    monkeypatch.setattr(eng, "_cas_scanner_state", lambda _expected, state: (saved_states.append(("bot_states", {"state": state})) or {"state": state, "updated_at": "2026-12-08T08:00:00+00:00"}))
     monkeypatch.setattr(eng, "_load_egx_cross_system_open_symbols", lambda: set())
 
     def _fake_get(endpoint, timeout=15):
@@ -719,7 +721,7 @@ def test_execute_scanner_uses_live_overlay_to_unblock_morning_and_filter_stale_u
     })
     sent_texts = []
     saved_states = []
-    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt, **kwargs: sent_texts.append(txt) or True)
+    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt, **kwargs: sent_texts.append(txt) or 123)
     monkeypatch.setattr(eng, "acquire_dispatch_slot", lambda **_kw: (True, "lock-live-1"))
     monkeypatch.setattr(eng, "confirm_dispatch_slot", lambda *_a: None)
     monkeypatch.setattr(
@@ -727,7 +729,8 @@ def test_execute_scanner_uses_live_overlay_to_unblock_morning_and_filter_stale_u
         "supabase_upsert",
         lambda table, payload, **_kw: saved_states.append((table, payload)) or True,
     )
-    monkeypatch.setattr(eng, "_is_egx_market_downtrend", lambda: False)
+    monkeypatch.setattr(eng, "_egx_market_benchmark_gate", lambda _date: {"available": True, "downtrend": False})
+    monkeypatch.setattr(eng, "_cas_scanner_state", lambda _expected, state: (saved_states.append(("bot_states", {"state": state})) or {"state": state, "updated_at": "2026-12-08T08:00:00+00:00"}))
     monkeypatch.setattr(eng, "_load_egx_cross_system_open_symbols", lambda: set())
     monkeypatch.setattr(
         eng,
@@ -737,7 +740,7 @@ def test_execute_scanner_uses_live_overlay_to_unblock_morning_and_filter_stale_u
     monkeypatch.setattr(
         eng,
         "_fetch_live_egx_market_snapshot",
-        lambda limit=350, meta=None: {
+        lambda limit=350, meta=None: (meta.update({"update_mode": "delayed_streaming_900", "data_delay_seconds": 900, "price_as_of": "2026-12-08T08:30:00+00:00"}) or {
             "LIVE1": {
                 "close": 10.35,
                 "open": 10.30,
@@ -750,8 +753,11 @@ def test_execute_scanner_uses_live_overlay_to_unblock_morning_and_filter_stale_u
                 "ema_50": 9.4,
                 "bb_upper": 10.6,
                 "tv_r_vol_10d": 0.5,
+                "price_as_of": "2026-12-08T08:30:00+00:00",
+                "price_as_of_verified": True,
+                "ohlc_verified": True,
             }
-        },
+        }),
     )
 
     def _fake_get(endpoint, timeout=15):
@@ -826,17 +832,19 @@ def test_live_overlay_still_blocks_runaway_open_spike(monkeypatch):
         "day": 1, "hour": 10, "minute": 30, "is_trading_day": True, "is_trading_hours": True,
         "time_str": "10:30", "date_str": "2026-12-08",
     })
+    saved_states = []
     sent_texts = []
-    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt, **kwargs: sent_texts.append(txt) or True)
+    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt, **kwargs: sent_texts.append(txt) or 123)
     monkeypatch.setattr(eng, "acquire_dispatch_slot", lambda **_kw: (True, "lock-spike-1"))
     monkeypatch.setattr(eng, "confirm_dispatch_slot", lambda *_a: None)
     monkeypatch.setattr(eng, "supabase_upsert", lambda *_a, **_kw: True)
-    monkeypatch.setattr(eng, "_is_egx_market_downtrend", lambda: False)
+    monkeypatch.setattr(eng, "_egx_market_benchmark_gate", lambda _date: {"available": True, "downtrend": False})
+    monkeypatch.setattr(eng, "_cas_scanner_state", lambda _expected, state: (saved_states.append(("bot_states", {"state": state})) or {"state": state, "updated_at": "2026-12-08T08:00:00+00:00"}))
     monkeypatch.setattr(eng, "_load_egx_cross_system_open_symbols", lambda: set())
     monkeypatch.setattr(
         eng,
         "_fetch_live_egx_market_snapshot",
-        lambda limit=350, meta=None: {
+        lambda limit=350, meta=None: (meta.update({"update_mode": "delayed_streaming_900", "data_delay_seconds": 900, "price_as_of": "2026-12-08T08:30:00+00:00"}) or {
             "SPIKE1": {
                 "close": 10.65,
                 "open": 10.00,
@@ -849,13 +857,16 @@ def test_live_overlay_still_blocks_runaway_open_spike(monkeypatch):
                 "ema_50": 9.4,
                 "bb_upper": 10.7,
                 "tv_r_vol_10d": 0.6,
+                "price_as_of": "2026-12-08T08:30:00+00:00",
+                "price_as_of_verified": True,
+                "ohlc_verified": True,
             }
-        },
+        }),
     )
 
     def _fake_get(endpoint, timeout=15):
         if "order=date.desc" in endpoint:
-            return [{"date": "2026-12-08"}]
+            return [{"date": "2026-12-07"}]
         if "stock_technical_indicators" in endpoint:
             return [{
                 "symbol": "SPIKE1",

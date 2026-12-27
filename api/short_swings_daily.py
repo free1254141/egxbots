@@ -311,8 +311,13 @@ def _dispatch_trade(sb, trade, kind, channel, as_of, legacy_state, phase="close"
     builders = {("entry", "vip"): build_vip_entry_message, ("entry", "free"): build_free_entry_message,
                 ("exit", "vip"): build_vip_exit_message, ("exit", "free"): build_free_exit_message,
                 ("update", "vip"): build_vip_update_message}
-    message = previous.get("message") or builders[(kind, channel)]([trade], as_of, get_web_origin())
-    payload = {**previous, "status": "dispatching", "message": message,
+    # Keep the first claimed message and reference immutable across recalculations.
+    if previous.get("message") and not isinstance(previous.get("trade_snapshot"), dict):
+        return "ambiguous"
+    from copy import deepcopy
+    trade_snapshot = deepcopy(previous.get("trade_snapshot") or trade)
+    message = previous.get("message") or builders[(kind, channel)]([trade_snapshot], as_of, get_web_origin())
+    payload = {**previous, "status": "dispatching", "message": message, "trade_snapshot": trade_snapshot,
                "attempts": previous.get("attempts", 0) + 1, "as_of": as_of,
                "channel": channel, "kind": kind, "started_at": utc_now().isoformat()}
     if not message:
@@ -337,13 +342,13 @@ def _dispatch_trade(sb, trade, kind, channel, as_of, legacy_state, phase="close"
                 evidence = {"channel": channel, "receipts": receipts, "as_of": as_of,
                             "acknowledged_at": utc_now().isoformat()}
                 payload.update(status="sent_unreconciled", receipts=receipts,
-                               publication_trade=trade, publication_evidence=evidence)
+                               publication_trade=trade_snapshot, publication_evidence=evidence)
                 verified = replace_checkpoint(sb, key, payload, claimed)
                 if not verified:
                     return "ambiguous"
                 claimed = verified
                 try:
-                    record_published_signal(sb, trade, evidence)
+                    record_published_signal(sb, trade_snapshot, evidence)
                 except Exception:
                     return "sent_unreconciled"
         elif not receipts and error.get("error_code") in {400, 401, 403, 404, 429}:
@@ -364,7 +369,21 @@ def _snapshot_matches(swings, as_of, phase):
     health = (swings or {}).get("data_health") or {}
     return bool(swings and swings.get("status") == "ok" and swings.get("as_of") == as_of
                 and swings.get("phase") == phase and health.get("policy") == EGX_HISTORY_POLICY
-                and health.get("status") == "verified")
+                and health.get("status") == "verified"
+                and (phase != "close" or (health.get("close_evidence") == "exact_verified_row_versions"
+                     and (swings.get("session_complete") is True or bool(health.get("close_unresolved_symbols"))))))
+
+
+def _snapshot_reusable(swings, as_of, phase, verified_quotes):
+    if not _snapshot_matches(swings, as_of, phase):
+        return False
+    if phase != "close" or swings.get("session_complete"):
+        return True  # Immutable complete calculation; delivery-only retry.
+    if verified_quotes is None:
+        return True  # No new evidence was supplied, retry only known delivery.
+    from api.short_swings_engine import egx_close_evidence_fingerprint
+    return ((swings.get("data_health") or {}).get("close_input_evidence_fingerprint")
+            == egx_close_evidence_fingerprint(verified_quotes))
 
 
 def _refresh_short_swings_display(invalidate, tag):
@@ -378,7 +397,32 @@ def _refresh_short_swings_display(invalidate, tag):
     return "Short-swings display cache invalidation failed"
 
 
-def _run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_run_id=None, observed_quotes=None, force=False):
+def _day_entry_reservations(sb, as_of, current_phase, current_payload):
+    """Reserve the prospective CLOSE cohort only, not observed intraday trades."""
+    if current_phase != "close":
+        return set()
+    reserved = set(current_payload.get("entry_reservations") or [])
+    for trade in (current_payload.get("swings") or {}).get("active_trades", []):
+        if trade.get("signal_date") == as_of and trade.get("is_pending_entry"):
+            reserved.add(trade["symbol"])
+    return reserved
+
+
+def _bound_close_entries(entries, phase, reserved, published):
+    """Do not change the original independent morning/midday active-position policy."""
+    if phase != "close":
+        return entries
+    reserved.update(published or [])
+    bounded = []
+    for trade in entries:
+        sym = trade["symbol"]
+        if sym in reserved or len(reserved) < 15:
+            reserved.add(sym)
+            bounded.append(trade)
+    return bounded
+
+
+def _run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_run_id=None, observed_quotes=None, force=False, verified_quotes=None):
     from api.daily_recovery_state import read_checkpoint, replace_checkpoint, utc_now, parse_timestamp
     from api.daily_bot_run import _telegram_recommendation_writes_enabled
     if phase not in {"morning", "midday", "close"}:
@@ -411,16 +455,17 @@ def _run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_
         if not claimed:
             return {"success": False, "status": "already_running", "message": "Another short-swings worker owns the attempt"}
     try:
+        reserved = _day_entry_reservations(sb, as_of, phase, payload)
         swings = payload.get("swings")
-        if swings and not _snapshot_matches(swings, as_of, phase):
+        if swings and not _snapshot_reusable(swings, as_of, phase, verified_quotes):
             swings = None
         if not swings:
             latest_row = read_checkpoint(sb, "short_swings_latest") if sb else None
             latest_swings = ((latest_row or {}).get("payload") or {}).get("swings")
-            if _snapshot_matches(latest_swings, as_of, phase):
+            if _snapshot_reusable(latest_swings, as_of, phase, verified_quotes):
                 swings = latest_swings
             else:
-                swings = compute_short_swings(phase=phase, observed_quotes=observed_quotes, persist=not dry_run)
+                swings = compute_short_swings(phase=phase, observed_quotes=observed_quotes, persist=not dry_run, verified_quotes=verified_quotes, reserved_entry_symbols=reserved)
         if not _snapshot_matches(swings, as_of, phase):
             reason = (swings or {}).get("reason") or "unverified_history_snapshot"
             raise ValueError(f"Current-session short-swings data unavailable: {reason}")
@@ -428,16 +473,22 @@ def _run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_
             as_of = swings["as_of"]
         entries = [trade for trade in swings.get("active_trades", [])
                    if trade.get("signal_date") == as_of and ((phase == 'close' and trade.get('is_pending_entry')) or (is_intraday and trade.get('is_new_entry') and trade.get('entry_kind') == 'intraday_observed'))]
+        entries = _bound_close_entries(entries, phase, reserved, swings.get("today_published_entry_symbols"))
         updates = [trade for trade in swings.get("active_trades", [])
                    if trade.get("published") is True and not trade.get("is_pending_entry") and trade.get("price_date") == as_of
                    and trade.get("current_price") is not None and not trade.get('is_new_entry')]
         exits = [trade for trade in swings.get("closed_trades", [])
                  if trade.get("published") is True and trade.get("exit_date") == as_of]
+        unresolved = (swings.get("data_health") or {}).get("close_unresolved_symbols") or {}
         if dry_run:
-            return {"success": True, "status": "dry_run", "message": "Dry run; no delivery", "count": len(entries) + len(exits)}
-        # Store the exact calculation once. Retries deliver this snapshot rather
-        # than regenerating a different message or running the whole daily job.
+            return {"success": not unresolved, "status": "partial" if unresolved else "dry_run",
+                    "message": "Dry run; no delivery", "count": len(entries) + len(exits),
+                    "report": {"close_unresolved_symbols": unresolved}}
+        # Store exact calculations. Delivery-only retries keep them immutable;
+        # incomplete evidence can trigger a fresh calculation after new readback.
+        # Each trade's existing claim/receipt remains separate from this phase.
         payload["swings"] = swings
+        payload["entry_reservations"] = sorted(reserved)
         saved = replace_checkpoint(sb, key, payload, claimed)
         if not saved:
             return {"success": False, "status": "checkpoint_unavailable", "message": "Cannot persist short-swings snapshot"}
@@ -472,7 +523,10 @@ def _run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_
         delivery_report.update({name: all(state == "sent" for state in group)
                                 for name, group in receipt_groups.items()})
         failures = [state for state in states if state not in {"sent", "skipped"}]
+        if unresolved:
+            failures.append(f"awaiting_verified_close:{len(unresolved)}")
         payload.update(status="partial" if failures else "completed", delivery_states=states,
+                       close_unresolved_symbols=unresolved,
                        display_warning=display_warning,
                        retry_at=(utc_now() + dt.timedelta(minutes=15)).isoformat(),
                        completed_at=utc_now().isoformat(), error=", ".join(failures) or None)
@@ -482,7 +536,7 @@ def _run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_
             _RECOVERY_DONE.add(key)
         return {"success": not failures, "status": payload["status"],
                 "message": f"Short swings {phase}: {len(entries)} entries, {len(exits)} exits, {len(updates)} updates; " + (", ".join(failures) or "completed"),
-                "count": len(entries) + len(exits), "report": {**delivery_report, "failures": failures}}
+                "count": len(entries) + len(exits), "report": {**delivery_report, "failures": failures, "close_unresolved_symbols": unresolved}}
     except Exception as error:
         if claimed:
             payload.update(status="failed", error=str(error)[:400],
@@ -491,12 +545,12 @@ def _run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_
         return {"success": False, "status": "failed", "message": str(error)[:400], "report": {"failures": [str(error)[:400]]}}
 
 
-def run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_run_id=None, observed_quotes=None, force=False):
+def run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_run_id=None, observed_quotes=None, force=False, verified_quotes=None):
     """A phase must complete durably; known failures resume on bounded retries."""
     if not _DELIVERY_LOCK.acquire(blocking=False):
         return {"success": False, "status": "already_running", "message": "Short swings already running"}
     try:
-        return _run_daily_short_swings(trigger=trigger, dry_run=dry_run, phase=phase, job_run_id=job_run_id, observed_quotes=observed_quotes, force=force)
+        return _run_daily_short_swings(trigger=trigger, dry_run=dry_run, phase=phase, job_run_id=job_run_id, observed_quotes=observed_quotes, force=force, verified_quotes=verified_quotes)
     except Exception as error:
         return {"success": False, "status": "checkpoint_unavailable", "message": type(error).__name__}
     finally:
@@ -537,7 +591,16 @@ def retry_incomplete_short_swings(phase):
                 _RECOVERY_DONE.add(key)
             return None
         job_id = record["id"]
-    result = run_daily_short_swings(trigger="retry", phase=phase, job_run_id=job_id)
+    verified_quotes = None
+    if phase == "close" and job_id:
+        from api.recommendation_freshness import evidence_from_steps
+        job = sb.table("daily_job_runs").select("steps").eq("id", job_id).limit(1).execute()
+        steps = (job.data or [{}])[0].get("steps") or []
+        if isinstance(steps, str):
+            steps = json.loads(steps)
+        verified_quotes = evidence_from_steps(steps)
+    result = run_daily_short_swings(trigger="retry", phase=phase, job_run_id=job_id,
+                                    verified_quotes=verified_quotes)
     if result.get("success") and job_id:
         sb = _get_supabase_client()
         saved = sb.table("daily_job_runs").select("steps,status").eq("id", job_id).limit(1).execute()

@@ -23,6 +23,7 @@ import re
 import os
 import json
 import hashlib
+import math
 import datetime as dt
 import urllib.error
 import urllib.parse
@@ -405,41 +406,81 @@ def _repair_saudi_corporate_actions_table() -> bool:
     return False
 
 
+def _price_adjusting_evidence(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Extract explicit, executed corporate-action evidence (never infer it).
+
+    Current classified-news rows usually contain only a publication date and
+    headline-derived details. Those are intentionally not enough. A usable row
+    must document an exact effective/ex-date, an adjustment multiplier, and an
+    explicit executed/confirmed state plus provenance.
+    """
+    details = row.get("details") if isinstance(row.get("details"), dict) else {}
+    raw_date = (details.get("effective_ex_date") or details.get("ex_date") or
+                details.get("effective_date"))
+    try:
+        exact_day = dt.date.fromisoformat(str(raw_date)[:10]).isoformat()
+    except (TypeError, ValueError):
+        return None
+    raw_factor = (details.get("price_adjustment_factor") or
+                  details.get("adjustment_factor"))
+    if isinstance(raw_factor, bool):
+        return None
+    try:
+        factor = float(raw_factor)
+    except (TypeError, ValueError):
+        return None
+    if not (factor > 0 and factor != 1.0 and math.isfinite(factor)):
+        return None
+    state = str(details.get("status") or details.get("transaction_status") or "").strip().lower()
+    executed = details.get("executed") is True or state in {"executed", "effective", "completed"}
+    if details.get("confirmed") is not True or not executed:
+        return None
+    provenance = details.get("provenance") or details.get("source_url") or row.get("url") or row.get("source")
+    if not provenance:
+        return None
+    return {
+        "date": exact_day,
+        "factor": factor,
+        "confirmed": True,
+        "provenance": str(provenance),
+        "executed": True,
+        "action_type": str(row.get("action_type") or ""),
+        "source": str(row.get("source") or "corporate_actions"),
+    }
+
+
 def load_price_adjusting_action_dates(
     client: Any,
     exchange: str = "EGX",
     since_days: int = 200,
-) -> Dict[str, List[str]]:
-    """Load recent price-adjusting corporate action dates keyed by uppercase symbol."""
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Load only documented executed price actions keyed by uppercase symbol.
+
+    ``since_days`` is kept for call compatibility; publication date is not an
+    eligibility condition because it is not the event's effective date.
+    """
     if client is None:
         return {}
-    by_symbol: Dict[str, List[str]] = {}
+    by_symbol: Dict[str, List[Dict[str, Any]]] = {}
     ex = str(exchange or "EGX").strip().upper()
-    iso_since = (
-        dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=since_days)
-    ).strftime("%Y-%m-%dT00:00:00Z")
     try:
         res = (
             client.table("corporate_actions")
-            .select("symbol,action_type,published_at,details")
+            .select("symbol,action_type,action_date,published_at,details,url,source")
             .eq("exchange", ex)
             .in_("action_type", list(PRICE_ADJUSTING_ACTION_TYPES))
-            .gte("published_at", iso_since)
             .order("published_at", desc=True)
             .limit(2000)
             .execute()
         )
-        rows = getattr(res, "data", None) or []
-        for row in rows:
+        for row in getattr(res, "data", None) or []:
             sym = str(row.get("symbol") or "").split(".")[0].strip().upper()
-            details_obj = row.get("details") if isinstance(row.get("details"), dict) else {}
-            raw_date = details_obj.get("action_date") or row.get("action_date") or row.get("published_at") or ""
-            pub_str = str(raw_date)[:10]
-            if not sym or len(pub_str) != 10:
+            evidence = _price_adjusting_evidence(row)
+            if not sym or evidence is None:
                 continue
-            dates_list = by_symbol.setdefault(sym, [])
-            if pub_str not in dates_list:
-                dates_list.append(pub_str)
+            records = by_symbol.setdefault(sym, [])
+            if evidence not in records:
+                records.append(evidence)
     except Exception as exc:
         if "PGRST205" in str(exc):
             if ex in ("TADAWUL", "TASI"):
@@ -450,36 +491,10 @@ def load_price_adjusting_action_dates(
                     "[CA-ENGINE] corporate_actions is missing from the "
                     f"{ex} database schema cache; apply the corporate_actions "
                     "migration to that regional Supabase project. "
-                    "Continuing with disclosure fallback."
+                    "Continuing without corporate-action price adjustment."
                 )
         else:
-            print(f"[CA-ENGINE] Could not load price-adjusting action dates for {exchange}: {exc}")
-
-    disc_table = "egx_disclosures" if ex in ("EGX", "TADAWUL", "TASI") else ""
-    if disc_table:
-        try:
-            disc_res = (
-                client.table(disc_table)
-                .select("symbol,title,disclosure_date")
-                .gte("disclosure_date", iso_since[:10])
-                .order("disclosure_date", desc=True)
-                .limit(1000)
-                .execute()
-            )
-            for row in getattr(disc_res, "data", None) or []:
-                sym = str(row.get("symbol") or "").split(".")[0].strip().upper()
-                title = str(row.get("title") or "").strip()
-                d_str = str(row.get("disclosure_date") or "")[:10]
-                if not sym or len(d_str) != 10 or not title:
-                    continue
-                cls = classify_corporate_action(title)
-                if cls and cls["action_type"] in PRICE_ADJUSTING_ACTION_TYPES:
-                    dates_list = by_symbol.setdefault(sym, [])
-                    if d_str not in dates_list:
-                        dates_list.append(d_str)
-        except Exception:
-            pass
-
+            print(f"[CA-ENGINE] Could not load verified price-adjusting actions for {exchange}: {exc}")
     return by_symbol
 
 
@@ -489,189 +504,73 @@ def verify_symbol_corporate_action_live(
     exchange: str,
     event_day: str,
 ) -> Optional[Dict[str, Any]]:
-    """Verify whether an extreme gap corresponds to a real corporate action via trusted sources."""
+    """Return exact-day documented evidence only; headline dates never verify execution."""
     clean_sym = str(symbol or "").split(".")[0].strip().upper()
     if not clean_sym:
         return None
     raw_ex = str(exchange or "EGX").strip().upper()
     ex = "TADAWUL" if raw_ex in {"TADAWUL", "TASI", "SA", "SR"} else raw_ex
     try:
-        ev_date = dt.date.fromisoformat(str(event_day)[:10])
+        exact_day = dt.date.fromisoformat(str(event_day)[:10]).isoformat()
     except (ValueError, TypeError):
         return None
-    min_date = ev_date - dt.timedelta(days=120)
-    max_date = ev_date + dt.timedelta(days=2)
 
-    def _in_window(raw_d: Any) -> Optional[str]:
-        s = str(raw_d or "")[:10]
-        if len(s) != 10:
-            return None
-        try:
-            d = dt.date.fromisoformat(s)
-        except (ValueError, TypeError):
-            return None
-        return s if min_date <= d <= max_date else None
-
-    action_priority = {t: idx for idx, t in enumerate(PRICE_ADJUSTING_ACTION_TYPES)}
-
-    # 1. Existing corporate_actions rows
     if client is not None:
         try:
-            ca_res = (
+            rows = (
                 client.table("corporate_actions")
-                .select("action_type,title,published_at,details")
+                .select("action_type,action_date,published_at,details,url,source")
                 .eq("symbol", clean_sym)
                 .eq("exchange", ex)
                 .in_("action_type", list(PRICE_ADJUSTING_ACTION_TYPES))
                 .order("published_at", desc=True)
-                .limit(20)
-                .execute()
-            )
-            for row in getattr(ca_res, "data", None) or []:
-                details_obj = row.get("details") if isinstance(row.get("details"), dict) else {}
-                d_str = _in_window(details_obj.get("action_date") or row.get("published_at"))
-                if d_str:
-                    atype = str(row.get("action_type") or "")
-                    label_ar = next((lbl for t, lbl, _, _ in CORPORATE_ACTION_TYPES if t == atype), atype)
-                    return {
-                        "confirmed": True,
-                        "action_type": atype,
-                        "action_type_ar": label_ar,
-                        "title": str(row.get("title") or ""),
-                        "date": d_str,
-                        "source": "corporate_actions",
-                    }
-        except Exception:
-            pass
-
-        # 2. Existing official disclosures
-        disc_table = "egx_disclosures" if ex in ("EGX", "TADAWUL") else ""
-        if disc_table:
-            try:
-                disc_res = (
-                    client.table(disc_table)
-                    .select("title,disclosure_date")
-                    .eq("symbol", clean_sym)
-                    .order("disclosure_date", desc=True)
-                    .limit(20)
-                    .execute()
-                )
-                for row in getattr(disc_res, "data", None) or []:
-                    title = str(row.get("title") or "").strip()
-                    d_str = _in_window(row.get("disclosure_date"))
-                    if not title or not d_str:
-                        continue
-                    cls = classify_corporate_action(title)
-                    if cls and cls["action_type"] in PRICE_ADJUSTING_ACTION_TYPES:
-                        return {
-                            "confirmed": True,
-                            "action_type": cls["action_type"],
-                            "action_type_ar": cls["action_type_ar"],
-                            "title": title,
-                            "date": d_str,
-                            "source": disc_table,
-                        }
-            except Exception:
-                pass
-
-    # 3. On-demand Google News RSS corporate-action verification
-    company_name = ""
-    subject_name = ""
-    try:
-        from api.news_sentiment_engine import load_company_names
-        aliases = load_company_names(client) if client is not None else {}
-        sym_aliases = aliases.get(clean_sym) or []
-        if sym_aliases:
-            company_name = ", ".join(sym_aliases)
-            arabic_aliases = [n for n in sym_aliases if any("\u0600" <= ch <= "\u06FF" for ch in n)]
-            subject_name = max(arabic_aliases, key=len) if arabic_aliases else sym_aliases[0]
-    except Exception:
-        pass
-
-    if not company_name and client is not None:
-        try:
-            st_rows = (
-                client.table("stocks")
-                .select("name,name_ar")
-                .eq("symbol", clean_sym)
-                .limit(1)
+                .limit(100)
                 .execute()
             ).data or []
-            if st_rows:
-                names = [str(st_rows[0].get(k) or "").strip() for k in ("name_ar", "name") if st_rows[0].get(k)]
-                company_name = ", ".join(names)
-                subject_name = str(st_rows[0].get("name_ar") or st_rows[0].get("name") or "").strip()
+            matches = []
+            for row in rows:
+                evidence = _price_adjusting_evidence(row)
+                if evidence and evidence["date"] == exact_day:
+                    matches.append(evidence)
+            factors = {round(float(r["factor"]), 12) for r in matches}
+            if len(factors) == 1:
+                return matches[0]
+            if len(factors) > 1:
+                return None
         except Exception:
             pass
 
-    try:
-        news_items = fetch_corporate_action_news(clean_sym, subject_name, days_back=60, exchange=ex)
-        matched: List[Tuple[Tuple[int, int], Dict[str, Any], Dict[str, Any], str]] = []
-        for item in news_items or []:
-            title = str(item.get("title") or "").strip()
-            if not title or not is_relevant_news(title, clean_sym, company_name) or is_unrelated_news(title):
-                continue
-            cls = classify_corporate_action(title)
-            if not cls or cls["action_type"] not in PRICE_ADJUSTING_ACTION_TYPES:
-                continue
-            d_str = _in_window(item.get("published") or item.get("publishedAt") or item.get("date"))
-            if not d_str:
-                continue
-            day_dist = abs((ev_date - dt.date.fromisoformat(d_str)).days)
-            score_key = (day_dist, action_priority.get(cls["action_type"], 99))
-            matched.append((score_key, item, cls, d_str))
-
-        if matched:
-            matched.sort(key=lambda x: x[0])
-            best_item = matched[0][1]
-            best_cls = matched[0][2]
-            best_day = matched[0][3]
-            if client is not None:
-                try:
-                    process_news_list_for_corporate_actions(
-                        clean_sym,
-                        ex,
-                        [m[1] for m in matched],
-                        supabase=client,
-                        origin="auto_verify",
-                        company_name=company_name,
-                    )
-                except Exception:
-                    pass
-            return {
-                "confirmed": True,
-                "action_type": best_cls["action_type"],
-                "action_type_ar": best_cls["action_type_ar"],
-                "title": str(best_item.get("title") or ""),
-                "date": best_day,
-                "source": "google_news_rss",
-            }
-    except Exception:
-        pass
-
-    # 3b. Yahoo Finance recorded splits fallback (tight window [-7d, +2d])
+    # Yahoo's split ledger provides an exact effective date and ratio. Convert
+    # its documented N-for-1 split ratio into the multiplier for old prices.
+    # No nearest-date/window match is allowed.
     try:
         import yfinance as yf
         suffix = ".SR" if ex == "TADAWUL" else ".CA"
         splits = yf.Ticker(f"{clean_sym}{suffix}").splits
         if splits is not None and not splits.empty:
+            exact_matches = []
             for ts, ratio in splits.items():
                 try:
-                    sp_date = ts.date() if hasattr(ts, "date") else dt.date.fromisoformat(str(ts)[:10])
-                    if (ev_date - dt.timedelta(days=7)) <= sp_date <= max_date and float(ratio) not in (0.0, 1.0):
-                        return {
-                            "confirmed": True,
-                            "action_type": "stock_split",
-                            "action_type_ar": "تجزئة السهم",
-                            "title": f"Yahoo Finance verified split factor {ratio} on {sp_date.isoformat()}",
-                            "date": sp_date.isoformat(),
-                            "source": "yfinance_splits",
-                        }
-                except Exception:
+                    split_day = (ts.date() if hasattr(ts, "date") else
+                                 dt.date.fromisoformat(str(ts)[:10])).isoformat()
+                    numeric_ratio = float(ratio)
+                    if split_day == exact_day and numeric_ratio > 0 and math.isfinite(numeric_ratio) and numeric_ratio != 1.0:
+                        exact_matches.append(numeric_ratio)
+                except (TypeError, ValueError):
                     continue
+            if len(exact_matches) == 1:
+                ratio = exact_matches[0]
+                return {
+                    "date": exact_day,
+                    "factor": 1.0 / ratio,
+                    "confirmed": True,
+                    "executed": True,
+                    "provenance": f"Yahoo Finance split ledger exact date {exact_day}; ratio {ratio:g}:1",
+                    "source": "yfinance_splits",
+                    "action_type": "stock_split",
+                }
     except Exception:
         pass
-
     return None
 
 
