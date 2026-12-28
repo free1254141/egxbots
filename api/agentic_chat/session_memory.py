@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 STATE_KEY = "chat_state_v1"
 MAX_TASK_TEXT = 240
 _TASK_KEYS = {
+    "scope", "source_symbols", "excluded_symbols", "sharia_only",
     "task", "predicates", "session_count", "date_bounds", "universe",
     "sort_by", "display_limit", "latest_change", "clarification_needed",
 }
@@ -59,7 +60,19 @@ def sanitize_task(raw: Any) -> Dict[str, Any]:
         if key not in raw:
             continue
         value = raw[key]
-        if key in {"task", "sort_by", "universe", "latest_change"}:
+        if key == "scope":
+            if value not in ("alternatives", "symbols", "portfolio", "market", "other"):
+                continue
+        elif key in {"source_symbols", "excluded_symbols"}:
+            if not isinstance(value, list):
+                continue
+            value = list(dict.fromkeys(x.strip().upper() for x in value[:30]
+                                      if isinstance(x, str) and 0 < len(x.strip()) <= 16
+                                      and x.strip().isascii() and x.strip().isalnum()))
+        elif key == "sharia_only":
+            if type(value) is not bool:
+                continue
+        elif key in {"task", "sort_by", "universe", "latest_change"}:
             value = _clean_text(value)
         elif key == "session_count" or key == "display_limit":
             value = value if type(value) is int and 0 <= value <= 10000 else None

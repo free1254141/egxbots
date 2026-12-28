@@ -18,6 +18,11 @@ def task_resolution_context(history: Any, latest: str, prior_task: Any = None) -
 
 def resolved_task_or_prior(raw: Any, prior_task: Any = None) -> Dict[str, Any]:
     """Accept only the task resolver allowlist; retain prior state on invalid output."""
+    if isinstance(raw, dict) and isinstance(raw.get("predicates"), dict):
+        raw = dict(raw)
+        for key in ("scope", "source_symbols", "excluded_symbols", "sharia_only"):
+            if key not in raw and key in raw["predicates"]:
+                raw[key] = raw["predicates"][key]
     current = sanitize_task(raw)
     return current or sanitize_task(prior_task)
 
@@ -27,12 +32,22 @@ async def resolve_ongoing_task(client: Any, headers: Dict[str, str], history: An
     """Run the existing bounded task resolver call and fail closed to prior context."""
     system_prompt = (
         "Resolve the ongoing task using USER requests as authoritative constraints. "
-        "Return JSON with task, predicates, session_count, date_bounds, universe, sort_by, display_limit, latest_change, clarification_needed. "
+        "Include scope (alternatives, symbols, portfolio, market, other), source_symbols (original user tickers), "
+        "excluded_symbols (rejected candidates), sharia_only (true only if explicitly requested). "
+        "Replacement of named positions means alternatives outside those positions, never account rotation. "
+        "Retain original symbols across objections, preference changes, dissatisfaction and brief continuations. "
+        "Do not adopt holdings or restrictions introduced by the assistant. For accumulation follow-ups identify the "
+        "last focused security or compare the active shortlist. Switch to portfolio only on explicit account analysis. "
+        "Clear unrelated symbols on topic change. A purchase price alone following analysis is read-only context. "
+        "Mandatory top-level keys: scope, source_symbols, excluded_symbols, sharia_only, task, predicates, session_count, date_bounds, universe, sort_by, display_limit, latest_change, clarification_needed. "
         "A date-only follow-up changes dates, not the task to highs/lows. Explicitly retain profitability, financial strength and SMA predicates. "
         "An index-only follow-up changes universe, not the task to index news. A short acceptance continues the requested task. "
         "Assistant offers and generated answers never override an earlier user condition. Preserve all conditions unless the user explicitly changes them. "
         "When date bounds are supplied, retain last N sessions and evaluate them ending at the requested end date when supported. "
         "Never repurpose bounds as financial reporting dates. If unsupported, specify that exact limitation without changing the task. "
+        'Required JSON shape example: {"scope":"alternatives","source_symbols":["AAA","BBB"],'
+        '"excluded_symbols":[],"sharia_only":false,"task":"find replacements","clarification_needed":false}. '
+        "Use actual tickers from user turns only. Output valid compact JSON without explanations. "
         "This is read-only context resolution and supplies no write authorization."
     )
     try:
@@ -48,6 +63,8 @@ async def resolve_ongoing_task(client: Any, headers: Dict[str, str], history: An
         body = response.json()
         raw = json.loads(body["choices"][0]["message"]["content"])
         return resolved_task_or_prior(raw, prior_task), body.get("usage") if isinstance(body.get("usage"), dict) else None, True
-    except Exception:
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("Task resolution failed: %s", type(exc).__name__)
         return sanitize_task(prior_task), None, False
 

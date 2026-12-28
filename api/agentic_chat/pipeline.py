@@ -3508,6 +3508,7 @@ async def _run_agentic_chat_stream_impl(
     searched_term_counts_turn: Dict[str, int] = {}
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+            task = {}
             if (has_conversation_history or session_state.get("task")) and not images:
                 prior_task = session_state.get("task")
                 task, context_usage, resolver_available = await resolve_ongoing_task(
@@ -3534,6 +3535,14 @@ async def _run_agentic_chat_stream_impl(
                                    + json.dumps(prior_context, ensure_ascii=False),
                     })
 
+            if task.get("scope") in ("alternatives", "symbols"):
+                active_tools_schema = [t for t in active_tools_schema
+                                       if t["function"]["name"] not in ("manage_portfolio", "optimize_portfolio")]
+                formatted_messages.append({"role": "system", "content":
+                    "For this symbol-scoped analysis ignore saved holdings. Only tickers returned by the filtered scan may be offered as replacements. Single stock lookups of the source pair are for comparison only. Original holdings are NEVER replacement candidates even when cheaper. Never present rejected names as replacements. For replacements run a fresh "
+                    "technical scan and compare distinct candidates outside the source and rejected set. "
+                    "Respect user opt-outs. Never assume religious constraints. Distinguish volume proxies "
+                    "from verified institution flows. If the security is ambiguous ask which candidate."})
             while round_count < max_rounds:
                 round_count += 1
                 if round_count >= 2 and tools_executed_count > 0 and not emitted_generating_status:
@@ -3976,6 +3985,13 @@ async def _run_agentic_chat_stream_impl(
                     default_market=tool_default_mkt,
                 )
                 results_by_idx.update(search_short_circuits)
+                if task.get("scope") in ("alternatives", "symbols"):
+                    for idx, name, args in active_prepared_calls:
+                        if name in ("manage_portfolio", "optimize_portfolio"):
+                            results_by_idx[idx] = {"status": "skipped", "reason": "Use named securities only"}
+                        if name == "get_technical_scan" and task.get("sharia_only") is False:
+                            args["sharia_only"] = False
+                    active_prepared_calls = [c for c in active_prepared_calls if c[1] not in ("manage_portfolio", "optimize_portfolio")]
                 if attachment_only:
                     allowed = {t["function"]["name"] for t in active_tools_schema}
                     for idx, name, _ in active_prepared_calls:
@@ -4103,6 +4119,20 @@ async def _run_agentic_chat_stream_impl(
                         else results_by_idx[i]
                         for i in range(len(prepared_calls))
                     ]
+                if task.get("scope") == "alternatives":
+                    excluded = set(task.get("source_symbols") or []) | set(task.get("excluded_symbols") or [])
+                    for result_index, (_, name, _) in enumerate(prepared_calls):
+                        result = tool_results[result_index]
+                        if name in ("get_technical_scan", "get_accumulation_stocks") and isinstance(result, dict):
+                            result = dict(result)
+                            tool_results[result_index] = result
+                            if isinstance(result.get("accumulation_stocks"), list):
+                                result["accumulation_stocks"] = [r for r in result["accumulation_stocks"] if isinstance(r, dict) and r.get("symbol") not in excluded]
+                            if not isinstance(result.get("stocks"), list):
+                                continue
+                            result["stocks"] = [row for row in result["stocks"] if isinstance(row, dict)
+                                                and row.get("symbol") and row["symbol"] not in excluded]
+                            result["count"] = len(result["stocks"])
                 t_tools = time.time() - t_tools_start
                 usage_acc["llm_ms"] = int(usage_acc.get("llm_ms") or 0) + int(t_turn1 * 1000)
                 usage_acc["tool_ms"] = int(usage_acc.get("tool_ms") or 0) + int(t_tools * 1000)
