@@ -870,14 +870,68 @@ def _dispatch_trial_email(trial: Dict[str, Any], campaign: str, email: str,
     )
 
 
+def _trial_pre_send_block_reason(uid: str, campaign: str, email: str, metadata: dict) -> Optional[str]:
+    """Revalidate after reserving the claim, as close as possible to provider dispatch."""
+    try:
+        if campaign == "signup_tg_trial_nudge":
+            now = datetime.now(timezone.utc)
+            # The account may have activated or linked Telegram while the claim
+            # was being inserted. Reapply the eligibility criteria, fail closed.
+            profile = (supabase.table("profiles").select("id")
+                       .eq("id", uid).is_("telegram_chat_id", "null")
+                       .gte("created_at", (now - timedelta(hours=24)).isoformat())
+                       .lte("created_at", (now - timedelta(minutes=30)).isoformat())
+                       .limit(1).execute())
+            if not profile.data:
+                return "signup_no_longer_eligible"
+            for table, field in (("subscription_trials", "user_id"),
+                                 ("subscriptions", "id"),
+                                 ("local_payment_orders", "id"),
+                                 ("founders_offer_members", "user_id")):
+                query = supabase.table(table).select(field).eq("user_id", uid)
+                if table == "local_payment_orders":
+                    query = query.eq("status", "approved")
+                if query.limit(1).execute().data:
+                    return "signup_no_longer_eligible"
+        elif campaign in {"trial_welcome", "trial_day1", "trial_day2"}:
+            used = _trial_used_chat({
+                "user_id": uid, "started_at": metadata.get("trial_started_at"),
+                "expires_at": metadata.get("expires_at"),
+            })
+            if used is not (campaign == "trial_day2"):
+                return "chat_usage_changed_or_unknown"
+
+        # Leave the shared payment/opt-out reads and local clock as the last
+        # checks before sending, not before potentially slower eligibility reads.
+        if _trial_already_paid(uid):
+            return "paid_or_unknown"
+        if is_user_unsubscribed(uid, email, fail_closed=True):
+            return "opted_out_or_unknown"
+        now = datetime.now(timezone.utc)
+        if campaign != "signup_tg_trial_nudge":
+            end = _trial_time(metadata.get("expires_at"))
+            if not end or end <= now:
+                return "trial_expired"
+            if campaign != "trial_welcome" and not in_cairo_send_window(now):
+                return "outside_send_window"
+            if campaign == "trial_expiring" and end - now > timedelta(hours=24):
+                return "outside_trial_stage"
+            if campaign in {"trial_day1", "trial_day2"} and end - now <= timedelta(hours=24):
+                return "outside_trial_stage"
+        return None
+    except Exception:
+        return "eligibility_unknown"
+
+
 def _dispatch_trial_journey_email(uid: str, campaign: str, journey_key: str, email: str,
                                   subject: str, greeting: str, paragraphs: List[str], cta: str,
                                   target: str, metadata: dict, pricing_url: Optional[str] = None) -> bool:
     """Reserve a durable message before sending a trial journey email.
 
     The primary-key claim prevents duplicates across workers and across the
-    provider's 24-hour idempotency window. Failed/uncertain claims are retained
-    for manual reconciliation; they are never silently resent or counted sent.
+    provider's 24-hour idempotency window. Failed/uncertain/cancelled claims
+    are retained; none are silently resent. Reservations conservatively
+    consume the daily quota, but not the confirmed send count.
     """
     if not supabase or not RESEND_API_KEY or RESEND_API_KEY.startswith("re_placeholder") or len(RESEND_API_KEY) < 10:
         return False
@@ -908,6 +962,21 @@ def _dispatch_trial_journey_email(uid: str, campaign: str, journey_key: str, ema
         # Keep reservation + send in one process lock to enforce the local cap.
         html = _build_email_html(subject, greeting, paragraphs, cta, target, uid, email, campaign, message_id, pricing_url)
         info: dict = {"idempotency_key": f"trial/{message_id}"}
+        # Payment/opt-out/eligibility can change while the durable claim is being
+        # inserted. Keep the claim (no retry), but never call the provider when
+        # a fresh eligibility check fails. Changes after the final read, or
+        # during the provider request, still require shared transactional state
+        # to eliminate fully; the provider call itself cannot be rolled back.
+        reason = _trial_pre_send_block_reason(uid, campaign, email, metadata)
+        if reason:
+            try:
+                supabase.table("marketing_message_log").update({
+                    "status": "cancelled",
+                    "metadata": {**metadata, "cancel_reason": reason},
+                }).eq("id", message_id).execute()
+            except Exception as exc:
+                print(f"[TRIAL-LIFECYCLE] Cancelled claim needs reconciliation: {type(exc).__name__}")
+            return False
         success = send_resend_email(email, subject, html, info)
         try:
             update = {"status": "sent" if success else "failed"}

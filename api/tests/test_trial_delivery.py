@@ -11,6 +11,7 @@ class Query:
     def select(self,*a,**k): return self
     def eq(self,*a): return self
     def gte(self,*a): return self
+    def lt(self,*a): return self
     def limit(self,*a): return self
     def insert(self,value): self.op='insert';self.value=value;return self
     def update(self,value): self.op='update';self.value=value;return self
