@@ -44,6 +44,8 @@ OFFLINE_TEST_SUITES = [
     "tests/test_sameh_evidence_integrity.py",
     "api/tests/test_image_portfolio_evidence.py",
     "api/tests/test_session_memory.py",
+    "api/tests/test_replacement_scope.py",
+    "api/tests/test_skydive_context_retention.py",
     "api/tests/test_private_session_memory.py",
     "api/tests/test_trial_answer_outcome.py",
     "tests/test_chat_completion_contract.py",

@@ -1247,33 +1247,112 @@ def process_trial_welcome() -> int:
     return sent
 
 
+# Scan past the first page without increasing the previous dispatch budget.
+_TRIAL_NUDGE_PAGE_SIZE = 20
+_TRIAL_NUDGE_MAX_PAGES = 5
+_TRIAL_NUDGE_MAX_DISPATCHES = 20
+_TRIAL_NUDGE_SCAN_LOCKS = {
+    campaign: threading.Lock() for campaign in ("trial_day1", "trial_day2")
+}
+_TRIAL_NUDGE_CURSORS: dict[str, tuple[datetime, str]] = {}
+
+
+def _recent_trial_nudge_claims(campaign: str, uids: List[str], now: datetime) -> set[str]:
+    """Skip already claimed rows before costly eligibility/recipient reads.
+
+    This is only an optimization. Dispatch still checks cooldowns, reserves
+    the unique claim and revalidates eligibility immediately before sending.
+    """
+    try:
+        result = (supabase.table("marketing_message_log").select("user_id")
+                  .eq("message_type", campaign).in_("user_id", uids)
+                  .gte("sent_at", (now - timedelta(days=30)).isoformat())
+                  .limit(len(uids)).execute())
+        return {str(row["user_id"]) for row in result.data or []}
+    except Exception as exc:
+        print(f"[TRIAL-LIFECYCLE] {campaign} batch cooldown lookup skipped: {type(exc).__name__}")
+        return set()
+
+
 def _process_mid_trial_email(campaign: str, min_age_hours: int, max_age_hours: int,
                              used_chat: bool, subject: str, paragraphs: List[str],
                              cta: str, target: str) -> int:
     now = datetime.now(timezone.utc)
     if not supabase or not in_cairo_send_window(now):
         return 0
-    try:
-        result = (supabase.table("subscription_trials").select("user_id,started_at,expires_at")
-                  .gt("started_at", (now - timedelta(hours=max_age_hours)).isoformat())
-                  .lte("started_at", (now - timedelta(hours=min_age_hours)).isoformat())
-                  .gt("expires_at", (now + timedelta(hours=24)).isoformat())
-                  .order("started_at").limit(20).execute())
-    except Exception as exc:
-        print(f"[TRIAL-LIFECYCLE] {campaign} lookup skipped: {type(exc).__name__}")
+    lock = _TRIAL_NUDGE_SCAN_LOCKS[campaign]
+    if not lock.acquire(blocking=False):
         return 0
+    try:
+        return _drain_mid_trial_email(
+            campaign, min_age_hours, max_age_hours, used_chat, subject, paragraphs, cta, target, now,
+        )
+    finally:
+        lock.release()
 
-    sent = 0
-    for trial in result.data or []:
+
+def _drain_mid_trial_email(campaign: str, min_age_hours: int, max_age_hours: int,
+                           used_chat: bool, subject: str, paragraphs: List[str],
+                           cta: str, target: str, now: datetime) -> int:
+    # Cursor is a per-worker scan hint, never a send ledger. The next sweep,
+    # or a restart, revisits earlier rows; database claims prevent re-sends.
+    cursor = _TRIAL_NUDGE_CURSORS.get(campaign)
+    sent = attempts = 0
+    for _ in range(_TRIAL_NUDGE_MAX_PAGES):
         try:
-            uid = trial.get("user_id")
-            if not uid or _trial_already_paid(uid) or _trial_used_chat(trial) is not used_chat:
-                continue
-            name, email = _trial_recipient(uid)
-            if _dispatch_trial_email(trial, campaign, email, subject, f"أهلاً {name}", paragraphs, cta, target):
-                sent += 1
+            query = (supabase.table("subscription_trials").select("user_id,started_at,expires_at")
+                     .gt("started_at", (now - timedelta(hours=max_age_hours)).isoformat())
+                     .lte("started_at", (now - timedelta(hours=min_age_hours)).isoformat())
+                     .gt("expires_at", (now + timedelta(hours=24)).isoformat())
+                     .order("started_at").order("user_id").limit(_TRIAL_NUDGE_PAGE_SIZE))
+            if cursor is not None:
+                dt, uid = cursor
+                ts = dt.isoformat()
+                # started_at can tie; user_id is the table primary key.
+                query = query.or_(
+                    f"started_at.gt.{ts},and(started_at.eq.{ts},user_id.gt.{uid})"
+                )
+            rows = query.execute().data or []
+            keyed_rows = []
+            previous = cursor
+            for trial in rows:
+                started = _trial_time(trial.get("started_at"))
+                uid = str(uuid.UUID(str(trial.get("user_id"))))
+                if started is None:
+                    raise ValueError("Missing trial cursor timestamp")
+                key = (started, uid)
+                if previous is not None and key <= previous:
+                    raise ValueError("Trial cursor did not advance")
+                keyed_rows.append((key, trial))
+                previous = key
         except Exception as exc:
-            print(f"[TRIAL-LIFECYCLE] {campaign} email skipped: {type(exc).__name__}")
+            print(f"[TRIAL-LIFECYCLE] {campaign} lookup skipped: {type(exc).__name__}")
+            return sent
+
+        if not keyed_rows:
+            _TRIAL_NUDGE_CURSORS.pop(campaign, None)
+            return sent
+        claimed = _recent_trial_nudge_claims(campaign, [key[1] for key, _ in keyed_rows], now)
+        for cursor, trial in keyed_rows:
+            uid = cursor[1]
+            _TRIAL_NUDGE_CURSORS[campaign] = cursor
+            try:
+                if uid in claimed or _trial_already_paid(uid) or _trial_used_chat(trial) is not used_chat:
+                    continue
+                name, email = _trial_recipient(uid)
+                if not email or "@" not in email:
+                    continue
+                attempts += 1
+                if _dispatch_trial_email(trial, campaign, email, subject, f"أهلاً {name}", paragraphs, cta, target):
+                    sent += 1
+            except Exception as exc:
+                print(f"[TRIAL-LIFECYCLE] {campaign} email skipped: {type(exc).__name__}")
+            if attempts >= _TRIAL_NUDGE_MAX_DISPATCHES:
+                return sent
+
+        if len(rows) < _TRIAL_NUDGE_PAGE_SIZE:
+            _TRIAL_NUDGE_CURSORS.pop(campaign, None)
+            return sent
     return sent
 
 

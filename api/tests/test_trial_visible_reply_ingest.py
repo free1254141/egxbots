@@ -14,6 +14,10 @@ class TrialVisibleReplyIngestTests(unittest.TestCase):
         nodes = ast.parse(ROUTE.read_text(encoding="utf-8"), filename=str(ROUTE)).body
         node = next(n for n in nodes if isinstance(n, ast.AsyncFunctionDef) and n.name == "api_analytics_events")
         node.decorator_list = []
+        once_per_user = next(
+            n for n in nodes if isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "_ONCE_PER_USER_EVENTS" for t in n.targets)
+        )
         self.db = Mock()
         self.viewer = {"authenticated": True, "user_id": "fixture-owner"}
         self.env = {}
@@ -26,7 +30,7 @@ class TrialVisibleReplyIngestTests(unittest.TestCase):
             "get_primary_supabase": lambda: self.db,
             "os": SimpleNamespace(getenv=self.env.get),
         }
-        exec(compile(ast.Module(body=[node], type_ignores=[]), str(ROUTE), "exec"), ns)
+        exec(compile(ast.Module(body=[once_per_user, node], type_ignores=[]), str(ROUTE), "exec"), ns)
         self.handler = ns[node.name]
 
     def run_event(self, **extra):

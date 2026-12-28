@@ -119,7 +119,11 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
                                    evidence_summary: str = "") -> Dict[str, Any]:
     """Let the primary model check task completion before a draft is published."""
     prompt = (
-        "Review the actual requested deliverable in context. A portfolio inventory alone is not "
+        "Review the actual requested deliverable in context. A saved portfolio read or optimizer using saved "
+        "holdings is appropriate only for an explicit user request about the saved account, or an unambiguous "
+        "follow-up to that user request. Do not request saved holdings based on an ambiguous opening, a named "
+        "stock list, an image-only request, or a standalone budget. For a genuinely missing referent accept "
+        "one focused clarification with requires_tools=false. A portfolio inventory alone is not "
         "stock analysis, even for one holding. For a detailed assessment distinguish portfolio "
         "concentration and unrealized P/L from each holding's dated technical and company evidence. "
         "If the technical/company evidence is missing, request the necessary read tools rather than "
