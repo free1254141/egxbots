@@ -7,6 +7,25 @@
 
 export const TRIAL_AUTOSTART_EVENT = "trial-autostart";
 export const TRIAL_SUCCESS_EVENT = "trial-success-modal";
+export const OPEN_TRIAL_SETUP_EVENT = "egxbots:open-trial-setup";
+export const ONBOARDING_CHAT_DRAFT_EVENT = "egxbots:onboarding-chat-draft";
+export const TRIAL_CHAT_OFFER_SLOT = "trial-chat-offer";
+
+export type OnboardingChatDraft = { prompt: string; returnToPortfolio?: boolean };
+
+export const ONBOARDING_STOCK_DRAFT = {
+  ar: "ساعدني أقرأ تحليل سهم. اسألني عن رمز السهم، وبعدها اشرح الدعم والمقاومة واذكر تاريخ البيانات.",
+  en: "Help me read a stock analysis. Ask me for the ticker, then explain support and resistance and give the data date.",
+};
+
+export const ONBOARDING_PORTFOLIO_DRAFT = {
+  ar: "ساعدني أراجع محفظتي المسجلة: وضّح توزيع المراكز وتركّز المخاطر، واذكر تاريخ الأسعار.",
+  en: "Review my saved portfolio. Explain position weights and concentration risk, and include the price date.",
+};
+
+export function openOnboardingChatDraft(detail: OnboardingChatDraft): void {
+  window.dispatchEvent(new CustomEvent(ONBOARDING_CHAT_DRAFT_EVENT, { detail }));
+}
 
 export type TrialSuccessEventDetail = {
   invite_link?: string | null;

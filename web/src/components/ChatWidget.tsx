@@ -5,6 +5,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useRouter, usePathname } from "next/navigation";
 import NextImage from "next/image";
+import Link from "next/link";
 import { Send, X, Sparkles, User, Loader2, Lock, Maximize2, Minimize2, LogIn, UserPlus, ImagePlus, XCircle, Cpu, ChevronDown, ArrowDown, ArrowUp, Check, PanelLeft, Square, Download, ZoomIn, ExternalLink, Palette, Settings, Mic, MicOff, Plus } from "lucide-react";
 import { playConnectionChime, cleanVoiceTranscript } from "@/lib/voice-utils";
 import { VoiceNotePlayer, primeAudioCache } from "@/components/chat/VoiceNotePlayer";
@@ -21,11 +22,9 @@ import { AutonomousRecsModal } from "@/components/chat/AutonomousRecsModal";
 import { getSavedWallpaperConfig, CHAT_WALLPAPERS, DEFAULT_WALLPAPER_ID, DEFAULT_WALLPAPER_OPACITY } from "@/lib/chat-wallpapers";
 import { isChatAdminEmail } from "@/lib/chat-sharing";
 import { toast } from "sonner";
-import { broadcastEntitlements } from "@/lib/entitlements";
 import TrialJourneyCard from "@/components/TrialJourneyCard";
-import { consumeTrialAutostart, prepareTrialAutostart, clearTrialAutostart, TRIAL_AUTOSTART_EVENT } from "@/lib/trial-onboarding";
-import { fetchUserQuotaCached, invalidateUserQuotaCache } from "@/lib/user-quota-client";
-import { getTrialDeviceFingerprint, notifyTrialActivationError } from "@/lib/device-fingerprint";
+import { consumeTrialAutostart, ONBOARDING_CHAT_DRAFT_EVENT, OPEN_TRIAL_SETUP_EVENT, TRIAL_AUTOSTART_EVENT, TRIAL_CHAT_OFFER_SLOT, type OnboardingChatDraft } from "@/lib/trial-onboarding";
+import { fetchUserQuotaCached } from "@/lib/user-quota-client";
 import { hfPublicFetch } from "@/lib/hf-browser-client";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { activeTrialExpiry, canObserveVerifiedReply, observeReplyInViewport, TRIAL_VISIBLE_REPLY_EVENT } from "@/lib/trial-visible-reply";
@@ -250,9 +249,7 @@ export default function ChatWidget() {
         return () => clearInterval(iv);
     }, [foundersEndsAt]);
     const [trialEligibleModal, setTrialEligibleModal] = useState<boolean>(false);
-    const [telegramLinkedModal, setTelegramLinkedModal] = useState<boolean>(false);
     const [trialExpiredModal, setTrialExpiredModal] = useState<boolean>(false);
-    const [trialStartingModal, setTrialStartingModal] = useState<boolean>(false);
     const [dismissedActivationTip, setDismissedActivationTip] = useState<boolean>(false);
 
     // Autonomous Recommendations preferences
@@ -364,9 +361,6 @@ export default function ChatWidget() {
                 if (data.plan?.trial_eligible !== undefined) {
                     setTrialEligibleModal(Boolean(data.plan.trial_eligible));
                 }
-                if (data.plan?.telegram_linked !== undefined) {
-                    setTelegramLinkedModal(Boolean(data.plan.telegram_linked));
-                }
                 const trialEndsMs = data.plan?.trial_expires_at
                     ? new Date(String(data.plan.trial_expires_at)).getTime()
                     : NaN;
@@ -418,34 +412,6 @@ export default function ChatWidget() {
         return () => { active = false; };
     }, [showUpgradeModal, user?.id]);
 
-    const handleActivateTrialFromModal = async () => {
-        setTrialStartingModal(true);
-        try {
-            const variant = prepareTrialAutostart();
-            const device_fp = await getTrialDeviceFingerprint();
-            const res = await fetch("/api/subscription/trial", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ variant, device_fp }),
-            });
-            const data = await res.json();
-            if (res.ok && data?.success) {
-                invalidateUserQuotaCache(user?.id);
-                toast.success("تم تفعيل تجربة Pro المجانية لمدة 3 أيام بنجاح!");
-                setShowUpgradeModal(false);
-                broadcastEntitlements(true);
-                window.dispatchEvent(new CustomEvent(TRIAL_AUTOSTART_EVENT));
-            } else {
-                clearTrialAutostart();
-                notifyTrialActivationError(data, true, user?.id);
-            }
-        } catch {
-            clearTrialAutostart();
-            toast.error("حدث خطأ في الاتصال");
-        } finally {
-            setTrialStartingModal(false);
-        }
-    };
     const router = useRouter();
     let pathname = "";
     try {
@@ -461,6 +427,16 @@ export default function ChatWidget() {
 
     const isChartRoute = pathname === "/chart" || pathname.startsWith("/chart");
     const [input, setInput] = useState("");
+    const [onboardingDraft, setOnboardingDraft] = useState<{ owner: string; returnToPortfolio: boolean } | null>(null);
+    const [draftFocusRequest, setDraftFocusRequest] = useState(0);
+    const appliedDraftFocus = useRef(0);
+    const currentDraftOwner = user?.id;
+    const onboardingOwnerChanged = Boolean(onboardingDraft && onboardingDraft.owner !== currentDraftOwner);
+    useEffect(() => {
+        if (!onboardingOwnerChanged) return;
+        setInput("");
+        setOnboardingDraft(null);
+    }, [onboardingOwnerChanged]);
     const draftApplied = useRef<string | null>(null);
     useEffect(() => {
         if (!isChatRoute) return;
@@ -632,22 +608,31 @@ export default function ChatWidget() {
     }, [setIsOpen]);
 
     // A deliberate chat action opens an editable draft. Never send on the user's behalf.
-    const trialAutostartDone = useRef(false);
     useEffect(() => {
-        if (!user || trialAutostartDone.current) return;
-        const runTrialAutostart = () => {
-            if (trialAutostartDone.current) return;
-            const pending = consumeTrialAutostart();
-            if (!pending) return;
-            trialAutostartDone.current = true;
+        const owner = user?.id;
+        if (!owner) return;
+        const applyDraft = ({ prompt, returnToPortfolio }: OnboardingChatDraft) => {
+            if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 500) return;
             setIsOpen(true);
-            setInput(pending.prompt);
+            setInput(prompt);
+            setOnboardingDraft({ owner, returnToPortfolio: Boolean(returnToPortfolio) });
+            setDraftFocusRequest((count) => count + 1);
+        };
+        const runTrialAutostart = () => {
+            const pending = consumeTrialAutostart();
+            if (pending) applyDraft(pending);
+        };
+        const startOnboardingDraft = (event: Event) => {
+            const draft = (event as CustomEvent<OnboardingChatDraft>).detail;
+            if (draft) applyDraft(draft);
         };
         window.addEventListener(TRIAL_AUTOSTART_EVENT, runTrialAutostart);
+        window.addEventListener(ONBOARDING_CHAT_DRAFT_EVENT, startOnboardingDraft);
         return () => {
             window.removeEventListener(TRIAL_AUTOSTART_EVENT, runTrialAutostart);
+            window.removeEventListener(ONBOARDING_CHAT_DRAFT_EVENT, startOnboardingDraft);
         };
-    }, [setIsOpen, user]);
+    }, [setIsOpen, user?.id]);
     
     const bottomRef = useRef<HTMLDivElement>(null);
     const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -655,6 +640,15 @@ export default function ChatWidget() {
     const modelMenuRef = useRef<HTMLDivElement>(null);
     const portalMenuRef = useRef<HTMLDivElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
+    useEffect(() => {
+        if (draftFocusRequest === appliedDraftFocus.current || (!isOpen && !isChatRoute)) return;
+        const frame = requestAnimationFrame(() => {
+            if (!textareaRef.current) return;
+            appliedDraftFocus.current = draftFocusRequest;
+            textareaRef.current.focus();
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [draftFocusRequest, isOpen, isChatRoute]);
 
     // Dynamic auto-expand textarea height as user types
     useEffect(() => {
@@ -916,7 +910,7 @@ export default function ChatWidget() {
             stopResponding();
             return;
         }
-        if ((!input.trim() && imagePreviews.length === 0) || !user || isInitializing || accessError) return;
+        if ((!input.trim() && imagePreviews.length === 0) || !user || isInitializing || accessError || onboardingOwnerChanged) return;
 
         setIsUserScrolledUp(false);
         setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
@@ -1192,7 +1186,16 @@ export default function ChatWidget() {
                     </div>
                 </div>
 
+                <div id={TRIAL_CHAT_OFFER_SLOT} />
                 {user && !isInitializing && !accessError && <TrialJourneyCard placement="chat" />}
+                {!onboardingOwnerChanged && onboardingDraft?.returnToPortfolio && (
+                    <Link href="/profile#portfolio" prefetch={false} onClick={() => {
+                        setOnboardingDraft({ ...onboardingDraft, returnToPortfolio: false });
+                        setIsOpen(false);
+                    }} className="flex min-h-11 shrink-0 items-center px-4 text-xs font-bold text-zinc-800 underline dark:text-zinc-200">
+                        {language === "ar" ? "ارجع لمحفظتي" : "Return to my portfolio"}
+                    </Link>
+                )}
 
                 {/* Messages Body */}
                 <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-black">
@@ -1740,7 +1743,7 @@ export default function ChatWidget() {
                                 <textarea
                                     ref={textareaRef}
                                     rows={1}
-                                    value={input}
+                                    value={onboardingOwnerChanged ? "" : input}
                                     onChange={(e) => setInput(e.target.value)}
                                     onKeyDown={(e) => {
                                         if (e.key === "Enter" && !e.shiftKey) {
@@ -1948,18 +1951,14 @@ export default function ChatWidget() {
                         <div className="space-y-2.5 pt-2">
                             {trialEligibleModal && !isPro && (
                                 <button
-                                    onClick={handleActivateTrialFromModal}
-                                    disabled={trialStartingModal}
+                                    onClick={() => {
+                                        setShowUpgradeModal(false);
+                                        window.dispatchEvent(new Event(OPEN_TRIAL_SETUP_EVENT));
+                                    }}
                                     className="w-full py-3 px-4 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-black text-xs sm:text-sm border-3 border-black shadow-[4px_4px_0_0_#000] active:translate-x-0.5 active:translate-y-0.5 transition-all flex items-center justify-center gap-2 cursor-pointer"
                                 >
-                                    {trialStartingModal ? (
-                                        <Loader2 className="w-4 h-4 animate-spin" />
-                                    ) : (
-                                        <>
-                                            <Sparkles className="w-4 h-4 text-yellow-300" />
-                                            <span>جرّب Pro الآن لمدة 3 أيام مجاناً ⚡</span>
-                                        </>
-                                    )}
+                                    <Sparkles className="w-4 h-4 text-yellow-300" />
+                                    <span>{language === "ar" ? "اعرض تجربة Pro المجانية لمدة 3 أيام" : "See the free 3-day Pro trial"}</span>
                                 </button>
                             )}
 

@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 
 from api.stock_ai import _init_supabase, supabase
+from api.web_origin import get_web_origin
 
 try:
     from api.perf_utils import ALL_PAID_PLAN_IDS
@@ -47,7 +48,7 @@ MARKETING_EMAIL_FROM = (
     or "EGX BOTS <support@egxbots.com>"
 ).strip()
 MARKETING_DAILY_EMAIL_CAP = int(os.getenv("MARKETING_DAILY_EMAIL_CAP", "90"))
-APP_URL = os.getenv("NEXT_PUBLIC_APP_URL", "https://egxbots.com").rstrip("/")
+APP_URL = get_web_origin()
 
 # Cold outreach (winback, expired trials, risk teasers, abandoned carts) must not
 # land at 03:00 Cairo time. Time-critical funnel steps - trial welcome, the
@@ -141,8 +142,10 @@ def build_tracked_url(target: str, channel: str, campaign: str, message_id: str 
     `target` is either an internal path (/pricing) or a full URL; internal full URLs are
     reduced to their path. The signature prevents the endpoint from being used as an open redirect.
     """
-    if target.startswith(APP_URL):
-        target = target[len(APP_URL):] or "/"
+    app = urllib.parse.urlsplit(APP_URL)
+    parsed = urllib.parse.urlsplit(target)
+    if (parsed.scheme, parsed.netloc) == (app.scheme, app.netloc):
+        target = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, parsed.fragment))
     qs = urllib.parse.urlencode({
         "ch": channel,
         "c": campaign,
@@ -217,23 +220,23 @@ def get_daily_sent_count() -> int:
         return MARKETING_DAILY_EMAIL_CAP
 
 
-def is_user_unsubscribed(user_id: str, email: Optional[str] = None) -> bool:
+def is_user_unsubscribed(user_id: str, email: Optional[str] = None, *, fail_closed: bool = False) -> bool:
     """Checks if the user has opted out of marketing notifications (safe even when email is None)."""
     if not supabase:
-        return False
+        return fail_closed
     try:
-        q = supabase.table("marketing_preferences").select("unsubscribed_all")
-        clean_email = (email or "").strip()
-        if clean_email and "@" in clean_email:
-            q = q.or_(f"user_id.eq.{user_id},email.eq.{clean_email}")
-        else:
-            q = q.eq("user_id", user_id)
-        res = q.limit(1).execute()
-        if res.data and len(res.data) > 0:
-            return bool(res.data[0].get("unsubscribed_all"))
-        return False
+        by_user = (supabase.table("marketing_preferences").select("unsubscribed_all")
+                   .eq("user_id", user_id).eq("unsubscribed_all", True).limit(1).execute())
+        if by_user.data:
+            return True
+        clean_email = (email or "").strip().lower()
+        if "@" not in clean_email:
+            return False
+        by_email = (supabase.table("marketing_preferences").select("unsubscribed_all")
+                    .eq("email", clean_email).eq("unsubscribed_all", True).limit(1).execute())
+        return bool(by_email.data)
     except Exception:
-        return False
+        return fail_closed
 
 
 def has_recent_message(user_id: str, message_type: str, cooldown_days: int) -> bool:
@@ -315,14 +318,20 @@ def record_marketing_message(
         print(f"[MARKETING] Error recording message log: {e}")
 
 
-def _build_email_html(headline: str, greeting: str, content_paragraphs: List[str], cta_text: str, cta_url: str, user_id: str, email: str, campaign: str = "", message_id: str = "") -> str:
+def _build_email_html(headline: str, greeting: str, content_paragraphs: List[str], cta_text: str, cta_url: str, user_id: str, email: str, campaign: str = "", message_id: str = "", pricing_url: Optional[str] = None) -> str:
     """Builds a responsive, high-converting Arabic HTML email with styling and unsubscribe footer."""
     support_url = "https://t.me/egxbots_bot"
     if campaign:
         cta_url = build_tracked_url(cta_url, "email", campaign, message_id)
         support_url = build_tracked_url(support_url, "email", f"{campaign}:support", message_id)
     unsub_token = generate_unsub_token(user_id, email)
-    unsub_url = f"{APP_URL}/api/marketing/unsubscribe?uid={user_id}&email={urllib.request.quote(email)}&token={unsub_token}"
+    unsub_query = urllib.parse.urlencode({"uid": user_id, "email": email, "token": unsub_token})
+    unsub_url = f"{APP_URL}/api/marketing/unsubscribe?{unsub_query}"
+
+    pricing_html = ""
+    if pricing_url:
+        pricing_link = _html.escape(build_tracked_url(pricing_url, "email", f"{campaign}:pricing", message_id))
+        pricing_html = f'<p style="text-align:center"><a href="{pricing_link}">شوف باقات الاشتراك الشهري</a></p>'
 
     safe_headline = _html.escape(str(headline or ""))
     safe_greeting = _html.escape(str(greeting or ""))
@@ -358,15 +367,16 @@ def _build_email_html(headline: str, greeting: str, content_paragraphs: List[str
               <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin: 28px 0;">
                 <tr>
                   <td align="center">
-                    <a href="{cta_url}" style="display: inline-block; padding: 14px 28px; background-color: #FFE600; color: #000000; text-decoration: none; font-size: 16px; font-weight: 900; border: 3px solid #000000; box-shadow: 4px 4px 0px #000000; text-align: center;">
+                    <a href="{_html.escape(cta_url)}" style="display: inline-block; padding: 14px 28px; background-color: #FFE600; color: #000000; text-decoration: none; font-size: 16px; font-weight: 900; border: 3px solid #000000; box-shadow: 4px 4px 0px #000000; text-align: center;">
                       {cta_text} ←
                     </a>
                   </td>
                 </tr>
               </table>
+              {pricing_html}
 
               <div style="border-top: 2px dashed #e5e7eb; padding-top: 20px; margin-top: 24px; font-size: 12px; color: #6b7280; text-align: center;">
-                <p style="margin: 0 0 8px 0;">هل لديك أي استفسار؟ تواصل مباشرة مع فريق الدعم الفني على تليجرام: <a href="{support_url}" style="color: #2563eb; font-weight: bold;">@egxbots_bot</a></p>
+                <p style="margin: 0 0 8px 0;">هل لديك أي استفسار؟ تواصل مباشرة مع فريق الدعم الفني على تليجرام: <a href="{_html.escape(support_url)}" style="color: #2563eb; font-weight: bold;">@egxbots_bot</a></p>
               </div>
             </td>
           </tr>
@@ -382,7 +392,7 @@ def _build_email_html(headline: str, greeting: str, content_paragraphs: List[str
           <tr>
             <td style="padding: 16px 24px; background-color: #f9fafb; border-top: 2px solid #e5e7eb; text-align: center; font-size: 11px; color: #9ca3af;">
               <p style="margin: 0 0 4px 0;">EGX BOTS — القاهرة، مصر</p>
-              <p style="margin: 0;">إذا كنت لا ترغب في استلام هذه الإشعارات مستقبلاً، يمكنك <a href="{unsub_url}" style="color: #6b7280; text-decoration: underline;">إلغاء الاشتراك بنقرة واحدة</a>.</p>
+              <p style="margin: 0;">إذا كنت لا ترغب في استلام هذه الإشعارات مستقبلاً، يمكنك <a href="{_html.escape(unsub_url)}" style="color: #6b7280; text-decoration: underline;">إلغاء الاشتراك بنقرة واحدة</a>.</p>
             </td>
           </tr>
         </table>
@@ -814,8 +824,8 @@ def _trial_profile(uid: str) -> Dict[str, Any]:
     return rows[0] if rows else {}
 
 
-def _trial_used_chat(trial: Dict[str, Any]) -> bool:
-    """Fail closed: never nag an activated user when activity lookup is unavailable."""
+def _trial_used_chat(trial: Dict[str, Any]) -> Optional[bool]:
+    """Return None when we cannot determine whether the recipient used chat."""
     try:
         result = (supabase.table("ai_chat_messages").select("id")
                   .eq("user_id", trial["user_id"]).eq("role", "user")
@@ -823,7 +833,18 @@ def _trial_used_chat(trial: Dict[str, Any]) -> bool:
                   .limit(1).execute())
         return bool(result.data)
     except Exception:
-        return True
+        return None
+
+
+_TRIAL_STOCK_PROMPT = "حلّل سهم [اكتب اسم السهم أو رمزه] ووضح تاريخ البيانات وأقرب دعم ومقاومة ومخاطر القراءة."
+
+
+def _trial_chat_url(campaign: str) -> str:
+    return "/chat?" + urllib.parse.urlencode({"from": campaign, "prompt": _TRIAL_STOCK_PROMPT})
+
+
+def _trial_monthly_url(campaign: str, plan: str = "pro") -> str:
+    return "/pricing?" + urllib.parse.urlencode({"plan": plan, "months": 1, "from": campaign})
 
 
 _TRIAL_DELIVERY_LOCK = threading.Lock()
@@ -831,8 +852,28 @@ _TRIAL_DELIVERY_LOCK = threading.Lock()
 
 def _dispatch_trial_email(trial: Dict[str, Any], campaign: str, email: str,
                           subject: str, greeting: str, paragraphs: List[str],
-                          cta: str, target: str) -> bool:
-    """Reserve a durable per-trial message before any send.
+                          cta: str, target: str, pricing_url: Optional[str] = None) -> bool:
+    uid = str(trial.get("user_id") or "")
+    end = _trial_time(trial.get("expires_at"))
+    now = datetime.now(timezone.utc)
+    if not uid or not end or end <= now:
+        return False
+    if campaign != "trial_welcome" and not in_cairo_send_window(now):
+        return False
+    if campaign == "trial_expiring" and end - now > timedelta(hours=24):
+        return False
+    if campaign in {"trial_day1", "trial_day2"} and end - now <= timedelta(hours=24):
+        return False
+    return _dispatch_trial_journey_email(
+        uid, campaign, end.isoformat(), email, subject, greeting, paragraphs, cta, target,
+        {"trial_started_at": trial.get("started_at"), "expires_at": end.isoformat()}, pricing_url,
+    )
+
+
+def _dispatch_trial_journey_email(uid: str, campaign: str, journey_key: str, email: str,
+                                  subject: str, greeting: str, paragraphs: List[str], cta: str,
+                                  target: str, metadata: dict, pricing_url: Optional[str] = None) -> bool:
+    """Reserve a durable message before sending a trial journey email.
 
     The primary-key claim prevents duplicates across workers and across the
     provider's 24-hour idempotency window. Failed/uncertain claims are retained
@@ -840,24 +881,16 @@ def _dispatch_trial_email(trial: Dict[str, Any], campaign: str, email: str,
     """
     if not supabase or not RESEND_API_KEY or RESEND_API_KEY.startswith("re_placeholder") or len(RESEND_API_KEY) < 10:
         return False
-    uid = str(trial.get("user_id") or "")
-    end = _trial_time(trial.get("expires_at"))
-    now = datetime.now(timezone.utc)
-    if not uid or not end or end <= now or not email or "@" not in email:
+    if not uid or not journey_key or not email or "@" not in email:
         return False
-    if campaign == "trial_expiring" and (end - now > timedelta(hours=24) or not in_cairo_send_window(now)):
-        return False
-    if campaign not in ("trial_welcome", "trial_expiring"):
-        return False
-    message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"egxbots:{uid}:{campaign}:{end.isoformat()}"))
+    message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"egxbots:{uid}:{campaign}:{journey_key}"))
     with _TRIAL_DELIVERY_LOCK:
         try:
             if _trial_already_paid(uid) or get_daily_sent_count() >= MARKETING_DAILY_EMAIL_CAP:
                 return False
-            prefs = (supabase.table("marketing_preferences").select("unsubscribed_all")
-                     .eq("user_id", uid).limit(1).execute())
-            if any(row.get("unsubscribed_all") for row in (prefs.data or [])):
+            if is_user_unsubscribed(uid, email, fail_closed=True):
                 return False
+            now = datetime.now(timezone.utc)
             recent = (supabase.table("marketing_message_log").select("id")
                       .eq("user_id", uid).eq("message_type", campaign)
                       .gte("sent_at", (now - timedelta(days=30)).isoformat()).limit(1).execute())
@@ -867,13 +900,13 @@ def _dispatch_trial_email(trial: Dict[str, Any], campaign: str, email: str,
             supabase.table("marketing_message_log").insert({
                 "id": message_id, "user_id": uid, "email": email,
                 "message_type": campaign, "channel": "email", "status": "pending",
-                "metadata": {"trial_started_at": trial.get("started_at"), "expires_at": end.isoformat()},
+                "metadata": metadata,
             }).execute()
         except Exception as exc:
             print(f"[TRIAL-LIFECYCLE] Delivery reservation skipped: {type(exc).__name__}")
             return False
         # Keep reservation + send in one process lock to enforce the local cap.
-        html = _build_email_html(subject, greeting, paragraphs, cta, target, uid, email, campaign, message_id)
+        html = _build_email_html(subject, greeting, paragraphs, cta, target, uid, email, campaign, message_id, pricing_url)
         info: dict = {"idempotency_key": f"trial/{message_id}"}
         success = send_resend_email(email, subject, html, info)
         try:
@@ -903,19 +936,27 @@ def process_trial_expiring() -> int:
             uid = trial.get("user_id")
             if not uid or _trial_already_paid(uid):
                 continue
-            profile = _trial_profile(uid)
-            email = get_user_email(uid)
-            name = profile.get("display_name") or profile.get("username") or "صديقنا العزيز"
+            name, email = _trial_recipient(uid)
             end = _trial_time(trial.get("expires_at"))
-            deadline = end.astimezone(_CAIRO_TZ).strftime("%d/%m/%Y %H:%M") if end else ""
-            if _dispatch_trial_email(trial, "trial_expiring", email,
-                "تجربة EGX BOTS قربت تنتهي — اختار باقتك وقت ما يناسبك",
-                f"أهلاً {_html.escape(str(name))}", [
-                    f"تجربتك المجانية في Pro تنتهي في <strong>{deadline} بتوقيت القاهرة</strong>.",
-                    "لو الأدوات ناسبت احتياجك، تقدر تستعرض باقة الشات أو تليجرام VIP أو الباقة الشاملة وتختار المناسب. الأسعار والحدود موضحة قبل الدفع عبر EasyKash.",
-                    "محفظتك وقائمة مراقبتك تفضل محفوظة بعد انتهاء التجربة، والأدوات المجانية تظل متاحة. مفيش تجديد مدفوع تلقائي للتجربة.",
-                    "أدوات تحليلية للبحث والتعليم؛ ليست توصيات شخصية أو ضماناً للعوائد.",
-                ], "استعرض الباقات المتاحة لحسابك", f"{APP_URL}/pricing?plan=pro&from=trial_expiring"):
+            if end is None or not email:
+                continue
+            deadline = end.astimezone(_CAIRO_TZ).strftime("%d/%m/%Y %H:%M")
+            campaign = "trial_expiring"
+            used_chat = _trial_used_chat(trial)
+            intro = f"تجربتك المجانية في Pro تنتهي في <strong>{deadline} بتوقيت القاهرة</strong>."
+            renewal = "التجربة بتنتهي تلقائيًا، ومفيش خصم أو تجديد مدفوع من غير اختيارك."
+            if used_chat is False:
+                subject = "قبل نهاية تجربتك، جرّب تحليل سهم في ARTORO"
+                paragraphs = [intro, "جهّزنا لك مسودة سؤال عن الدعم والمقاومة. اكتب اسم السهم أو رمزه وراجع السؤال قبل الإرسال.", renewal]
+                cta, target = "افتح مسودة تحليل السهم", _trial_chat_url(campaign)
+                pricing_url = _trial_monthly_url(campaign)
+            else:
+                subject = "تجربة EGX BOTS قربت تنتهي — شوف الباقات الشهرية"
+                paragraphs = [intro, "لو عايز تكمّل استخدام ARTORO وتحليل الصور ومتابعة محفظتك، شوف باقة الشات الشهرية. الباقة الشاملة بتضيف تليجرام VIP. السعر ظاهر قبل الدفع عبر EasyKash.", renewal]
+                cta, target = "شوف باقة الشات الشهرية", _trial_monthly_url(campaign, "chat_only")
+                pricing_url = None
+            if _dispatch_trial_email(trial, campaign, email, subject, f"أهلاً {name}",
+                                     paragraphs, cta, target, pricing_url):
                 sent += 1
         except Exception as exc:
             print(f"[TRIAL-LIFECYCLE] Expiring reminder skipped: {type(exc).__name__}")
@@ -1121,159 +1162,78 @@ def process_trial_welcome() -> int:
     for trial in result.data or []:
         try:
             uid = trial.get("user_id")
-            if not uid or _trial_already_paid(uid) or _trial_used_chat(trial):
+            if not uid or _trial_already_paid(uid) or _trial_used_chat(trial) is not False:
                 continue
             name, email = _trial_recipient(uid)
             if _dispatch_trial_email(trial, "trial_welcome", email,
                 "تجربة EGX BOTS بدأت — جرّب أول تحليل على سهم تختاره",
-                f"أهلاً {_html.escape(str(name))}", [
+                f"أهلاً {name}", [
                     "تجربة Pro المجانية لمدة 3 أيام بدأت على حسابك. ابدأ بخطوة واحدة: افتح ARTORO واختار سهماً تحب تفهمه.",
-                    "مثال لسؤال تراجعه وترسله بنفسك: <strong>اشرح لي تحليل سهم أختاره، وتاريخ البيانات ومعنى الدعم والمقاومة والمخاطر.</strong>",
+                    "زر الرسالة بيفتح مسودة عن الدعم والمقاومة. بدّل اسم السهم، راجع السؤال واضغط إرسال لما تكون جاهز.",
                     "ربط تليجرام اختياري. تقدر تستخدم أدوات الموقع والتطبيق على نفس حسابك.",
-                ], "افتح ARTORO واختار سؤالك", f"{APP_URL}/chat?from=trial_welcome"):
+                ], "افتح مسودة تحليل سهم", _trial_chat_url("trial_welcome")):
                 sent += 1
         except Exception as exc:
             print(f"[TRIAL-LIFECYCLE] First-question reminder skipped: {type(exc).__name__}")
     return sent
 
 
-def process_trial_day1() -> int:
-    """Day-1 nudge for trials that are still running and not converted yet."""
-    if not supabase or not in_cairo_send_window():
+def _process_mid_trial_email(campaign: str, min_age_hours: int, max_age_hours: int,
+                             used_chat: bool, subject: str, paragraphs: List[str],
+                             cta: str, target: str) -> int:
+    now = datetime.now(timezone.utc)
+    if not supabase or not in_cairo_send_window(now):
+        return 0
+    try:
+        result = (supabase.table("subscription_trials").select("user_id,started_at,expires_at")
+                  .gt("started_at", (now - timedelta(hours=max_age_hours)).isoformat())
+                  .lte("started_at", (now - timedelta(hours=min_age_hours)).isoformat())
+                  .gt("expires_at", (now + timedelta(hours=24)).isoformat())
+                  .order("started_at").limit(20).execute())
+    except Exception as exc:
+        print(f"[TRIAL-LIFECYCLE] {campaign} lookup skipped: {type(exc).__name__}")
         return 0
 
-    sent_count = 0
-    now = datetime.now(timezone.utc)
-    window_start = (now - timedelta(hours=48)).isoformat()
-    window_end = (now - timedelta(hours=20)).isoformat()
-
-    try:
-        res = (
-            supabase.table("subscription_trials")
-            .select("user_id, started_at, expires_at")
-            .gte("started_at", window_start)
-            .lte("started_at", window_end)
-            .gte("expires_at", now.isoformat())
-            .limit(20)
-            .execute()
-        )
-        trials = res.data or []
-
-        for trial in trials:
-            try:
-                uid = trial.get("user_id")
-                if not uid:
-                    continue
-                if _trial_already_paid(uid):
-                    continue
-                if has_recent_message(uid, "trial_day1", 30):
-                    continue
-
-                display_name, user_email = _trial_recipient(uid)
-                if not user_email or "@" not in user_email:
-                    continue
-                if is_user_unsubscribed(uid, user_email):
-                    continue
-
-                subject = "3 أسئلة تحليلية تفتح لك قيمة EGX BOTS قبل نهاية تجربتك"
-                greeting = f"كيف حالك {display_name}؟"
-                paragraphs = [
-                    "فاضل أقل من يومين على نهاية تجربتك، وأفضل استغلال ليها هو أسئلة تحليلية مباشرة على أسهمك.",
-                    "<strong>جرّب واحداً من هذه الأسئلة الآن:</strong><br>• «اعرض لي أبرز 3 أسهم عليها إشارة فنية إيجابية اليوم»<br>• «حلّل سهماً في محفظتي وحدّد مناطق الدعم والمقاومة»<br>• «إيه أقوى القطاعات سيولة هذا الأسبوع؟»",
-                    "كل إجابة بتوصلك بمؤشرات فنية رقمية واضحة، مع متابعة تنبيهاتك الفنية ومحفظتك من مكان واحد.",
-                ]
-                message_id = str(uuid.uuid4())
-                html = _build_email_html(
-                    subject, greeting, paragraphs,
-                    "افتح الشات دلوقتي",
-                    f"{APP_URL}/?chat=open&from=trial_day1",
-                    uid, user_email, "trial_day1", message_id,
-                )
-                send_info: dict = {}
-                if send_resend_email(user_email, subject, html, send_info):
-                    record_marketing_message(uid, user_email, "trial_day1", {"expires_at": trial.get("expires_at")}, message_id, send_info.get("provider_message_id"))
-                    sent_count += 1
-            except Exception as trial_err:
-                print(f"[MARKETING] Error sending trial day1 for {trial.get('user_id')}: {trial_err}")
+    sent = 0
+    for trial in result.data or []:
+        try:
+            uid = trial.get("user_id")
+            if not uid or _trial_already_paid(uid) or _trial_used_chat(trial) is not used_chat:
                 continue
-    except Exception as e:
-        print(f"[MARKETING] Error in process_trial_day1: {e}")
+            name, email = _trial_recipient(uid)
+            if _dispatch_trial_email(trial, campaign, email, subject, f"أهلاً {name}", paragraphs, cta, target):
+                sent += 1
+        except Exception as exc:
+            print(f"[TRIAL-LIFECYCLE] {campaign} email skipped: {type(exc).__name__}")
+    return sent
 
-    return sent_count
+
+def process_trial_day1() -> int:
+    """Offer an editable first question while a trial still has time to run."""
+    campaign = "trial_day1"
+    return _process_mid_trial_email(
+        campaign, 20, 36, False,
+        "جرّب قراءة سهم من اختيارك قبل نهاية التجربة",
+        ["اختار سهم بتتابعه واطلب من ARTORO يشرح أحدث قراءة فنية متاحة وأقرب دعم ومقاومة.",
+         "في المسودة الجاهزة، بدّل اسم السهم وراجع السؤال قبل ما تبعته."],
+        "افتح مسودة تحليل سهم", _trial_chat_url(campaign),
+    )
 
 
 def process_trial_day2() -> int:
-    """Day-2 analytical case study & split-tier summary for trials nearing their final day."""
-    if not supabase or not in_cairo_send_window():
-        return 0
+    """Point trial users who have asked a question to the portfolio workspace."""
+    campaign = "trial_day2"
+    return _process_mid_trial_email(
+        campaign, 36, 48, True,
+        "جرّب متابعة محفظتك خلال تجربة EGX BOTS",
+        ["من صفحة المحفظة تقدر تتابع توزيع الأوزان بين الأسهم اللي سجلتها.",
+         "لو محفظتك لسه فاضية، ابدأ بإضافة عملية سابقة من حسابك وشوف أثرها على توزيع المحفظة."],
+        "افتح صفحة محفظتك", f"/profile?from={campaign}#portfolio",
+    )
 
-    sent_count = 0
-    now = datetime.now(timezone.utc)
-    window_start = (now - timedelta(hours=60)).isoformat()
-    window_end = (now - timedelta(hours=36)).isoformat()
-
-    try:
-        res = (
-            supabase.table("subscription_trials")
-            .select("user_id, started_at, expires_at")
-            .gte("started_at", window_start)
-            .lte("started_at", window_end)
-            .gte("expires_at", now.isoformat())
-            .limit(20)
-            .execute()
-        )
-        trials = res.data or []
-
-        for trial in trials:
-            try:
-                uid = trial.get("user_id")
-                if not uid:
-                    continue
-                if _trial_already_paid(uid):
-                    continue
-                if has_recent_message(uid, "trial_day2", 30):
-                    continue
-
-                display_name, user_email = _trial_recipient(uid)
-                if not user_email or "@" not in user_email:
-                    continue
-                if is_user_unsubscribed(uid, user_email):
-                    continue
-
-                pro_price, founder_tier, lock_deadline = _resolve_user_pro_offer(uid)
-
-                subject = "📊 كيف يلتقط رادار السيولة الاختراقات الفنية ومصائد السوق مبكراً؟ | EGX BOTS"
-                greeting = f"أهلاً {display_name} 🎯"
-                paragraphs = [
-                    "تجربتك في <strong>EGX BOTS Pro</strong> قربت على الانتهاء (أقل من 24 ساعة متبقية)، وحبينا نوضح لك عملياً كيف تعمل أدوات التحليل الفني في المنصة.",
-                    "<strong>كيف يعمل نظام الرصد الكمي والفني؟</strong><br>"
-                    "1️⃣ <strong>رادار السيولة الذكية:</strong> يرصد تدفقات السيولة غير الاعتيادية والاختراقات السعرية اللحظية بالبورصة المصرية والسعودية.<br>"
-                    "2️⃣ <strong>كاشف المصائد والقمم:</strong> يميّز رقمياً بين نماذج الارتداد التجميعي (Spring) ومصائد القمم (Upthrust) مع تحديد مستويات المراقبة.<br>"
-                    "3️⃣ <strong>مساعد التحليل الفني ARTORO:</strong> يقرأ الشارت وصور المحافظ (Vision AI) ويحسب القيمة العادلة والتوافق الشرعي لأي سهم.",
-                    _build_tiers_summary_html(pro_price, founder_tier, lock_deadline),
-                ]
-                message_id = str(uuid.uuid4())
-                html = _build_email_html(
-                    subject, greeting, paragraphs,
-                    "استعراض الباقات والاشتراك الآن",
-                    f"{APP_URL}/pricing",
-                    uid, user_email, "trial_day2", message_id,
-                )
-                send_info: dict = {}
-                if send_resend_email(user_email, subject, html, send_info):
-                    record_marketing_message(uid, user_email, "trial_day2", {"expires_at": trial.get("expires_at")}, message_id, send_info.get("provider_message_id"))
-                    sent_count += 1
-            except Exception as trial_err:
-                print(f"[MARKETING] Error sending trial day2 for {trial.get('user_id')}: {trial_err}")
-                continue
-    except Exception as e:
-        print(f"[MARKETING] Error in process_trial_day2: {e}")
-
-    return sent_count
 
 def process_signup_telegram_nudge() -> int:
-    """Send an automated reminder email ~30 minutes after signup to new users
-    who have not yet linked Telegram or activated their free 3-day Pro trial."""
+    """Invite recent unlinked signups without a past trial to the web trial."""
     if not supabase:
         return 0
 
@@ -1298,7 +1258,6 @@ def process_signup_telegram_nudge() -> int:
             return 0
 
         daily_sent = get_daily_sent_count()
-
         for profile in candidates:
             if daily_sent + sent_count >= MARKETING_DAILY_EMAIL_CAP:
                 break
@@ -1337,51 +1296,19 @@ def process_signup_telegram_nudge() -> int:
                 user_email = get_user_email(uid)
                 if not user_email or "@" not in user_email:
                     continue
-                if is_user_unsubscribed(uid, user_email):
-                    continue
-
                 display_name = profile.get("display_name") or profile.get("username") or "صديقنا العزيز"
-                bot_url = f"https://t.me/egxbots_bot?start={uid}"
-                start_code = f"/start {uid}"
-
-                subject = "🎁 خطوة واحدة (5 ثوانٍ) لتفعيل 3 أيام Pro مجاناً في EGX BOTS"
-                greeting = f"أهلاً {display_name} 👋"
+                campaign = "signup_tg_trial_nudge"
+                subject = "ابدأ تجربة EGX BOTS لمدة 3 أيام من الموقع"
                 paragraphs = [
-                    "مرحباً بك في <strong>EGX BOTS</strong>! لاحظنا أنك أنشأت حسابك بنجاح، لكنك لم تربط حسابك ببوت تليجرام لتفعيل <strong>تجربتك المجانية لمدة 3 أيام كاملة (بدون بطاقة بنكية)</strong>.",
-                    "<strong>كيف تفعّل تجربتك خلال 5 ثوانٍ؟</strong><br>"
-                    "1️⃣ اضغط على الزر بالأسفل لفتح بوت <strong>@egxbots_bot</strong> على تليجرام.<br>"
-                    "2️⃣ اضغط <strong>Start / ابدأ</strong> داخل المحادثة — وسيتم ربط حسابك وتفعيل <strong>3 أيام Pro مجاناً</strong> تلقائياً خلال ثانية!<br>"
-                    "3️⃣ استمتع بمساعد التحليل الفني <strong>ARTORO AI</strong>، رادار السيولة، وتنبيهات قناة VIP.",
-                    f"💬 <strong>معلومة سريعة:</strong> لديك الآن <strong>10 أسئلة تحليلية مجانية فورية</strong> داخل <a href='{APP_URL}/chat' style='color:#2563eb;font-weight:bold;'>الشات الذكي بالموقع</a> يمكنك تجربتها فوراً حتى قبل ربط تليجرام — وعند ربط تليجرام تنفتح لك تجربة الـ 3 أيام الكاملة.",
-                    f"<div style='background:#f9fafb;border:1px dashed #9ca3af;border-radius:8px;padding:12px;margin-top:8px;'>"
-                    f"<div style='font-size:12px;color:#4b5563;margin-bottom:6px;'>💡 إذا لم يفتح الرابط مباشرة، افتح تليجرام وابحث عن <strong>@egxbots_bot</strong> وأرسل له هذا الكود:</div>"
-                    f"<div dir='ltr' style='font-family:monospace;font-size:13px;background:#111827;color:#93c5fd;padding:8px 10px;border-radius:6px;text-align:left;word-break:break-all;'>{start_code}</div>"
-                    f"</div>",
-                    "<span style='font-size:12px;color:#6b7280;'>ملاحظة: EGX BOTS أداة تحليلية برمجية للأبحاث الشخصية والتعليمية فقط ولا تُقدّم نصيحة استثمارية.</span>",
+                    "لو عندك سهم بتتابعه، جرّب تسأل ARTORO عن أحدث قراءة فنية، وتاريخ البيانات، وأقرب دعم ومقاومة.",
+                    "افتح صفحة الباقات وسجّل الدخول بحسابك. لو حسابك مؤهل، اختار <strong>جرّب Pro مجانًا 3 أيام</strong>.",
+                    "ربط تليجرام اختياري. التجربة من غير بطاقة ومن غير تجديد مدفوع تلقائي.",
                 ]
-
-                message_id = str(uuid.uuid4())
-                html = _build_email_html(
-                    subject,
-                    greeting,
-                    paragraphs,
-                    "اربط تليجرام وفعّل 3 أيام مجاناً ⚡",
-                    bot_url,
-                    uid,
-                    user_email,
-                    "signup_tg_trial_nudge",
-                    message_id,
-                )
-                send_info: dict = {}
-                if send_resend_email(user_email, subject, html, send_info):
-                    record_marketing_message(
-                        uid,
-                        user_email,
-                        "signup_tg_trial_nudge",
-                        {"created_at": profile.get("created_at")},
-                        message_id,
-                        send_info.get("provider_message_id"),
-                    )
+                if _dispatch_trial_journey_email(
+                    uid, campaign, "signup", user_email, subject, f"أهلاً {display_name}", paragraphs,
+                    "افتح صفحة تفعيل التجربة", _trial_monthly_url(campaign),
+                    {"created_at": profile.get("created_at")},
+                ):
                     sent_count += 1
             except Exception as item_err:
                 print(f"[MARKETING] Error sending signup_tg_trial_nudge for {profile.get('id')}: {item_err}")

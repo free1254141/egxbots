@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useLayoutEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
@@ -11,9 +11,18 @@ import { hfPublicFetch } from "@/lib/hf-browser-client";
 import {
   prepareTrialAutostart,
   clearTrialAutostart,
-  TRIAL_AUTOSTART_EVENT,
   triggerTrialSuccessModal,
 } from "@/lib/trial-onboarding";
+import {
+  isTrialRetailPlan,
+  trackTrialJourney,
+  trialJourney,
+  trialPlanSuggestion,
+  trialUsageNote,
+  type TrialJourneySnapshot,
+  type TrialRetailPlan,
+} from "@/lib/trial-journey";
+import TrialPricingGuide, { trialRetailPlanName } from "./TrialPricingGuide";
 import {
   Loader2,
   Rocket,
@@ -68,6 +77,7 @@ import { getTrialDeviceFingerprint, notifyTrialActivationError } from "@/lib/dev
 export { broadcastEntitlements };
 
 type Step = "plans" | "payment" | "submitted";
+const PRICING_PLAN_IDS = new Set(["pro", "pro_6m", "pro_1y", "lifetime", "chat_only", "vip_only", "b2b_starter", "b2b_pro", "b2b_enterprise"]);
 
 /** Strip an accidentally repeated or pasted leading dial prefix from local phone digits. */
 function stripDialPrefix(digits: string, dialCode: string): string {
@@ -97,12 +107,17 @@ export default function PricingClient() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [localConfig, setLocalConfig] = useState<any>(null);
+  const [configOwner, setConfigOwner] = useState<string | null>(null);
   const [localOrder, setLocalOrder] = useState<string | null>(null);
   const [customerMobile, setCustomerMobile] = useState("");
   const [selectedDialCode, setSelectedDialCode] = useState("+20");
   const userPickedDialCodeRef = useRef(false);
   const [dialDropdownOpen, setDialDropdownOpen] = useState(false);
   const [step, setStep] = useState<Step>("plans");
+  const paymentHeadingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (step === "payment") paymentHeadingRef.current?.focus({ preventScroll: true });
+  }, [step]);
   const [b2bTrialModal, setB2bTrialModal] = useState<{
     open: boolean;
     license: any;
@@ -168,34 +183,73 @@ export default function PricingClient() {
   const seenPromoStages = useRef(new Set<string>());
   const latestPromoRequest = useRef(0);
 
-  const [trialEligible, setTrialEligible] = useState(false);
   const [trialLoading, setTrialLoading] = useState(false);
-  const [trialExpiresAt, setTrialExpiresAt] = useState<string | null>(null);
+  const trialRequestRef = useRef<{ owner: string; controller: AbortController; prepared: boolean } | null>(null);
+  const [trialSnapshot, setTrialSnapshot] = useState<TrialJourneySnapshot | null>(null);
+  const [trialClock, setTrialClock] = useState(Date.now);
+  const [trialPlanPreference, setTrialPlanPreference] = useState<TrialRetailPlan | null>(null);
+  const [showTrialStartFirst, setShowTrialStartFirst] = useState(false);
+  const trackedTrialPricing = useRef(new Set<string>());
   const [pricingCategory, setPricingCategory] = useState<"retail" | "b2b">("retail");
   const [b2bAnnual, setB2bAnnual] = useState(false);
+  const currentTrial = trialSnapshot?.owner === user?.id ? trialSnapshot : null;
+  const trialEligible = !user || currentTrial?.plan.trial_eligible === true;
+  const journey = trialJourney(currentTrial?.plan ?? null, trialClock);
+  const conversionJourney = journey?.stage !== "active" ? journey : null;
+
+  useLayoutEffect(() => {
+    const owner = user?.id;
+    setTrialLoading(false);
+    return () => {
+      const request = trialRequestRef.current;
+      if (!request || request.owner !== owner) return;
+      trialRequestRef.current = null;
+      request.controller.abort();
+      if (request.prepared) clearTrialAutostart();
+    };
+  }, [user?.id]);
 
   const handleStartTrial = async () => {
     if (!user) {
-      router.push("/login?redirect=/pricing");
+      const current = new URLSearchParams(window.location.search);
+      const preserved = new URLSearchParams();
+      const plan = current.get("plan");
+      const months = current.get("months");
+      const from = current.get("from");
+      if (plan && PRICING_PLAN_IDS.has(plan)) preserved.set("plan", plan);
+      if (months && /^(?:[1-9]|1[0-2])$/.test(months)) preserved.set("months", months);
+      if (from && /^[a-z0-9_-]{1,48}$/i.test(from)) preserved.set("from", from);
+      const query = preserved.toString();
+      router.push(`/login?redirect=${encodeURIComponent(query ? `/pricing?${query}` : "/pricing")}`);
       return;
     }
+    if (trialRequestRef.current) return;
+    const request = { owner: user.id, controller: new AbortController(), prepared: false };
+    const { signal } = request.controller;
+    const isCurrent = () => trialRequestRef.current === request && !signal.aborted;
+    trialRequestRef.current = request;
     setTrialLoading(true);
     try {
-      const variant = prepareTrialAutostart();
       const device_fp = await getTrialDeviceFingerprint();
+      if (!isCurrent()) return;
+      const variant = prepareTrialAutostart();
+      request.prepared = true;
       const res = await fetch("/api/subscription/trial", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ variant, device_fp }),
+        signal,
       });
+      if (!isCurrent()) return;
       const data = await res.json();
+      if (!isCurrent()) return;
       if (res.ok && data?.success) {
-        invalidateUserQuotaCache(user.id);
+        invalidateUserQuotaCache(request.owner);
         toast.success(isAr ? "تم تفعيل تجربة Pro المجانية لمدة 3 أيام بنجاح!" : "Pro 3-day trial activated successfully!");
         setIsPro(true);
         broadcastEntitlements(true);
-        setTrialEligible(false);
-        setTrialExpiresAt(data.expires_at || null);
+        setTrialClock(Date.now());
+        setTrialSnapshot({ owner: request.owner, plan: { is_trial: true, trial_expires_at: data.expires_at } });
         // Show celebratory success modal with VIP Telegram channel join link
         triggerTrialSuccessModal({
           invite_link: data.invite_link,
@@ -204,19 +258,25 @@ export default function PricingClient() {
         });
       } else {
         clearTrialAutostart();
-        notifyTrialActivationError(data, isAr, user?.id);
+        notifyTrialActivationError(data, isAr, request.owner);
       }
     } catch {
-      clearTrialAutostart();
-      toast.error(isAr ? "حدث خطأ في الاتصال" : "Network error");
+      if (isCurrent()) {
+        if (request.prepared) clearTrialAutostart();
+        toast.error(isAr ? "حدث خطأ في الاتصال" : "Network error");
+      }
     } finally {
-      setTrialLoading(false);
+      if (isCurrent()) {
+        trialRequestRef.current = null;
+        setTrialLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
+      setShowTrialStartFirst(params.get("from") === "signup_tg_trial_nudge");
       const modeParam = params.get("mode");
       if (modeParam === "b2b" || modeParam === "channels" || modeParam === "business") {
         setPricingCategory("b2b");
@@ -226,12 +286,15 @@ export default function PricingClient() {
         setSelectedMonths(monthsParam);
       }
       const planParam = params.get("plan");
-      if (planParam && ["pro", "pro_6m", "pro_1y", "lifetime", "chat_only", "vip_only", "b2b_starter", "b2b_pro", "b2b_enterprise"].includes(planParam)) {
+      if (planParam && PRICING_PLAN_IDS.has(planParam)) {
+        if (isTrialRetailPlan(planParam)) setTrialPlanPreference(planParam);
         if (planParam === "pro_6m") {
+          setTrialPlanPreference("pro");
           setSelectedPlan("pro");
           setSelectedMonths(6);
           setPricingCategory("retail");
         } else if (planParam === "pro_1y") {
+          setTrialPlanPreference("pro");
           setSelectedPlan("pro");
           setSelectedMonths(12);
           setPricingCategory("retail");
@@ -518,7 +581,10 @@ export default function PricingClient() {
       } catch {
         if (!cancelled) setLocalConfig(null);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setConfigOwner(user?.id ?? null);
+          setLoading(false);
+        }
       }
     };
     void loadConfig();
@@ -534,7 +600,6 @@ export default function PricingClient() {
 
   useEffect(() => {
     if (!user?.id) {
-      setTrialEligible(true);
       setIsPro(false);
       setActivePlanId(null);
       setSubscriptionEnd(null);
@@ -555,12 +620,8 @@ export default function PricingClient() {
         setIsPro(proActive);
         setActivePlanId(paidPlanId || null);
         setSubscriptionEnd(data?.plan?.current_period_end || null);
-        if (data?.plan?.trial_eligible) {
-          setTrialEligible(true);
-        } else {
-          setTrialEligible(false);
-          if (data?.plan?.trial_expires_at) setTrialExpiresAt(data.plan.trial_expires_at);
-        }
+        setTrialClock(Date.now());
+        setTrialSnapshot({ owner: user.id, plan: data.plan, quota: data.quota });
         if (proActive && lastKnownPro === false) {
           broadcastEntitlements(true, data?.plan?.has_chat_pro ?? data?.plan?.id !== "vip_only");
         }
@@ -579,19 +640,44 @@ export default function PricingClient() {
       void refreshPlan(true);
     };
     setIsPro(false);
+    setActivePlanId(null);
+    setSubscriptionEnd(null);
     void refreshPlan(orderStatus === "approved");
     const onFocus = () => refreshIfStaleOnReturn();
     const onVisible = () => {
       if (document.visibilityState === "visible") refreshIfStaleOnReturn();
     };
+    const onEntitlements = () => { void refreshPlan(); };
     window.addEventListener("focus", onFocus);
+    window.addEventListener("egx:entitlements-updated", onEntitlements);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       active = false;
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("egx:entitlements-updated", onEntitlements);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [user?.id, orderStatus]);
+
+  useEffect(() => {
+    if (!journey || journey.stage === "expired") return;
+    const nextChange = journey.expiresAt - (journey.stage === "active" ? 86_400_000 : 0);
+    const timer = window.setTimeout(() => setTrialClock(Date.now()), Math.max(1, nextChange - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [journey?.expiresAt, journey?.stage]);
+
+  useEffect(() => {
+    if (!user?.id || configOwner !== user.id || !conversionJourney || step !== "plans" || pricingCategory !== "retail" || loading || !localConfig?.enabled) return;
+    const { stage, expiresAt } = conversionJourney;
+    const key = `egxbots_trial_pricing:${user.id}:${expiresAt}:${stage}`;
+    if (trackedTrialPricing.current.has(key)) return;
+    trackedTrialPricing.current.add(key);
+    try {
+      if (sessionStorage.getItem(key) === "1") return;
+      sessionStorage.setItem(key, "1");
+    } catch {}
+    trackTrialJourney("pricing_view", "/pricing", { stage, market });
+  }, [user?.id, configOwner, conversionJourney?.expiresAt, conversionJourney?.stage, step, pricingCategory, loading, localConfig?.enabled, market]);
 
   const copyOrderId = () => {
     if (!localOrder) return;
@@ -634,6 +720,9 @@ export default function PricingClient() {
   // switching views so the browser cannot clamp the old scroll position to
   // the bottom of the shorter payment page.
   const openPaymentStep = (planId: string) => {
+    if (conversionJourney && isTrialRetailPlan(planId)) {
+      trackTrialJourney("checkout_review", "/pricing", { stage: conversionJourney.stage, market, plan: planId, duration_months: selectedMonths });
+    }
     setSelectedPlan(planId);
     setOrderDurationDays(null);
     window.scrollTo({ top: 0, behavior: "auto" });
@@ -747,6 +836,9 @@ export default function PricingClient() {
     const includeSliderDuration = DURATION_SLIDER_PLANS.has(resolvedPlanId) || isB2bPlan;
     const resolvedMonths =
       planId === "pro_6m" ? 6 : planId === "pro_1y" ? 12 : isB2bPlan ? (b2bAnnual ? 12 : 1) : selectedMonths;
+    if (conversionJourney && isTrialRetailPlan(resolvedPlanId)) {
+      trackTrialJourney("easykash_continue", "/pricing", { stage: conversionJourney.stage, market, plan: resolvedPlanId, duration_months: resolvedMonths });
+    }
     try {
       const res = await fetch("/api/payment/easykash/create", {
         method: "POST",
@@ -813,7 +905,7 @@ export default function PricingClient() {
     }
   }, [user?.id]);
 
-  if (loading) {
+  if (loading || configOwner !== (user?.id ?? null)) {
     return (
       <div className="min-h-[60vh] flex flex-col items-center justify-center py-12 px-4 text-center space-y-4">
         <h1 className="text-2xl sm:text-4xl font-black text-zinc-950 dark:text-white tracking-tight">
@@ -1090,6 +1182,17 @@ export default function PricingClient() {
   const isFullProActive = activePlanId === "pro" || activePlanId === "pro_renewal" || activePlanId === "pro_6m" || activePlanId === "pro_1y";
   const isChatOnlyActive = activePlanId === "chat_only";
   const isVipOnlyActive = activePlanId === "vip_only";
+  const trialChoices: TrialRetailPlan[] = isGccChatOnly ? ["chat_only", "pro"] : ["chat_only", "vip_only", "pro"];
+  const preferredTrialPlan = trialPlanPreference && trialChoices.includes(trialPlanPreference)
+    ? trialPlanPreference
+    : currentTrial ? trialPlanSuggestion(currentTrial, market) : "pro";
+  const retailPrices = { chat_only: chatDurationPricing.totalEgp, vip_only: vipDurationPricing.totalEgp, pro: proDurationPricing.totalEgp };
+  const trialQuotes = [preferredTrialPlan, ...trialChoices.filter(id => id !== preferredTrialPlan)]
+    .filter((id) => Array.isArray(localConfig.plans) && localConfig.plans.some(
+      (plan: { id: string; amount_egp?: number }) => plan.id === id && Number.isFinite(Number(plan.amount_egp)) && Number(plan.amount_egp) > 0,
+    ))
+    .map(id => ({ id, price: `${computeCheckoutPricing(retailPrices[id], appliedPromo?.discount_percent || 0, market).finalDisplay.toLocaleString(isAr ? "ar-EG" : "en-GB")} ${isAr ? currencyLabel : currencyCode}` }));
+  const showTrialGuide = Boolean(currentTrial && conversionJourney && pricingCategory === "retail" && selectedPlan !== "lifetime" && trialQuotes.length);
 
   const normalizedSelectedPlanId =
     selectedPlan === "pro_6m" || selectedPlan === "pro_1y" ? "pro" : selectedPlan;
@@ -1610,9 +1713,15 @@ export default function PricingClient() {
                 <span className="inline-block border-2 border-black bg-amber-300 px-2 py-0.5 text-[10px] font-black uppercase tracking-widest text-black">
                   SECURE CHECKOUT · EASYKASH
                 </span>
-                <h1 className="text-xl sm:text-2xl font-black text-zinc-950 dark:text-white">
+                <h1 ref={paymentHeadingRef} tabIndex={-1} className="text-xl sm:text-2xl font-black text-zinc-950 dark:text-white">
                   {isAr ? "إتمام وتأكيد الاشتراك" : "Complete Your Subscription"}
                 </h1>
+                {conversionJourney && isTrialRetailPlan(normalizedSelectedPlanId) && (
+                  <p className="mt-1 text-sm font-bold text-zinc-700 dark:text-zinc-300">
+                    {trialRetailPlanName(normalizedSelectedPlanId, isAr)} · {formatDurationLabel(selectedMonths, isAr)} · {proDisplayAmount.toLocaleString(isAr ? "ar-EG" : "en-GB")} {isAr ? currencyLabel : currencyCode}
+                    {isGulfPricing && ` (${easyKashChargeEgp.toLocaleString()} ${isAr ? "ج.م عبر EasyKash" : "EGP via EasyKash"})`}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -2158,6 +2267,28 @@ export default function PricingClient() {
     );
   }
 
+  const trialStartCallout = trialEligible && !isPro && pricingCategory === "retail" && (
+    <div className="rounded-xl border-2 border-emerald-600/50 bg-emerald-50 p-4 dark:bg-emerald-950/40 sm:flex sm:items-center sm:justify-between sm:gap-4">
+      <div>
+        <h2 className="text-lg font-black text-zinc-950 dark:text-white">
+          {isAr ? "جرّب Pro مجانًا لمدة 3 أيام" : "Try Pro Free for 3 Days"}
+        </h2>
+        <p className="mt-1 text-sm text-zinc-700 dark:text-zinc-300">
+          {isAr ? "شات ARTORO وتحليل الصور وأدوات المحفظة. التجربة لا تحتاج بطاقة بنكية." : "Try ARTORO Chat, image analysis, and portfolio tools. No card required."}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={handleStartTrial}
+        disabled={trialLoading}
+        className="mt-3 inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-black text-black hover:bg-emerald-400 disabled:opacity-50 sm:mt-0 sm:w-auto"
+      >
+        {trialLoading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+        {isAr ? "ابدأ التجربة المجانية" : "Start 3-Day Free Trial"}
+      </button>
+    </div>
+  );
+
   // ── STEP 1: PLANS COMPARISON GRID (DEFAULT) ────────────────────────────────
   return (
     <div className="min-h-[75vh] py-10 sm:py-14 px-4 relative overflow-x-clip" dir={isAr ? "rtl" : "ltr"}>
@@ -2195,7 +2326,23 @@ export default function PricingClient() {
           </p>
         </div>
 
-        {pricingCategory === "retail" && !isGulfPricing && (
+        {showTrialStartFirst && trialStartCallout}
+
+        {showTrialGuide && currentTrial && conversionJourney && (
+          <TrialPricingGuide
+            isAr={isAr}
+            expired={conversionJourney.stage === "expired"}
+            expiresAt={conversionJourney.expiresAt}
+            usageNote={trialUsageNote(currentTrial, isAr)}
+            preferredPlan={preferredTrialPlan}
+            plans={trialQuotes}
+            months={selectedMonths}
+            promoChecking={promoChecking}
+            onReview={openPaymentStep}
+          />
+        )}
+
+        {pricingCategory === "retail" && !isGulfPricing && !showTrialGuide && (
           <section aria-labelledby="pricing-quick-compare-title" className="space-y-2.5 rounded-xl border-2 border-zinc-300 bg-white px-3 py-3 text-zinc-950 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white sm:px-5">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2 id="pricing-quick-compare-title" className="text-sm font-black">
@@ -2210,9 +2357,9 @@ export default function PricingClient() {
             </p>
             <ul className="grid gap-1.5 sm:grid-cols-3">
               {[
-                { id: "chat_only", name: "ARTORO Chat", note: isAr ? "الشات والتحليل" : "Chat and analysis", total: chatDurationPricing.totalEgp },
-                { id: "vip_only", name: "VIP Telegram", note: isAr ? "التنبيهات والإشارات الفورية" : "Instant signals and alerts", total: vipDurationPricing.totalEgp },
-                { id: "pro", name: isAr ? "Pro الشاملة" : "Pro Bundle", note: isAr ? "الشات وVIP مع بعض" : "Chat and VIP together", total: proDurationPricing.totalEgp },
+                { id: "chat_only", name: "ARTORO Chat", note: isAr ? "الشات والتحليل" : "Chat and analysis", total: retailPrices.chat_only },
+                { id: "vip_only", name: "VIP Telegram", note: isAr ? "التنبيهات والإشارات الفورية" : "Instant signals and alerts", total: retailPrices.vip_only },
+                { id: "pro", name: isAr ? "Pro الشاملة" : "Pro Bundle", note: isAr ? "الشات وVIP مع بعض" : "Chat and VIP together", total: retailPrices.pro },
               ].map(({ id, name, note, total }) => {
                 const configured = Array.isArray(localConfig.plans) && localConfig.plans.some(
                   (plan: { id: string; amount_egp?: number }) =>
@@ -2235,9 +2382,11 @@ export default function PricingClient() {
           </section>
         )}
 
-        {isPro && (
+        {isPro && journey?.stage !== "expired" && (
           <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-5 py-3.5 text-center text-sm font-bold text-emerald-800 dark:text-emerald-200 shadow-sm" role="status">
-            {isAr ? "اشتراك Pro نشط على حسابك الآن" : "Your Pro subscription is active"}
+            {journey
+              ? (isAr ? "تجربة Pro نشطة على حسابك الآن" : "Your Pro trial is active")
+              : (isAr ? "اشتراك Pro نشط على حسابك الآن" : "Your Pro subscription is active")}
             {subscriptionEnd && ` · ${isAr ? "ساري حتى" : "Valid until"} ${new Intl.DateTimeFormat("en-GB", { year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(subscriptionEnd))}`}
           </div>
         )}
@@ -2302,42 +2451,7 @@ export default function PricingClient() {
 
         {pricingCategory === "retail" ? (
           <>
-            {/* ── 3-DAY PRO FREE TRIAL HERO BANNER ── */}
-            {trialEligible && !isPro && (
-              <div className="relative overflow-hidden rounded-2xl border-2 border-emerald-500/80 bg-gradient-to-r from-emerald-500/15 via-teal-500/10 to-emerald-500/5 dark:from-emerald-950/50 dark:via-zinc-900 dark:to-teal-950/30 p-5 sm:p-6 shadow-xl shadow-emerald-500/10 flex flex-col md:flex-row items-center justify-between gap-4">
-                <div className="space-y-1.5 text-center md:text-start">
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500 text-black text-[10px] font-black uppercase">
-                    <Sparkles className="w-3 h-3 fill-black" />
-                    <span>{isAr ? "فرصة للمستخدمين الجدد · بدون أي بطاقة بنكية" : "Special Offer · Zero Card Required"}</span>
-                  </div>
-                  <h2 className="text-xl sm:text-2xl font-black text-zinc-950 dark:text-white">
-                    {isAr ? `🎁 جرّب منصة ${brandName} PRO بالكامل مجاناً لمدة 3 أيام` : `🎁 Try ${brandName} PRO Free for 3 Full Days`}
-                  </h2>
-                  <p className="text-xs sm:text-sm font-semibold text-zinc-700 dark:text-zinc-300 max-w-2xl leading-relaxed">
-                    {isGccChatOnly
-                      ? (isAr
-                          ? "افتح شات الذكاء الاصطناعي ARTORO وتحليل صور المحفظة والشارت (Vision AI) ومؤشرات أسهم الإمارات وقطر والذهب والفضة لمدة 3 أيام كاملة."
-                          : "Unlock ARTORO AI Chat, Vision AI chart analysis, and daily indicators for UAE, Qatar, Gold & Silver for 3 days.")
-                      : (isAr
-                          ? "افتح مؤشرات الخوارزميات التحليلية، ورادار التجميع الذكي، وتنبيهات الإسكانر الفورية على تليجرام، وشات الذكاء الاصطناعي بدون أي قيود لمدة 3 أيام كاملة."
-                          : "Unlock quantitative analytical indicators, smart money accumulation scans, live Telegram alerts, and AI chart analysis for 3 days.")}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleStartTrial}
-                  disabled={trialLoading}
-                  className="shrink-0 w-full md:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-black font-black text-xs sm:text-sm uppercase tracking-wider shadow-lg shadow-emerald-500/30 hover:-translate-y-0.5 active:translate-y-0 transition-transform cursor-pointer disabled:opacity-50"
-                >
-                  {trialLoading ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-4 h-4 fill-black" />
-                  )}
-                  <span>{isAr ? "ابدأ التجربة المجانية 3 أيام الآن ⚡" : "Start 3-Day Free Trial Now ⚡"}</span>
-                </button>
-              </div>
-            )}
+            {!showTrialStartFirst && trialStartCallout}
 
             {/* ── GRANDFATHERED FOUNDERS 50 / 100 EGP FULL-BUNDLE PROTECTION BANNER ── */}
             {(isGrandfathered || isGrandfathered100) && (

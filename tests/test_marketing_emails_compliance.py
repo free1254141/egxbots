@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -59,7 +61,13 @@ class _FakeTableQuery:
     def gte(self, *_args, **_kwargs):
         return self
 
+    def gt(self, *_args, **_kwargs):
+        return self
+
     def lte(self, *_args, **_kwargs):
+        return self
+
+    def lt(self, *_args, **_kwargs):
         return self
 
     def order(self, *_args, **_kwargs):
@@ -73,6 +81,9 @@ class _FakeTableQuery:
         return self
 
     def insert(self, _row):
+        return self
+
+    def update(self, _fields):
         return self
 
     def execute(self):
@@ -181,11 +192,10 @@ def test_abandoned_checkout_tailored_and_skips_active_split_tiers():
     _assert_clean_copy(pro_subj + pro_html)
 
 
-def test_trial_lifecycle_emails_are_fra_compliant_and_split_aware():
-    fake_db = _FakeMarketingDB(
-        trials=[{"user_id": "u-trial", "started_at": "2026-11-18T00:00:00Z", "expires_at": "2026-11-21T00:00:00Z"}],
-    )
+def test_trial_lifecycle_emails_use_verified_actions_for_each_stage():
+    fake_db = _FakeMarketingDB()
     sent = []
+    now = datetime(2026, 11, 21, 12, tzinfo=timezone.utc)
 
     def fake_send(email, subject, html, out=None):
         sent.append((subject, html))
@@ -193,23 +203,38 @@ def test_trial_lifecycle_emails_are_fra_compliant_and_split_aware():
 
     with (
         patch.object(ml, "supabase", fake_db),
-        patch.object(ml, "has_recent_message", return_value=False),
+        patch.object(ml, "RESEND_API_KEY", "test-only-resend-key"),
+        patch.object(ml, "datetime", wraps=datetime) as clock,
+        patch.object(ml, "get_daily_sent_count", return_value=0),
         patch.object(ml, "is_user_unsubscribed", return_value=False),
         patch.object(ml, "get_user_email", return_value="trial@example.com"),
-        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None, None)),
+        patch.object(ml, "_trial_used_chat") as used_chat,
         patch.object(ml, "send_resend_email", side_effect=fake_send),
-        patch.object(ml, "record_marketing_message"),
     ):
-        assert ml.process_trial_expiring() == 1
-        assert ml.process_trial_welcome() == 1
-        assert ml.process_trial_day1() == 1
-        assert ml.process_trial_day2() == 1
+        clock.now.return_value = now
+        for process, elapsed_hours, chatted in (
+            (ml.process_trial_welcome, 1, False),
+            (ml.process_trial_day1, 28, False),
+            (ml.process_trial_day2, 40, True),
+            (ml.process_trial_expiring, 60, False),
+            (ml.process_trial_expiring, 60, True),
+        ):
+            start = now - timedelta(hours=elapsed_hours)
+            fake_db.trials = [{"user_id": "u-trial", "started_at": start.isoformat(),
+                               "expires_at": (start + timedelta(days=3)).isoformat()}]
+            used_chat.return_value = chatted
+            assert process() == 1
+        assert ml.process_trial_day2() == 0
 
-    assert len(sent) == 4
-    expiring_subj, expiring_html = sent[0]
-    assert "100 ج.م" in expiring_subj and "150 ج.م" in expiring_subj
-    assert "750 ج.م" in expiring_html and "1,350 ج.م" in expiring_html
-    assert "EasyKash" in expiring_html
+    assert len(sent) == 5
+    welcome, day1, day2, unused, used = [unescape(html) for _, html in sent]
+    assert "to=%2Fchat%3Ffrom%3Dtrial_welcome%26prompt%3D" in welcome
+    assert "to=%2Fchat%3Ffrom%3Dtrial_day1%26prompt%3D" in day1
+    assert "to=%2Fprofile%3Ffrom%3Dtrial_day2%23portfolio" in day2
+    assert "to=%2Fchat%3Ffrom%3Dtrial_expiring%26prompt%3D" in unused
+    assert "c=trial_expiring%3Apricing" in unused
+    assert "to=%2Fpricing%3Fplan%3Dchat_only%26months%3D1%26from%3Dtrial_expiring" in used
+    assert "EasyKash" in used
     for subj, html in sent:
         _assert_clean_copy(subj + html)
 
@@ -382,6 +407,8 @@ def test_personalized_trial_expiring_fast_nudge_portfolio_teaser_and_winback():
 
     with (
         patch.object(ml, "supabase", fake_db),
+        patch.object(ml, "RESEND_API_KEY", "test-only-resend-key"),
+        patch.object(ml, "datetime", wraps=datetime) as clock,
         patch.object(ml, "has_recent_message", return_value=False),
         patch.object(ml, "is_user_unsubscribed", return_value=False),
         patch.object(ml, "get_daily_sent_count", return_value=5),
@@ -391,6 +418,7 @@ def test_personalized_trial_expiring_fast_nudge_portfolio_teaser_and_winback():
         patch.object(ml, "send_resend_email", side_effect=fake_send),
         patch.object(ml, "record_marketing_message"),
     ):
+        clock.now.return_value = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
         assert ml.process_trial_expiring() == 1
         assert ml.process_fast_checkout_nudge_15m() == 1
 
@@ -422,7 +450,8 @@ def test_personalized_trial_expiring_fast_nudge_portfolio_teaser_and_winback():
         assert ml.process_portfolio_risk_teaser(max_users=5) == 1
 
     assert len(sent_items) == 3
-    assert "NIPH" in sent_items[0][1] and "100 ج.م" in sent_items[0][1] and "150 ج.م" in sent_items[0][1]
+    assert "NIPH" not in sent_items[0][1]
+    assert "to=%2Fchat%3Ffrom%3Dtrial_expiring%26prompt%3D" in sent_items[0][2]
     assert "EasyKash" in sent_items[1][2] and "3D Secure" in sent_items[1][2]
     assert "NIPH" in sent_items[2][1] and "100.0%" in sent_items[2][2]
 

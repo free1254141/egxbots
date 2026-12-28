@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import ChatWidget from "../ChatWidget";
+import { openOnboardingChatDraft } from "@/lib/trial-onboarding";
 jest.mock("@/components/TrialJourneyCard", () => ({__esModule:true, default: () => null}));
 const sendMessage = jest.fn();
 let mockUser: {id:string;email:string} | null = {id:"user",email:"test@example.com"};
@@ -281,6 +282,23 @@ test("tutorial opens a market-specific question as an editable draft", () => {
     expect((screen.getByPlaceholderText("اسأل ARTORO...") as HTMLTextAreaElement).value).toBe("اشرح لي تحليل سهم COMI");
     expect(sendMessage).not.toHaveBeenCalled();
     window.history.replaceState({}, "", "/"); mockPathname = "/";
+});
+
+test("portfolio onboarding opens an editable draft with a route back and never sends it", () => {
+    const originalUser = mockUser;
+    sendMessage.mockClear();
+    const view = render(<ChatWidget />);
+    act(() => openOnboardingChatDraft({ prompt: "راجع مراكز محفظتي", returnToPortfolio: true }));
+    const composer = screen.getByPlaceholderText("اسأل ARTORO...") as HTMLTextAreaElement;
+    expect(composer.value).toBe("راجع مراكز محفظتي");
+    expect(screen.getByRole("link", { name: "ارجع لمحفظتي" }).getAttribute("href")).toBe("/profile#portfolio");
+    fireEvent.change(composer, { target: { value: "تفاصيل محفظتي الشخصية" } });
+    expect(sendMessage).not.toHaveBeenCalled();
+    mockUser = { id: "new-user", email: "other@example.com" };
+    view.rerender(<ChatWidget />);
+    expect(composer.value).toBe("");
+    expect(screen.queryByRole("link", { name: "ارجع لمحفظتي" })).toBeNull();
+    mockUser = originalUser;
 });
 
 test.each(["/login", "/signup", "/forgot-password", "/update-password"])("chat never covers the auth form at %s", path => {

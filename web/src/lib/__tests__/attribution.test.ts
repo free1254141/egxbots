@@ -6,6 +6,7 @@ import {
   captureAttribution,
   normalizeAttributionMarket,
   readAttribution,
+  referralChannel,
   resolveSignupAttribution,
   sanitizeCampaignValue,
   signupUserMetadata,
@@ -136,6 +137,34 @@ describe("captureAttribution first-touch semantics", () => {
   });
 });
 
+describe("registration referral channel", () => {
+  const landing = new URL("https://egxbots.com/stocks/FWRY");
+  test.each([
+    ["https://www.google.com.eg/search?q=private", "google"],
+    ["https://www.bing.com/search", "bing"],
+    ["https://web.telegram.org/a/", "telegram"],
+    ["https://l.facebook.com/redirect", "social"],
+    ["https://google.com.example.org/", "external"],
+    ["https://accounts.google.com/", "unknown"],
+    ["https://www.egxbots.com/login", "unknown"],
+    ["not a url", "unknown"],
+    ["", "unknown"],
+  ])("classifies %s", (referrer, expected) => {
+    expect(referralChannel(referrer, landing)).toBe(expected);
+  });
+
+  test("retains the first source through login without storing the referrer", () => {
+    const storage = memoryStorage();
+    captureAttribution(landing, storage, NOW, "https://www.google.com/search?q=private");
+    captureAttribution(new URL("https://egxbots.com/profile"), storage, NOW, "https://accounts.google.com/");
+    const saved = readAttribution(storage);
+    expect(attributionMetadata(resolveSignupAttribution(saved, null)).referral_channel).toBe("google");
+    expect(storage.data[ATTRIBUTION_STORAGE_KEY]).not.toMatch(/private|google\.com/);
+    storage.data[ATTRIBUTION_STORAGE_KEY] = JSON.stringify({ ...saved, referral_channel: "private" });
+    expect(readAttribution(storage)?.referral_channel).toBeUndefined();
+  });
+});
+
 describe("resolveSignupAttribution", () => {
   test("explicit choice at signup beats first-touch market", () => {
     const record = buildAttributionFromUrl(
@@ -202,7 +231,7 @@ describe("metadata payloads", () => {
       NOW,
     );
     const metadata = attributionMetadata(
-      resolveSignupAttribution(record, "tasi", NOW),
+      resolveSignupAttribution({ ...record, referral_channel: "social" }, "tasi", NOW),
       "2026-12-23T09:00:00.000Z",
     );
     expect(Object.keys(metadata).length).toBeLessThanOrEqual(12);

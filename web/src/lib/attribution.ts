@@ -20,8 +20,39 @@ import { readGeoMarketCookie } from "@/lib/geo-market";
 export type AttributionMarket = "egx" | "tasi" | "uae" | "qatar";
 export type MarketSource = "url" | "stored" | "geo" | "default";
 
+const REFERRAL_CHANNELS = [
+  "google", "bing", "other_search", "telegram", "social", "external", "unknown",
+] as const;
+type ReferralChannel = (typeof REFERRAL_CHANNELS)[number];
+
+// Persist only a coarse category. A missing referrer can also be an app,
+// a privacy setting or a redirect, so it cannot prove a direct visit.
+export function referralChannel(referrer: string, landing: URL): ReferralChannel {
+  if (!referrer) return "unknown";
+  try {
+    const url = new URL(referrer);
+    if (!["http:", "https:"].includes(url.protocol)) return "unknown";
+    const host = url.hostname.toLowerCase().replace(/\.$/, "");
+    const matches = (domain: string) => host === domain || host.endsWith(`.${domain}`);
+    if (host === landing.hostname || matches("egxbots.com") || host === "accounts.google.com") return "unknown";
+    if (/^(www\.)?google\.(com|com\.eg|com\.sa|ae|com\.qa|co\.uk)$/.test(host)) return "google";
+    if (matches("bing.com")) return "bing";
+    if (matches("duckduckgo.com") || matches("search.yahoo.com")) return "other_search";
+    if (matches("t.me") || matches("telegram.org")) return "telegram";
+    if (["facebook.com", "instagram.com", "youtube.com", "x.com", "t.co", "linkedin.com", "whatsapp.com"].some(matches)) return "social";
+    return "external";
+  } catch {
+    return "unknown";
+  }
+}
+
+function knownChannel(value: unknown): ReferralChannel | undefined {
+  return REFERRAL_CHANNELS.find((channel) => channel === value);
+}
+
 export interface AttributionRecord {
   v: 1;
+  referral_channel?: ReferralChannel;
   captured_at: string;
   landing_path: string;
   market: AttributionMarket;
@@ -115,6 +146,7 @@ export function readAttribution(
     return {
       v: 1,
       captured_at: parsed.captured_at,
+      referral_channel: knownChannel(parsed.referral_channel),
       landing_path: sanitizePath(String(parsed.landing_path || "/")),
       market,
       market_source:
@@ -175,6 +207,7 @@ export function captureAttribution(
   url: URL,
   storage: AttributionStorage | null = defaultStorage(),
   now: Date = new Date(),
+  referrer: string = typeof document === "undefined" ? "" : document.referrer,
 ): AttributionRecord | null {
   if (!storage) return null;
   const existing = readAttribution(storage);
@@ -189,6 +222,7 @@ export function captureAttribution(
   if (existing && (existing.utm_source || !fresh.utm_source)) {
     return existing;
   }
+  fresh.referral_channel = referralChannel(referrer, url);
   try {
     storage.setItem(ATTRIBUTION_STORAGE_KEY, JSON.stringify(fresh));
   } catch {
@@ -207,6 +241,7 @@ export function captureAttributionFromLocation(): void {
 }
 
 export interface ResolvedSignupAttribution {
+  referral_channel?: ReferralChannel;
   market: AttributionMarket;
   market_source: MarketSource;
   landing_path: string;
@@ -267,6 +302,8 @@ export function attributionMetadata(
   if (resolved.utm_content) metadata.utm_content = resolved.utm_content;
   if (resolved.utm_term) metadata.utm_term = resolved.utm_term;
   if (resolved.ref) metadata.ref = resolved.ref;
+  const channel = knownChannel(resolved.referral_channel);
+  if (channel) metadata.referral_channel = channel;
   // Lets analysis separate true new signups from pre-existing accounts whose
   // first recorded attribution lands after this feature ships.
   if (accountCreatedAt) {

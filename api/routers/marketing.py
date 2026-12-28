@@ -14,6 +14,7 @@ import math
 import os
 import re
 import time
+import uuid
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
@@ -36,6 +37,7 @@ _EVENT_MAP: Dict[str, str] = {
 }
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 _CAMPAIGN_RE = re.compile(r"^[a-z0-9_:-]{1,40}$")
+_SIGNATURE_RE = re.compile(r"[a-f0-9]{32}")
 _ALLOWED_EXTERNAL_HOSTS = {"t.me"}
 
 
@@ -131,7 +133,7 @@ async def resend_webhook_ingest(request: Request):
 
     event_type = _EVENT_MAP.get(str(payload.get("type") or ""))
     data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-    provider_id = data.get("email_id") or data.get("id") or svix_id
+    provider_id = data.get("email_id") or data.get("id")
     if not event_type or not provider_id:
         return {"ok": True, "ignored": True}
 
@@ -155,23 +157,6 @@ async def resend_webhook_ingest(request: Request):
         message_id = msg.get("id") if msg else None
 
         to_list = data.get("to") if isinstance(data.get("to"), list) else []
-        if not msg and to_list:
-            recipient = str(to_list[0]).strip().lower()
-            recent_res = (
-                client.table("marketing_message_log")
-                .select("id,user_id,message_type")
-                .eq("email", recipient)
-                .order("sent_at", desc=True)
-                .limit(1)
-                .execute()
-            )
-            recent_rows = getattr(recent_res, "data", None) or []
-            if recent_rows:
-                recent = recent_rows[0]
-                matched_user_id = recent.get("user_id")
-                campaign = recent.get("message_type") or campaign
-                message_id = recent.get("id")
-
         client.table("marketing_events").insert({
             "event_type": event_type,
             "channel": "email",
@@ -204,13 +189,14 @@ async def marketing_click_redirect(
     channel = "telegram" if ch == "telegram" else "email"
     origin = get_web_origin().rstrip("/")
     fallback_url = f"{origin}/"
+    headers = {"Cache-Control": "private, no-store, max-age=0", "Referrer-Policy": "no-referrer"}
 
     signed = False
     if sig:
         expected = _click_sig(channel, c, m, to)
-        signed = hmac.compare_digest(sig, expected)
+        signed = bool(_SIGNATURE_RE.fullmatch(sig) and hmac.compare_digest(sig, expected))
         if not signed:
-            return RedirectResponse(url=fallback_url, status_code=302)
+            return RedirectResponse(url=fallback_url, status_code=302, headers=headers)
 
     destination: Optional[str] = None
     if _is_internal_path(to):
@@ -224,41 +210,41 @@ async def marketing_click_redirect(
             destination = None
 
     if not destination:
-        return RedirectResponse(url=fallback_url, status_code=302)
+        return RedirectResponse(url=fallback_url, status_code=302, headers=headers)
 
-    if _CAMPAIGN_RE.match(c) and (signed or channel == "telegram"):
+    if _CAMPAIGN_RE.fullmatch(c) and (channel == "telegram" or (signed and _UUID_RE.fullmatch(m))):
         client = _get_supabase()
         if client is not None:
             try:
-                msg_id = m if _UUID_RE.match(m) else None
-                user_id = None
-                if msg_id:
-                    res = (
-                        client.table("marketing_message_log")
-                        .select("user_id")
-                        .eq("id", msg_id)
-                        .limit(1)
-                        .execute()
-                    )
-                    rows = getattr(res, "data", None) or []
-                    if rows:
-                        user_id = rows[0].get("user_id")
-
-                client.table("marketing_events").insert({
+                event = {
                     "event_type": "clicked",
                     "channel": channel,
                     "campaign": c,
-                    "message_id": msg_id,
-                    "user_id": user_id,
                     "target": to[:200],
-                }).execute()
+                }
+                if channel == "email":
+                    res = (client.table("marketing_message_log").select("user_id,message_type")
+                           .eq("id", m).eq("channel", "email").limit(1).execute())
+                    rows = getattr(res, "data", None) or []
+                    if rows:
+                        message = rows[0]
+                        campaign = message.get("message_type")
+                        if campaign and c in {campaign, f"{campaign}:support", f"{campaign}:pricing"}:
+                            event.update({
+                                "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"egxbots:email-click:{m.lower()}:{c}:{to}")),
+                                "message_id": m,
+                                "user_id": message.get("user_id"),
+                            })
+                if channel == "telegram" or "message_id" in event:
+                    client.table("marketing_events").insert(event).execute()
             except Exception as exc:
-                print(f"[marketing/click] could not record click: {exc}")
+                if not _is_duplicate_error(exc):
+                    print(f"[marketing/click] could not record click: {type(exc).__name__}")
 
     return RedirectResponse(
         url=destination,
         status_code=302,
-        headers={"Cache-Control": "no-store"},
+        headers=headers,
     )
 
 

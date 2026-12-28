@@ -65,7 +65,7 @@ export async function GET(req: NextRequest) {
     const [subResult, limitRowsRes, posResult, trialRes, bonusRes, profileRes, ordersRes, founderRes] = await Promise.all([
       clientForData
         .from("subscriptions")
-        .select("id, plan_id, status, current_period_start, current_period_end, created_at")
+        .select("id, plan_id, status, provider, current_period_start, current_period_end, created_at")
         .eq("user_id", user.id)
         .in("status", ["active", "trialing"])
         .order("current_period_end", { ascending: false })
@@ -201,6 +201,8 @@ export async function GET(req: NextRequest) {
         id: planName,
         label: planLabel,
         is_trial: isTrial,
+        has_paid_before: hasPaidBefore,
+        has_paid_subscription: pro && activeSub?.status === "active" && activeSub.provider !== "trial",
         trial_eligible: trialEligible,
         trial_expires_at: trialRes.data?.expires_at || null,
         is_pro: pro,

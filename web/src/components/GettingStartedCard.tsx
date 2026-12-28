@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import {
   ArrowLeft,
   ArrowRight,
@@ -9,15 +8,15 @@ import {
   BriefcaseBusiness,
   BookOpen,
   Send,
-  Sparkles,
   X,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import QuickProfitGuideModal from "@/components/QuickProfitGuideModal";
-import { OPEN_TELEGRAM_SETUP_EVENT, OPEN_TRIAL_SETUP_EVENT } from "@/components/TelegramOnboardingDialog";
+import { OPEN_TELEGRAM_SETUP_EVENT } from "@/components/TelegramOnboardingDialog";
+import { ONBOARDING_STOCK_DRAFT, openOnboardingChatDraft } from "@/lib/trial-onboarding";
 
-export default function GettingStartedCard({ trialEligible = false }: { trialEligible?: boolean }) {
+export default function GettingStartedCard() {
   const { user } = useAuth();
   const { language } = useLanguage();
   const isAr = language === "ar";
@@ -89,11 +88,13 @@ export default function GettingStartedCard({ trialEligible = false }: { trialEli
             : "Choose one step. You can revisit the guide anytime."}
         </p>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          <Link
-            href="/chat"
-            prefetch={false}
-            onClick={finish}
-            className="onboarding-choice flex min-h-24 items-center gap-3 p-4"
+          <button
+            type="button"
+            onClick={() => {
+              finish();
+              openOnboardingChatDraft({ prompt: isAr ? ONBOARDING_STOCK_DRAFT.ar : ONBOARDING_STOCK_DRAFT.en });
+            }}
+            className="onboarding-choice flex min-h-24 items-center gap-3 p-4 text-start"
           >
             <Bot className="h-7 w-7 shrink-0 text-black dark:text-yellow-300" />
             <span className="flex-1">
@@ -107,7 +108,7 @@ export default function GettingStartedCard({ trialEligible = false }: { trialEli
               </span>
             </span>
             <Arrow className="h-4 w-4 shrink-0" />
-          </Link>
+          </button>
           <a
             href="#portfolio"
             onClick={finish}
@@ -128,16 +129,6 @@ export default function GettingStartedCard({ trialEligible = false }: { trialEli
           </a>
         </div>
         <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1">
-          {trialEligible && (
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new Event(OPEN_TRIAL_SETUP_EVENT))}
-              className="inline-flex min-h-11 items-center gap-2 rounded-md bg-[#FFE600] px-3 text-xs font-black text-black"
-            >
-              <Sparkles className="h-4 w-4" />
-              {isAr ? "جرّب Pro مجاناً 3 أيام (اختياري)" : "Try Pro free for 3 days (optional)"}
-            </button>
-          )}
           <button
             type="button"
             onClick={() => setGuideOpen(true)}

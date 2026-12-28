@@ -1,470 +1,337 @@
 "use client";
 
-/**
- * TelegramOnboardingDialog
- * ─────────────────────────
- * Simple centered welcome offer dialog shown to eligible logged-in users
- * only when they explicitly open optional setup. They can link Telegram
- * or deliberately activate a free 3-day Pro trial.
- */
-
-import React, { useEffect, useState, useCallback, useRef } from "react";
-import { useDialogFocus } from "@/lib/use-dialog-focus";
-import { useRouter } from "next/navigation";
-import {
-  X,
-  Send,
-  Copy,
-  CheckCircle2,
-  ExternalLink,
-  Sparkles,
-  Loader2,
-  RefreshCw,
-  MessageSquare,
-} from "lucide-react";
-import { useAuth } from "@/contexts/AuthContext";
-import { useLanguage } from "@/contexts/LanguageContext";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { Copy, ExternalLink, X } from "lucide-react";
 import { toast } from "sonner";
-import {
-  fetchUserQuotaCached,
-  invalidateUserQuotaCache,
-} from "@/lib/user-quota-client";
+import { useAuth } from "@/contexts/AuthContext";
+import { useChat } from "@/contexts/ChatContext";
+import { useLanguage } from "@/contexts/LanguageContext";
+import TrialWelcomePrompt from "@/components/TrialWelcomePrompt";
 import { broadcastEntitlements } from "@/lib/entitlements";
+import { getTrialDeviceFingerprint } from "@/lib/device-fingerprint";
+import { useDialogFocus } from "@/lib/use-dialog-focus";
+import { fetchUserQuotaCached, invalidateUserQuotaCache } from "@/lib/user-quota-client";
+import { activeTrialExpiry } from "@/lib/trial-visible-reply";
 import {
-  prepareTrialAutostart,
-  clearTrialAutostart,
+  OPEN_TRIAL_SETUP_EVENT,
+  TRIAL_CHAT_OFFER_SLOT,
+  TRIAL_SUCCESS_EVENT,
+  pickTrialVariant,
   triggerTrialSuccessModal,
+  type TrialSuccessEventDetail,
 } from "@/lib/trial-onboarding";
-import {
-  getTrialDeviceFingerprint,
-  notifyTrialActivationError,
-} from "@/lib/device-fingerprint";
 
-const DISMISS_KEY_PREFIX = "egxbots_tg_onboard_dismissed_v1:";
+export { OPEN_TRIAL_SETUP_EVENT } from "@/lib/trial-onboarding";
 export const OPEN_TELEGRAM_SETUP_EVENT = "egxbots:open-telegram-setup";
-export const OPEN_TRIAL_SETUP_EVENT = "egxbots:open-trial-setup";
-const DISMISS_TTL_MS = 24 * 3600 * 1000;
+
+const DISMISS_PREFIX = "egxbots_trial_offer_dismissed_v1:";
+const SKIP_OFFER_ROUTE = /^\/(login|signup|forgot-password|update-password|auth|admin|pricing|chat\/automation)(\/|$)/;
+
+type Availability = "checking" | "eligible" | "unavailable" | "error";
+type Setup = "trial" | "telegram";
 
 export default function TelegramOnboardingDialog() {
-  const router = useRouter();
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
+  return user?.id && !loading ? <AccountOnboarding key={user.id} userId={user.id} /> : null;
+}
+
+function AccountOnboarding({ userId }: { userId: string }) {
+  const pathname = usePathname();
+  const { isOpen: chatOpen, showUpgradeModal } = useChat();
   const { language } = useLanguage();
   const isAr = language === "ar";
-
-  const [mounted, setMounted] = useState(false);
-  const [open, setOpen] = useState(false);
-  const [trialEntry, setTrialEntry] = useState(false);
+  const key = DISMISS_PREFIX + userId;
+  const [dismissed, setDismissed] = useState(() => {
+    try { return localStorage.getItem(key) === "1"; } catch { return false; }
+  });
+  const [availability, setAvailability] = useState<Availability>("checking");
+  const [mode, setMode] = useState<Setup | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [activating, setActivating] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [chatSlot, setChatSlot] = useState<HTMLElement | null>(null);
   const [telegramLinked, setTelegramLinked] = useState(false);
-  const [waitingForLink, setWaitingForLink] = useState(false);
-  const [checkingStatus, setCheckingStatus] = useState(false);
-  const [activatingTrial, setActivatingTrial] = useState(false);
-  const [trialEligible, setTrialEligible] = useState(false);
-  const [quotaChecked, setQuotaChecked] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [telegramMessage, setTelegramMessage] = useState<string | null>(null);
+  const [showTelegramCode, setShowTelegramCode] = useState(false);
+  const [telegramWaiting, setTelegramWaiting] = useState(false);
+  const [telegramChecking, setTelegramChecking] = useState(false);
+  const dialog = useRef<HTMLDivElement>(null);
+  const activation = useRef<AbortController | null>(null);
+  const dismissedWhileActivating = useRef(false);
+  const telegramReturnPending = useRef(false);
+  const telegramCheckPending = useRef(false);
+  const currentAccount = useRef(false);
+  const showOnRoute = Boolean(pathname && !SKIP_OFFER_ROUTE.test(pathname));
+  const inChat = Boolean(pathname && (pathname === "/chat" || pathname.startsWith("/chat/"))) || chatOpen;
+  const shouldCheck = (showOnRoute && !dismissed) || mode !== null;
 
-  const waitingRef = useRef(false);
-  waitingRef.current = waitingForLink;
+  const dismissOffer = () => {
+    setDismissed(true);
+    try { localStorage.setItem(key, "1"); } catch {}
+  };
+  const dismiss = () => {
+    if (activation.current && mode !== "telegram") dismissedWhileActivating.current = true;
+    if (mode) setMode(null);
+    if (mode === "telegram") telegramReturnPending.current = false;
+    if (mode !== "telegram") dismissOffer();
+  };
+  useDialogFocus(dialog, mode !== null, dismiss);
 
   useEffect(() => {
-    setMounted(true);
+    currentAccount.current = true;
+    const showTrial = () => { setMessage(null); setMode("trial"); setRetry((count) => count + 1); };
+    const showTelegram = () => setMode("telegram");
+    const onEntitlements = () => {
+      setMessage(null);
+      setAvailability("checking");
+      setRetry((count) => count + 1);
+    };
+    const onTrialSuccess = () => { setAvailability("unavailable"); setMode(null); };
+    window.addEventListener(OPEN_TRIAL_SETUP_EVENT, showTrial);
+    window.addEventListener(OPEN_TELEGRAM_SETUP_EVENT, showTelegram);
+    window.addEventListener("egx:entitlements-updated", onEntitlements);
+    window.addEventListener(TRIAL_SUCCESS_EVENT, onTrialSuccess);
+    return () => {
+      currentAccount.current = false;
+      window.removeEventListener(OPEN_TRIAL_SETUP_EVENT, showTrial);
+      window.removeEventListener(OPEN_TELEGRAM_SETUP_EVENT, showTelegram);
+      window.removeEventListener("egx:entitlements-updated", onEntitlements);
+      window.removeEventListener(TRIAL_SUCCESS_EVENT, onTrialSuccess);
+      activation.current?.abort();
+    };
   }, []);
 
-  const effectiveUserId = user?.id || "";
-  const dismissKey = user?.id ? `${DISMISS_KEY_PREFIX}${user.id}` : null;
-
-  const markDismissed = useCallback(
-    (ttlMs: number = DISMISS_TTL_MS) => {
-      setOpen(false);
-      setWaitingForLink(false);
-      if (!dismissKey) return;
-      try {
-        localStorage.setItem(dismissKey, String(Date.now() + ttlMs));
-      } catch {
-        // ignore storage errors
-      }
-    },
-    [dismissKey]
-  );
-
-  // Open only after an explicit setup action; entering the app never spends a trial.
   useEffect(() => {
-    const showTelegram = () => { if (user?.id) { setTrialEntry(false); setTrialEligible(false); setQuotaChecked(false); setOpen(true); } };
-    const showTrial = () => { if (user?.id) { setTrialEntry(true); setTrialEligible(false); setQuotaChecked(false); setOpen(true); } };
-    window.addEventListener(OPEN_TELEGRAM_SETUP_EVENT, showTelegram);
-    window.addEventListener(OPEN_TRIAL_SETUP_EVENT, showTrial);
-    return () => {
-      window.removeEventListener(OPEN_TELEGRAM_SETUP_EVENT, showTelegram);
-      window.removeEventListener(OPEN_TRIAL_SETUP_EVENT, showTrial);
-    };
-  }, [user?.id]);
+    setChatSlot(inChat ? document.getElementById(TRIAL_CHAT_OFFER_SLOT) : null);
+  }, [inChat, pathname]);
 
   useEffect(() => {
-    if (!open || !user?.id) return;
-    let active = true;
-    void fetchUserQuotaCached(user.id).then(quota => {
-      if (active && quota?.ok) {
-        setTelegramLinked(Boolean(quota.plan?.telegram_linked));
-        setTrialEligible(Boolean(quota.plan?.trial_eligible === true && !quota.plan?.is_pro && !quota.plan?.is_trial));
-      } else if (active) {
-        setTrialEligible(false);
+    if (!shouldCheck) return;
+    let current = true;
+    setAvailability("checking");
+    void fetchUserQuotaCached(userId).then((quota) => {
+      if (!current) return;
+      if (!quota?.ok || !quota.plan) {
+        setAvailability("error");
+        return;
       }
-      if (active) setQuotaChecked(true);
-    }).catch(() => { if (active) { setTrialEligible(false); setQuotaChecked(true); } });
-    return () => { active = false; };
-  }, [open, user?.id]);
-
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogFocus(dialogRef, open && Boolean(user?.id), markDismissed);
-
-  // Re-check quota when user returns from Telegram app
-  const recheckLinkStatus = useCallback(
-    async (silent = false) => {
-      if (!user?.id) return;
-      setCheckingStatus(true);
-      try {
-        try {
-          sessionStorage.removeItem("egxbots_trial_status_v3");
-        } catch {
-          // ignore
-        }
-        invalidateUserQuotaCache(user.id);
-        const quota = await fetchUserQuotaCached(user.id, { force: true });
-        const plan = quota?.plan || {};
-
-        if (plan.is_trial || plan.is_pro) {
-          broadcastEntitlements(true);
-          toast.success(
-            isAr
-              ? "🎉 تم ربط تليجرام وتفعيل التجربة المجانية 3 أيام بنجاح!"
-              : "🎉 Telegram linked & 3-day free Pro trial activated!"
-          );
-          markDismissed(30 * 24 * 3600 * 1000);
-          return;
-        }
-
-        if (plan.telegram_linked) {
-          setTelegramLinked(true);
-          setWaitingForLink(false);
-          toast.success(
-            isAr
-              ? "✅ تم ربط تليجرام بنجاح! اضغط الآن لتفعيل التجربة المجانية."
-              : "✅ Telegram linked! Click below to activate your free trial."
-          );
-        } else if (!silent) {
-          toast.info(
-            isAr
-              ? "لم يصل الربط بعد — تأكد من الضغط على Start داخل بوت @egxbots_bot"
-              : "Not linked yet — make sure you tapped Start in @egxbots_bot"
-          );
-        }
-      } catch {
-        if (!silent) {
-          toast.error(isAr ? "تعذّر التحقق من الحالة" : "Could not check status");
-        }
-      } finally {
-        setCheckingStatus(false);
-      }
-    },
-    [user?.id, isAr, markDismissed]
-  );
-
-  useEffect(() => {
-    if (!open || !user?.id) return;
-    const onVisibility = () => {
-      if (document.visibilityState === "visible" && waitingRef.current) {
-        void recheckLinkStatus(true);
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [open, user?.id, recheckLinkStatus]);
-
-  const handleOpenTelegram = useCallback(() => {
-    setWaitingForLink(true);
-    try {
-      sessionStorage.removeItem("egxbots_trial_status_v3");
-    } catch {
-      // ignore
-    }
-    if (user?.id) invalidateUserQuotaCache(user.id);
-  }, [user?.id]);
-
-  const handleCopyCode = useCallback(async () => {
-    const code = `/start ${effectiveUserId}`;
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-      setWaitingForLink(true);
-      toast.success(
-        isAr
-          ? "✅ تم نسخ الكود — افتح @egxbots_bot في تليجرام وأرسله!"
-          : "✅ Code copied — open @egxbots_bot on Telegram and send it!"
+      const plan = quota.plan;
+      setTelegramLinked(plan.telegram_linked === true);
+      setAvailability(
+        plan.trial_eligible === true && !plan.is_pro && !plan.is_trial ? "eligible" : "unavailable",
       );
-      setTimeout(() => setCopied(false), 3000);
-    } catch {
-      toast.error(isAr ? "تعذّر نسخ الكود" : "Failed to copy code");
-    }
-  }, [effectiveUserId, isAr]);
+    }).catch(() => { if (current) setAvailability("error"); });
+    return () => { current = false; };
+  }, [userId, shouldCheck, retry]);
 
-  const handleActivateTrial = useCallback(async () => {
-    if (!user?.id || !quotaChecked || !trialEligible || activatingTrial) return;
-    setActivatingTrial(true);
+  const waitForTelegram = () => {
+    telegramReturnPending.current = true;
+    setShowTelegramCode(false);
+    setTelegramWaiting(true);
+    setTelegramMessage(null);
+  };
+  const recheckTelegram = useCallback(async (silent: boolean) => {
+    if (telegramCheckPending.current) return;
+    telegramCheckPending.current = true;
+    telegramReturnPending.current = false;
+    setTelegramChecking(true);
     try {
-      const variant = prepareTrialAutostart();
+      const quota = await fetchUserQuotaCached(userId, { force: true });
+      if (!currentAccount.current) return;
+      if (quota?.ok && quota.plan?.telegram_linked === true) {
+        setTelegramLinked(true);
+        setTelegramWaiting(false);
+        setTelegramMessage(isAr ? "تم ربط تليجرام." : "Telegram is linked.");
+      } else if (!silent) {
+        setTelegramMessage(quota?.ok
+          ? isAr ? "اضغط Start في البوت ثم تحقق مرة أخرى." : "Tap Start in the bot, then check again."
+          : isAr ? "تعذر التحقق من الربط. حاول مرة أخرى." : "Couldn't check the link. Try again.");
+      }
+    } catch {
+      if (!silent && currentAccount.current) setTelegramMessage(isAr
+        ? "تعذر التحقق من الربط. حاول مرة أخرى."
+        : "Couldn't check the link. Try again.");
+    } finally {
+      telegramCheckPending.current = false;
+      if (currentAccount.current) setTelegramChecking(false);
+    }
+  }, [isAr, userId]);
+
+  useEffect(() => {
+    if (mode !== "telegram") return;
+    const onReturn = () => {
+      if (document.visibilityState === "visible" && telegramReturnPending.current) void recheckTelegram(true);
+    };
+    document.addEventListener("visibilitychange", onReturn);
+    return () => document.removeEventListener("visibilitychange", onReturn);
+  }, [mode, recheckTelegram]);
+
+  const openSuccess = (detail: TrialSuccessEventDetail) => {
+    dismissOffer();
+    setAvailability("unavailable");
+    setMode(null);
+    if (dismissedWhileActivating.current) toast.success(isAr ? "تجربة Pro نشطة." : "Your Pro trial is active.");
+    else triggerTrialSuccessModal(detail);
+    invalidateUserQuotaCache(userId);
+    broadcastEntitlements(true);
+  };
+
+  const activate = async () => {
+    if (availability !== "eligible" || activation.current) return;
+    const controller = new AbortController();
+    activation.current = controller;
+    dismissedWhileActivating.current = false;
+    setActivating(true);
+    setMessage(null);
+    try {
       const device_fp = await getTrialDeviceFingerprint();
-      const res = await fetch("/api/subscription/trial", {
+      if (controller.signal.aborted) return;
+      const response = await fetch("/api/subscription/trial", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ variant, device_fp }),
+        body: JSON.stringify({ variant: pickTrialVariant(), device_fp }),
+        signal: controller.signal,
       });
-      const data = await res.json();
-      if (res.ok && data?.success) {
-        invalidateUserQuotaCache(user.id);
-        broadcastEntitlements(true);
-        toast.success(
-          isAr
-            ? "🎉 مبروك! تم تفعيل تجربة Pro المجانية لمدة 3 أيام بنجاح!"
-            : "🎉 Congrats! 3-day free Pro trial activated!"
-        );
-        markDismissed(30 * 24 * 3600 * 1000);
-        triggerTrialSuccessModal({
+      const data = await response.json();
+      if (controller.signal.aborted) return;
+      if (response.ok && data?.success === true) {
+        openSuccess({
           invite_link: data.invite_link,
           expires_at: data.expires_at,
           telegram_sent: data.telegram_sent,
         });
-      } else {
-        clearTrialAutostart();
-        notifyTrialActivationError(data, isAr, user.id);
-        if (data?.error === "TELEGRAM_LINK_REQUIRED") {
-          setTelegramLinked(false);
+        return;
+      }
+      if (data?.error === "ALREADY_PRO" || data?.error === "TRIAL_ALREADY_USED") {
+        const quota = await fetchUserQuotaCached(userId, { force: true });
+        if (controller.signal.aborted) return;
+        const expiry = quota?.ok ? activeTrialExpiry(quota.plan, Date.now()) : null;
+        if (expiry !== null) {
+          openSuccess({ expires_at: new Date(expiry).toISOString() });
+          return;
+        }
+        if (quota?.ok && quota.plan?.is_pro === true) {
+          broadcastEntitlements(true, quota.plan.has_chat_pro === true);
+          dismissOffer();
+          setMode(null);
+          toast.info(isAr ? "لديك اشتراك نشط بالفعل." : "Your subscription is already active.");
+          return;
         }
       }
+      if (["ALREADY_PRO", "TRIAL_ALREADY_USED", "PREVIOUS_SUBSCRIBER", "TRIAL_ABUSE_IP"].includes(data?.error)) {
+        setMessage(isAr
+          ? "التجربة غير متاحة لهذا الحساب. تقدر تكمّل مجانًا."
+          : "The trial is unavailable for this account. You can continue for free.");
+        setAvailability("unavailable");
+      } else {
+        setMessage(isAr
+          ? "تعذر تفعيل التجربة. حاول مرة أخرى أو كمّل مجانًا."
+          : "We couldn't activate the trial. Try again or continue for free.");
+      }
     } catch {
-      clearTrialAutostart();
-      toast.error(isAr ? "حدث خطأ في الاتصال" : "Network error");
+      if (!controller.signal.aborted) setMessage(isAr
+        ? "تعذر الاتصال. حاول مرة أخرى أو كمّل مجانًا."
+        : "We couldn't connect. Try again or continue for free.");
     } finally {
-      setActivatingTrial(false);
+      if (!controller.signal.aborted) {
+        activation.current = null;
+        setActivating(false);
+      }
     }
-  }, [user?.id, isAr, markDismissed, trialEligible, quotaChecked, activatingTrial]);
+  };
 
-  const handleTryFreeChat = useCallback(() => {
-    markDismissed();
-    router.push("/chat");
-  }, [markDismissed, router]);
+  const prompt = (placement: "page" | "chat" | "dialog") => (
+    <TrialWelcomePrompt
+      isAr={isAr} activating={activating} eligible={availability === "eligible"} message={message}
+      onActivate={() => void activate()} onDismiss={dismiss} placement={placement}
+    />
+  );
+  const showOffer = showOnRoute && !dismissed && !mode && !showUpgradeModal &&
+    (availability === "eligible" || (availability === "unavailable" && Boolean(message)));
+  const offer = showOffer && (inChat
+    ? chatSlot && createPortal(prompt("chat"), chatSlot)
+    : prompt("page"));
+  const availabilityMessage = {
+    checking: isAr ? "جاري التحقق من إتاحة التجربة…" : "Checking trial availability…",
+    error: isAr ? "تعذر التحقق من إتاحة التجربة. حاول مرة أخرى." : "We couldn't check trial availability. Try again.",
+    unavailable: isAr ? "التجربة غير متاحة لهذا الحساب." : "The trial is unavailable for this account.",
+  };
 
-  if (!mounted || !open || !user?.id) return null;
-
-  const botLink = `https://t.me/egxbots_bot?start=${effectiveUserId}`;
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="tg-onboard-title"
-      dir={isAr ? "rtl" : "ltr"}
-      className="neobrutal-layout fixed inset-0 z-[10020] flex items-center justify-center p-3 bg-black/65 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto"
-      onClick={() => markDismissed()}
-    >
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-        className="onboarding-surface relative w-full max-w-md overflow-y-auto overscroll-contain max-h-[calc(100dvh-2rem)] my-auto"
-      >
-        {/* Top accent strip */}
-        <div className="h-1.5 w-full bg-[#fde047]" />
-
-        {/* Close button */}
-        <button
-          type="button"
-          onClick={() => markDismissed()}
-          className="absolute top-3.5 ltr:right-3.5 rtl:left-3.5 min-h-11 min-w-11 grid place-items-center text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-          aria-label={isAr ? "إغلاق" : "Close"}
-        >
-          <X className="w-4 h-4" />
-        </button>
-
-        <div className="p-5 sm:p-6 space-y-4">
-          {/* Badge + Heading */}
-          <div className="flex flex-col items-center text-center gap-2 pt-1">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#FFE600] text-black text-xs font-black tracking-wide border border-black">
-              <Sparkles className="w-3.5 h-3.5" />
-              {isAr ? "إعداد اختياري" : "Optional setup"}
-            </span>
-
-            <h2
-              id="tg-onboard-title"
-              className="text-xl font-black tracking-tight leading-snug mt-1"
-            >
-              {isAr
-                ? "خطوتك التالية على راحتك"
-                : "Your next step, at your pace"}
-            </h2>
-
-            <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-              {!quotaChecked
-                ? isAr ? "بنتحقق من إتاحة التجربة لحسابك…" : "Checking trial availability for your account…"
-                : !trialEligible
-                  ? isAr ? "التجربة المجانية غير متاحة حالياً لهذا الحساب. تقدر تستخدم الشات أو تربط تليجرام بشكل منفصل." : "A free trial is not currently available for this account. You can use chat or link Telegram separately."
-                  : trialEntry
-                ? isAr
-                  ? "تجربة Pro اختيارية لمدة 3 أيام، بدون بطاقة أو خصم تلقائي. تقدر تكمّل مجاناً من غير تفعيلها."
-                  : "Optional 3-day Pro trial, with no card or automatic charge. You can continue for free without activating it."
-                : telegramLinked
-                ? isAr
-                  ? "حسابك مربوط بتليجرام وجاهز — وتقدر تفعّل تجربة Pro الاختيارية إذا رغبت."
-                  : "Your Telegram is linked and ready — you can activate the optional Pro trial if you want."
-                : isAr
-                  ? "فترتك التجريبية جاهزة للتفعيل بضغطة زر بدون بطاقة بنكية — ويمكنك ربط تليجرام اختيارياً لاستقبال تنبيهات VIP والتقارير اليومية."
-                  : "Your free trial is ready with 1 click and zero card — you can also link Telegram optionally for VIP alerts & daily reports."}
-            </p>
-          </div>
-
-          {/* Feature highlights */}
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div className="bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-2.5">
-              <div className="text-base">🤖</div>
-              <div className="text-[11px] font-bold mt-0.5">
-                {isAr ? "شات ARTORO" : "ARTORO AI"}
-              </div>
-            </div>
-            <div className="bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-2.5">
-              <div className="text-base">📡</div>
-              <div className="text-[11px] font-bold mt-0.5">
-                {isAr ? "رادار السيولة" : "Live Radar"}
-              </div>
-            </div>
-            <div className="bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-2.5">
-              <div className="text-base">📲</div>
-              <div className="text-[11px] font-bold mt-0.5">
-                {isAr ? "تنبيهات VIP" : "VIP Alerts"}
-              </div>
-            </div>
-          </div>
-
-          {/* Trial activation is only entered by an explicit eligible-user action. */}
-          <div className="space-y-2.5 pt-1">
-            {quotaChecked && trialEligible && <button
-              type="button"
-              onClick={handleActivateTrial}
-              disabled={activatingTrial}
-              className="auth-primary gap-2"
-            >
-              {activatingTrial ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Sparkles className="w-4 h-4" />
-              )}
-              <span>
-                {isAr ? "تفعيل 3 أيام Pro مجاناً الآن ⚡" : "Activate 3-Day Pro Trial Now ⚡"}
-              </span>
-            </button>}
-            {quotaChecked && !trialEligible && trialEntry && (
-              <p role="status" className="text-center text-xs text-zinc-600 dark:text-zinc-400">
-                {isAr ? "التجربة غير متاحة حالياً لهذا الحساب. تقدر تستخدم الشات المجاني أو تربط تليجرام بشكل منفصل." : "A trial is not currently available for this account. You can use free chat or link Telegram separately."}
-              </p>
-            )}
-
-            {!telegramLinked && (
+  if (!mode) return offer;
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-labelledby="account-setup-title"
+      className="onboarding-overlay neobrutal-layout" dir={isAr ? "rtl" : "ltr"} onClick={dismiss}>
+      <div ref={dialog} tabIndex={-1} onClick={(event) => event.stopPropagation()} className="onboarding-dialog space-y-4 p-5 sm:p-6">
+        <div className="flex items-center justify-between gap-3">
+          <h2 id="account-setup-title" className="text-xl font-black">
+            {mode === "trial"
+              ? isAr ? "جرّب Pro مجانًا لمدة 3 أيام" : "Try Pro free for 3 days"
+              : isAr ? "ربط تليجرام اختياري" : "Telegram setup is optional"}
+          </h2>
+          <button type="button" onClick={dismiss} aria-label={isAr ? "إغلاق" : "Close"}
+            className="onboarding-icon-button grid h-11 w-11 shrink-0 place-items-center">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        {mode === "telegram" ? (
+          <div className="space-y-3 text-sm">
+            {telegramLinked ? (
+              <Link prefetch={false} href="/profile#telegram" onClick={dismiss} className="auth-primary">
+                {isAr ? "افتح إعدادات تليجرام" : "Open Telegram settings"}
+              </Link>
+            ) : (
               <>
-                <a
-                  href={botLink}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={handleOpenTelegram}
-                  className="flex items-center justify-center gap-2 w-full onboarding-choice bg-white dark:bg-zinc-950 text-black dark:text-white font-bold text-xs py-2.5 border border-black/20 dark:border-sky-300/40 transition-all"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>
-                    {isAr
-                      ? "اربط تليجرام لقناة VIP والتقارير اليومية (اختياري)"
-                      : "Link Telegram for VIP channel & daily alerts (optional)"}
-                  </span>
-                  <ExternalLink className="w-3 h-3 opacity-80" />
+                <a href={`https://t.me/egxbots_bot?start=${encodeURIComponent(userId)}`} target="_blank" rel="noopener noreferrer"
+                  onClick={waitForTelegram} className="auth-primary gap-2">
+                  {isAr ? "اربط حسابك في تليجرام" : "Link your Telegram account"}
+                  <ExternalLink className="h-4 w-4" aria-hidden="true" />
                 </a>
-
-                {waitingForLink && (
-                  <button
-                    type="button"
-                    onClick={() => void recheckLinkStatus(false)}
-                    disabled={checkingStatus}
-                    className="flex items-center justify-center gap-2 w-full bg-yellow-100 hover:bg-yellow-200 dark:bg-yellow-950/30 border-2 border-black dark:border-white text-black dark:text-yellow-300 font-bold text-xs py-2 transition-colors cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${checkingStatus ? "animate-spin" : ""}`} />
-                    <span>
-                      {isAr
-                        ? "ضغطت Start في تليجرام؟ اضغط للتحقق الآن"
-                        : "Tapped Start on Telegram? Check status now"}
-                    </span>
+                <button type="button" className="auth-secondary gap-2" onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(`/start ${userId}`);
+                    if (!currentAccount.current) return;
+                    waitForTelegram();
+                    setTelegramMessage(isAr ? "تم النسخ. ابعت الكود لبوت @egxbots_bot." : "Copied. Send the code to @egxbots_bot.");
+                  } catch {
+                    if (!currentAccount.current) return;
+                    waitForTelegram();
+                    setShowTelegramCode(true);
+                    setTelegramMessage(isAr ? "انسخ الكود يدويًا وابعته لبوت @egxbots_bot." : "Copy the code manually and send it to @egxbots_bot.");
+                  }
+                }}>
+                  <Copy className="h-4 w-4" aria-hidden="true" />
+                  {isAr ? "انسخ كود الربط" : "Copy the Telegram setup code"}
+                </button>
+                {showTelegramCode && <code dir="ltr" className="block break-all">/start {userId}</code>}
+                {telegramWaiting && (
+                  <button type="button" disabled={telegramChecking} onClick={() => void recheckTelegram(false)} className="min-h-11 font-bold underline">
+                    {isAr ? "تحقق من الربط" : "Check link status"}
                   </button>
                 )}
-
-                {/* Compact copy fallback if t.me doesn't open */}
-                <div className="flex items-center justify-between gap-2 bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 px-3 py-2">
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400">
-                      {isAr
-                        ? "الرابط لم يفتح؟ انسخ الكود وأرسله لبوت @egxbots_bot:"
-                        : "Link didn't open? Copy & send to @egxbots_bot:"}
-                    </div>
-                    <code
-                      dir="ltr"
-                      className="block text-[11px] font-mono text-sky-700 dark:text-sky-300 truncate mt-0.5"
-                    >
-                      /start {effectiveUserId}
-                    </code>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleCopyCode}
-                    className="flex-shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-xs font-bold hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
-                  >
-                    {copied ? (
-                      <>
-                        <CheckCircle2 className="w-3.5 h-3.5 text-black dark:text-yellow-300" />
-                        <span>{isAr ? "تم" : "Copied"}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>{isAr ? "نسخ" : "Copy"}</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleTryFreeChat}
-                  className="flex items-center justify-center gap-1.5 w-full py-2 px-3 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-xs font-bold text-zinc-900 dark:text-zinc-100 transition-colors cursor-pointer"
-                >
-                  <MessageSquare className="w-3.5 h-3.5 text-black dark:text-yellow-300" />
-                  <span>
-                    {isAr
-                      ? "أو ابدأ بـ 10 أسئلة مجانية في الشات الذكي أولاً"
-                      : "Or start with 10 free AI Chat questions first"}
-                  </span>
-                </button>
               </>
             )}
-
-            <button
-              type="button"
-              onClick={() => markDismissed()}
-              className="w-full py-1.5 text-xs font-bold text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer"
-            >
-              {isAr ? "لاحقاً" : "Maybe later"}
+            {telegramMessage && <p role="status">{telegramMessage}</p>}
+          </div>
+        ) : availability === "eligible" ? prompt("dialog") : (
+          <div className="space-y-3">
+            <p role="status" className="text-sm leading-6">
+              {message || availabilityMessage[availability]}
+            </p>
+            {availability === "error" && (
+              <button type="button" className="auth-primary" onClick={() => setRetry((count) => count + 1)}>
+                {isAr ? "حاول مرة أخرى" : "Try again"}
+              </button>
+            )}
+            <button type="button" className="auth-secondary" onClick={dismiss}>
+              {isAr ? "كمّل مجانًا" : "Continue for free"}
             </button>
           </div>
-
-          {/* FRA analytical tool disclaimer */}
-          <p className="text-center text-[10px] text-zinc-500 dark:text-zinc-500 leading-relaxed">
-            {isAr
-              ? "EGX BOTS أداة تحليلية برمجية للأبحاث الشخصية والتعليمية فقط ولا تُعد نصيحة استثمارية."
-              : "EGX BOTS is an analytical software tool for personal research & education only, not investment advice."}
-          </p>
-        </div>
+        )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

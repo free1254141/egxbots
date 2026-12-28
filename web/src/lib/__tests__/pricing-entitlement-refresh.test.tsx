@@ -1,10 +1,13 @@
 /** @jest-environment jsdom */
 
 import React from "react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import PricingClient from "../../app/pricing/PricingClient";
+import { TRIAL_SUCCESS_EVENT } from "../trial-onboarding";
+import { invalidateUserQuotaCache } from "../user-quota-client";
 
 let mockUser: { id: string } | null = { id: "test-user" };
+const mockPush = jest.fn();
 
 jest.mock("../../contexts/AuthContext", () => ({
   useAuth: () => ({ user: mockUser }),
@@ -13,11 +16,21 @@ jest.mock("../../contexts/LanguageContext", () => ({
   useLanguage: () => ({ language: "en" }),
 }));
 jest.mock("next/navigation", () => ({
-  useRouter: () => ({ push: jest.fn() }),
+  useRouter: () => ({ push: mockPush }),
+}));
+jest.mock("@/lib/supabase/browser", () => ({
+  createSupabaseBrowserClient: () => ({
+    auth: { getSession: async () => ({ data: { session: null } }) },
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }) }),
+  }),
 }));
 
 describe("pricing entitlement refresh", () => {
   const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    jest.spyOn(window, "scrollTo").mockImplementation(() => {});
+  });
 
   afterEach(() => {
     global.fetch = originalFetch;
@@ -25,6 +38,9 @@ describe("pricing entitlement refresh", () => {
     window.history.replaceState(null, "", "/");
     localStorage.clear();
     sessionStorage.clear();
+    invalidateUserQuotaCache();
+    mockPush.mockClear();
+    jest.restoreAllMocks();
   });
 
   it("updates Free to Pro when the window regains focus", async () => {
@@ -110,5 +126,196 @@ describe("pricing entitlement refresh", () => {
     expect(within(region).getByText(/^150\b/)).not.toBeNull();
     expect(within(region).getByRole("link").getAttribute("href")).toBe("#pricing-duration-navbar");
     expect((global.fetch as jest.Mock).mock.calls.some(([url]) => String(url).includes("/easykash/create"))).toBe(false);
+  });
+
+  const pricingPlans = [
+    { id: "pro", amount_egp: 150, days: 30 },
+    { id: "chat_only", amount_egp: 100, days: 30 },
+    { id: "vip_only", amount_egp: 100, days: 30 },
+  ];
+
+  function mockTrialPricing(config: object, initial: { plan: object; quota?: object }) {
+    let quotaData = initial;
+    const request = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/payment/easykash/config") || url.includes("/api/payment/public-config")) {
+        return { ok: true, json: async () => ({ enabled: true, plans: pricingPlans, ...config }) } as Response;
+      }
+      if (url.includes("/api/user/quota")) {
+        return { ok: true, json: async () => ({ ok: true, ...quotaData }) } as Response;
+      }
+      if (url === "/api/analytics/events") {
+        return { ok: true } as Response;
+      }
+      if (url.includes("/validate-promo")) {
+        return { ok: true, json: async () => ({ valid: true, code: "PARTNER10", name: "Partner", discount_percent: 10 }) } as Response;
+      }
+      if (url.includes("/easykash/create")) {
+        return { ok: false, json: async () => ({ detail: "Offline fixture" }) } as Response;
+      }
+      if (url === "/api/subscription/trial") {
+        const expiresAt = new Date(Date.now() + 3 * 86_400_000).toISOString();
+        quotaData = { plan: { is_trial: true, is_pro: true, trial_expires_at: expiresAt } };
+        return { ok: true, json: async () => ({ success: true, expires_at: expiresAt }) } as Response;
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    global.fetch = request as typeof fetch;
+    return request as jest.Mock;
+  }
+
+  it("offers an expired account its monthly Chat plan and sends an order only after confirmation", async () => {
+    window.history.replaceState(null, "", "/pricing?plan=chat_only&months=1&market=egx&from=trial_expired_inline");
+    const request = mockTrialPricing({}, {
+      plan: { trial_expires_at: new Date(Date.now() - 3600000).toISOString(), is_trial: false },
+      quota: { chat_messages: { used: 3 } },
+    });
+    const { unmount } = render(<PricingClient />);
+    const guide = await screen.findByRole("region", { name: "Your Pro trial ended" });
+    expect(within(guide).getByText(/You’ve used ARTORO Chat on this account/)).toBeTruthy();
+    const tracking = () => request.mock.calls.filter(([url]) => url === "/api/analytics/events")
+      .map(([, init]) => JSON.parse(init.body).metadata);
+    const orderRequests = () => request.mock.calls.filter(([url]) => url === "/api/payment/easykash/create");
+    await waitFor(() => expect(tracking()).toEqual([{ feature: "trial_journey", action: "pricing_view", stage: "expired", market: "egx" }]));
+    expect(orderRequests()).toHaveLength(0);
+    fireEvent.click(within(guide).getByRole("button", { name: "Review ARTORO Chat for 1 Month, 100 EGP" }));
+    await screen.findByText("ARTORO Chat · 1 Month · 100 EGP");
+    expect(orderRequests()).toHaveLength(0);
+    fireEvent.change(screen.getByLabelText("Mobile Number"), { target: { value: "1012345678" } });
+    fireEvent.click(screen.getByRole("button", { name: /Proceed to Secure Checkout/ }));
+    await waitFor(() => expect(orderRequests()).toHaveLength(1));
+    expect(JSON.parse(orderRequests()[0][1].body)).toEqual({
+      plan_id: "chat_only", duration_months: 1, market: "egx", mobile: "01012345678", promo_code: "",
+    });
+    expect(tracking().slice(1)).toEqual(["checkout_review", "easykash_continue"].map(action => ({
+      feature: "trial_journey", action, stage: "expired", market: "egx", plan: "chat_only", duration_months: 1,
+    })));
+    unmount();
+    render(<PricingClient />);
+    await screen.findByRole("region", { name: "Your Pro trial ended" });
+    expect(tracking().filter(event => event.action === "pricing_view")).toHaveLength(1);
+  });
+
+  it("respects a requested duration and the configured Full Bundle founder and referral pricing", async () => {
+    window.history.replaceState(null, "", "/pricing?plan=pro&months=6&ref=PARTNER10&from=trial_expired");
+    mockTrialPricing({
+      plans: [{ id: "pro", amount_egp: 50, days: 30 }, ...pricingPlans.slice(1)],
+      founders: { is_grandfathered: true },
+    }, {
+      plan: { trial_expires_at: new Date(Date.now() - 3600000).toISOString(), is_trial: false },
+      quota: { chat_messages: { used: 3 } },
+    });
+    render(<PricingClient />);
+    const guide = await screen.findByRole("region", { name: "Your Pro trial ended" });
+    const full = await within(guide).findByRole("button", { name: "Review Full Bundle for 6 Months, 270 EGP" });
+    expect(within(guide).getAllByRole("button")[0]).toBe(full);
+    expect(within(guide).getByRole("button", { name: "Review ARTORO Chat for 6 Months, 450 EGP" })).toBeTruthy();
+    fireEvent.click(full);
+    await screen.findByText("Full Bundle · 6 Months · 270 EGP");
+  });
+
+  it("offers an eligible signup visitor explicit trial activation before pricing comparison", async () => {
+    window.history.replaceState(null, "", "/pricing?plan=pro&months=1&from=signup_tg_trial_nudge");
+    const request = mockTrialPricing({}, { plan: { trial_eligible: true, is_pro: false } });
+    render(<PricingClient />);
+    const start = await screen.findByRole("button", { name: "Start 3-Day Free Trial" });
+    const comparison = screen.getByRole("region", { name: "Compare plans at a glance" });
+    expect(start.compareDocumentPosition(comparison) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const trialRequests = () => request.mock.calls.filter(([url]) => url === "/api/subscription/trial");
+    expect(trialRequests()).toHaveLength(0);
+    fireEvent.click(start);
+    await screen.findByText("Your Pro trial is active");
+    expect(trialRequests()).toHaveLength(1);
+    expect(request.mock.calls.some(([url]) => url === "/api/payment/easykash/create")).toBe(false);
+  });
+
+  it("discards a former account’s delayed quota and private price after account switch", async () => {
+    window.history.replaceState(null, "", "/pricing?plan=pro&months=1&from=trial_expired");
+    const past = new Date(Date.now() - 3600000).toISOString();
+    let finishFirstQuota: (response: Response) => void = () => {};
+    const firstQuota = new Promise<Response>(resolve => { finishFirstQuota = resolve; });
+    let firstQuotaRequested = false;
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/easykash/config")) {
+        const firstAccount = mockUser?.id === "test-user";
+        const plans = firstAccount ? [{ id: "pro", amount_egp: 50 }, ...pricingPlans.slice(1)] : pricingPlans;
+        return { ok: true, json: async () => ({ enabled: true, plans }) } as Response;
+      }
+      if (url.includes("/user/quota")) {
+        if (mockUser?.id === "test-user") {
+          firstQuotaRequested = true;
+          return firstQuota;
+        }
+        return { ok: true, json: async () => ({ plan: { is_pro: false, has_paid_before: true, trial_expires_at: past } }) } as Response;
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }) as typeof fetch;
+
+    const { rerender } = render(<PricingClient />);
+    await waitFor(() => expect(firstQuotaRequested).toBe(true));
+    mockUser = { id: "paid-before" };
+    rerender(<PricingClient />);
+    await act(async () => {
+      finishFirstQuota({ ok: true, json: async () => ({ plan: { is_trial: false, trial_expires_at: past } }) } as Response);
+    });
+    const comparison = await screen.findByRole("region", { name: "Compare plans at a glance" });
+    expect(within(comparison).getByText(/^150\b/)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Your Pro trial ended" })).toBeNull();
+    expect((global.fetch as jest.Mock).mock.calls.some(([url]) => url === "/api/analytics/events")).toBe(false);
+  });
+
+  it("aborts an in-flight activation on account switch and keeps the previous account’s invitation private", async () => {
+    window.history.replaceState(null, "", "/pricing?plan=pro&months=1&from=signup_tg_trial_nudge");
+    const request = mockTrialPricing({}, { plan: { trial_eligible: true, is_pro: false } });
+    const baseRequest = request.getMockImplementation()!;
+    let resolveActivation: (response: Response) => void = () => {};
+    const pendingActivation = new Promise<Response>(resolve => { resolveActivation = resolve; });
+    request.mockImplementation((input, init) => input === "/api/subscription/trial" ? pendingActivation : baseRequest(input, init));
+    const success = jest.fn();
+    window.addEventListener(TRIAL_SUCCESS_EVENT, success);
+    try {
+      const { rerender } = render(<PricingClient />);
+      const activate = await screen.findByRole("button", { name: "Start 3-Day Free Trial" });
+      fireEvent.click(activate);
+      fireEvent.click(activate);
+      const trialRequests = () => request.mock.calls.filter(([url]) => url === "/api/subscription/trial");
+      await waitFor(() => expect(trialRequests()).toHaveLength(1));
+      const { signal } = trialRequests()[0][1];
+      expect(signal.aborted).toBe(false);
+
+      mockUser = { id: "different-account" };
+      rerender(<PricingClient />);
+      expect(signal.aborted).toBe(true);
+      await act(async () => {
+        resolveActivation({
+          ok: true,
+          json: async () => ({ success: true, invite_link: "https://t.me/+fixture-invite" }),
+        } as Response);
+      });
+      const nextActivate = await screen.findByRole("button", { name: "Start 3-Day Free Trial" });
+      expect(nextActivate).toHaveProperty("disabled", false);
+      expect(screen.queryByText("Your Pro trial is active")).toBeNull();
+      expect(sessionStorage.getItem("egxbots_trial_autostart_v1")).toBeNull();
+      expect(success).not.toHaveBeenCalled();
+      expect(trialRequests()).toHaveLength(1);
+    } finally {
+      window.removeEventListener(TRIAL_SUCCESS_EVENT, success);
+    }
+  });
+
+  it("preserves safe trial intent through login without starting a trial after sign-in", async () => {
+    mockUser = null;
+    window.history.replaceState(null, "", "/pricing?plan=pro&months=1&from=signup_tg_trial_nudge&start_trial=1");
+    const request = mockTrialPricing({}, { plan: { trial_eligible: true, is_pro: false } });
+    const { rerender } = render(<PricingClient />);
+    fireEvent.click(await screen.findByRole("button", { name: "Start 3-Day Free Trial" }));
+    const login = new URL(mockPush.mock.calls[0][0], window.location.origin);
+    expect(login.pathname).toBe("/login");
+    expect(login.searchParams.get("redirect")).toBe("/pricing?plan=pro&months=1&from=signup_tg_trial_nudge");
+    mockUser = { id: "signed-in-account" };
+    rerender(<PricingClient />);
+    await screen.findByRole("button", { name: "Start 3-Day Free Trial" });
+    expect(request.mock.calls.some(([url]) => url === "/api/subscription/trial")).toBe(false);
   });
 });

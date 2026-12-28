@@ -7,8 +7,6 @@ import { useAuth } from "@/contexts/AuthContext";
 import { broadcastEntitlements } from "@/lib/entitlements";
 import { fetchUserQuotaCached } from "@/lib/user-quota-client";
 import { hfAuthFetch } from "@/lib/hf-browser-client";
-import { getTrialDeviceFingerprint, notifyTrialActivationError } from "@/lib/device-fingerprint";
-import { triggerTrialSuccessModal } from "@/lib/trial-onboarding";
 import {
   Zap,
   MessageSquare,
@@ -319,37 +317,6 @@ export default function PlanQuotaCard({ refreshTrigger = 0, onQuotaLoaded, hideC
             {isAr ? "تحديث" : "Refresh"}
           </button>
 
-          {!isPro && data?.plan?.trial_eligible && (
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const device_fp = await getTrialDeviceFingerprint();
-                  const res = await fetch("/api/subscription/trial", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ device_fp }),
-                  });
-                  const body = await res.json();
-                  if (res.ok && body?.success) {
-                    broadcastEntitlements(true);
-                    void fetchQuota(true);
-                    triggerTrialSuccessModal({
-                      invite_link: body.invite_link,
-                      expires_at: body.expires_at,
-                      telegram_sent: body.telegram_sent,
-                    });
-                  } else {
-                    notifyTrialActivationError(body, isAr, user?.id);
-                  }
-                } catch {}
-              }}
-              className="h-9 px-3.5 border-2 border-black dark:border-white bg-[#FFE600] hover:bg-amber-300 text-black font-black text-xs flex items-center gap-1.5 uppercase tracking-wider shadow-[2px_2px_0px_rgba(0,0,0,1)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
-            >
-              <Zap className="w-3.5 h-3.5 text-black" />
-              {isAr ? "جرّب Pro مجاناً (3 أيام) ⚡" : "Try Pro Free (3 Days) ⚡"}
-            </button>
-          )}
           {!isPro && (
             <Link
               href="/pricing"
@@ -357,7 +324,9 @@ export default function PlanQuotaCard({ refreshTrigger = 0, onQuotaLoaded, hideC
               prefetch={false}
             >
               <Crown className="w-3.5 h-3.5" />
-              {isAr ? "ترقية إلى Pro" : "Upgrade to Pro"}
+              {data?.plan?.trial_eligible
+                ? isAr ? "الباقات والتجربة المجانية" : "Plans and free trial"
+                : isAr ? "ترقية إلى Pro" : "Upgrade to Pro"}
               <ArrowRight className="w-3 h-3 rtl:rotate-180" />
             </Link>
           )}
