@@ -37,6 +37,7 @@ import { useState, useEffect } from "react";
 import { trackEvent } from "@/lib/gtm";
 import { toDisplayAmount } from "@/lib/saudi-pricing";
 import RecommendationsTable from "@/components/RecommendationsTable";
+import LandingMarketLinks from "@/components/seo/LandingMarketLinks";
 
 const STATS = [
     { value: "279+", labelEn: "EGX Symbols", labelAr: "سهم مصري", colorClass: "neobrutal-bg-yellow" },
@@ -642,13 +643,7 @@ export default function LandingClient() {
                         <span className="landing-trust-chip">{isAr ? "أداة تعليمية وليست توصية شخصية" : "Educational tool, not personal advice"}</span>
                     </div>
 
-                    <nav aria-label="روابط السوق" className="landing-fade-up landing-delay-4 mb-6 flex flex-wrap items-center justify-center gap-2 px-4 text-xs sm:text-sm font-black">
-                        <Link href="/stocks" className="underline underline-offset-4">اسعار الاسهم اليوم</Link>
-                        <Link href="/markets" className="underline underline-offset-4">الأسواق العربية والخليجية</Link>
-                        <Link href="/markets/saudi" className="underline underline-offset-4">اسعار الاسهم السعودية</Link>
-                        <Link href="/blogs/egx30" className="underline underline-offset-4">مؤشر EGX30</Link>
-                        <Link href="/scanner/market" className="underline underline-offset-4">ماسح السوق</Link>
-                    </nav>
+                    <LandingMarketLinks isAr={isAr} />
 
                     {/* Primary action — kept right under the value proposition so a
                         first-time visitor can act without scrolling five screens. */}

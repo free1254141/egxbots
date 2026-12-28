@@ -1,4 +1,10 @@
 /** @type {import('next').NextConfig} */
+const WEEKLY_PUBLIC_CACHE_HEADERS = [
+  { key: 'Cache-Control', value: 'public, max-age=300, s-maxage=604800, stale-while-revalidate=2592000' },
+  { key: 'Vercel-CDN-Cache-Control', value: 'public, s-maxage=604800, stale-while-revalidate=2592000, stale-if-error=2592000' },
+  { key: 'CDN-Cache-Control', value: 'public, s-maxage=604800, stale-while-revalidate=2592000' },
+];
+
 const nextConfig = {
   devIndicators: { position: 'top-left' },
   reactStrictMode: true,
@@ -444,20 +450,54 @@ compress: true,
         ],
       },
       {
-        source: '/(chart|scanner/ai|scanner/market|stocks|blogs|blogs/:path*|markets/:path*|dividends/:path*)',
+        // Daily-tagged public directories. Successful inventory syncs purge
+        // the rendered HTML as well as the Next Data Cache.
+        source: '/(stocks|markets/saudi)',
         headers: [
           {
             key: 'Cache-Control',
-            value: 'public, max-age=300, s-maxage=604800, stale-while-revalidate=2592000',
+            value: 'public, max-age=300, s-maxage=86400, stale-while-revalidate=3600',
           },
           {
             key: 'Vercel-CDN-Cache-Control',
-            value: 'public, s-maxage=604800, stale-while-revalidate=2592000, stale-if-error=2592000',
+            value: 'public, s-maxage=86400, stale-while-revalidate=3600, stale-if-error=604800',
           },
           {
             key: 'CDN-Cache-Control',
-            value: 'public, s-maxage=604800, stale-while-revalidate=2592000',
+            value: 'public, s-maxage=86400, stale-while-revalidate=3600',
           },
+          { key: 'Vercel-Cache-Tag', value: 'daily-symbols' },
+        ],
+      },
+      {
+        // GCC and commodities pages also render values from daily market data.
+        source: '/(markets/uae|markets/qatar|markets/gold-silver)',
+        headers: [
+          { key: 'Cache-Control', value: 'public, max-age=300, s-maxage=86400, stale-while-revalidate=3600' },
+          { key: 'Vercel-CDN-Cache-Control', value: 'public, s-maxage=86400, stale-while-revalidate=3600, stale-if-error=604800' },
+          { key: 'CDN-Cache-Control', value: 'public, s-maxage=86400, stale-while-revalidate=3600' },
+          { key: 'Vercel-Cache-Tag', value: 'daily-symbols,daily-market-data' },
+        ],
+      },
+      {
+        // Preserve the original weekly policy for the cross-market index.
+        source: '/markets',
+        headers: WEEKLY_PUBLIC_CACHE_HEADERS,
+      },
+      {
+        source: '/(chart|scanner/ai|scanner/market|blogs|dividends)',
+        headers: WEEKLY_PUBLIC_CACHE_HEADERS,
+      },
+      {
+        // Keep nested article and dividend pages on their original weekly policy.
+        source: '/(blogs|dividends)/:path*',
+        headers: WEEKLY_PUBLIC_CACHE_HEADERS,
+      },
+      {
+        // Refresh the sitemap as soon as either of its tagged public inputs changes.
+        source: '/sitemap.xml',
+        headers: [
+          { key: 'Vercel-Cache-Tag', value: 'daily-symbols,daily-public-reports' },
         ],
       },
       {

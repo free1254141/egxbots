@@ -3,7 +3,7 @@ import { getPublicGccMetalsDirectoryWithPrices } from "@/lib/seo/stock-directory
 import MarketDirectoryPage from "@/components/seo/MarketDirectoryPage";
 
 export const preferredRegion = "fra1";
-export const revalidate = 604800;
+export const revalidate = 86400;
 
 export const metadata: Metadata = {
   title: { absolute: "دليل أسهم بورصة قطر (QSE) والتحليل الفني ومستويات الدعم والمقاومة بالذكاء الاصطناعي" },

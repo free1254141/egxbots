@@ -3,7 +3,7 @@ import { getPublicGccMetalsDirectoryWithPrices } from "@/lib/seo/stock-directory
 import MarketDirectoryPage from "@/components/seo/MarketDirectoryPage";
 
 export const preferredRegion = "fra1";
-export const revalidate = 604800;
+export const revalidate = 86400;
 
 export const metadata: Metadata = {
   title: { absolute: "سعر الذهب والفضة اليوم (XAUUSD & XAGUSD) والتحليل الفني ومستويات الدعم والمقاومة" },
@@ -35,7 +35,7 @@ export const metadata: Metadata = {
 };
 
 export default async function GoldSilverMarketPage() {
-  const all = await getPublicGccMetalsDirectoryWithPrices().catch(() => []);
+  const all = await getPublicGccMetalsDirectoryWithPrices();
   const items = all.filter((s) => s.exchange === "COMMODITIES");
 
   return (

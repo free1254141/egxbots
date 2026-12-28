@@ -52,9 +52,14 @@ function normalizeTasiStockDirectory(rows: any[]): TasiStockDirectoryEntry[] {
 // The public directory and sitemap share one cookie-free, anonymous-RLS read.
 // A failed read throws so ISR can retain the last healthy HTML/XML response.
 async function fetchEgxDirectoryUncached(tags?: string[]) {
+    // The tagged public directory is part of the daily-refresh surface. The
+    // separate untagged helper below intentionally remains a weekly cache for
+    // related links on every pre-rendered stock detail page.
+    const revalidate = tags?.length ? 86400 : 604800;
+    const cacheScope = tags?.length ? 'daily-symbols-v1' : 'weekly-related-v1';
     const hf = await fetchHfPublicJson<{ stocks?: ReturnType<typeof normalizeStockDirectory> }>(
-        '/api/public/stock-directory?market=egx',
-        604800,
+        `/api/public/stock-directory?market=egx&cache_scope=${cacheScope}`,
+        revalidate,
         5000,
         tags
     );
@@ -74,13 +79,14 @@ async function fetchEgxDirectoryUncached(tags?: string[]) {
 export const getPublicStockDirectory = unstable_cache(
     () => fetchEgxDirectoryUncached([DAILY_CACHE_TAGS.symbols]),
     ['public-egx-stock-directory-v1'],
-    { revalidate: 604800, tags: [DAILY_CACHE_TAGS.symbols] }
+    { revalidate: 86400, tags: [DAILY_CACHE_TAGS.symbols] }
 );
 
 async function fetchTasiDirectoryUncached(tags?: string[]): Promise<TasiStockDirectoryEntry[]> {
+    const revalidate = tags?.length ? 86400 : 604800;
     const hf = await fetchHfPublicJson<{ stocks?: TasiStockDirectoryEntry[] }>(
-        '/api/public/stock-directory?market=tasi',
-        604800,
+        `/api/public/stock-directory?market=tasi&cache_scope=${tags?.length ? 'daily-symbols-v1' : 'weekly-related-v1'}`,
+        revalidate,
         5000,
         tags
     );
@@ -122,7 +128,9 @@ async function fetchTasiDirectoryUncached(tags?: string[]): Promise<TasiStockDir
     ];
     const normalized = normalizeTasiStockDirectory(combined);
     if (normalized.length > 0) return normalized;
+    if (tags?.length) throw new Error('Unable to load a complete public TASI stock directory');
 
+    // Preserve the existing bounded fallback for weekly related-link callers.
     return POPULAR_TASI_STOCKS.map((s) => ({
         symbol: s.symbol,
         name: s.name,
@@ -137,7 +145,7 @@ async function fetchTasiDirectoryUncached(tags?: string[]): Promise<TasiStockDir
 export const getPublicTasiStockDirectory = unstable_cache(
     () => fetchTasiDirectoryUncached([DAILY_CACHE_TAGS.symbols]),
     ['public-tasi-stock-directory-v1'],
-    { revalidate: 604800, tags: [DAILY_CACHE_TAGS.symbols] }
+    { revalidate: 86400, tags: [DAILY_CACHE_TAGS.symbols] }
 );
 
 // Weekly untagged caches for /stocks/[symbol] related links so daily pipeline runs
@@ -156,55 +164,62 @@ export const getPublicTasiStockDirectoryWeekly = unstable_cache(
 
 const GCC_METALS_EXCHANGES = ['DFM', 'ADX', 'QSE', 'COMMODITIES'] as const;
 
-async function fetchGccMetalsDirectoryUncached(tags?: string[]): Promise<TasiStockDirectoryEntry[]> {
-    const hf = await fetchHfPublicJson<{ stocks?: GccMarketStockRow[] }>(
-        '/api/public/gcc-metals-directory',
-        604800,
-        5000,
-        tags
-    );
-    if (Array.isArray(hf?.stocks) && hf.stocks.length > 0) {
-        return hf.stocks;
-    }
-    try {
-        const client = getMarketSupabaseClient('tasi');
-        const { data, error } = await client
-            .from('stocks')
-            .select('symbol,exchange,name,name_ar,sector,currency,updated_at')
-            .in('exchange', [...GCC_METALS_EXCHANGES])
-            .eq('is_active', true)
-            .order('symbol', { ascending: true })
-            .limit(500);
-        if (error || !Array.isArray(data)) return [];
-        const bySym = new Map<string, TasiStockDirectoryEntry>();
-        for (const row of data) {
-            const sym = String(row?.symbol ?? '').trim().toUpperCase();
-            if (!sym) continue;
-            bySym.set(`${String(row?.exchange || '').trim().toUpperCase()}:${sym}`, {
-                symbol: sym,
-                name: String(row?.name || sym).trim(),
-                nameAr: row?.name_ar ? String(row.name_ar).trim() : (GCC_STOCK_NAMES[sym]?.name_ar ?? undefined),
-                sector: String(row?.sector || '').trim(),
-                marketCap: null,
-                ...(row?.updated_at ? { updatedAt: String(row.updated_at) } : {}),
-                exchange: String(row?.exchange || '').trim(),
-                currency: String(row?.currency || 'USD').trim(),
-            });
+async function fetchGccMetalsDirectoryUncached(tags?: string[], skipHf = false): Promise<TasiStockDirectoryEntry[]> {
+    const revalidate = tags?.length ? 86400 : 604800;
+    if (!skipHf) {
+        const hf = await fetchHfPublicJson<{ stocks?: GccMarketStockRow[] }>(
+            `/api/public/gcc-metals-directory?cache_scope=${tags?.includes(DAILY_CACHE_TAGS.market) ? 'daily-market-symbols-v1' : tags?.length ? 'daily-symbols-v1' : 'weekly-related-v1'}`,
+            revalidate,
+            5000,
+            tags
+        );
+        if (Array.isArray(hf?.stocks) && hf.stocks.length > 0) {
+            return hf.stocks;
         }
-        return [...bySym.values()].sort((a, b) => a.symbol.localeCompare(b.symbol));
-    } catch {
-        return [];
     }
+    const client = getMarketSupabaseClient('tasi');
+    const { data, error } = await client
+        .from('stocks')
+        .select('symbol,exchange,name,name_ar,sector,currency,updated_at')
+        .in('exchange', [...GCC_METALS_EXCHANGES])
+        .eq('is_active', true)
+        .order('symbol', { ascending: true })
+        .limit(500);
+    if (error || !Array.isArray(data) || data.length === 0) {
+        if (!tags?.length) return [];
+        throw new Error('Unable to load a complete public GCC and metals directory');
+    }
+    const bySym = new Map<string, TasiStockDirectoryEntry>();
+    for (const row of data) {
+        const sym = String(row?.symbol ?? '').trim().toUpperCase();
+        if (!sym) continue;
+        bySym.set(`${String(row?.exchange || '').trim().toUpperCase()}:${sym}`, {
+            symbol: sym,
+            name: String(row?.name || sym).trim(),
+            nameAr: row?.name_ar ? String(row.name_ar).trim() : (GCC_STOCK_NAMES[sym]?.name_ar ?? undefined),
+            sector: String(row?.sector || '').trim(),
+            marketCap: null,
+            ...(row?.updated_at ? { updatedAt: String(row.updated_at) } : {}),
+            exchange: String(row?.exchange || '').trim(),
+            currency: String(row?.currency || 'USD').trim(),
+        });
+    }
+    if (bySym.size === 0) {
+        if (!tags?.length) return [];
+        throw new Error('Unable to load a complete public GCC and metals directory');
+    }
+    return [...bySym.values()].sort((a, b) => a.symbol.localeCompare(b.symbol));
 }
 
 export const getPublicGccMetalsDirectory = unstable_cache(
     () => fetchGccMetalsDirectoryUncached([DAILY_CACHE_TAGS.symbols]),
     ['public-gcc-metals-directory-v1'],
-    { revalidate: 604800, tags: [DAILY_CACHE_TAGS.symbols] }
+    { revalidate: 86400, tags: [DAILY_CACHE_TAGS.symbols] }
 );
 
 export const getPublicGccMetalsDirectoryWeekly = unstable_cache(
-    () => fetchGccMetalsDirectoryUncached(),
+    // Related stock links are optional; preserve the historical weekly fallback.
+    () => fetchGccMetalsDirectoryUncached().catch(() => []),
     ['public-gcc-metals-directory-weekly-v1'],
     { revalidate: 604800 }
 );
@@ -219,47 +234,44 @@ export interface GccMarketStockRow extends TasiStockDirectoryEntry {
 export const getPublicGccMetalsDirectoryWithPrices = unstable_cache(
     async (): Promise<GccMarketStockRow[]> => {
         const hf = await fetchHfPublicJson<{ stocks?: GccMarketStockRow[] }>(
-            '/api/public/gcc-metals-directory',
-            604800,
+            '/api/public/gcc-metals-directory?cache_scope=daily-market-symbols-v1',
+            86400,
             5000,
-            [DAILY_CACHE_TAGS.symbols]
+            [DAILY_CACHE_TAGS.symbols, DAILY_CACHE_TAGS.market]
         );
         if (Array.isArray(hf?.stocks) && hf.stocks.length > 0) {
             return hf.stocks;
         }
-        try {
-            const client = getMarketSupabaseClient('tasi');
-            const [stocks, indRes] = await Promise.all([
-                fetchGccMetalsDirectoryUncached(),
-                client
-                    .from('stock_technical_indicators')
-                    .select('symbol,exchange,close,change_pct,rsi_14,date')
-                    .in('exchange', [...GCC_METALS_EXCHANGES])
-                    .order('date', { ascending: false })
-                    .limit(500),
-            ]);
-            const indMap = new Map<string, any>();
-            for (const row of indRes.data || []) {
-                const k = `${String(row?.exchange || '').toUpperCase()}:${String(row?.symbol || '').toUpperCase()}`;
-                const previous = indMap.get(k);
-                if (!previous || String(row.date || '') > String(previous.date || '')) indMap.set(k, row);
-            }
-            return stocks.map((st) => {
-                const ind = indMap.get(`${String(st.exchange || '').toUpperCase()}:${st.symbol.toUpperCase()}`);
-                return {
-                    ...st,
-                    close: ind?.close != null ? Number(ind.close) : null,
-                    changePct: ind?.change_pct != null ? Number(ind.change_pct) : null,
-                    rsi14: ind?.rsi_14 != null ? Number(ind.rsi_14) : null,
-                    priceDate: ind?.date ? String(ind.date).slice(0, 10) : null,
-                };
-            });
-        } catch {
-            return [];
+        const client = getMarketSupabaseClient('tasi');
+        const [stocks, indRes] = await Promise.all([
+            fetchGccMetalsDirectoryUncached([DAILY_CACHE_TAGS.symbols, DAILY_CACHE_TAGS.market], true),
+            client
+                .from('stock_technical_indicators')
+                .select('symbol,exchange,close,change_pct,rsi_14,date')
+                .in('exchange', [...GCC_METALS_EXCHANGES])
+                .order('date', { ascending: false })
+                .limit(500),
+        ]);
+        if (indRes.error) throw new Error('Unable to load daily GCC market indicators');
+        const indMap = new Map<string, any>();
+        for (const row of indRes.data || []) {
+            const k = `${String(row?.exchange || '').toUpperCase()}:${String(row?.symbol || '').toUpperCase()}`;
+            const previous = indMap.get(k);
+            if (!previous || String(row.date || '') > String(previous.date || '')) indMap.set(k, row);
         }
+        return stocks.map((st) => {
+            const ind = indMap.get(`${String(st.exchange || '').toUpperCase()}:${st.symbol.toUpperCase()}`);
+            return {
+                ...st,
+                close: ind?.close != null ? Number(ind.close) : null,
+                changePct: ind?.change_pct != null ? Number(ind.change_pct) : null,
+                rsi14: ind?.rsi_14 != null ? Number(ind.rsi_14) : null,
+                priceDate: ind?.date ? String(ind.date).slice(0, 10) : null,
+            };
+        });
     },
     ['public-gcc-metals-with-prices-v1'],
-    { revalidate: 604800, tags: [DAILY_CACHE_TAGS.symbols] }
+    { revalidate: 86400, tags: [DAILY_CACHE_TAGS.symbols, DAILY_CACHE_TAGS.market] }
 );
 
 export async function getPublicStockDirectoryByMarket(market: MarketMode = 'egx') {

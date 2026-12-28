@@ -130,15 +130,20 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   const [stocks, tasiStocks, gccMetals] = await Promise.all([
     getPublicStockDirectory(),
-    getPublicTasiStockDirectory().catch(() => []),
+    getPublicTasiStockDirectory(),
     typeof getPublicGccMetalsDirectory === 'function'
-      ? getPublicGccMetalsDirectory().catch(() => [])
+      ? getPublicGccMetalsDirectory()
       : Promise.resolve([]),
   ]);
+  // A transient upstream failure must not be turned into a successful, shorter
+  // sitemap. Throwing makes ISR preserve the last complete XML response.
+  if (tasiStocks.length === 0 || gccMetals.length === 0) {
+    throw new Error('Unable to load complete TASI and GCC sitemap directories');
+  }
   const stockPages = publicStockEntries(stocks, tasiStocks, gccMetals, baseUrl);
   const hfPosts = await fetchHfPublicJson<{ posts?: any[] }>(
     '/api/public/sitemap-posts',
-    604800,
+    86400,
     5000,
     ['daily-public-reports']
   );

@@ -7,7 +7,7 @@ const read = (file: string) => fs.readFileSync(path.join(process.cwd(), file), "
 test("Saudi market has its own static canonical without visitor queries", () => {
   const page = read("src/app/markets/saudi/page.tsx");
   expect(page).toContain("https://egxbots.com/markets/saudi");
-  expect(page).toContain("revalidate = 604800");
+  expect(page).toContain("revalidate = 86400");
   expect(page).toContain('preferredRegion = "fra1"');
   expect(page).not.toMatch(/cookies\(|headers\(|searchParams/);
   expect(read("src/app/sitemap.ts")).toContain("/markets/saudi");

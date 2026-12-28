@@ -4,7 +4,7 @@ import { getPublicStockDirectory, getPublicTasiStockDirectory } from "@/lib/seo/
 import StocksClient from "./StocksClient";
 
 export const preferredRegion = "fra1";
-export const revalidate = 604800; // Weekend-proof ISR; invalidated on inventory change (daily-symbols)
+export const revalidate = 86400; // Shared daily-tagged inventory cache; stock detail routes stay weekly.
 
 export const metadata: Metadata = {
   title: "دليل أسهم البورصة المصرية والسعودية (EGX & TASI) وتحليل الشركات",
@@ -54,7 +54,7 @@ export const metadata: Metadata = {
 export default async function StocksPage() {
   const [stocks, tasiStocks] = await Promise.all([
     getPublicStockDirectory(),
-    getPublicTasiStockDirectory().catch(() => []),
+    getPublicTasiStockDirectory(),
   ]);
 
   const combinedForSchema = [
