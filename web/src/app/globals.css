@@ -1488,21 +1488,87 @@ html.dark .onboarding-example { background: #27230f; color: #fef9c3; }
   .auth-screen input { font-size: 16px; }
 }
 
+/* Compact, secondary actions after the pricing introduction, not floating CTAs. */
 .pricing-utility-slot {
-  min-height: 3.25rem;
+  --pricing-action-bg: #fafafa;
+  --pricing-action-border: #dfdfe3;
+  --pricing-action-text: #27272a;
+  --pricing-action-accent: #855900;
+  --pricing-action-muted: #52525b;
+  --pricing-action-highlight: #f0efeb;
+  display: flex;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  margin-inline: auto;
+  padding: 2px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--pricing-action-border);
+  border-radius: .875rem;
+  background: var(--pricing-action-bg);
+  color: var(--pricing-action-text);
+}
+html.dark .pricing-utility-slot {
+  --pricing-action-bg: #151518;
+  --pricing-action-border: #333338;
+  --pricing-action-text: #f4f4f5;
+  --pricing-action-accent: #f5c35d;
+  --pricing-action-muted: #a1a1aa;
+  --pricing-action-highlight: #27272a;
+}
+.pricing-utility-slot:empty { display: none; }
+.pricing-inline-install {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: .5rem;
-  padding: .5rem 0;
+  justify-content: center;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
-.pricing-utility-slot > * { flex: 0 0 auto; max-width: 100%; }
-.pricing-inline-artoro:focus-visible, .artoro-install-launcher button:focus-visible,
-.pricing-inline-install button:focus-visible {
-  outline: 3px solid #ca8a04;
-  outline-offset: 2px;
+.pricing-inline-install:not(:first-child) {
+  border-inline-start: 1px solid var(--pricing-action-border);
 }
-html.dark :is(.pricing-inline-artoro, .artoro-install-launcher button, .pricing-inline-install button):focus-visible {
+.pricing-utility-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  max-inline-size: 100%;
+  padding: .375rem .625rem;
+  border-radius: .625rem;
+  background: transparent;
+  color: inherit;
+  font-size: .8125rem;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+  cursor: pointer;
+}
+.pricing-utility-action span {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.pricing-utility-action svg {
+  flex: none;
+  color: var(--pricing-action-accent);
+}
+.pricing-utility-dismiss {
+  padding-inline: 0;
+}
+.pricing-utility-dismiss svg { color: var(--pricing-action-muted); }
+@media (hover: hover) {
+  .pricing-utility-action:hover { background: var(--pricing-action-highlight); }
+}
+.pricing-utility-action:active { background: var(--pricing-action-highlight); }
+.pricing-utility-action:focus-visible, .artoro-install-launcher button:focus-visible {
+  outline: 3px solid #a16207;
+  outline-offset: -3px;
+}
+.artoro-install-launcher button:focus-visible { outline-offset: 2px; }
+html.dark :is(.pricing-utility-action, .artoro-install-launcher button):focus-visible {
   outline-color: #fde047;
 }
 .artoro-install-launcher {

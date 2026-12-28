@@ -238,10 +238,12 @@ def test_founders_grace_window_is_14_days_across_billing_and_winback():
         def execute(self):
             return SimpleNamespace(data=[{"status": "canceled", "current_period_end": self._end.isoformat()}])
 
-    with patch.object(pc, "_init_supabase"), patch.object(pc, "supabase", SimpleNamespace(table=lambda _n: _SubQ(now - timedelta(days=13)))):
-        assert pc._has_active_or_grace_subscription("u-13d") is True
+    with patch.object(pc, "datetime", wraps=datetime) as clock:
+        clock.now.return_value = now
+        with patch.object(pc, "_init_supabase"), patch.object(pc, "supabase", SimpleNamespace(table=lambda _n: _SubQ(now - timedelta(days=13)))):
+            assert pc._has_active_or_grace_subscription("u-13d") is True
 
-    with patch.object(pc, "_init_supabase"), patch.object(pc, "supabase", SimpleNamespace(table=lambda _n: _SubQ(now - timedelta(days=15)))):
-        assert pc._has_active_or_grace_subscription("u-15d") is False
+        with patch.object(pc, "_init_supabase"), patch.object(pc, "supabase", SimpleNamespace(table=lambda _n: _SubQ(now - timedelta(days=15)))):
+            assert pc._has_active_or_grace_subscription("u-15d") is False
 
 

@@ -628,7 +628,7 @@ def test_backtests_rejects_admin_spoof_and_payments_founders():
         },
         rpc_handlers={
             "founders_offer_status": lambda _: {"enabled": True, "is_open": True, "price_egp": 100, "regular_price_egp": 200, "ends_at": "2027-01-01T00:00:00Z"},
-            "start_pro_trial": lambda _: {"success": True, "expires_at": "2026-12-01T00:00:00Z"},
+            "start_pro_trial": lambda _: {"success": True, "expires_at": (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()},
         },
     )
     client = _build_client()
@@ -1042,7 +1042,7 @@ def test_cross_listed_adib_stock_page_data_isolation():
 
 def test_trial_rpc_success_string_is_not_failure():
     def unavailable(_params):
-        raise RuntimeError(str({"success": True, "expires_at": "2027-01-01T00:00:00Z"}))
+        raise RuntimeError(str({"success": True, "expires_at": (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()}))
 
     db = _FakeSupabase(
         tables={

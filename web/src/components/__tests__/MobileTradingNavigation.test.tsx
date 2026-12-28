@@ -10,9 +10,14 @@ import TradeStrategyTabs, { strategyFromTab, tradeViewFromQuery } from "../Trade
 
 const mockRouter = { push: jest.fn(), replace: jest.fn() };
 let mockUser: { id: string } | null = null;
+let mockMarket: "egx" | "tasi" | "adx" = "egx";
+let mockDelayedQuery: Promise<void> | null = null;
 jest.mock("next/navigation", () => ({
     usePathname: jest.fn(),
-    useSearchParams: () => new URLSearchParams(location.search),
+    useSearchParams: () => {
+        if (mockDelayedQuery) throw mockDelayedQuery;
+        return new URLSearchParams(location.search);
+    },
     useRouter: () => mockRouter,
 }));
 jest.mock("next/link", () => ({
@@ -26,7 +31,15 @@ jest.mock("@/contexts/LanguageContext", () => ({
     useLanguage: () => ({ language: "ar", setLanguage: jest.fn(), t: (key: string) => key }),
 }));
 jest.mock("@/contexts/MarketContext", () => ({
-    useMarket: () => ({ market: "egx", setMarket: jest.fn(), country: "EG", exchange: "EGX" }),
+    useMarket: () => ({
+        market: mockMarket,
+        setMarket: jest.fn(),
+        country: mockMarket === "tasi" ? "SA" : "EG",
+        exchange: mockMarket.toUpperCase(),
+        isSaudi: mockMarket === "tasi",
+        isUae: mockMarket === "adx",
+        isGccChatOnly: mockMarket === "adx",
+    }),
 }));
 jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("@/contexts/ThemeContext", () => ({ useTheme: () => ({ theme: "dark" }) }));
@@ -230,6 +243,7 @@ test("pricing puts the Android install launcher in document flow and keeps the s
         const button = within(slot).getByRole("button", { name: "تثبيت ARTORO" });
         expect(view.container.querySelector(".artoro-install-launcher")).toBeNull();
         expect(slot.querySelector(".pricing-inline-install")).not.toBeNull();
+        expect(button.classList.contains("pricing-utility-action")).toBe(true);
         fireEvent.click(button);
         const dialog = screen.getByRole("dialog", { name: "ثبّت ARTORO وخلي السوق يوصلك" });
         expect(within(dialog).getByRole("link", {name: "تحميل تطبيق ARTORO الآن"}).getAttribute("href")).toBe(ANDROID_APK_URL);
@@ -242,7 +256,7 @@ test("pricing puts the Android install launcher in document flow and keeps the s
 });
 
 
-test("a slow pricing navigation keeps the installer out of the way, then mounts it when the slot arrives", async () => {
+test("pricing keeps the installer out of loading and checkout, then mounts it when plans return", async () => {
     jest.mocked(usePathname).mockReturnValue("/pricing");
     const ua = jest.spyOn(navigator, "userAgent", "get").mockReturnValue("Android Chrome");
     const originalMatchMedia = window.matchMedia;
@@ -253,9 +267,131 @@ test("a slow pricing navigation keeps the installer out of the way, then mounts 
         expect(screen.queryByRole("button", { name: "تثبيت ARTORO" })).toBeNull();
         view.rerender(<><PwaInstallPrompt key="pwa" /><div id="pricing-utility-slot" key="slot" /></>);
         expect(await screen.findByRole("button", { name: "تثبيت ARTORO" })).not.toBeNull();
+        view.rerender(<><PwaInstallPrompt key="pwa" /></>);
+        expect(screen.queryByRole("button", { name: "تثبيت ARTORO" })).toBeNull();
+        view.rerender(<><PwaInstallPrompt key="pwa" /><div id="pricing-utility-slot" key="returned-slot" /></>);
+        expect(await screen.findByRole("button", { name: "تثبيت ARTORO" })).not.toBeNull();
         expect(view.container.querySelector(".artoro-install-launcher")).toBeNull();
     } finally {
         ua.mockRestore();
         window.matchMedia = originalMatchMedia;
+    }
+});
+
+
+test("deferred query hydration does not suspend persistent nav and updates tab on resolution", async () => {
+    const pathname = jest.mocked(usePathname);
+    pathname.mockReturnValue("/scanner/backtests");
+    history.replaceState({}, "", "/scanner/backtests?tab=similarity");
+    const originalResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    };
+    let resolveQuery!: () => void;
+    mockDelayedQuery = new Promise<void>((resolve) => { resolveQuery = resolve; });
+    let view: ReturnType<typeof render> | undefined;
+    try {
+        view = render(<><MobileBottomNav /><Header /></>);
+        const nav = screen.getByRole("navigation", { name: "التنقّل الرئيسي" });
+        const desktop = view.container.querySelector("header");
+        expect(desktop).not.toBeNull();
+        // Both visible shells are present while the query-only observers suspend.
+        // Don't flash an incorrect selection for a direct Similarity URL.
+        expect(within(nav).getByRole("link", { name: "الفرص" }).hasAttribute("aria-current")).toBe(false);
+        await act(async () => {
+            mockDelayedQuery = null;
+            resolveQuery();
+        });
+        expect(within(nav).getByRole("link", { name: "الفرص" }).hasAttribute("aria-current")).toBe(false);
+
+        // Next's query subscription changes without a path change.
+        history.replaceState({}, "", "/scanner/backtests?tab=bots");
+        view.rerender(<><MobileBottomNav /><Header /></>);
+        expect(within(nav).getByRole("link", { name: "الفرص" }).getAttribute("aria-current")).toBe("page");
+        history.replaceState({}, "", "/scanner/backtests?tab=backtests");
+        view.rerender(<><MobileBottomNav /><Header /></>);
+        expect(within(nav).getByRole("link", { name: "الفرص" }).hasAttribute("aria-current")).toBe(false);
+        expect(view.container.querySelector("header")).toBe(desktop);
+
+        // Cross-route state must not carry a stale query observation.
+        pathname.mockReturnValue("/");
+        history.replaceState({}, "", "/");
+        view.rerender(<><MobileBottomNav /><Header /></>);
+        expect(within(nav).getByRole("link", { name: "الرئيسية" }).getAttribute("aria-current")).toBe("page");
+    } finally {
+        mockDelayedQuery = null;
+        resolveQuery();
+        view?.unmount();
+        history.replaceState({}, "", "/");
+        globalThis.ResizeObserver = originalResizeObserver;
+    }
+});
+
+
+
+test("Saudi similarity redirect waits for query observation and reacts to query-only navigation", async () => {
+    jest.mocked(usePathname).mockReturnValue("/scanner/backtests");
+    mockMarket = "tasi";
+    const originalResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    };
+    mockRouter.replace.mockClear();
+    history.replaceState({}, "", "/scanner/backtests?tab=similarity");
+    let resolveQuery!: () => void;
+    mockDelayedQuery = new Promise<void>((resolve) => { resolveQuery = resolve; });
+    let view: ReturnType<typeof render> | undefined;
+    try {
+        view = render(<Header />);
+        expect(mockRouter.replace).not.toHaveBeenCalled();
+        await act(async () => {
+            mockDelayedQuery = null;
+            resolveQuery();
+        });
+        expect(mockRouter.replace).toHaveBeenCalledWith("/scanner/backtests?tab=bots");
+        mockRouter.replace.mockClear();
+
+        history.replaceState({}, "", "/scanner/backtests?tab=bots");
+        view.rerender(<Header />);
+        expect(mockRouter.replace).not.toHaveBeenCalled();
+
+        history.replaceState({}, "", "/scanner/backtests?tab=similarity");
+        view.rerender(<Header />);
+        expect(mockRouter.replace).toHaveBeenCalledWith("/scanner/backtests?tab=bots");
+    } finally {
+        mockDelayedQuery = null;
+        resolveQuery();
+        view?.unmount();
+        mockMarket = "egx";
+        mockRouter.replace.mockClear();
+        history.replaceState({}, "", "/");
+        globalThis.ResizeObserver = originalResizeObserver;
+    }
+});
+
+test("Gulf restricted route redirects independently of a suspended query observer", () => {
+    jest.mocked(usePathname).mockReturnValue("/scanner/backtests");
+    mockMarket = "adx";
+    const originalResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    };
+    mockRouter.replace.mockClear();
+    mockDelayedQuery = new Promise<void>(() => undefined);
+    try {
+        const view = render(<Header />);
+        expect(mockRouter.replace).toHaveBeenCalledWith("/disclosures");
+        view.unmount();
+    } finally {
+        mockMarket = "egx";
+        mockDelayedQuery = null;
+        mockRouter.replace.mockClear();
+        globalThis.ResizeObserver = originalResizeObserver;
     }
 });

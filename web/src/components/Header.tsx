@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { usePathname, useSearchParams, useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { NavigationTabSync, useNavigationTab } from "@/components/NavigationTabSync";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import {
@@ -400,9 +401,8 @@ export default function Header() {
     const { user, signOut } = useAuth();
     const hasVipSupport = Boolean(useOptionalSupportChat()?.isPro);
     const pathname = usePathname();
-    const searchParams = useSearchParams();
+    const [currentTab, setCurrentTab] = useNavigationTab(pathname);
     const router = useRouter();
-    const currentTab = searchParams.get("tab");
 
     const shellRef = useRef<HTMLDivElement>(null);
     const headerRef = useRef<HTMLElement>(null);
@@ -911,6 +911,7 @@ export default function Header() {
 
     return (
         <>
+        <NavigationTabSync onTab={setCurrentTab} />
         <header ref={headerRef} className="fixed top-0 left-0 right-0 z-[100] w-full border-b-4 border-black dark:border-white bg-white dark:bg-zinc-950 header-stable" dir="ltr">
             <div ref={shellRef} className={`mx-auto max-w-[1800px] w-full px-3 sm:px-4 md:px-6 py-2.5 items-center justify-between gap-2 md:gap-3 ${usesMobileBottomNav(pathname) ? "hidden md:flex" : "flex"}`}>
                 {/* Brand */}

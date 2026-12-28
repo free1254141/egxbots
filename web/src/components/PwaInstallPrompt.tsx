@@ -58,15 +58,17 @@ export default function PwaInstallPrompt() {
   }
 
   const launcher = (
-      <div dir={ar ? "rtl" : "ltr"} className={`${pricingRoute ? "pricing-inline-install" : "artoro-install-launcher fixed left-3 z-40"} flex items-center gap-1 rounded-xl border border-zinc-200 bg-white p-1 shadow-sm dark:border-zinc-800 dark:bg-zinc-950`}>
+      <div dir={ar ? "rtl" : "ltr"} className={pricingRoute
+        ? "pricing-inline-install"
+        : "artoro-install-launcher fixed left-3 z-40 flex items-center gap-1 rounded-xl border border-zinc-200 bg-white p-1 shadow-sm dark:border-zinc-800 dark:bg-zinc-950"}>
         <button type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}
-          className="flex min-h-11 items-center gap-1.5 rounded-lg bg-amber-400 px-3 text-xs font-black text-zinc-950 hover:bg-amber-300">
-          <Download size={16} aria-hidden="true" />
-          {updating ? (ar ? "تحديث ARTORO" : "Update ARTORO") : (ar ? "تثبيت ARTORO" : "Install ARTORO")}
+          className={pricingRoute ? "pricing-utility-action" : "flex min-h-11 items-center gap-1.5 rounded-lg bg-amber-400 px-3 text-xs font-black text-zinc-950 hover:bg-amber-300"}>
+          <Download size={pricingRoute ? 15 : 16} aria-hidden="true" />
+          <span>{updating ? (ar ? "تحديث ARTORO" : "Update ARTORO") : (ar ? "تثبيت ARTORO" : "Install ARTORO")}</span>
         </button>
         <button type="button" onClick={dismiss} aria-label={ar ? "إخفاء اقتراح التثبيت" : "Dismiss install suggestion"}
-          className="grid h-11 w-11 place-items-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800">
-          <X size={16} aria-hidden="true" />
+          className={pricingRoute ? "pricing-utility-action pricing-utility-dismiss" : "grid h-11 w-11 place-items-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"}>
+          <X size={pricingRoute ? 14 : 16} aria-hidden="true" />
         </button>
       </div>
   );

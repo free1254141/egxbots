@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getSupabaseServiceClient } from "@/lib/supabase/route-data";
 import { trialActivationPath } from "@/lib/trial-funnel";
+import { isTrialRpcResult } from "@/lib/trial-rpc-contract";
 import { invalidateViewerPlanCache } from "@/lib/supabase/viewer-context";
 import {
   extractClientIp,
@@ -16,10 +17,11 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// Cache trial status per-user for 5 minutes (private = only browser, not CDN)
-// stale-while-revalidate=600 means serve stale for 10 more minutes while refreshing
+// Trial eligibility is account-specific and must reflect the verified viewer.
+// A shared device must never render another account's cached eligibility.
 const TRIAL_CACHE_HEADERS = {
-  "Cache-Control": "private, max-age=300, stale-while-revalidate=600",
+  "Cache-Control": "private, no-store, max-age=0",
+  "Vary": "Cookie, Authorization",
 };
 
 type AbuseCheckInput = {
@@ -41,25 +43,21 @@ async function checkTrialAbuse(client: any, input: AbuseCheckInput): Promise<Abu
   const canonicalEmail = normalizeCanonicalEmail(input.email);
   if (!input.ipHash) return { blocked: false, canonicalEmail };
 
-  try {
-    const cutoff = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
-    const { data } = await client
+  const cutoff = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+  const { data, error } = await client
       .from("trial_abuse_guards")
       .select("user_id")
       .eq("ip_hash", input.ipHash)
       .neq("user_id", input.userId)
       .gt("created_at", cutoff)
       .limit(1);
-
-    if (data && data.length > 0) {
-      return {
-        blocked: true,
-        error: "TRIAL_ABUSE_IP",
-        message: "تم استخدام الفترة التجريبية مسبقاً من نفس الشبكة",
-      };
-    }
-  } catch {
-    // A failed guard lookup must not take the activation down.
+  if (error) throw new Error("Trial eligibility temporarily unavailable");
+  if (data && data.length > 0) {
+    return {
+      blocked: true,
+      error: "TRIAL_ABUSE_IP",
+      message: "تم استخدام الفترة التجريبية مسبقاً من نفس الشبكة",
+    };
   }
   return { blocked: false, canonicalEmail };
 }
@@ -92,7 +90,7 @@ export async function GET(request: Request) {
     } = await supabase.auth.getUser();
 
     if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: TRIAL_CACHE_HEADERS });
     }
 
     let serviceClient: any = null;
@@ -104,12 +102,13 @@ export async function GET(request: Request) {
     const client = serviceClient || supabase;
 
     // Check existing trial
-    const { data: trialRow } = await client
+    const { data: trialRow, error: trialError } = await client
       .from("subscription_trials")
       .select("started_at, expires_at")
       .eq("user_id", user.id)
       .maybeSingle();
 
+    if (trialError) throw new Error("Trial eligibility temporarily unavailable");
     if (trialRow) {
       const isStillActive = trialRow.expires_at && new Date(trialRow.expires_at).getTime() > Date.now();
       return NextResponse.json(
@@ -126,7 +125,7 @@ export async function GET(request: Request) {
     }
 
     // Check active paid Pro subscription
-    const { data: subRows } = await client
+    const { data: subRows, error: subscriptionError } = await client
       .from("subscriptions")
       .select("id, plan_id, status, current_period_end")
       .eq("user_id", user.id)
@@ -134,6 +133,7 @@ export async function GET(request: Request) {
       .in("plan_id", ["pro", "lifetime", "pro_lifetime"])
       .limit(1);
 
+    if (subscriptionError) throw new Error("Trial eligibility temporarily unavailable");
     const hasActivePro = (subRows || []).some((r: any) => {
       if (!r.current_period_end) return true;
       return new Date(r.current_period_end).getTime() > Date.now();
@@ -152,7 +152,11 @@ export async function GET(request: Request) {
     }
 
     // Check previous subscriber / founder / profile Telegram status
-    const [{ data: approvedOrders }, { data: founderMember }, { data: profileRow }] = await Promise.all([
+    const [
+      { data: approvedOrders, error: ordersError },
+      { data: founderMember, error: foundersError },
+      { data: profileRow, error: profileError },
+    ] = await Promise.all([
       client
         .from("local_payment_orders")
         .select("id")
@@ -170,6 +174,10 @@ export async function GET(request: Request) {
         .eq("id", user.id)
         .maybeSingle(),
     ]);
+
+    if (ordersError || foundersError || profileError) {
+      throw new Error("Trial eligibility temporarily unavailable");
+    }
 
     if ((approvedOrders && approvedOrders.length > 0) || (founderMember && founderMember.length > 0)) {
       return NextResponse.json(
@@ -229,8 +237,8 @@ export async function GET(request: Request) {
   } catch (err: any) {
     console.error("[api/subscription/trial] GET error:", err);
     return NextResponse.json(
-      { ok: false, error: err?.message || "Internal error" },
-      { status: 500 }
+      { ok: false, error: "Trial eligibility temporarily unavailable" },
+      { status: 503, headers: TRIAL_CACHE_HEADERS }
     );
   }
 }
@@ -244,7 +252,7 @@ export async function POST(request: Request) {
     } = await supabase.auth.getUser();
 
     if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: TRIAL_CACHE_HEADERS });
     }
 
     let serviceClient: any = null;
@@ -253,12 +261,22 @@ export async function POST(request: Request) {
     } catch {
       return NextResponse.json(
         { ok: false, error: "Trial activation temporarily unavailable" },
-        { status: 503 }
+        { status: 503, headers: TRIAL_CACHE_HEADERS }
       );
     }
     const client = serviceClient;
 
-    const body = await request.json().catch(() => ({}));
+    let body: any = {};
+    if (request.headers.get("content-type")?.startsWith("application/json")) {
+      try {
+        body = await request.json();
+      } catch {
+        return NextResponse.json(
+          { ok: false, error: "Invalid JSON" },
+          { status: 400, headers: TRIAL_CACHE_HEADERS },
+        );
+      }
+    }
     const variant = body?.variant === "B" ? "B" : "A";
     const rawDeviceFp =
       (typeof body?.device_fp === "string" && body.device_fp.trim()) ||
@@ -269,7 +287,11 @@ export async function POST(request: Request) {
     const deviceHash = hashTrialSignal(rawDeviceFp);
 
     // Reject previous paid subscribers / founders and read optional Telegram link.
-    const [{ data: approvedOrders }, { data: founderMember }, { data: profileRow }] = await Promise.all([
+    const [
+      { data: approvedOrders, error: ordersError },
+      { data: founderMember, error: foundersError },
+      { data: profileRow, error: profileError },
+    ] = await Promise.all([
       client
         .from("local_payment_orders")
         .select("id")
@@ -290,6 +312,10 @@ export async function POST(request: Request) {
 
     const telegramChatId = profileRow?.telegram_chat_id ? String(profileRow.telegram_chat_id).trim() : null;
 
+    if (ordersError || foundersError || profileError) {
+      throw new Error("Trial eligibility temporarily unavailable");
+    }
+
     if ((approvedOrders && approvedOrders.length > 0) || (founderMember && founderMember.length > 0)) {
       await logTrialEvent(request, client, user.id, "trial_activation_failed", {
         reason: "PREVIOUS_SUBSCRIBER",
@@ -299,7 +325,7 @@ export async function POST(request: Request) {
       });
       return NextResponse.json(
         { ok: false, error: "PREVIOUS_SUBSCRIBER", message: "التجربة المجانية متاحة فقط للمشتركين الجدد الذين لم يسبق لهم الاشتراك" },
-        { status: 400 }
+        { status: 400, headers: TRIAL_CACHE_HEADERS }
       );
     }
 
@@ -321,7 +347,7 @@ export async function POST(request: Request) {
       });
       return NextResponse.json(
         { ok: false, error: abuse.error, message: abuse.message },
-        { status: 403 }
+        { status: 403, headers: TRIAL_CACHE_HEADERS }
       );
     }
 
@@ -349,12 +375,25 @@ export async function POST(request: Request) {
         device_hash: deviceHash,
       });
       return NextResponse.json(
-        { ok: false, error: error.message || "Failed to start trial" },
-        { status: 503 }
+        { ok: false, error: "Trial activation temporarily unavailable" },
+        { status: 503, headers: TRIAL_CACHE_HEADERS }
       );
     }
 
-    if (!rpcData?.success) {
+    if (!isTrialRpcResult(rpcData)) {
+      await logTrialEvent(request, client, user.id, "trial_activation_failed", {
+        reason: "RPC_INVALID_RESULT",
+        telegram_linked: Boolean(telegramChatId),
+        ip_hash: ipHash,
+        device_hash: deviceHash,
+      });
+      return NextResponse.json(
+        { ok: false, error: "Trial activation temporarily unavailable" },
+        { status: 503, headers: TRIAL_CACHE_HEADERS },
+      );
+    }
+
+    if (!rpcData.success) {
       await logTrialEvent(request, client, user.id, "trial_activation_failed", {
         reason: rpcData?.error || "RPC_REJECTED",
         message: rpcData?.message,
@@ -364,7 +403,7 @@ export async function POST(request: Request) {
       });
       return NextResponse.json(
         { ok: false, error: rpcData?.error, message: rpcData?.message },
-        { status: 400 }
+        { status: 400, headers: TRIAL_CACHE_HEADERS }
       );
     }
 
@@ -399,7 +438,7 @@ export async function POST(request: Request) {
     let inviteLink: string | null = null;
     let telegramSent = false;
     try {
-      const trialExpiresAt = rpcData.expires_at || new Date(Date.now() + 3 * 86400 * 1000).toISOString();
+      const trialExpiresAt = rpcData.expires_at;
       const { data: existingInvite } = await client
         .from("pro_telegram_invites")
         .select("invite_link, invite_expires_at")
@@ -447,12 +486,12 @@ export async function POST(request: Request) {
       expires_at: rpcData.expires_at,
       invite_link: inviteLink,
       telegram_sent: telegramSent,
-    });
+    }, { headers: TRIAL_CACHE_HEADERS });
   } catch (err: any) {
     console.error("[api/subscription/trial] POST error:", err);
     return NextResponse.json(
-      { ok: false, error: err?.message || "Internal error" },
-      { status: 500 }
+      { ok: false, error: "Trial eligibility temporarily unavailable" },
+      { status: 503, headers: TRIAL_CACHE_HEADERS }
     );
   }
 }

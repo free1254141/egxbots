@@ -314,8 +314,10 @@ test("pricing places the real chat launcher in the inline utility slot", () => {
     try {
         const view = render(<><div id="pricing-utility-slot" /><ChatWidget /></>);
         const slot = view.container.querySelector("#pricing-utility-slot");
-        const button = screen.getByRole("button", {name: "افتح ARTORO V3"});
+        const button = screen.getByRole("button", {name: "افتح شات ARTORO"});
         expect(slot?.contains(button)).toBe(true);
+        expect(button.classList.contains("pricing-utility-action")).toBe(true);
+        expect(button.querySelector("img")).toBeNull();
         expect(view.container.querySelector(".mobile-nav-chat-launcher")).toBeNull();
         chat.setIsOpen.mockClear();
         fireEvent.click(button);

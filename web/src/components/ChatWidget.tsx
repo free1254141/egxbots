@@ -6,7 +6,7 @@ import { useLanguage } from "@/contexts/LanguageContext";
 import { useRouter, usePathname } from "next/navigation";
 import NextImage from "next/image";
 import Link from "next/link";
-import { Send, X, Sparkles, User, Loader2, Lock, Maximize2, Minimize2, LogIn, UserPlus, ImagePlus, XCircle, Cpu, ChevronDown, ArrowDown, ArrowUp, Check, PanelLeft, Square, Download, ZoomIn, ExternalLink, Palette, Settings, Mic, MicOff, Plus } from "lucide-react";
+import { Send, X, Sparkles, User, Loader2, Lock, Maximize2, Minimize2, LogIn, UserPlus, ImagePlus, XCircle, Cpu, ChevronDown, ArrowDown, ArrowUp, Check, PanelLeft, Square, Download, ZoomIn, ExternalLink, Palette, Settings, Mic, MicOff, Plus, MessageCircle } from "lucide-react";
 import { playConnectionChime, cleanVoiceTranscript } from "@/lib/voice-utils";
 import { VoiceNotePlayer, primeAudioCache } from "@/components/chat/VoiceNotePlayer";
 import { useActiveVoicePlayback, formatVoiceTime } from "@/components/chat/VoicePlaybackContext";
@@ -938,10 +938,10 @@ export default function ChatWidget() {
         if (pricingRoute) {
             return pricingUtilitySlot ? createPortal(
                 <button type="button" onClick={() => setIsOpen(true)}
-                    className="pricing-inline-artoro inline-flex min-h-11 items-center gap-2 rounded-xl border border-zinc-300 bg-white px-3 text-xs font-black text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                    aria-label={language === "ar" ? "افتح ARTORO V3" : "Open ARTORO V3"}>
-                    <ArtoroBrandMark size="header" />
-                    <span>{language === "ar" ? "افتح ARTORO" : "Open ARTORO"}</span>
+                    className="pricing-utility-action pricing-inline-artoro"
+                    aria-label={language === "ar" ? "افتح شات ARTORO" : "Open ARTORO chat"}>
+                    <MessageCircle size={15} aria-hidden="true" />
+                    <span>{language === "ar" ? "شات ARTORO" : "ARTORO chat"}</span>
                 </button>, pricingUtilitySlot
             ) : null;
         }

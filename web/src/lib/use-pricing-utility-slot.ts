@@ -2,28 +2,26 @@
 
 import { useEffect, useState } from "react";
 
-/** Pricing has a normal-flow home for utilities. During a concurrent client
- * navigation the new segment may commit after the persistent shell; wait for
- * that slot rather than falling back to a floating control over checkout. */
+/** Pricing utilities belong only to the plan view. The slot can arrive late
+ * or be removed and recreated when checkout opens and closes. */
 export function usePricingUtilitySlot(pathname: string | null | undefined) {
   const pricingRoute = /^\/(?:ar\/|en\/)?pricing\/?$/.test(pathname ?? "");
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
-    setSlot(null);
-    if (!pricingRoute) return;
-    const locate = () => document.getElementById("pricing-utility-slot");
-    const current = locate();
-    if (current) {
-      setSlot(current);
+    if (!pricingRoute) {
+      setSlot(null);
       return;
     }
+    const locate = () => document.getElementById("pricing-utility-slot");
+    let current = locate();
+    setSlot(current);
     if (typeof MutationObserver === "undefined") return;
     const observer = new MutationObserver(() => {
-      const target = locate();
-      if (target) {
-        setSlot(target);
-        observer.disconnect();
-      }
+      if (current?.isConnected) return;
+      const next = locate();
+      if (next === current) return;
+      current = next;
+      setSlot(next);
     });
     observer.observe(document.getElementById("main-content") ?? document.body, { childList: true, subtree: true });
     return () => observer.disconnect();

@@ -1,7 +1,8 @@
 "use client";
 
 import Link, { useLinkStatus } from "next/link";
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname } from "next/navigation";
+import { NavigationTabSync, useNavigationTab } from "@/components/NavigationTabSync";
 import { BarChart3, Globe, Home, Menu, UserRound } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { usesMobileBottomNav } from "@/lib/mobile-navigation";
@@ -24,7 +25,7 @@ function NavigationProgress() {
 
 export default function MobileBottomNav() {
     const pathname = usePathname();
-    const tab = useSearchParams()?.get("tab");
+    const [tab, setTab, tabReady] = useNavigationTab(pathname);
     const { language } = useLanguage();
     const ar = language === "ar";
     if (!usesMobileBottomNav(pathname)) {
@@ -33,6 +34,7 @@ export default function MobileBottomNav() {
 
     return (
         <>
+        <NavigationTabSync onTab={setTab} />
         {/* Floating notifications button, top-left of the phone app */}
         <NotificationBell floating />
         <nav className="mobile-bottom-nav fixed inset-x-0 bottom-0 z-[90] border-t border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950 md:hidden"
@@ -51,7 +53,7 @@ export default function MobileBottomNav() {
                     }
                     const route = href.split(/[?#]/)[0];
                     const selected = route === "/scanner/backtests"
-                        ? pathname === route && tab !== "similarity" && tab !== "backtests"
+                        ? pathname === route && tabReady && tab !== "similarity" && tab !== "backtests"
                         : pathname === route;
                     return (
                         <Link key={href} href={href} aria-current={selected ? "page" : undefined} prefetch={false}

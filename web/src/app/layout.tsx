@@ -252,8 +252,8 @@ export default function RootLayout({
         </noscript>
         <Providers>
           <Suspense fallback={null}><ArtoroAutoUpdate /></Suspense>
-          <Suspense fallback={null}><MobileBottomNav /></Suspense>
-          <Suspense fallback={null}><Header /></Suspense>
+          <MobileBottomNav />
+          <Header />
           <main id="main-content" className="app-content-shell w-full pt-[var(--header-offset,88px)] pb-12 px-3 sm:px-6 md:px-8 mx-auto max-w-[1800px]">
             <TelegramOnboardingDialog />
             <Suspense fallback={null}><TrialJourneyCard /></Suspense>

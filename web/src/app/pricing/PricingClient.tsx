@@ -2340,6 +2340,12 @@ export default function PricingClient() {
                     ? "AI-powered chatbot & daily technical analysis for Qatar Stock Exchange (QSE) plus Gold & Silver."
                     : "Quantitative analysis, AI-driven stock indicators, and instant technical alerts for the Egyptian Stock Exchange."}
           </p>
+          <div
+            id="pricing-utility-slot"
+            className="pricing-utility-slot"
+            role="group"
+            aria-label={isAr ? "أدوات ARTORO" : "ARTORO tools"}
+          />
         </div>
 
         {showTrialStartFirst && trialStartCallout}

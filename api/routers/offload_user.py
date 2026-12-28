@@ -3611,8 +3611,8 @@ def _check_trial_abuse(sb: Any, user_id: str, email: Optional[str], tg_chat_id: 
             None,
         ) or []
     except Exception as exc:
-        print(f"[trial] ip guard lookup failed: {exc}")
-        rows = []
+        print(f"[trial] ip guard lookup failed: {type(exc).__name__}")
+        raise RuntimeError("Trial eligibility temporarily unavailable") from exc
 
     if rows:
         return {"blocked": True, "error": "TRIAL_ABUSE_IP", "message": "تم استخدام الفترة التجريبية مسبقاً من نفس الشبكة"}
@@ -3721,7 +3721,8 @@ def get_subscription_trial(request: Request):
             headers=_PRIVATE_NO_STORE,
         )
     except Exception as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500, headers=_PRIVATE_NO_STORE)
+        print(f"[trial] eligibility check failed: {type(exc).__name__}")
+        return JSONResponse({"ok": False, "error": "Trial eligibility temporarily unavailable"}, status_code=503, headers=_PRIVATE_NO_STORE)
 
 
 @router.post("/api/subscription/trial")
@@ -3734,7 +3735,10 @@ async def post_subscription_trial(request: Request):
         return JSONResponse({"ok": False, "error": "Database unavailable"}, status_code=503, headers=_PRIVATE_NO_STORE)
 
     uid = viewer["user_id"]
-    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    try:
+        body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    except ValueError:
+        return JSONResponse({"ok": False, "error": "Invalid JSON"}, status_code=400, headers=_PRIVATE_NO_STORE)
     if not isinstance(body, dict):
         body = {}
     variant = "B" if body.get("variant") == "B" else "A"
@@ -3742,9 +3746,13 @@ async def post_subscription_trial(request: Request):
     ip_h = _hash_trial_signal(_extract_client_ip(request))
     dev_h = _hash_trial_signal(raw_dev)
 
-    ord_rows = getattr(sb.table("local_payment_orders").select("id").eq("user_id", uid).eq("status", "approved").limit(1).execute(), "data", None) or []
-    fnd_rows = getattr(sb.table("founders_offer_members").select("user_id").eq("user_id", uid).limit(1).execute(), "data", None) or []
-    prof_row = _select_one(sb.table("profiles").select("telegram_chat_id").eq("id", uid)) or {}
+    try:
+        ord_rows = getattr(sb.table("local_payment_orders").select("id").eq("user_id", uid).eq("status", "approved").limit(1).execute(), "data", None) or []
+        fnd_rows = getattr(sb.table("founders_offer_members").select("user_id").eq("user_id", uid).limit(1).execute(), "data", None) or []
+        prof_row = _select_one(sb.table("profiles").select("telegram_chat_id").eq("id", uid)) or {}
+    except Exception as exc:
+        print(f"[trial] eligibility lookup failed: {type(exc).__name__}")
+        return JSONResponse({"ok": False, "error": "Trial activation temporarily unavailable"}, status_code=503, headers=_PRIVATE_NO_STORE)
     tg_id = str(prof_row.get("telegram_chat_id") or "").strip() or None
     if ord_rows or fnd_rows:
         _log_trial_event(
@@ -3755,7 +3763,10 @@ async def post_subscription_trial(request: Request):
         )
         return JSONResponse({"ok": False, "error": "PREVIOUS_SUBSCRIBER", "message": "التجربة المجانية متاحة فقط للمشتركين الجدد الذين لم يسبق لهم الاشتراك"}, status_code=400, headers=_PRIVATE_NO_STORE)
 
-    abuse = _check_trial_abuse(sb, uid, viewer.get("email"), tg_id, ip_h, dev_h)
+    try:
+        abuse = _check_trial_abuse(sb, uid, viewer.get("email"), tg_id, ip_h, dev_h)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Trial eligibility temporarily unavailable"}, status_code=503, headers=_PRIVATE_NO_STORE)
     if abuse["blocked"]:
         _log_trial_event(
             sb,
@@ -3804,7 +3815,24 @@ async def post_subscription_trial(request: Request):
             )
             return JSONResponse({"ok": False, "error": "Trial activation temporarily unavailable"}, status_code=503, headers=_PRIVATE_NO_STORE)
 
-    if not isinstance(rpc_data, dict) or not rpc_data.get("success"):
+    # A malformed upstream response is not an explicit user rejection or
+    # evidence that the subscription started. Require the database's typed
+    # success flag and actual expiry before changing caches or provisioning.
+    rpc_expiry = (
+        _parse_dt(rpc_data["expires_at"])
+        if isinstance(rpc_data, dict) and isinstance(rpc_data.get("expires_at"), str)
+        else None
+    )
+    if (not isinstance(rpc_data, dict) or type(rpc_data.get("success")) is not bool
+            or (rpc_data["success"] and (rpc_expiry is None or rpc_expiry <= datetime.now(timezone.utc)))):
+        _log_trial_event(
+            sb, uid, "trial_activation_failed",
+            {"reason": "RPC_INVALID_RESULT", "telegram_linked": bool(tg_id),
+             "ip_hash": ip_h, "device_hash": dev_h},
+        )
+        return JSONResponse({"ok": False, "error": "Trial activation temporarily unavailable"}, status_code=503, headers=_PRIVATE_NO_STORE)
+
+    if not rpc_data["success"]:
         _log_trial_event(
             sb,
             uid,
@@ -3847,7 +3875,7 @@ async def post_subscription_trial(request: Request):
 
     invite_link: Optional[str] = None
     telegram_sent = False
-    trial_expires_at = str(rpc_data.get("expires_at") or (datetime.now(timezone.utc) + timedelta(days=3)).isoformat())
+    trial_expires_at = rpc_data["expires_at"]
     try:
         from api.telegram_pro_invites import ensure_pro_invite, send_pro_welcome_to_user_telegram
         inv_info = ensure_pro_invite(uid, trial_expires_at) or {}
@@ -4250,7 +4278,10 @@ async def create_easykash_order(request: Request):
         return JSONResponse({"detail": "Unauthorized"}, status_code=401, headers=_PRIVATE_NO_STORE)
 
     uid = viewer["user_id"]
-    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    try:
+        body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    except ValueError:
+        return JSONResponse({"detail": "Invalid JSON"}, status_code=400, headers=_PRIVATE_NO_STORE)
     if not isinstance(body, dict):
         body = {}
 
