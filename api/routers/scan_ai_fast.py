@@ -457,6 +457,100 @@ def _is_stock_active(df: pd.DataFrame, max_stale_days: int = 30, current_date=No
     return True, "Active"
 
 
+def _diagnostic_number(value: Any) -> Optional[float]:
+    """Return a JSON-safe float for audit logging, or None if not finite."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if np.isfinite(number) else None
+
+
+def _diagnostic_int(value: Any) -> Optional[int]:
+    """Return an int for audit logging, or None if it cannot be converted."""
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _stock_quality_failures(
+    *,
+    ema50_ratio: float,
+    sma50_ratio: float,
+    rsi_val: float,
+    adx_val_gate: float,
+    pos_52w: float,
+    cmf_val: float,
+    mm_dist: float,
+    rvol_val: float,
+    rel_str: float,
+) -> List[Dict[str, Any]]:
+    """List every failed stock-quality condition, in gate order.
+
+    Logging only: these are exactly the conditions and thresholds the
+    quality gate has always applied, so a non-empty list rejects exactly
+    the candidates the previous compound ``or`` expression rejected.
+    """
+    checks = (
+        ("ema50_ratio", ema50_ratio, 0.0, ema50_ratio <= 0.0),
+        ("sma50_ratio", sma50_ratio, 0.0, sma50_ratio <= 0.0),
+        ("rsi_below_min", rsi_val, 35.0, rsi_val < 35.0),
+        ("rsi_above_max", rsi_val, 70.0, rsi_val > 70.0),
+        ("adx_14", adx_val_gate, 18.0, adx_val_gate < 18.0),
+        ("position_52w", pos_52w, 0.45, pos_52w < 0.45),
+        ("cmf_20", cmf_val, 0.0, cmf_val < 0.0),
+        ("mm_distribution", mm_dist, 0.30, mm_dist > 0.30),
+        ("r_vol", rvol_val, 0.90, rvol_val < 0.90),
+        ("relative_strength", rel_str, 0.0, rel_str < 0.0),
+    )
+    return [
+        {
+            "condition": condition,
+            "value": _diagnostic_number(value),
+            "threshold": threshold,
+        }
+        for condition, value, threshold, failed in checks
+        if failed
+    ]
+
+
+def _news_sentiment_veto_detail(news_sentiment: Dict[str, Any]) -> Dict[str, Any]:
+    """Audit detail for the negative-news veto (logging only)."""
+    return {
+        "negative_flag": _diagnostic_int(news_sentiment.get("negative_flag")),
+        "sentiment_score": _diagnostic_number(news_sentiment.get("sentiment_score", 0.0)),
+        "news_count": _diagnostic_int(news_sentiment.get("news_count", 0)),
+    }
+
+
+def _top_model_scores(
+    diagnostics: Dict[str, Dict[str, Any]], limit: int = 10
+) -> List[Dict[str, Any]]:
+    """Top evaluated candidates with their recorded rejection reason.
+
+    ``scan_health`` (and therefore the recommendation decision audit log,
+    which copies it verbatim) is built from this, so the reason recorded
+    in each candidate's diagnostic must survive into the returned rows.
+    """
+    rows = []
+    for sym, row in diagnostics.items():
+        if row.get("status") != "evaluated":
+            continue
+        rejection = row.get("rejection", "unknown")
+        rows.append(
+            {
+                "symbol": sym,
+                "probability": row["probability"],
+                "model_buy": row["model_buy"],
+                "rejection": rejection,
+                "reason_code": row.get("reason_code") or rejection,
+                "rejection_detail": row.get("rejection_detail"),
+            }
+        )
+    return sorted(rows, key=lambda row: row["probability"], reverse=True)[:limit]
+
+
 def _process_symbol(
     sym: str,
     ex: str,
@@ -628,7 +722,15 @@ def _process_symbol(
                 # The primary model already rejected this candidate. No
                 # publication depends on secondary votes; avoid running their
                 # interactive categorical-recovery path on a shared model.
-                diagnostic["rejection"] = "model_threshold"
+                diagnostic.update(
+                    rejection="model_threshold",
+                    reason_code="model_threshold:probability_below_threshold",
+                    rejection_detail={
+                        "condition": "probability",
+                        "value": _diagnostic_number(prob),
+                        "threshold": _diagnostic_number(buy_threshold),
+                    },
+                )
                 return None
 
         # Optional validator gating (trained on base-model BUY candidates)
@@ -731,9 +833,18 @@ def _process_symbol(
         if pred == 1 or buy_threshold <= 0.0:
             if validator is not None and validator_score is not None:
                 try:
-                    if float(validator_score) < float(getattr(validator, "approval_threshold", 0.5)) and buy_threshold > 0.0:
+                    approval_threshold = float(getattr(validator, "approval_threshold", 0.5))
+                    if float(validator_score) < approval_threshold and buy_threshold > 0.0:
                         if diagnostic is not None:
-                            diagnostic["rejection"] = "validator"
+                            diagnostic.update(
+                                rejection="validator",
+                                reason_code="validator:score_below_threshold",
+                                rejection_detail={
+                                    "condition": "validator_score",
+                                    "value": _diagnostic_number(validator_score),
+                                    "threshold": _diagnostic_number(approval_threshold),
+                                },
+                            )
                         return None
                 except Exception:
                     pass
@@ -741,7 +852,21 @@ def _process_symbol(
             distribution_gate = get_distribution_gate(candidate.iloc[-1])
             if distribution_gate["blocked"] and buy_threshold > 0.0:
                 if diagnostic is not None:
-                    diagnostic["rejection"] = "distribution"
+                    gate_reason = distribution_gate.get("reason") or "blocked"
+                    diagnostic.update(
+                        rejection="distribution",
+                        reason_code=f"distribution:{gate_reason}",
+                        rejection_detail={
+                            "condition": gate_reason,
+                            "mm_distribution": _diagnostic_number(
+                                distribution_gate.get("mm_distribution")
+                            ),
+                            "cmf_20": _diagnostic_number(distribution_gate.get("cmf_20")),
+                            "cmf_threshold": _diagnostic_number(
+                                distribution_gate.get("cmf_threshold")
+                            ),
+                        },
+                    )
                 print(
                     f"[FILTER] Rejecting {sym} due to {distribution_gate['reason']} "
                     f"(MM_Distribution={distribution_gate['mm_distribution']:.0f}, "
@@ -752,7 +877,11 @@ def _process_symbol(
             news_sentiment = stock_ai._get_latest_news_sentiment(sym)
             if news_sentiment.get("negative_flag") == 1 and buy_threshold > 0.0:
                 if diagnostic is not None:
-                    diagnostic["rejection"] = "sentiment"
+                    diagnostic.update(
+                        rejection="sentiment",
+                        reason_code="sentiment:negative_flag",
+                        rejection_detail=_news_sentiment_veto_detail(news_sentiment),
+                    )
                 print(
                     f"[SENTIMENT_VETO] Rejecting {sym} due to negative news "
                     f"sentiment ({news_sentiment.get('sentiment_score', 0.0)})"
@@ -771,20 +900,26 @@ def _process_symbol(
                 rvol_val = float(last_r.get("R_VOL") or 0.0)
                 rel_str = float(last_r.get("feat_rel_strength") or 0.0)
                 pos_52w = float(last_r.get("feat_52w_position")) if "feat_52w_position" in last_r and pd.notna(last_r.get("feat_52w_position")) else 0.5
-                if (
-                    ema50_ratio <= 0.0
-                    or sma50_ratio <= 0.0
-                    or rsi_val < 35.0
-                    or rsi_val > 70.0
-                    or adx_val_gate < 18.0
-                    or pos_52w < 0.45
-                    or cmf_val < 0.0
-                    or mm_dist > 0.30
-                    or rvol_val < 0.90
-                    or rel_str < 0.0
-                ):
+                quality_failures = _stock_quality_failures(
+                    ema50_ratio=ema50_ratio,
+                    sma50_ratio=sma50_ratio,
+                    rsi_val=rsi_val,
+                    adx_val_gate=adx_val_gate,
+                    pos_52w=pos_52w,
+                    cmf_val=cmf_val,
+                    mm_dist=mm_dist,
+                    rvol_val=rvol_val,
+                    rel_str=rel_str,
+                )
+                if quality_failures:
                     if diagnostic is not None:
-                        diagnostic["rejection"] = "stock_quality"
+                        diagnostic.update(
+                            rejection="stock_quality",
+                            reason_code=(
+                                "stock_quality:" + quality_failures[0]["condition"]
+                            ),
+                            rejection_detail={"failed_conditions": quality_failures},
+                        )
                     print(
                         f"[QUALITY_GATE] Rejecting {sym}: EMA50_R={ema50_ratio:.3f}, SMA50_R={sma50_ratio:.3f}, "
                         f"RSI={rsi_val:.1f}, ADX={adx_val_gate:.1f}, CMF={cmf_val:.2f}, RVOL={rvol_val:.2f}, RS={rel_str:.3f}"
@@ -826,7 +961,9 @@ def _process_symbol(
             
             price_dec = 3 if last_close < 2.0 else 2
             if diagnostic is not None:
-                diagnostic["rejection"] = "none"
+                diagnostic.update(
+                    rejection="none", reason_code="none", rejection_detail=None
+                )
             return {
                 "date": str(candidate.index[-1].date()) if hasattr(candidate.index, 'date') else str(pd.to_datetime(candidate.index[-1]).date()),
                 "symbol": sym,
@@ -857,7 +994,15 @@ def _process_symbol(
                 "distribution_gate": distribution_gate,
             }
         if diagnostic is not None:
-            diagnostic["rejection"] = "model_threshold"
+            diagnostic.update(
+                rejection="model_threshold",
+                reason_code="model_threshold:probability_below_threshold",
+                rejection_detail={
+                    "condition": "probability",
+                    "value": _diagnostic_number(prob),
+                    "threshold": _diagnostic_number(buy_threshold),
+                },
+            )
         return None
     except Exception as e:
         if diagnostic is not None:
@@ -1392,10 +1537,7 @@ def fast_scan(
             "inventory_count": inventory_count, "scanned": scanned,
             "model_evaluated": pred_count, "filtered_before_model": filtered_count,
             "status_counts": counts,
-            "top_model_scores": sorted(
-                [{"symbol": sym, "probability": row["probability"], "model_buy": row["model_buy"]}
-                 for sym, row in diagnostics.items() if row["status"] == "evaluated"],
-                key=lambda row: row["probability"], reverse=True)[:10],
+            "top_model_scores": _top_model_scores(diagnostics),
             "error_sample": [{"symbol": sym, **row} for sym, row in diagnostics.items()
                              if row["status"] in {"model_error", "invalid_history", "pending"}][:20],
         }

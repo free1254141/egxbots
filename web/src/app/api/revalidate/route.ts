@@ -20,15 +20,21 @@ async function handleRevalidate(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const secret = searchParams.get("secret");
   const authHeader = req.headers.get("authorization");
+  const adminKeyHeader = req.headers.get("x-admin-key");
 
   const validSecret =
     process.env.REVALIDATE_SECRET ||
     process.env.ADMIN_SECRET_KEY ||
     process.env.CRON_SECRET;
 
+  // Bearer is the canonical credential (HF cache_invalidation sends it);
+  // x-admin-key carries the same secret so the Vercel Firewall bypass rule
+  // for Bot Protection can match path + header. No credential => 401.
   const isAuthorized =
     Boolean(validSecret) &&
-    (secret === validSecret || authHeader === `Bearer ${validSecret}`);
+    (secret === validSecret ||
+      authHeader === `Bearer ${validSecret}` ||
+      adminKeyHeader === validSecret);
 
   if (!isAuthorized) {
     return NextResponse.json(

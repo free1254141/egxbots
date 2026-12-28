@@ -7829,7 +7829,7 @@ def _sync_get_price_traps(
     symbol: Optional[str] = None,
     limit: int = 8,
 ) -> Dict[str, Any]:
-    from api.trap_detector import detect_daily_traps
+    from api.trap_detector import detect_daily_traps, traps_freshness
 
     eff_mkt = _resolve_effective_market(market=market, symbols=[symbol] if symbol else None)
     ui_mkt = _ui_market_label(eff_mkt)
@@ -7886,9 +7886,15 @@ def _sync_get_price_traps(
                     pass
 
         latest_bar_by_sym = {s: b_list[-1] for s, b_list in bars_by_sym.items() if b_list}
-        detected = detect_daily_traps(indicators, latest_bar_by_sym, max_per_side=min(limit or 8, 15))
+        bar_dates = [str(b.get("date") or "")[:10] for b in latest_bar_by_sym.values() if b.get("date")]
+        detected = detect_daily_traps(
+            indicators, latest_bar_by_sym,
+            as_of=max(bar_dates) if bar_dates else None,
+            max_per_side=min(limit or 8, 15),
+        )
         detected["bearTraps"] = _annotate_trap_items(detected.get("bearTraps") or [], "bear")
         detected["bullTraps"] = _annotate_trap_items(detected.get("bullTraps") or [], "bull")
+        detected.update(traps_freshness(detected.get("asOf"), eff_mkt))
         return {
             "status": "success",
             "market": ui_mkt,
@@ -7901,14 +7907,22 @@ def _sync_get_price_traps(
     # ── EGX: read market_cache first, fallback to detect_daily_traps ─────────
     sb = _get_sb()
     payload: Optional[Dict[str, Any]] = None
+    stale_payload: Optional[Dict[str, Any]] = None
     for ck in ("scanner_traps_EGX", "daily_traps_snapshot"):
         try:
             res_mc = sb.from_("market_cache").select("payload").eq("cache_key", ck).limit(1).execute()
             if res_mc.data and isinstance(res_mc.data[0].get("payload"), dict):
-                payload = res_mc.data[0]["payload"]
+                candidate = res_mc.data[0]["payload"]
+                if traps_freshness(candidate.get("asOf"), "egx")["stale"]:
+                    # Older than the last completed session: keep only as an
+                    # explicitly marked fallback, try the other cache key.
+                    stale_payload = stale_payload or candidate
+                    continue
+                payload = candidate
                 break
         except Exception:
             continue
+    payload = payload or stale_payload
 
     if payload is not None:
         bear_list = list(payload.get("bearTraps") or [])
@@ -7916,7 +7930,8 @@ def _sync_get_price_traps(
         if clean_sym:
             bear_list = [t for t in bear_list if str(t.get("symbol", "")).upper() == clean_sym]
             bull_list = [t for t in bull_list if str(t.get("symbol", "")).upper() == clean_sym]
-        return {
+        freshness = traps_freshness(payload.get("asOf"), "egx")
+        result: Dict[str, Any] = {
             "status": "success",
             "market": ui_mkt,
             "exchange": "EGX",
@@ -7927,7 +7942,14 @@ def _sync_get_price_traps(
             "bullTraps": _annotate_trap_items(bull_list[:limit], "bull"),
             "totalBearTraps": len(bear_list),
             "totalBullTraps": len(bull_list),
+            **freshness,
         }
+        if freshness["stale"]:
+            result["freshnessWarningAr"] = (
+                f"بيانات المصائد بتاريخ {payload.get('asOf')} أقدم من آخر جلسة "
+                f"مكتملة متوقعة {freshness['expectedSession']} — لا تعرضها كبيانات الجلسة الحالية"
+            )
+        return result
 
     # Fallback: live bounded detection on EGX prices/indicators
     bars_by_sym = {}
@@ -7965,9 +7987,15 @@ def _sync_get_price_traps(
         pass
 
     latest_bar_by_sym = {s: b_list[-1] for s, b_list in bars_by_sym.items() if b_list}
-    detected = detect_daily_traps(indicators, latest_bar_by_sym, max_per_side=min(limit or 8, 15))
+    bar_dates = [str(b.get("date") or "")[:10] for b in latest_bar_by_sym.values() if b.get("date")]
+    detected = detect_daily_traps(
+        indicators, latest_bar_by_sym,
+        as_of=max(bar_dates) if bar_dates else None,
+        max_per_side=min(limit or 8, 15),
+    )
     detected["bearTraps"] = _annotate_trap_items(detected.get("bearTraps") or [], "bear")
     detected["bullTraps"] = _annotate_trap_items(detected.get("bullTraps") or [], "bull")
+    detected.update(traps_freshness(detected.get("asOf"), "egx"))
     return {
         "status": "success",
         "market": ui_mkt,

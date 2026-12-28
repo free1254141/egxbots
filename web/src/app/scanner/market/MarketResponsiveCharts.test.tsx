@@ -76,3 +76,32 @@ test("phone tools tab leads with the web scanner pair: unusual activity and trap
     expect(source).toContain("<UnusualActivity />");
     expect(source).toContain("<TrapDetector />");
 });
+
+test("phone explore header shows clickable EGX index cards from existing page data", () => {
+    // Egypt market only, under the delayed-prices notice and above the tabs.
+    expect(source).toContain('{market === "egx" && (');
+    expect(source).toContain("مؤشرات البورصة");
+    const noticeIdx = source.indexOf("الأسعار متأخرة");
+    const cardsIdx = source.indexOf("مؤشرات البورصة");
+    const tabsIdx = source.indexOf('aria-label={isAr ? "أقسام السوق"');
+    expect(noticeIdx).toBeGreaterThan(-1);
+    expect(cardsIdx).toBeGreaterThan(noticeIdx);
+    expect(tabsIdx).toBeGreaterThan(cardsIdx);
+    // Values reuse the page's market-status payload; no extra request.
+    expect(source).toContain("points={data?.egx30}");
+    expect(source).toContain("points={data?.egx100}");
+    expect(source).toContain("stats={egx30Stats}");
+    expect(source).toContain("stats={egx100Stats}");
+    // Destinations: EGX30 has a real index page; EGX100 falls back to the
+    // stocks directory (/stocks/egx100 would 404, rows are exchange=INDX);
+    // EGX70 has no verified source, so it is not clickable.
+    expect(source).toContain('href="/stocks/egx30"');
+    expect(source).toContain('href="/stocks"');
+    expect(source).not.toContain("/blogs/egx30");
+    expect(source).not.toContain('href="/stocks/egx100"');
+    expect(source).not.toContain('href="/stocks/egx70"');
+    expect(source).toContain("غير متاح");
+    expect(source).toContain('aria-disabled="true"');
+    // Card links never prefetch (Vercel quota guard).
+    expect(source).toContain("prefetch={false}");
+});

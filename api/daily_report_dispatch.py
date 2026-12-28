@@ -579,45 +579,263 @@ def build_subject(s: Dict[str, Any]) -> str:
 
 
 # ────────────────────────────── delivery ──────────────────────────────
+# Telegram rejects a message whose HTML is unbalanced (400 "can't parse
+# entities"), so splitting must never cut inside a tag and every chunk must
+# close the tags it opened; tags still open at a cut are closed at the end of
+# the chunk and re-opened at the start of the next one.
+_TAG_RE = re.compile(r"</?([A-Za-z][A-Za-z0-9-]*)(?:\s[^<>]*)?/?>")
+
+
+def _closing_tags(stack: List[Tuple[str, str]]) -> str:
+    return "".join(f"</{name}>" for name, _ in reversed(stack))
+
+
+def _split_html_balanced(
+    text: str,
+    max_len: int,
+    initial_stack: Optional[List[Tuple[str, str]]] = None,
+) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """Greedily pack HTML into <=max_len chunks, each with balanced tags.
+
+    Returns (chunks, stack still logically open at the end of ``text``) so a
+    following section can re-open those tags. Orphan closing tags are dropped
+    and a single opening tag too long to ever fit is dropped (its closing tag
+    then becomes an orphan) instead of emitting an over-limit chunk.
+    """
+    stack: List[Tuple[str, str]] = list(initial_stack or [])
+    while stack and len("".join(raw for _, raw in stack)) + len(_closing_tags(stack)) >= max_len:
+        stack.pop()
+    chunks: List[str] = []
+    buf = "".join(raw for _, raw in stack)
+    has_content = False
+
+    def flush() -> bool:
+        nonlocal buf, has_content
+        body = buf.rstrip()
+        prefix = "".join(raw for _, raw in stack)
+        if not has_content or not body[len(prefix):].strip(" \t\r\n"):
+            buf = prefix
+            has_content = False
+            return False
+        chunks.append(body + _closing_tags(stack))
+        buf = prefix
+        has_content = False
+        return True
+
+    pos = 0
+    tokens: List[Tuple[bool, str]] = []  # (is_tag, raw)
+    for match in _TAG_RE.finditer(text):
+        if match.start() > pos:
+            tokens.append((False, text[pos:match.start()]))
+        tokens.append((True, match.group(0)))
+        pos = match.end()
+    if pos < len(text):
+        tokens.append((False, text[pos:]))
+
+    for is_tag, token in tokens:
+        if not is_tag:
+            rest = token
+            while rest:
+                avail = max_len - len(buf) - len(_closing_tags(stack))
+                if avail <= 0:
+                    if flush():
+                        continue
+                    if stack:  # only re-opened tags and still no room: drop innermost
+                        stack.pop()
+                        buf = "".join(raw for _, raw in stack)
+                        continue
+                    avail = max_len - len(buf)
+                if len(rest) <= avail:
+                    buf += rest
+                    has_content = has_content or bool(rest.strip())
+                    rest = ""
+                    break
+                piece = rest[:avail]
+                cut = max(piece.rfind("\n"), piece.rfind(" "))
+                if cut >= max(avail // 2, 1):
+                    buf += piece[:cut]
+                    has_content = has_content or bool(piece[:cut].strip())
+                    rest = rest[cut + 1:]
+                else:
+                    cut = avail
+                    amp, semi = piece.rfind("&"), piece.rfind(";")
+                    if amp > semi > -1 or (amp > 0 and semi == -1):
+                        cut = amp  # do not split an &entity; across chunks
+                    buf += piece[:cut]
+                    has_content = has_content or bool(piece[:cut].strip())
+                    rest = rest[cut:]
+                flush()
+            continue
+
+        name_match = _TAG_RE.match(token)
+        name = name_match.group(1).lower() if name_match else ""
+        if token.startswith("</"):
+            names = [n for n, _ in stack]
+            if name not in names:
+                continue  # orphan closer: Telegram would reject the chunk
+            idx = len(names) - 1 - names[::-1].index(name)
+            closers = _closing_tags(stack[idx:])
+            new_stack = stack[:idx]
+            if len(buf) + len(closers) + len(_closing_tags(new_stack)) <= max_len:
+                buf += closers
+                stack = new_stack
+            else:
+                flush()  # closing everything already closes this tag
+                stack = new_stack
+                buf = "".join(raw for _, raw in stack)
+                has_content = False
+        elif token.endswith("/>"):
+            if len(buf) + len(token) + len(_closing_tags(stack)) > max_len:
+                flush()
+            if len(buf) + len(token) + len(_closing_tags(stack)) <= max_len:
+                buf += token
+                has_content = True
+        else:
+            new_stack = stack + [(name, token)]
+            if len(buf) + len(token) + len(_closing_tags(new_stack)) > max_len:
+                flush()
+            if len(buf) + len(token) + len(_closing_tags(new_stack)) <= max_len:
+                buf += token
+                stack = new_stack
+            # else: tag alone cannot fit with its closers; drop it.
+    flush()
+    return chunks, stack
+
+
+def _stack_after(text: str, stack: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """Open-tag stack after scanning ``text`` (orphan closers ignored)."""
+    result = list(stack)
+    for match in _TAG_RE.finditer(text):
+        raw, name = match.group(0), match.group(1).lower()
+        if raw.startswith("</"):
+            names = [n for n, _ in result]
+            if name in names:
+                idx = len(names) - 1 - names[::-1].index(name)
+                result = result[:idx]
+        elif not raw.endswith("/>"):
+            result.append((name, raw))
+    return result
+
+
+def _pack_section_lines(
+    section: str,
+    max_len: int,
+    initial_stack: List[Tuple[str, str]],
+) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """Pack whole lines into balanced chunks; only a line that cannot fit on
+    its own falls back to the character-level balanced splitter."""
+    chunks: List[str] = []
+    stack = list(initial_stack)
+    buf_lines: List[str] = []
+    buf_stack = list(stack)  # stack at the start of buf_lines
+
+    def flush_buf() -> None:
+        nonlocal buf_lines, stack, buf_stack
+        if buf_lines:
+            packed, stack = _split_html_balanced("\n".join(buf_lines), max_len, buf_stack)
+            chunks.extend(packed)
+            buf_lines = []
+        buf_stack = list(stack)
+
+    for line in section.split("\n"):
+        if not buf_lines and not line.strip():
+            continue  # no leading blank line in a fresh chunk
+        candidate_stack = _stack_after(line, _stack_after("\n".join(buf_lines), buf_stack)) if buf_lines else _stack_after(line, buf_stack)
+        candidate_len = (
+            len("".join(raw for _, raw in buf_stack))
+            + len("\n".join(buf_lines + [line]))
+            + len(_closing_tags(candidate_stack))
+        )
+        if candidate_len <= max_len:
+            buf_lines.append(line)
+            continue
+        flush_buf()
+        if not line.strip():
+            continue
+        line_stack = _stack_after(line, stack)
+        line_len = (
+            len("".join(raw for _, raw in stack)) + len(line) + len(_closing_tags(line_stack))
+        )
+        if line_len <= max_len:
+            buf_lines = [line]
+            buf_stack = list(stack)
+        else:
+            packed, stack = _split_html_balanced(line, max_len, stack)
+            chunks.extend(packed)
+            buf_stack = list(stack)
+    flush_buf()
+    return chunks, stack
+
+
 def _split_telegram_html(message: str, split_marker: str, max_len: int = 4000) -> List[str]:
-    """Split a long Telegram HTML message on semantic section/newline boundaries under Telegram's 4096-char cap."""
+    """Split a long Telegram HTML message into balanced chunks under the 4096 cap.
+
+    The semantic ``split_marker`` section still starts a new part; tags open
+    at that boundary are closed in the previous part and re-opened in the next.
+    """
     text = (message or "").strip()
     if not text:
         return []
     if len(text) <= max_len:
-        return [text]
+        chunks, _ = _split_html_balanced(text, max_len)
+        return chunks or [text]
 
-    raw_sections: List[str] = []
+    sections: List[str] = []
     if split_marker and split_marker in text:
         head, tail = text.split(split_marker, 1)
         if head.strip():
-            raw_sections.append(head.strip())
+            sections.append(head.strip())
         if tail.strip():
-            raw_sections.append((split_marker + tail).strip())
+            sections.append((split_marker + tail).strip())
     else:
-        raw_sections.append(text)
+        sections.append(text)
 
     chunks: List[str] = []
-    for section in raw_sections:
-        if len(section) <= max_len:
-            chunks.append(section)
-            continue
-        buf = ""
-        for line in section.splitlines():
-            candidate = f"{buf}\n{line}" if buf else line
-            if len(candidate) <= max_len:
-                buf = candidate
-                continue
+    stack: List[Tuple[str, str]] = []
+    for section in sections:
+        section_chunks, stack = _pack_section_lines(section, max_len, stack)
+        chunks.extend(section_chunks)
+    return [c for c in chunks if c.strip()]
+
+
+def _strip_telegram_html(text: str) -> str:
+    """Plain-text version of a Telegram HTML chunk (links keep their URL)."""
+    linked = re.sub(
+        r'<a\s[^>]*href="([^"]*)"[^>]*>(.*?)</a>',
+        r"\2 (\1)",
+        text or "",
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    return _html.unescape(re.sub(r"<[^>]+>", "", linked)).strip()
+
+
+def _split_plain_text(text: str, max_len: int = 4000) -> List[str]:
+    chunks: List[str] = []
+    buf = ""
+    for line in (text or "").splitlines():
+        while len(line) > max_len:
             if buf:
-                chunks.append(buf.strip())
+                chunks.append(buf)
                 buf = ""
-            while len(line) > max_len:
-                chunks.append(line[:max_len])
-                line = line[max_len:]
+            chunks.append(line[:max_len])
+            line = line[max_len:]
+        candidate = f"{buf}\n{line}" if buf else line
+        if len(candidate) <= max_len:
+            buf = candidate
+        else:
+            if buf.strip():
+                chunks.append(buf)
             buf = line
-        if buf.strip():
-            chunks.append(buf.strip())
-    return [c for c in chunks if c]
+    if buf.strip():
+        chunks.append(buf)
+    return [c for c in chunks if c.strip()]
+
+
+def _is_telegram_parse_error(error_code: Optional[int], description: str) -> bool:
+    lowered = (description or "").lower()
+    return error_code == 400 and (
+        "parse" in lowered or "entities" in lowered or "unsupported start tag" in lowered
+    )
 
 
 def _post_telegram_payload(
@@ -625,27 +843,68 @@ def _post_telegram_payload(
     bases: List[str],
     payload: Dict[str, Any],
     label: str,
-) -> Tuple[bool, Optional[int]]:
-    """POST a single sendMessage payload through relay-first bases with bounded retries."""
+) -> Tuple[bool, Optional[int], Optional[Dict[str, Any]]]:
+    """POST one sendMessage payload through relay-first bases with bounded retries.
+
+    A Telegram 400 (e.g. HTML parse failure) is deterministic for the same
+    payload, so it is returned immediately without retrying the same text on
+    another base/attempt. The Telegram error text is logged and returned to
+    the caller instead of being swallowed.
+    """
     chat_id = payload.get("chat_id")
+    last_error: Optional[Dict[str, Any]] = None
     for attempt in range(3):
         for base in bases:
             try:
                 resp = requests.post(f"{base}/bot{token}/sendMessage", json=payload, timeout=55)
-                data = resp.json()
+                try:
+                    data = resp.json()
+                except Exception:
+                    data = {}
+                if not isinstance(data, dict):
+                    data = {}
                 if data.get("ok"):
                     msg_id = (data.get("result") or {}).get("message_id")
                     print(f"[REPORT_DISPATCH] Sent {label} to {chat_id} via {base} (msg_id: {msg_id})")
-                    return True, msg_id
-                print(f"[REPORT_DISPATCH] Telegram API error ({label}) via {base} on attempt {attempt+1}: {data}")
+                    return True, msg_id, None
+                status = getattr(resp, "status_code", None)
+                raw_code = data.get("error_code")
+                if not isinstance(raw_code, int):
+                    raw_code = status if isinstance(status, int) else None
+                error_code = raw_code
+                description = str(data.get("description") or data or f"HTTP {status}")[:300]
+                last_error = {
+                    "error_code": error_code,
+                    "description": description,
+                    "is_parse_error": _is_telegram_parse_error(error_code, description),
+                }
+                print(
+                    f"[REPORT_DISPATCH] Telegram API error ({label}) via {base} "
+                    f"on attempt {attempt + 1}: error_code={error_code} description={description}"
+                )
+                if error_code == 400:
+                    return False, None, last_error
             except Exception as exc:
-                print(f"[REPORT_DISPATCH] Exception ({label}) via {base} on attempt {attempt+1}: {exc}")
+                safe = str(exc).replace(token, "***") if token else str(exc)
+                last_error = {
+                    "error_code": None,
+                    "description": f"{type(exc).__name__}: {safe}"[:300],
+                    "is_parse_error": False,
+                }
+                print(f"[REPORT_DISPATCH] Exception ({label}) via {base} on attempt {attempt + 1}: {last_error['description']}")
         if attempt < 2:
             time.sleep(2)
-    return False, None
+    return False, None, last_error
 
 
-def _telegram_send(chat_raw: str, html: str, buttons: List[List[Dict[str, str]]]) -> Tuple[bool, Optional[int]]:
+def _telegram_send(chat_raw: str, html: str, buttons: List[List[Dict[str, str]]]) -> Tuple[bool, Any]:
+    """Send Telegram HTML in balanced chunks.
+
+    Returns ``(True, last_message_id)`` or ``(False, error_dict)`` where the
+    dict carries Telegram's own error text. On an HTML parse failure the
+    chunk is re-sent once as plain text without ``parse_mode`` so the report
+    still reaches the channel.
+    """
     token = (
         os.getenv("ARTORO_AI_BOT")
         or os.getenv("TELEGRAM_BOT_TOKEN")
@@ -655,7 +914,7 @@ def _telegram_send(chat_raw: str, html: str, buttons: List[List[Dict[str, str]]]
     ).strip().strip('"').strip("'")
     if not token or not chat_raw:
         print(f"[REPORT_DISPATCH] Skipped Telegram send: token_found={bool(token)}, chat_raw={bool(chat_raw)}")
-        return False, None
+        return False, {"error": "telegram token or chat id missing"}
     chat_id, _, thread = chat_raw.partition("_")
 
     relay_url = (os.getenv("TELEGRAM_RELAY_URL") or "https://api.telegram.org").rstrip("/")
@@ -666,27 +925,69 @@ def _telegram_send(chat_raw: str, html: str, buttons: List[List[Dict[str, str]]]
     split_marker = "🎯 <b>سادساً: رادار الإجماع الخوارزمي"
     chunks = _split_telegram_html(html, split_marker, max_len=4000)
     if not chunks:
-        return False, None
+        return False, {"error": "empty telegram message"}
+
+    def _payload(text: str, with_buttons: bool, parse_html: bool) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text,
+            "disable_web_page_preview": True,
+        }
+        if parse_html:
+            payload["parse_mode"] = "HTML"
+        if with_buttons and buttons:
+            payload["reply_markup"] = {"inline_keyboard": buttons}
+        if thread.isdigit():
+            payload["message_thread_id"] = int(thread)
+        return payload
 
     last_msg_id: Optional[int] = None
     total = len(chunks)
     for idx, chunk in enumerate(chunks):
-        payload: Dict[str, Any] = {
-            "chat_id": chat_id,
-            "text": chunk,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-        }
-        if idx == total - 1 and buttons:
-            payload["reply_markup"] = {"inline_keyboard": buttons}
-        if thread.isdigit():
-            payload["message_thread_id"] = int(thread)
-
         label = "single message" if total == 1 else f"part {idx + 1}/{total}"
-        ok, msg_id = _post_telegram_payload(token, bases, payload, label)
-        if not ok:
-            return False, None
-        last_msg_id = msg_id
+        ok, msg_id, error = _post_telegram_payload(
+            token, bases, _payload(chunk, idx == total - 1, parse_html=True), label
+        )
+        if ok:
+            last_msg_id = msg_id
+            continue
+        error = error or {"error_code": None, "description": "unknown telegram error", "is_parse_error": False}
+        if not error.get("is_parse_error"):
+            return False, {
+                "error": error.get("description"),
+                "error_code": error.get("error_code"),
+                "part": idx + 1,
+                "parts": total,
+            }
+        print(
+            f"[REPORT_DISPATCH] HTML parse failed ({label}): {error.get('description')} "
+            "— re-sending this part once as plain text"
+        )
+        plain_pieces = _split_plain_text(_strip_telegram_html(chunk), max_len=4000)
+        if not plain_pieces:
+            return False, {
+                "error": error.get("description"),
+                "error_code": error.get("error_code"),
+                "part": idx + 1,
+                "parts": total,
+                "fallback": "plain_empty",
+            }
+        for piece_idx, piece in enumerate(plain_pieces):
+            with_buttons = idx == total - 1 and piece_idx == len(plain_pieces) - 1
+            ok, msg_id, plain_error = _post_telegram_payload(
+                token, bases, _payload(piece, with_buttons, parse_html=False), f"{label} plain fallback"
+            )
+            if not ok:
+                plain_error = plain_error or {}
+                return False, {
+                    "error": plain_error.get("description") or "plain fallback failed",
+                    "error_code": plain_error.get("error_code"),
+                    "parse_error": error.get("description"),
+                    "part": idx + 1,
+                    "parts": total,
+                    "fallback": "plain_failed",
+                }
+            last_msg_id = msg_id
     return True, last_msg_id
 
 
@@ -875,9 +1176,20 @@ def send_upcoming_dividends_bulletin(client, dry_run: bool = False) -> Dict[str,
 
     vip_ok, vip_info = _telegram_send(VIP_CHAT_ID, vip_html, vip_buttons)
     free_ok, free_info = _telegram_send(free_chat, free_html, free_buttons)
+
+    def _channel_result(ok: bool, chat_id: str, info: Any) -> Dict[str, Any]:
+        result: Dict[str, Any] = {
+            "ok": ok,
+            "chat_id": chat_id,
+            "msg_id": info if isinstance(info, int) else None,
+        }
+        if isinstance(info, dict):
+            result["error"] = info
+        return result
+
     return {
         "ok": bool(vip_ok and free_ok),
         "count": len(divs),
-        "vip": {"ok": vip_ok, "chat_id": VIP_CHAT_ID, "msg_id": vip_info},
-        "free": {"ok": free_ok, "chat_id": free_chat, "msg_id": free_info},
+        "vip": _channel_result(vip_ok, VIP_CHAT_ID, vip_info),
+        "free": _channel_result(free_ok, free_chat, free_info),
     }

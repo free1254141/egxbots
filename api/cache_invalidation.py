@@ -142,6 +142,11 @@ def _post_revalidate(endpoint: str, secret: str, tags: List[str], event_id: str,
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {secret}",
+            # Same secret, second header: Vercel Bot Protection challenges
+            # HF's server-to-server calls (HTTP 429) before the route runs, so
+            # the firewall bypass rule matches path + this header. The route
+            # still verifies the Bearer token itself (401 without it).
+            "x-admin-key": secret,
         },
     )
     last_error = None

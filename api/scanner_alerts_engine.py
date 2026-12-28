@@ -2303,67 +2303,226 @@ def _scanner_live_features_complete(row):
     return bool(rsi is not None and 0 < rsi < 100 and ema10 is not None and ema10 > 0)
 
 
-def _combine_egx_quote_and_features(screener, quotes, now_utc):
-    """Use quote OHLCV, retaining screener technical features only on exact match.
+_FEATURE_MATCH_FIELDS = ("close", "open", "high", "low", "volume")
+_FEATURE_MATCH_TOL = 0.000001
+# Quote chp has two decimal places; screener gives full precision.
+_FEATURE_MATCH_CHANGE_TOL = 0.005001
 
+
+def _quote_feature_match(before, after, q):
+    """Decide whether screener features may attach to a quote observation.
+
+    The screener snapshot and the quote_cache snapshot are fetched
+    sequentially, so cumulative volume (and close/high/low) legitimately move
+    between the two requests. Requiring literal OHLCV equality with a single
+    screener snapshot made entry eligibility a fetch-timing race. Instead the
+    caller fetches a screener snapshot before AND after the quotes, and the
+    quote matches when every field lies inside the bracket spanned by the two
+    snapshots (volume/high non-decreasing, low non-increasing, open fixed).
+    With only one snapshot the bracket degenerates to the previous exact
+    match. If the two snapshots violate session monotonicity (a data
+    correction/reset), only an exact match with either snapshot counts.
+
+    Returns (matched, exact, source_row, failing_fields). ``exact`` means the
+    quote equals the feature-source row literally; bracket-only matches keep
+    the quote's own change_pct instead of the screener's.
+    """
+    rows = [row for row in (before, after) if row]
+    if not rows:
+        return False, False, None, ["missing_screener_row"]
+
+    def bounds_row(row):
+        return bool(row.get("ohlc_verified")
+                    and row.get("data_delay_seconds") == q.get("data_delay_seconds")
+                    and all(_safe_finite_float(row.get(k)) is not None
+                            for k in _FEATURE_MATCH_FIELDS))
+
+    bounds = [row for row in rows if bounds_row(row)]
+    candidates = [row for row in bounds if _scanner_live_features_complete(row)]
+    if not candidates:
+        failing = []
+        if not any(row.get("ohlc_verified") for row in rows):
+            failing.append("ohlc_unverified")
+        if not any(_scanner_live_features_complete(row) for row in rows):
+            failing.append("features_incomplete")
+        if not any(row.get("data_delay_seconds") == q.get("data_delay_seconds") for row in rows):
+            failing.append("delay_mismatch")
+        if not failing:
+            failing.append("ohlc_unverified")
+        return False, False, None, failing
+    # Prefer the pre-quote snapshot's features (causal w.r.t. the quote fetch).
+    source = candidates[0]
+
+    def exact_vs(row):
+        return bool(all(math.isclose(float(row[k]), float(q[k]), rel_tol=0,
+                                     abs_tol=_FEATURE_MATCH_TOL)
+                        for k in _FEATURE_MATCH_FIELDS)
+                    and _safe_finite_float(row.get("change_pct")) is not None
+                    and math.isclose(float(row["change_pct"]), float(q["change_pct"]),
+                                     rel_tol=0, abs_tol=_FEATURE_MATCH_CHANGE_TOL))
+
+    exact = exact_vs(source)
+    if len(bounds) == 2:
+        first, second = bounds
+        monotonic = bool(
+            float(second["volume"]) >= float(first["volume"]) - _FEATURE_MATCH_TOL
+            and float(second["high"]) >= float(first["high"]) - _FEATURE_MATCH_TOL
+            and float(second["low"]) <= float(first["low"]) + _FEATURE_MATCH_TOL
+            and math.isclose(float(second["open"]), float(first["open"]),
+                             rel_tol=0, abs_tol=_FEATURE_MATCH_TOL))
+        if not monotonic:
+            if any(exact_vs(row) for row in bounds):
+                return True, True, source, []
+            failing = [k for k in _FEATURE_MATCH_FIELDS
+                       if not any(math.isclose(float(row[k]), float(q[k]), rel_tol=0,
+                                               abs_tol=_FEATURE_MATCH_TOL)
+                                  for row in bounds)]
+            changes = [_safe_finite_float(row.get("change_pct")) for row in bounds]
+            if not any(c is not None and math.isclose(c, float(q["change_pct"]), rel_tol=0,
+                                                      abs_tol=_FEATURE_MATCH_CHANGE_TOL)
+                       for c in changes):
+                failing.append("change_pct")
+            return False, False, None, failing
+
+    failing = []
+    for k in ("close", "high", "low", "volume"):
+        values = [float(row[k]) for row in bounds]
+        if not min(values) - _FEATURE_MATCH_TOL <= float(q[k]) <= max(values) + _FEATURE_MATCH_TOL:
+            failing.append(k)
+    # The session open does not drift; it must equal a snapshot's open.
+    if not any(math.isclose(float(row["open"]), float(q["open"]), rel_tol=0,
+                            abs_tol=_FEATURE_MATCH_TOL) for row in bounds):
+        failing.append("open")
+    changes = [c for c in (_safe_finite_float(row.get("change_pct")) for row in bounds)
+               if c is not None]
+    if not changes or not (min(changes) - _FEATURE_MATCH_CHANGE_TOL
+                           <= float(q["change_pct"])
+                           <= max(changes) + _FEATURE_MATCH_CHANGE_TOL):
+        failing.append("change_pct")
+    if failing:
+        return False, False, None, failing
+    return True, exact, source, []
+
+
+def _combine_egx_quote_and_features(screener, quotes, now_utc, screener_after=None,
+                                    diagnostics=None):
+    """Use quote OHLCV, retaining screener features only on a bracketed match.
+
+    ``screener`` is the snapshot fetched before the quotes and
+    ``screener_after`` the one fetched after them; see ``_quote_feature_match``.
     Mismatches remain usable for price-based risk management but cannot open
-    new positions or supply an unverified EMA10 exit.
+    new positions or supply an unverified EMA10 exit. When ``diagnostics`` is
+    given, per-field mismatch counts land in ``mismatch_by_field`` (a symbol
+    can count under several fields) alongside exact/bracket match counts.
     """
     out = dict(screener)
+    after_map = screener_after or {}
+    mismatch_by_field: Dict[str, int] = {}
+    attempted = matched_exact = matched_bracket = 0
     for sym, q in quotes.items():
         if _egx_observation_rejection(q, now_utc):
             continue
         source = screener.get(sym) or {}
-        existing = _valid_egx_observation(source,now_utc)
+        existing = _valid_egx_observation(source, now_utc)
         if existing is not None:
             continue
-        same = bool(source.get("ohlc_verified") and _scanner_live_features_complete(source) and
-                    source.get("data_delay_seconds") == q.get("data_delay_seconds") and
-                    all(_safe_finite_float(source.get(k)) is not None
-                        and math.isclose(float(source[k]),float(q[k]),rel_tol=0,abs_tol=0.000001)
-                        for k in ("close","open","high","low","volume"))
-                    and _safe_finite_float(source.get("change_pct")) is not None
-                    # Quote chp has two decimal places; screener gives full precision.
-                    and math.isclose(float(source["change_pct"]),float(q["change_pct"]),
-                                     rel_tol=0,abs_tol=0.005001))
-        if same:
-            out[sym] = {**source, **q, "change_pct":source["change_pct"], "live_features_verified":True}
+        attempted += 1
+        matched, exact, feature_row, failing = _quote_feature_match(
+            screener.get(sym), after_map.get(sym), q)
+        if matched:
+            if exact:
+                matched_exact += 1
+            else:
+                matched_bracket += 1
+            out[sym] = {**feature_row, **q,
+                        # Exact match: screener change_pct is full precision.
+                        # Bracket-only: the quote's own change is the honest one.
+                        "change_pct": feature_row["change_pct"] if exact else q["change_pct"],
+                        "live_features_verified": True,
+                        "feature_match_mode": "exact" if exact else "bracket"}
         else:
+            for field in failing:
+                mismatch_by_field[field] = mismatch_by_field.get(field, 0) + 1
             out[sym] = q
+    if diagnostics is not None:
+        diagnostics["mismatch_by_field"] = mismatch_by_field
+        diagnostics["feature_match_attempted"] = attempted
+        diagnostics["feature_matched_exact"] = matched_exact
+        diagnostics["feature_matched_bracket"] = matched_bracket
     return out
 
 
-def _fetch_live_tv_market_snapshot(
-    market: str,
-    limit: int = 350,
-    meta: Optional[Dict[str, Any]] = None,
-    *, quote_symbols=None, fallback_symbols=None,
-) -> Dict[str, Dict[str, float]]:
-    """Fetch a single batch live snapshot (price, OHLC, volume, RSI, MAs) from TradingView Screener.
+def _fetch_egx_bracketed_snapshot(before, targets, diagnostics, *, fetch_quotes,
+                                  fetch_after, now_fn):
+    """Bracket the quote fetch between two screener snapshots.
 
-    EGX and TADAWUL feeds report delayed streaming (`update_mode=delayed_streaming_900`),
-    so callers must disclose `data_delay_seconds` and `price_as_of` on published entries.
+    ``fetch_quotes(symbols)`` and ``fetch_after()`` are injected so the fetch
+    order (screener -> quotes -> screener) is testable offline. A symbol whose
+    pre-quote row was unusable but whose post-quote row carries its own valid
+    provider timestamp is recovered from that row directly.
     """
-    if "pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST"):
-        return {}
-    diagnostics = {}
-    if meta is not None:
-        meta["diagnostics"] = diagnostics
-    priority = sorted({_norm_scanner_symbol(sym) for sym in (fallback_symbols or []) if sym})
-    if quote_symbols is not None:
-        priority = sorted({_norm_scanner_symbol(sym) for sym in quote_symbols if sym})
+    now_utc = now_fn()
+    missing = [sym for sym in targets
+               if _egx_observation_rejection(before.get(sym) or {}, now_utc)]
+    if not missing:
+        return before
+    quotes = fetch_quotes(missing) or {}
+    after = fetch_after()
+    now_utc = now_fn()
+    out = dict(before)
+    if after:
+        diagnostics["screener_after_rows"] = len(after)
+        diagnostics["screener_after_timestamped"] = sum(
+            bool(r.get("price_as_of_verified")) for r in after.values())
+        recovered = 0
+        for sym, row in after.items():
+            if (_egx_observation_rejection(out.get(sym) or {}, now_utc)
+                    and not _egx_observation_rejection(row, now_utc)):
+                out[sym] = row
+                recovered += 1
+        diagnostics["screener_after_recovered"] = recovered
+    else:
+        diagnostics.setdefault("screener_after_rows", 0)
+    return _combine_egx_quote_and_features(out, quotes, now_utc,
+                                           screener_after=after,
+                                           diagnostics=diagnostics)
 
-    def quote_only_on_failure():
-        if market != "egypt" or not priority:
-            return {}
-        rows = _fetch_egx_timestamped_quotes(priority,datetime.now(timezone.utc),diagnostics)
-        fetched = datetime.now(timezone.utc)
-        if meta is not None:
-            meta["fetched_at"] = fetched.isoformat()
-            meta["update_mode"] = "delayed_streaming_900"
-            meta["data_delay_seconds"] = TV_DATA_DELAY_SECONDS
-        return rows
 
+def _egx_delay_window_diagnostics(now_utc, validated_count, diagnostics):
+    """Label a zero-overlay scan that the 900s provider delay fully explains.
+
+    The first in-session delayed observation cannot exist before
+    session_open + TV_DATA_DELAY_SECONDS (10:15 Cairo), and the freshness gate
+    already tolerates MAX_OBSERVATION_EXTRA_LAG_SECONDS beyond the delay.
+    Inside that window a zero validated count means "delayed feed has not
+    reached the session yet", not a scanner failure. This only labels the
+    scan; it never opens entries on unverified data and does not touch the
+    lp_time freshness gate.
+    """
+    diagnostics["validated_rows"] = int(validated_count)
+    diagnostics.setdefault("mismatch_by_field", {})
+    local = now_utc.astimezone(CAIRO_TZ)
+    minutes = local.hour * 60 + local.minute
+    window_end_min = EGX_SESSION_OPEN_MIN + (
+        TV_DATA_DELAY_SECONDS + MAX_OBSERVATION_EXTRA_LAG_SECONDS) // 60
+    pending = bool(validated_count == 0
+                   and EGX_SESSION_OPEN_MIN <= minutes <= window_end_min)
+    diagnostics["delay_window_pending"] = pending
+    if pending:
+        open_dt = local.replace(hour=EGX_SESSION_OPEN_MIN // 60,
+                                minute=EGX_SESSION_OPEN_MIN % 60,
+                                second=0, microsecond=0)
+        diagnostics["delay_window_expected_from"] = (
+            open_dt + timedelta(seconds=TV_DATA_DELAY_SECONDS)).isoformat()
+
+
+def _fetch_tv_screener_snapshot(market, limit, diagnostics, *, error_key="screener_error",
+                                metadata_error_key="screener_metadata_error"):
+    """One TradingView screener snapshot; (rows, info), rows None on failure.
+
+    ``info["failure"]`` is None, "unavailable", "empty" or "parse" so callers
+    can preserve their existing fallback behaviour per failure kind.
+    """
     base_columns = (
         "name",
         "close",
@@ -2380,13 +2539,16 @@ def _fetch_live_tv_market_snapshot(
         "relative_volume_10d_calc",
     )
     delay_meta_columns = ("update_mode", "lp_time")
-    now_utc = datetime.now(timezone.utc)
+    info: Dict[str, Any] = {"failure": None, "update_mode": None,
+                            "data_delay_seconds": TV_DATA_DELAY_SECONDS,
+                            "price_as_of": None, "delay_verified": False}
     try:
         from tradingview_screener import Query
     except Exception as exc:
-        diagnostics["screener_error"] = "library_unavailable"
+        diagnostics[error_key] = "library_unavailable"
         logger.warning(f"[SCANNER_PY] tradingview_screener unavailable: {exc}")
-        return quote_only_on_failure()
+        info["failure"] = "unavailable"
+        return None, info
 
     df = None
     used_meta_columns = False
@@ -2397,12 +2559,13 @@ def _fetch_live_tv_market_snapshot(
             used_meta_columns = columns is not base_columns
             break
         except Exception as exc:
-            diagnostics["screener_metadata_error" if columns is not base_columns else "screener_error"] = type(exc).__name__
+            diagnostics[metadata_error_key if columns is not base_columns else error_key] = type(exc).__name__
             logger.warning(f"[SCANNER_PY] Live batch market snapshot ({market}) columns {len(columns)} skipped: {exc}")
             df = None
     if df is None or df.empty:
-        diagnostics["screener_error"] = diagnostics.get("screener_error") or "empty_response"
-        return quote_only_on_failure()
+        diagnostics[error_key] = diagnostics.get(error_key) or "empty_response"
+        info["failure"] = "empty"
+        return None, info
 
     now_utc = datetime.now(timezone.utc)
     delay_seconds = TV_DATA_DELAY_SECONDS
@@ -2419,14 +2582,12 @@ def _fetch_live_tv_market_snapshot(
             lp_time = _safe_finite_float(lp_series.max())
 
     price_as_of = _tv_price_as_of(lp_time, now_utc, delay_seconds)
-    if meta is not None:
-        meta.update({
-            "provider": TV_PROVIDER,
-            "update_mode": update_mode or f"delayed_streaming_{delay_seconds}",
-            "data_delay_seconds": delay_seconds,
-            "price_as_of": price_as_of.isoformat() if price_as_of else None,
-            "delay_verified": used_meta_columns and update_mode is not None,
-        })
+    info.update({
+        "update_mode": update_mode or f"delayed_streaming_{delay_seconds}",
+        "data_delay_seconds": delay_seconds,
+        "price_as_of": price_as_of.isoformat() if price_as_of else None,
+        "delay_verified": used_meta_columns and update_mode is not None,
+    })
 
     try:
         out: Dict[str, Dict[str, float]] = {}
@@ -2482,29 +2643,92 @@ def _fetch_live_tv_market_snapshot(
             if market == "egypt":
                 snap["live_features_verified"] = bool(row_observation and _scanner_live_features_complete(snap))
             out[sym] = snap
-        if market == "egypt":
-            diagnostics["screener_rows"] = len(out)
-            diagnostics["screener_timestamped"] = sum(bool(r.get("price_as_of_verified")) for r in out.values())
-            targets = priority if quote_symbols is not None else list(dict.fromkeys(priority+sorted(out)))
-            missing = [sym for sym in targets if _egx_observation_rejection(out.get(sym) or {},now_utc)]
-            if missing:
-                quotes = _fetch_egx_timestamped_quotes(missing, now_utc, diagnostics)
-                now_utc = datetime.now(timezone.utc)
-                out = _combine_egx_quote_and_features(out,quotes,now_utc)
-            rejections = {}
-            for row in out.values():
-                reason = _egx_observation_rejection(row,now_utc)
-                if reason:
-                    rejections[reason] = rejections.get(reason,0)+1
-            diagnostics["rejections"] = rejections
-            diagnostics["feature_matched"] = sum(bool(r.get("live_features_verified"))
-                                                  for r in out.values() if r.get("price_as_of_verified"))
-            if meta is not None:
-                meta["fetched_at"] = now_utc.isoformat()
-        return out
+        return out, info
     except Exception as exc:
         logger.warning(f"[SCANNER_PY] Live batch market snapshot ({market}) skipped: {exc}")
+        info["failure"] = "parse"
+        return None, info
+
+
+def _fetch_live_tv_market_snapshot(
+    market: str,
+    limit: int = 350,
+    meta: Optional[Dict[str, Any]] = None,
+    *, quote_symbols=None, fallback_symbols=None,
+) -> Dict[str, Dict[str, float]]:
+    """Fetch a single batch live snapshot (price, OHLC, volume, RSI, MAs) from TradingView Screener.
+
+    EGX and TADAWUL feeds report delayed streaming (`update_mode=delayed_streaming_900`),
+    so callers must disclose `data_delay_seconds` and `price_as_of` on published entries.
+    For EGX symbols whose screener row lacks a usable provider timestamp, the
+    quote_cache fetch is bracketed between two screener snapshots so feature
+    matching tolerates volume/price movement between the sequential requests
+    (see ``_quote_feature_match``) instead of demanding literal equality.
+    """
+    if "pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST"):
         return {}
+    diagnostics = {}
+    if meta is not None:
+        meta["diagnostics"] = diagnostics
+    priority = sorted({_norm_scanner_symbol(sym) for sym in (fallback_symbols or []) if sym})
+    if quote_symbols is not None:
+        priority = sorted({_norm_scanner_symbol(sym) for sym in quote_symbols if sym})
+
+    def quote_only_on_failure():
+        if market != "egypt" or not priority:
+            return {}
+        rows = _fetch_egx_timestamped_quotes(priority, datetime.now(timezone.utc), diagnostics)
+        fetched = datetime.now(timezone.utc)
+        if meta is not None:
+            meta["fetched_at"] = fetched.isoformat()
+            meta["update_mode"] = "delayed_streaming_900"
+            meta["data_delay_seconds"] = TV_DATA_DELAY_SECONDS
+        return rows
+
+    out, info = _fetch_tv_screener_snapshot(market, limit, diagnostics)
+    if out is None:
+        return quote_only_on_failure() if info["failure"] in ("unavailable", "empty") else {}
+    if meta is not None:
+        meta.update({
+            "provider": TV_PROVIDER,
+            "update_mode": info["update_mode"],
+            "data_delay_seconds": info["data_delay_seconds"],
+            "price_as_of": info["price_as_of"],
+            "delay_verified": info["delay_verified"],
+        })
+
+    if market == "egypt":
+        now_utc = datetime.now(timezone.utc)
+        diagnostics["screener_rows"] = len(out)
+        diagnostics["screener_timestamped"] = sum(bool(r.get("price_as_of_verified")) for r in out.values())
+        targets = priority if quote_symbols is not None else list(dict.fromkeys(priority + sorted(out)))
+
+        def fetch_after():
+            after, _after_info = _fetch_tv_screener_snapshot(
+                market, limit, diagnostics,
+                error_key="screener_after_error",
+                metadata_error_key="screener_after_metadata_error")
+            return after
+
+        out = _fetch_egx_bracketed_snapshot(
+            out, targets, diagnostics,
+            fetch_quotes=lambda missing: _fetch_egx_timestamped_quotes(
+                missing, datetime.now(timezone.utc), diagnostics),
+            fetch_after=fetch_after,
+            now_fn=lambda: datetime.now(timezone.utc))
+        now_utc = datetime.now(timezone.utc)
+        rejections = {}
+        for row in out.values():
+            reason = _egx_observation_rejection(row, now_utc)
+            if reason:
+                rejections[reason] = rejections.get(reason, 0) + 1
+        diagnostics["rejections"] = rejections
+        diagnostics["feature_matched"] = sum(bool(r.get("live_features_verified"))
+                                              for r in out.values() if r.get("price_as_of_verified"))
+        _egx_delay_window_diagnostics(now_utc, len(out) - sum(rejections.values()), diagnostics)
+        if meta is not None:
+            meta["fetched_at"] = now_utc.isoformat()
+    return out
 
 
 def _fetch_live_egx_market_snapshot(
@@ -3514,6 +3738,7 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         "entry_overlay_count": entry_overlay_count,
         "entry_overlay_required": min_live_required,
         "provider_diagnostics": live_meta.get("diagnostics", {}),
+        "mismatch_by_field": (live_meta.get("diagnostics") or {}).get("mismatch_by_field", {}),
         "validated_symbol_count": len(observation_universe),
         "market_benchmark_gate": benchmark_gate,
         "new_entries_allowed": allow_new_entries,
@@ -3536,7 +3761,9 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         "baseline_expected_symbols": baseline.get("expected_symbols",0),
         "baseline_available_symbols": len(baseline.get("indicators") or []),
         "entry_overlay_count": entry_overlay_count,
+        "entry_overlay_required": min_live_required,
         "provider_diagnostics": live_meta.get("diagnostics", {}),
+        "mismatch_by_field": (live_meta.get("diagnostics") or {}).get("mismatch_by_field", {}),
         "triggered_by": "Python Native Scheduler",
         "stage_results": stage_results,
         "market_benchmark_gate": benchmark_gate,
@@ -3578,6 +3805,10 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         "data_delay_seconds": data_delay_seconds,
         "price_as_of": price_as_of,
         "live_overlay_count": live_overlay_count,
+        "entry_overlay_count": entry_overlay_count,
+        "entry_overlay_required": min_live_required,
+        "provider_diagnostics": live_meta.get("diagnostics", {}),
+        "mismatch_by_field": (live_meta.get("diagnostics") or {}).get("mismatch_by_field", {}),
         "matches": {
             "volume_surge": len(final_vol),
             "breakout": len(final_bo),

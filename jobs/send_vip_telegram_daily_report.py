@@ -36,7 +36,7 @@ load_dotenv(os.path.join(_base_dir, ".env"))
 load_dotenv(os.path.join(_base_dir, "web", ".env.local"), override=True)
 
 from api.stock_ai import _init_supabase, supabase
-from api.daily_report_dispatch import _rtl_html, disclosure_report_lines, disclosure_report_view, verified_disclosure_metadata
+from api.daily_report_dispatch import _rtl_html, _telegram_send, disclosure_report_lines, disclosure_report_view, verified_disclosure_metadata
 
 STRICT_VIP_CHANNEL_ID = "-1003906516349"
 LINK_TECHNICAL = "https://egxbots.com/scanner/technical"
@@ -483,53 +483,15 @@ def send_vip_daily_report(dry_run: bool = False) -> Dict[str, Any]:
         print("\n" + html_content)
         return {"ok": True, "dry_run": True, "target": target_chat, "text_len": len(html_content)}
 
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-
-    # Telegram message length guard (4096 chars limit)
-    split_marker = "🎯 <b>سادساً: رادار الإجماع الخوارزمي"
-    if len(html_content) > 4000 and split_marker in html_content:
-        parts = html_content.split(split_marker)
-        part1 = parts[0].strip()
-        part2 = (split_marker + parts[1]).strip()
-
-        # Send Part 1
-        resp1 = requests.post(url, json={
-            "chat_id": target_chat,
-            "text": part1,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-        }, timeout=55)
-
-        # Send Part 2 with inline keyboard
-        resp2 = requests.post(url, json={
-            "chat_id": target_chat,
-            "text": part2,
-            "parse_mode": "HTML",
-            "reply_markup": reply_markup,
-            "disable_web_page_preview": True,
-        }, timeout=55)
-        
-        data = resp2.json()
-        if data.get("ok"):
-            print(f"[SUCCESS] Dispatched multi-part report to VIP Channel ({target_chat})")
-        return data
-
-    payload = {
-        "chat_id": target_chat,
-        "text": html_content,
-        "parse_mode": "HTML",
-        "reply_markup": reply_markup,
-        "disable_web_page_preview": True,
-    }
-
-    resp = requests.post(url, json=payload, timeout=45)
-    data = resp.json()
-    if data.get("ok"):
-        msg_id = data.get("result", {}).get("message_id")
-        print(f"[SUCCESS] Dispatched to VIP Channel ({target_chat}) with message_id: {msg_id}")
-    else:
-        print(f"[ERROR] Failed to send: {data}")
-    return data
+    # Tag-aware splitting, no retry on a 400 parse error, one plain-text
+    # fallback per part, and Telegram's error text in the result all live in
+    # _telegram_send; a naive split here used to cut inside <blockquote>.
+    ok, info = _telegram_send(target_chat, html_content, reply_markup["inline_keyboard"])
+    if ok:
+        print(f"[SUCCESS] Dispatched report to VIP Channel ({target_chat}) with message_id: {info}")
+        return {"ok": True, "target": target_chat, "result": {"message_id": info}}
+    print(f"[ERROR] Failed to send: {info}")
+    return {"ok": False, "target": target_chat, "error": info}
 
 
 if __name__ == "__main__":

@@ -175,6 +175,7 @@ if not found:
 - أي نداء server-to-server لـ `egxbots.com` (بما فيه `POST /api/revalidate` من `api/cache_invalidation.py` على HF) بيوصله **429 "Vercel Security Checkpoint"** لأن بصمة TLS بتاعته متصنّفة بوت — مش عيب في الكود ولا نفاد كوتة ISR.
 - **النتيجة:** مسح التاجات اليومي معطّل؛ الصفحات العامة بتقعد على آخر HTML لحد الـTTL (7 أيام) أو الـdeploy الجاي، والـfreshness الفعلي للمستخدم محفوظ بـ Client-Side Freshness (نمط 6).
 - **الإصلاح المطلوب (قرار أمني للمستخدم):** قاعدة Firewall مخصصة `path == /api/revalidate AND header x-admin-key == $SECRET` بحركة **Bypass/Allow** (بدل تعطيل الـbot_filter كله)، أو تعطيل الـchallenge مؤقتاً من الداشبورد. لغاية ما ده يحصل: الـ`cache_revalidation` step هيفشل يومياً بـHTTP 429 وده متوقع.
+- **تحديث 2026-12-28 (تكرار الحادثة — مصائد 2026-12-24 معروضة يوم 2026-12-28):** `api/cache_invalidation.py` بقى يبعت `x-admin-key` (نفس قيمة `REVALIDATE_SECRET`) جنب `Authorization: Bearer`، والراوت بيقبل الهيدرين ويرجع 401 من غيرهم. القاعدة المطلوبة في Vercel Firewall: **Request Path equals `/api/revalidate` AND Request Header `x-admin-key` equals قيمة `REVALIDATE_SECRET`** ← Action: **Bypass**، وتتحط قبل قاعدة الـbot_filter/challenge. من غير القاعدة دي الإبطال هيفضل 429 مهما كان الكود صح. كمان اتضاف حارس حداثة لقرّاء المصائد (`api/trap_detector.py: traps_freshness`): صف كاش أقدم من آخر جلسة مكتملة لا يُعرض كحالي (إعادة حساب حي أو تعليم `stale`)، وخطوة `traps_sync` بقت مسجلة في `daily_job_runs`.
 
 ---
 

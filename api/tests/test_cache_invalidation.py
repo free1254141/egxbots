@@ -124,6 +124,7 @@ class SelectCacheTagsTests(unittest.TestCase):
         def fake_urlopen(request, timeout=None):
             captured["url"] = request.full_url
             captured["auth"] = request.get_header("Authorization")
+            captured["admin_key"] = request.get_header("X-admin-key")
             captured["body"] = request.data
             return FakeResponse()
 
@@ -137,6 +138,9 @@ class SelectCacheTagsTests(unittest.TestCase):
         self.assertFalse(result["skipped"])
         self.assertEqual(captured["url"], "https://example.test/api/revalidate")
         self.assertEqual(captured["auth"], "Bearer s3cret")
+        # Same secret as x-admin-key so the Vercel Firewall bypass rule can
+        # match path + header past Bot Protection (route still checks Bearer).
+        self.assertEqual(captured["admin_key"], "s3cret")
         self.assertIn(ci.TAG_MARKET, result["invalidated"])
         self.assertIn(ci.TAG_NEWS, result["invalidated"])
         self.assertNotIn(ci.TAG_SYMBOLS, result["invalidated"])

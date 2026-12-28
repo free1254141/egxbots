@@ -165,6 +165,13 @@ export default function TrapDetector() {
               ({snapshot.asOf})
             </span>
           )}
+          {snapshot?.stale && (
+            <span className="text-[11px] font-black text-amber-600 dark:text-amber-400">
+              {ar
+                ? `⚠️ بيانات قديمة — آخر جلسة متوقعة ${snapshot.expectedSession || ""}`
+                : `⚠️ Stale data — expected session ${snapshot.expectedSession || ""}`}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2">

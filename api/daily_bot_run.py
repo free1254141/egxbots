@@ -4657,14 +4657,33 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
 
         _finish_critical_prices()
 
-        if phase == "close" and not dry_run:
+        if phase == "close" and not dry_run and _stage_needed('traps_sync'):
+            # Registered step (was print-only): a failed/stale traps sync must
+            # surface in daily_job_runs instead of silently leaving the
+            # previous session's snapshot in market_cache.
+            _start_step("traps_sync", "Syncing daily price traps (Spring/Upthrust) to market_cache")
             try:
                 from api.trap_detector import sync_daily_traps_to_market_cache
                 traps_res = await asyncio.to_thread(sync_daily_traps_to_market_cache, supabase)
                 print(f"[TRAP_DETECTOR] {traps_res}")
+                traps_ok = bool(traps_res.get("ok"))
+                traps_count = int(traps_res.get("bearTraps") or 0) + int(traps_res.get("bullTraps") or 0)
+                _record_step(
+                    "traps_sync",
+                    traps_ok,
+                    (
+                        f"asOf={traps_res.get('asOf')} bear={traps_res.get('bearTraps')} "
+                        f"bull={traps_res.get('bullTraps')}"
+                        if traps_ok
+                        else str(traps_res.get("message") or traps_res)[:300]
+                    ),
+                    traps_count,
+                )
             except Exception as traps_err:
                 print(f"[TRAP_DETECTOR] Failed: {traps_err}")
+                _record_step("traps_sync", False, str(traps_err)[:300], 0)
 
+        if phase == "close" and not dry_run:
             try:
                 from api.signal_performance import sync_signal_performance_to_market_cache
                 perf_res = await asyncio.to_thread(sync_signal_performance_to_market_cache, supabase)

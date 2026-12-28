@@ -1327,6 +1327,116 @@ const MobileStockSearch = React.memo(function MobileStockSearch({
     );
 });
 
+/* Mobile EGX index cards (EGX30 / EGX70 / EGX100) for the explore-market
+   header. Values come from the page's existing /api/market/status payload
+   (data.egx30 / data.egx100) — no extra network request. EGX70 has no
+   verified data source in the system yet, so its card is a non-clickable
+   "unavailable" placeholder; never substitute another index's numbers.
+   Destinations: EGX30 -> /stocks/egx30 (real index page; fundamentals row
+   exists with exchange=EGX). EGX100 -> /stocks directory because
+   /stocks/egx100 would 404: its price/fundamentals rows are exchange=INDX
+   while the stock-page snapshot only reads exchange=EGX. prefetch is off
+   on both links to save Vercel quota. */
+function indexSparklinePoints(points: MarketDataPoint[] | undefined): string | null {
+    if (!points || points.length < 2) return null;
+    const closes = [...points]
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .slice(-14)
+        .map((p) => p.close)
+        .filter((v) => Number.isFinite(v) && v > 0);
+    if (closes.length < 2) return null;
+    const min = Math.min(...closes);
+    const max = Math.max(...closes);
+    const span = max - min || 1;
+    return closes
+        .map((v, i) => `${((i / (closes.length - 1)) * 100).toFixed(1)},${(26 - ((v - min) / span) * 22).toFixed(1)}`)
+        .join(" ");
+}
+
+function MobileIndexCard({
+    symbol,
+    subAr,
+    subEn,
+    href,
+    points,
+    stats,
+    loading,
+    isAr,
+    pointsLabel,
+}: {
+    symbol: string;
+    subAr: string;
+    subEn: string;
+    href: string | null;
+    points?: MarketDataPoint[];
+    stats?: { last: number; changePct: number };
+    loading: boolean;
+    isAr: boolean;
+    pointsLabel: string;
+}) {
+    const available = Boolean(stats && stats.last > 0 && points && points.length >= 2);
+    const up = (stats?.changePct ?? 0) >= 0;
+    const spark = available ? indexSparklinePoints(points) : null;
+    const cardClass = href
+        ? "block min-w-0 rounded-2xl border-2 border-black bg-white p-2.5 shadow-[3px_3px_0px_rgba(0,0,0,1)] transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-[1px_1px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-zinc-950 dark:shadow-[3px_3px_0px_rgba(255,255,255,0.25)]"
+        : "min-w-0 rounded-2xl border-2 border-dashed border-black/60 bg-zinc-100 p-2.5 shadow-[3px_3px_0px_rgba(0,0,0,0.35)] dark:border-white/50 dark:bg-zinc-900 dark:shadow-[3px_3px_0px_rgba(255,255,255,0.15)]";
+    const body = (
+        <>
+            <p className="flex items-center gap-1.5 text-xs font-black text-zinc-950 dark:text-white">
+                <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-[2px] border-[1.5px] border-black bg-[#FFE600] dark:border-white" />
+                <span dir="ltr">{symbol}</span>
+            </p>
+            <p className="mb-1.5 mt-0.5 truncate text-[10px] font-bold text-zinc-500 dark:text-zinc-400">{isAr ? subAr : subEn}</p>
+            {loading && !available ? (
+                <div aria-hidden="true" className="animate-pulse space-y-1.5">
+                    <div className="h-5 w-4/5 rounded bg-zinc-200 dark:bg-zinc-800" />
+                    <div className="h-3.5 w-3/5 rounded bg-zinc-200 dark:bg-zinc-800" />
+                    <div className="h-7 w-full rounded bg-zinc-200 dark:bg-zinc-800" />
+                </div>
+            ) : available && stats ? (
+                <>
+                    <p dir="ltr" className="text-right font-mono text-base font-black leading-tight text-zinc-950 dark:text-white">
+                        {stats.last.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
+                    </p>
+                    <p className="text-[10px] font-extrabold text-zinc-500 dark:text-zinc-400">{pointsLabel}</p>
+                    <p dir="ltr" className={`mt-0.5 text-right font-mono text-xs font-black ${up ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
+                        {up ? "▲ +" : "▼ "}{stats.changePct.toFixed(2)}%
+                    </p>
+                    {spark && (
+                        <svg viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true" className="mt-1.5 block h-7 w-full">
+                            <polyline fill="none" stroke={up ? "#059669" : "#e11d48"} strokeWidth="2.5" points={spark} />
+                        </svg>
+                    )}
+                </>
+            ) : (
+                <>
+                    <p className="text-[13px] font-black text-zinc-500 dark:text-zinc-400">{isAr ? "غير متاح" : "Unavailable"}</p>
+                    <p className="mt-0.5 text-[10px] font-bold leading-relaxed text-zinc-400 dark:text-zinc-500">
+                        {isAr ? "لسه مفيش مصدر بيانات موثّق للمؤشر ده عندنا" : "No verified data source for this index yet"}
+                    </p>
+                </>
+            )}
+        </>
+    );
+    if (!href) {
+        return (
+            <article aria-disabled="true" className={cardClass}>
+                {body}
+            </article>
+        );
+    }
+    return (
+        <Link
+            href={href}
+            prefetch={false}
+            aria-label={isAr ? `مؤشر ${symbol} — افتح الصفحة` : `${symbol} index — open page`}
+            className={cardClass}
+        >
+            {body}
+        </Link>
+    );
+}
+
 export default function MarketClient() {
     const { t, language } = useLanguage();
     const { market, isSaudi, isUae, isQatar, isGccChatOnly, country, currencyCode, currencyLabel } = useMarket();
@@ -2047,6 +2157,61 @@ export default function MarketClient() {
                             : `Note: prices are delayed and refresh once a day after the session close; they are not live quotes${heatmapDate ? ` — last session: ${heatmapDate}` : ""}.`}
                     </span>
                 </p>
+                {/* EGX index cards: Egypt market only, from the page's existing
+                    market-status payload (no extra request). EGX70 stays
+                    "unavailable" until a verified source exists. */}
+                {market === "egx" && (
+                    <section aria-label={isAr ? "أداء مؤشرات البورصة المصرية" : "Egyptian Exchange indices"} className="mb-3.5">
+                        <div className="mb-2 flex items-center justify-between">
+                            <h2 className="text-[15px] font-black text-zinc-950 dark:text-white">{isAr ? "مؤشرات البورصة" : "Exchange indices"}</h2>
+                            {(() => {
+                                const sessionDate = [...(data?.egx30 ?? []), ...(data?.egx100 ?? [])]
+                                    .map((p) => p.date)
+                                    .filter(Boolean)
+                                    .sort()
+                                    .at(-1);
+                                return sessionDate ? (
+                                    <span className="text-[11px] font-extrabold text-zinc-500 dark:text-zinc-400">
+                                        {isAr ? `إغلاق جلسة ${sessionDate}` : `Session close ${sessionDate}`}
+                                    </span>
+                                ) : null;
+                            })()}
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                            <MobileIndexCard
+                                symbol="EGX30"
+                                subAr="المؤشر الرئيسي"
+                                subEn="Main index"
+                                href="/stocks/egx30"
+                                points={data?.egx30}
+                                stats={egx30Stats}
+                                loading={loading}
+                                isAr={isAr}
+                                pointsLabel={t("market.points")}
+                            />
+                            <MobileIndexCard
+                                symbol="EGX70"
+                                subAr="الأسهم الصغيرة والمتوسطة"
+                                subEn="Small & mid caps"
+                                href={null}
+                                loading={false}
+                                isAr={isAr}
+                                pointsLabel={t("market.points")}
+                            />
+                            <MobileIndexCard
+                                symbol="EGX100"
+                                subAr="المؤشر الأوسع"
+                                subEn="Broader index"
+                                href="/stocks"
+                                points={data?.egx100}
+                                stats={egx100Stats}
+                                loading={loading}
+                                isAr={isAr}
+                                pointsLabel={t("market.points")}
+                            />
+                        </div>
+                    </section>
+                )}
                 <nav aria-label={isAr ? "أقسام السوق" : "Market sections"} className="no-scrollbar sticky top-[calc(var(--header-offset,68px)+4px)] z-30 mb-4 -mx-1 flex gap-1 overflow-x-auto rounded-2xl border-2 border-black bg-white p-1.5 shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-zinc-950 dark:shadow-[3px_3px_0px_rgba(255,255,255,0.25)]">
                     {mobileTabs.map((tab) => (
                         <button

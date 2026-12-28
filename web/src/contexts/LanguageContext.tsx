@@ -53,6 +53,7 @@ const translations: Record<string, Record<Language, string>> = {
     "market.last_updated": { en: "Last updated:", ar: "آخر تحديث:" },
     "market.egx30_card": { en: "EGX 30 Index", ar: "مؤشر إيجي إكس 30" },
     "market.egx100_card": { en: "EGX 100 Index", ar: "مؤشر إيجي إكس 100" },
+    "market.egx70_card": { en: "EGX 70 Index", ar: "مؤشر إيجي إكس 70" },
     "market.usdegp_card": { en: "USD/EGP Exchange Rate", ar: "سعر صرف الدولار (USD/EGP)" },
     "market.points": { en: "points", ar: "نقطة" },
     "market.egp": { en: "EGP", ar: "جنيه" },

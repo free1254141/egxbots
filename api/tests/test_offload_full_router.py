@@ -1088,3 +1088,83 @@ def test_trial_usage_is_private_and_counts_only_real_questions():
         assert "private" in result.headers["cache-control"] and "no-store" in result.headers["cache-control"]
     with mock.patch("api.routers.offload_user.resolve_verified_viewer", return_value={"authenticated": False}):
         assert client.get("/api/subscription/trial/usage").status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Traps freshness guard (2026-12-28: 2026-12-24 traps shown as current)
+# ---------------------------------------------------------------------------
+def _traps_db(cache_as_of, indicator_date):
+    return _FakeSupabase(
+        tables={
+            "market_cache": [
+                {
+                    "cache_key": "scanner_traps_EGX",
+                    "country": "Egypt",
+                    "computed_at": "2026-12-24T15:00:00Z",
+                    "payload": {
+                        "asOf": cache_as_of,
+                        "bearTraps": [{"symbol": "OLDS", "trapType": "BEAR_TRAP"}],
+                        "bullTraps": [],
+                        "totalBearTraps": 1,
+                        "totalBullTraps": 0,
+                    },
+                }
+            ],
+            "stock_technical_indicators": [
+                {
+                    "symbol": "COMI", "exchange": "EGX", "date": indicator_date,
+                    "close": 100.0, "change_pct": 1.0, "rsi_14": 50.0,
+                    "r_vol": 1.2, "ema_20": 100.0, "sma_20": 100.0,
+                    "bb_upper": 105.0, "bb_lower": 99.0, "egx_ai_score": 0.5,
+                }
+            ],
+            "stock_prices": [
+                {
+                    "symbol": "COMI", "exchange": "EGX", "date": indicator_date,
+                    "open": 98.0, "high": 101.0, "low": 95.0, "close": 100.0,
+                }
+            ],
+        }
+    )
+
+
+def test_traps_stale_cache_row_is_recomputed_live():
+    from datetime import date as _date
+
+    from api.trap_detector import last_completed_session
+
+    expected = last_completed_session("egx")
+    stale_as_of = (_date.fromisoformat(expected) - timedelta(days=4)).isoformat()
+    db = _traps_db(stale_as_of, expected)
+    offload_public._TRAPS_CACHE.clear()
+    client = _build_client()
+    with mock.patch("api.routers.offload_public.get_market_supabase", return_value=db):
+        res = client.get("/api/scan/traps?market=egx")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["asOf"] == expected
+    assert body["stale"] is False
+    assert body["expectedSession"] == expected
+    assert [t["symbol"] for t in body["bearTraps"]] == ["COMI"]
+
+
+def test_traps_lagging_indicators_marked_stale_with_short_cdn_headers():
+    from datetime import date as _date
+
+    from api.trap_detector import last_completed_session
+
+    expected = last_completed_session("egx")
+    lagging = (_date.fromisoformat(expected) - timedelta(days=4)).isoformat()
+    db = _traps_db(lagging, lagging)
+    offload_public._TRAPS_CACHE.clear()
+    client = _build_client()
+    with mock.patch("api.routers.offload_public.get_market_supabase", return_value=db):
+        res = client.get("/api/scan/traps?market=egx")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["asOf"] == lagging
+    assert body["stale"] is True
+    assert body["expectedSession"] == expected
+    # Never pinned by the 7-day CDN cache while stale.
+    assert "s-maxage=300" in res.headers["cache-control"]
+    assert "604800" not in res.headers["cache-control"]

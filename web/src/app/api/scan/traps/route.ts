@@ -38,6 +38,44 @@ export interface TrapsSnapshot {
   bullTraps: TrapSignalRow[];
   totalBearTraps: number;
   totalBullTraps: number;
+  // Freshness guard: true when asOf is older than the last completed
+  // session (expectedSession). Stale snapshots are marked, never presented
+  // as the current session, and get short CDN headers.
+  stale?: boolean;
+  expectedSession?: string | null;
+}
+
+/**
+ * Last completed EGX/TASI session (Sun-Thu; EGX close 14:35 Cairo incl.
+ * settlement buffer, TASI 15:05 Riyadh). Mirrors api/trap_detector.py
+ * traps_freshness on the HF endpoint, minus configured holidays: on an
+ * unlisted holiday this fallback may mark the previous session stale and
+ * recompute the same data live, which is safe. Traps are close-based, so
+ * during a session the expected snapshot is the previous session's.
+ */
+function lastCompletedSession(market: MarketMode, now = new Date()): string | null {
+  if (market !== "egx" && market !== "tasi") return null;
+  const timeZone = market === "tasi" ? "Asia/Riyadh" : "Africa/Cairo";
+  const closeMinutes = market === "tasi" ? 15 * 60 + 5 : 14 * 60 + 35;
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const get = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  const cursor = new Date(Date.UTC(get("year"), get("month") - 1, get("day")));
+  const isSession = (d: Date) => ![5, 6].includes(d.getUTCDay()); // Fri/Sat weekend
+  const minutes = get("hour") * 60 + get("minute");
+  if (!(isSession(cursor) && minutes >= closeMinutes)) {
+    do {
+      cursor.setUTCDate(cursor.getUTCDate() - 1);
+    } while (!isSession(cursor));
+  }
+  return cursor.toISOString().slice(0, 10);
 }
 
 function finite(value: unknown): number | null {
@@ -74,6 +112,11 @@ async function loadTrapsSnapshot(market: MarketMode): Promise<TrapsSnapshot> {
   const currency =
     market === "uae" ? "AED" : market === "qatar" ? "QAR" : market === "tasi" ? "SAR" : "EGP";
 
+  // Freshness guard: a cache row older than the last completed session
+  // (e.g. 2026-12-24 traps still shown on 2026-12-28) is never served as
+  // current; it falls through to the live recompute below.
+  const expectedSession = lastCompletedSession(market);
+
   // 1. Try precomputed daily traps cache first (EGX / TASI)
   if (market === "egx" || market === "tasi") {
     const cacheKeys =
@@ -90,8 +133,15 @@ async function loadTrapsSnapshot(market: MarketMode): Promise<TrapsSnapshot> {
 
       const cacheRow = cacheRows?.[0];
 
+      const cacheAsOf = cacheRow?.payload?.asOf
+        ? String(cacheRow.payload.asOf).slice(0, 10)
+        : null;
+      const cacheStale = Boolean(
+        expectedSession && (!cacheAsOf || cacheAsOf < expectedSession)
+      );
       if (
         cacheRow?.payload &&
+        !cacheStale &&
         Array.isArray(cacheRow.payload.bearTraps) &&
         (cacheRow.payload.bearTraps.length > 0 || (cacheRow.payload.bullTraps || []).length > 0)
       ) {
@@ -103,7 +153,14 @@ async function loadTrapsSnapshot(market: MarketMode): Promise<TrapsSnapshot> {
           bullTraps: (cacheRow.payload.bullTraps || []).slice(0, 8),
           totalBearTraps: cacheRow.payload.totalBearTraps ?? cacheRow.payload.bearTraps.length,
           totalBullTraps: cacheRow.payload.totalBullTraps ?? (cacheRow.payload.bullTraps || []).length,
+          stale: false,
+          expectedSession,
         };
+      }
+      if (cacheStale) {
+        console.warn(
+          `[api/scan/traps:${market}] stale cache asOf=${cacheAsOf} expected>=${expectedSession}; recomputing live`
+        );
       }
     } catch (e) {
       console.warn(`[api/scan/traps:${market}] market_cache read fallback:`, e);
@@ -120,7 +177,11 @@ async function loadTrapsSnapshot(market: MarketMode): Promise<TrapsSnapshot> {
 
   const asOf = latestRows?.[0]?.date ? String(latestRows[0].date).slice(0, 10) : null;
   if (!asOf) {
-    return { asOf: null, exchange, currency, bearTraps: [], bullTraps: [], totalBearTraps: 0, totalBullTraps: 0 };
+    return {
+      asOf: null, exchange, currency, bearTraps: [], bullTraps: [],
+      totalBearTraps: 0, totalBullTraps: 0,
+      stale: Boolean(expectedSession), expectedSession,
+    };
   }
 
   const [indRes, barsRes] = await Promise.all([
@@ -255,6 +316,10 @@ async function loadTrapsSnapshot(market: MarketMode): Promise<TrapsSnapshot> {
     bullTraps: topBull,
     totalBearTraps: bearTraps.length,
     totalBullTraps: bullTraps.length,
+    // Live recompute can still lag the calendar (indicators not synced):
+    // mark it stale explicitly instead of presenting it as current.
+    stale: Boolean(expectedSession && asOf < expectedSession),
+    expectedSession,
   };
 }
 
@@ -298,12 +363,20 @@ export async function GET(req: NextRequest) {
           : market === "qatar"
             ? await getCachedQatarTrapsSnapshot()
             : await getCachedEgxTrapsSnapshot();
-    const headers = explicitMarketParam
-      ? dailyCacheHeaders(DAILY_CACHE_TAGS.market)
-      : {
-          "Cache-Control": "private, no-store, max-age=0",
-          "Vercel-Cache-Tag": DAILY_CACHE_TAGS.market,
-        };
+    // A stale snapshot must never be pinned by the 7-day CDN cache.
+    const headers =
+      payload.stale && explicitMarketParam
+        ? {
+            "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=300",
+            "Vercel-CDN-Cache-Control": "public, s-maxage=300, stale-while-revalidate=300",
+            "Vercel-Cache-Tag": DAILY_CACHE_TAGS.market,
+          }
+        : explicitMarketParam
+          ? dailyCacheHeaders(DAILY_CACHE_TAGS.market)
+          : {
+              "Cache-Control": "private, no-store, max-age=0",
+              "Vercel-Cache-Tag": DAILY_CACHE_TAGS.market,
+            };
     return NextResponse.json(payload, { headers });
   } catch (error) {
     console.error("[TRAP_DETECTOR] Failed to load latest trap signals", error);

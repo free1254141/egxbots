@@ -3,8 +3,69 @@ Daily Trap Detector Engine (Bull Traps / Upthrusts & Bear Traps / Wyckoff Spring
 Runs in the closing pipeline (5:00 PM Cairo) after full daily candles settle.
 """
 
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
+
+
+def last_completed_session(market: str = "egx", now: Optional[datetime] = None) -> Optional[str]:
+    """ISO date of the most recent completed session for EGX/TASI, else None.
+
+    Traps are close-based: during a session (or before it opens) the expected
+    snapshot is the previous session's; only after the close (+ settlement
+    buffer) does today become the expected session. Unknown markets and
+    broken calendar configuration return None (freshness unprovable) instead
+    of raising into a reader.
+    """
+    key = str(market or "").strip().lower()
+    try:
+        if key in ("egx", "egypt", "egy"):
+            from api.egx_trading_calendar import EGX_SESSION_CLOSE, is_egx_session
+
+            tz, is_session, close = ZoneInfo("Africa/Cairo"), is_egx_session, EGX_SESSION_CLOSE
+        elif key in ("tasi", "tadawul", "saudi", "saudi arabia", "ksa"):
+            from api.saudi_trading_calendar import is_saudi_session
+
+            # Tadawul official close is 15:00 Riyadh; 5-minute settlement buffer.
+            tz, is_session, close = ZoneInfo("Asia/Riyadh"), is_saudi_session, time(15, 5)
+        else:
+            return None
+        current = now or datetime.now(tz)
+        if current.tzinfo is not None:
+            current = current.astimezone(tz)
+        day = current.date()
+        if is_session(day) and current.time() >= close:
+            return day.isoformat()
+        day -= timedelta(days=1)
+        for _ in range(14):
+            if is_session(day):
+                return day.isoformat()
+            day -= timedelta(days=1)
+        return None
+    except Exception:
+        return None
+
+
+def traps_freshness(
+    as_of: Any, market: str = "egx", now: Optional[datetime] = None
+) -> Dict[str, Any]:
+    """Freshness verdict for a traps snapshot.
+
+    ``stale`` is True only when an expected completed session is known and
+    the snapshot's ``asOf`` is missing/invalid or older than it. Readers use
+    this to recompute live or to mark the payload explicitly instead of
+    presenting an old cache row as current.
+    """
+    expected = last_completed_session(market, now=now)
+    as_of_str: Optional[str] = None
+    if as_of:
+        candidate = str(as_of)[:10]
+        try:
+            as_of_str = date.fromisoformat(candidate).isoformat()
+        except ValueError:
+            as_of_str = None
+    stale = bool(expected and (as_of_str is None or as_of_str < expected))
+    return {"stale": stale, "expectedSession": expected}
 
 
 def _finite(val: Any) -> Optional[float]:
@@ -157,10 +218,22 @@ def sync_daily_traps_to_market_cache(supabase_client: Any) -> Dict[str, Any]:
             "computed_at": now_iso,
         }, on_conflict="cache_key,country").execute()
 
-    return {
-        "ok": True,
+    # The snapshot is always persisted (latest available), but a sync whose
+    # indicators lag the last completed session must not report success:
+    # the daily job records this as a failed traps_sync step.
+    freshness = traps_freshness(as_of, "egx")
+    result: Dict[str, Any] = {
+        "ok": not freshness["stale"],
         "asOf": as_of,
         "bearTraps": snapshot["totalBearTraps"],
         "bullTraps": snapshot["totalBullTraps"],
+        "stale": freshness["stale"],
+        "expectedSession": freshness["expectedSession"],
     }
+    if freshness["stale"]:
+        result["message"] = (
+            f"Traps snapshot asOf {as_of} is older than last completed "
+            f"session {freshness['expectedSession']}"
+        )
+    return result
 

@@ -37,6 +37,7 @@ from api.perf_utils import (
 )
 from api.saudi_stock_aliases import SAUDI_STOCK_NAMES_AR, is_saudi_symbol
 from api.sharia_stocks import is_sharia_compliant
+from api.trap_detector import traps_freshness
 
 router = APIRouter()
 
@@ -2597,13 +2598,18 @@ async def api_scan_sectors_timeline(request: Request):
 
 # ── Traps & Unusual Activity & Market Breadth ───────────────────────────────
 
+# A stale traps payload is retried after minutes, never pinned run-to-run
+# (24h RAM) or in the 7-day CDN cache as if it were current.
+_TRAPS_STALE_TTL = 300.0
+
+
 def _load_traps_snapshot(market: str) -> Dict[str, Any]:
     sb = get_market_supabase(market)
     exchange = get_market_exchange(market)
     exchanges = get_market_exchanges(market)
     currency = _MARKET_CURRENCY_MAP.get(market, "EGP")
     if sb is None:
-        return {"asOf": None, "exchange": exchange, "currency": currency, "bearTraps": [], "bullTraps": [], "totalBearTraps": 0, "totalBullTraps": 0}
+        return {"asOf": None, "exchange": exchange, "currency": currency, "bearTraps": [], "bullTraps": [], "totalBearTraps": 0, "totalBullTraps": 0, **traps_freshness(None, market)}
     if market in ("egx", "tasi"):
         c_keys = ["scanner_traps_TADAWUL", "scanner_traps_TASI", "daily_traps_snapshot_tasi"] if market == "tasi" else ["scanner_traps_EGX", "daily_traps_snapshot"]
         try:
@@ -2612,7 +2618,8 @@ def _load_traps_snapshot(market: str) -> Dict[str, Any]:
                 pl = c_rows[0]["payload"]
                 bear = pl.get("bearTraps") or []
                 bull = pl.get("bullTraps") or []
-                if bear or bull:
+                freshness = traps_freshness(pl.get("asOf"), market)
+                if (bear or bull) and not freshness["stale"]:
                     return {
                         "asOf": pl.get("asOf"),
                         "exchange": exchange,
@@ -2621,14 +2628,21 @@ def _load_traps_snapshot(market: str) -> Dict[str, Any]:
                         "bullTraps": bull[:8],
                         "totalBearTraps": pl.get("totalBearTraps", len(bear)),
                         "totalBullTraps": pl.get("totalBullTraps", len(bull)),
+                        **freshness,
                     }
+                if freshness["stale"]:
+                    # Cache row older than the last completed session: fall
+                    # through to the live recompute below instead of serving
+                    # it as current (2026-12-24 traps shown on 2026-12-28).
+                    print(f"[TRAPS] Stale {market} cache asOf={pl.get('asOf')} "
+                          f"expected>={freshness['expectedSession']}; recomputing live")
         except Exception:
             pass
 
     latest = getattr(sb.table("stock_technical_indicators").select("date").in_("exchange", exchanges).order("date", desc=True).limit(1).execute(), "data", None) or []
     as_of = str(latest[0]["date"])[:10] if latest and latest[0].get("date") else None
     if not as_of:
-        return {"asOf": None, "exchange": exchange, "currency": currency, "bearTraps": [], "bullTraps": [], "totalBearTraps": 0, "totalBullTraps": 0}
+        return {"asOf": None, "exchange": exchange, "currency": currency, "bearTraps": [], "bullTraps": [], "totalBearTraps": 0, "totalBullTraps": 0, **traps_freshness(None, market)}
 
     def _q_ind():
         for f in ("symbol,exchange,close,change_pct,rsi_14,r_vol,ema_20,sma_20,bb_upper,bb_lower,egx_ai_score", "symbol,exchange,close,change_pct,rsi_14,r_vol,ema_20,sma_20,bb_upper,bb_lower", "symbol,close,change_pct,rsi_14,ema_20"):
@@ -2719,6 +2733,9 @@ def _load_traps_snapshot(market: str) -> Dict[str, Any]:
         "asOf": as_of, "exchange": exchange, "currency": currency,
         "bearTraps": bears[:8], "bullTraps": bulls[:8],
         "totalBearTraps": len(bears), "totalBullTraps": len(bulls),
+        # Live recompute can still lag (indicators not synced yet): mark it
+        # stale explicitly rather than presenting it as the current session.
+        **traps_freshness(as_of, market),
     }
 
 
@@ -2726,10 +2743,33 @@ def _load_traps_snapshot(market: str) -> Dict[str, Any]:
 async def api_scan_traps(request: Request):
     market = resolve_request_market(request)
     found, payload = _TRAPS_CACHE.get(market)
+    if found and payload.get("stale") is not True:
+        # Payload was fresh when loaded; if a session has completed since,
+        # reload instead of pinning yesterday's traps in RAM for 24h. A
+        # payload already marked stale at load is served (marked) until its
+        # short TTL expires, so a lagging sync is not hammered per request.
+        if traps_freshness(payload.get("asOf"), market)["stale"]:
+            found = False
     if not found:
         payload = _TRAPS_SF.do(market, lambda: _load_traps_snapshot(market))
-        _TRAPS_CACHE.set(market, payload, ttl=_RUN_TO_RUN_TTL)
-    headers = _daily_headers("daily-market-data") if _explicit_market_param(request) else _private_headers("daily-market-data")
+        payload = {**payload, **traps_freshness(payload.get("asOf"), market)}
+        _TRAPS_CACHE.set(
+            market, payload,
+            ttl=_TRAPS_STALE_TTL if payload["stale"] else _RUN_TO_RUN_TTL,
+        )
+    else:
+        payload = {**payload, **traps_freshness(payload.get("asOf"), market)}
+    if payload["stale"] and _explicit_market_param(request):
+        # Never let the 7-day CDN cache pin a stale snapshot as current.
+        headers = {
+            "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=300",
+            "Vercel-CDN-Cache-Control": "public, s-maxage=300, stale-while-revalidate=300",
+            "Vercel-Cache-Tag": "daily-market-data",
+        }
+    elif _explicit_market_param(request):
+        headers = _daily_headers("daily-market-data")
+    else:
+        headers = _private_headers("daily-market-data")
     return JSONResponse(payload, headers=headers)
 
 

@@ -5,13 +5,14 @@ from api.price_sync_policy import price_sync_usable, bounded_setting
 PRICE_DEPENDENTS = {'calculate_indicators', 'ml_scores_update', 'precompute_heatmap',
                     'update_positions', 'evaluate_recommendations', 'generate_recommendations',
                     'short_swings_daily', 'historical_similarity', 'accumulation_scan',
-                    'cache_revalidation', 'daily_market_outlook', 'daily_social_reports'}
+                    'traps_sync', 'cache_revalidation', 'daily_market_outlook', 'daily_social_reports'}
 INDICATOR_DEPENDENTS = PRICE_DEPENDENTS - {'calculate_indicators', 'update_positions'}
 
 
 CLOSE_ONLY = {'sync_inventory', 'update_positions', 'evaluate_recommendations',
               'evaluate_recommendations_late', 'recommendation_telegram_retries',
-              'generate_recommendations', 'daily_market_outlook', 'daily_social_reports'}
+              'generate_recommendations', 'traps_sync',
+              'daily_market_outlook', 'daily_social_reports'}
 
 
 def phase_min_coverage(phase):

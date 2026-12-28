@@ -68,7 +68,8 @@ def test_multipart_telegram_send_aborts_part2_if_part1_fails():
         ok, msg_id = daily_report_dispatch._telegram_send("-1003906516349", html, [])
 
     assert ok is False
-    assert msg_id is None
+    # Telegram's error text is surfaced in the result, not swallowed.
+    assert msg_id["error"] == "relay blocked"
     assert all(not t.startswith(split_marker[:10]) for t in called_texts)
 
 
@@ -270,3 +271,173 @@ def test_standalone_disclosure_section_renders_all_rows_returned_by_loader(monke
     monkeypatch.setattr(standalone, "load_recent_disclosures", lambda **kwargs: rows)
     report = standalone.build_vip_report_html()
     assert all(f"<b>{row['symbol']}</b>" in report for row in rows)
+
+
+def _assert_balanced_telegram_html(chunk, max_len):
+    import re
+
+    assert len(chunk) <= max_len
+    assert not re.search(r"<[^>]*$", chunk), f"chunk ends inside a tag: {chunk[-40:]!r}"
+    stack = []
+    for match in re.finditer(r"</?([A-Za-z][A-Za-z0-9-]*)(?:\s[^<>]*)?/?>", chunk):
+        raw, name = match.group(0), match.group(1).lower()
+        if raw.startswith("</"):
+            assert stack and stack[-1] == name, f"unmatched </{name}> in {chunk[:80]!r}"
+            stack.pop()
+        elif not raw.endswith("/>"):
+            stack.append(name)
+    assert not stack, f"unclosed tags {stack} in {chunk[:80]!r}"
+
+
+def test_split_long_blockquote_crossing_limit_stays_balanced():
+    lines = "\n".join(
+        f"سطر {i} <b>COMI</b> كوبون <code>2026-12-{i % 28 + 1:02d}</code> <i>ملحوظة مهمة</i>"
+        for i in range(200)
+    )
+    html = (
+        "👑 <b>تقرير VIP</b>\n"
+        f"<blockquote>{lines}</blockquote>\n"
+        'خاتمة <a href="https://egxbots.com/pricing">رابط الباقات</a>'
+    )
+    chunks = daily_report_dispatch._split_telegram_html(html, "NON_EXISTENT", max_len=1000)
+    assert len(chunks) > 2
+    for chunk in chunks:
+        _assert_balanced_telegram_html(chunk, 1000)
+    # The blockquote is closed at each cut and re-opened in the next part.
+    assert chunks[0].endswith("</blockquote>")
+    assert chunks[1].startswith("<blockquote>")
+    joined_plain = daily_report_dispatch._strip_telegram_html("\n".join(chunks))
+    for i in range(200):
+        assert f"سطر {i} " in joined_plain
+
+
+def test_split_single_huge_line_inside_nested_tags_stays_balanced():
+    html = "<blockquote><b>" + ("كلمة " * 3000) + "</b></blockquote>"
+    chunks = daily_report_dispatch._split_telegram_html(html, "NON_EXISTENT", max_len=4000)
+    assert len(chunks) >= 2
+    for chunk in chunks:
+        _assert_balanced_telegram_html(chunk, 4000)
+    assert chunks[0].endswith("</b></blockquote>")
+    assert chunks[1].startswith("<blockquote><b>")
+
+
+def test_split_marker_inside_open_blockquote_stays_balanced():
+    marker = "🎯 <b>سادساً: رادار الإجماع الخوارزمي"
+    html = "<blockquote>" + ("أ " * 2500) + f"\n{marker}</b>\n" + ("ب " * 2500) + "</blockquote>"
+    chunks = daily_report_dispatch._split_telegram_html(html, marker, max_len=4000)
+    assert len(chunks) >= 2
+    for chunk in chunks:
+        _assert_balanced_telegram_html(chunk, 4000)
+
+
+def test_telegram_parse_error_falls_back_once_to_plain_text_without_retry():
+    calls = []
+
+    def fake_post(url, json=None, timeout=None):
+        calls.append((url, dict(json)))
+        resp = MagicMock()
+        if len(calls) == 1:
+            resp.status_code = 400
+            resp.json.return_value = {
+                "ok": False,
+                "error_code": 400,
+                "description": "Bad Request: can't parse entities: Unsupported start tag",
+            }
+        else:
+            resp.status_code = 200
+            resp.json.return_value = {"ok": True, "result": {"message_id": 777}}
+        return resp
+
+    with patch.dict(
+        os.environ,
+        {
+            "ARTORO_AI_BOT": "bot-secret",
+            "TELEGRAM_RELAY_URL": "https://relay.example.test/functions/v1/telegram-relay",
+        },
+        clear=False,
+    ), patch("api.daily_report_dispatch.requests.post", side_effect=fake_post), patch(
+        "api.daily_report_dispatch.time.sleep", return_value=None
+    ):
+        ok, info = daily_report_dispatch._telegram_send(
+            "-1003906516349",
+            "<blockquote>تقرير <b>VIP</b> &amp; إفصاحات</blockquote>",
+            [[{"text": "btn", "url": "https://egxbots.com"}]],
+        )
+
+    assert ok is True
+    assert info == 777
+    # Exactly one HTML attempt (no retry of the same rejected text on the
+    # second base) plus exactly one plain-text fallback.
+    assert len(calls) == 2
+    assert calls[0][1]["parse_mode"] == "HTML"
+    assert "parse_mode" not in calls[1][1]
+    assert "<" not in calls[1][1]["text"] and ">" not in calls[1][1]["text"]
+    assert "تقرير VIP & إفصاحات" in calls[1][1]["text"]
+    assert "reply_markup" in calls[1][1]
+
+
+def test_telegram_parse_error_and_plain_failure_surface_telegram_error_text():
+    descriptions = [
+        "Bad Request: can't parse entities: Unclosed start tag",
+        "Bad Request: chat not found",
+    ]
+    calls = []
+
+    def fake_post(url, json=None, timeout=None):
+        calls.append(dict(json))
+        resp = MagicMock()
+        resp.status_code = 400
+        resp.json.return_value = {
+            "ok": False,
+            "error_code": 400,
+            "description": descriptions[len(calls) - 1],
+        }
+        return resp
+
+    with patch.dict(
+        os.environ,
+        {"ARTORO_AI_BOT": "bot-secret", "TELEGRAM_RELAY_URL": "https://api.telegram.org"},
+        clear=False,
+    ), patch("api.daily_report_dispatch.requests.post", side_effect=fake_post), patch(
+        "api.daily_report_dispatch.time.sleep", return_value=None
+    ):
+        ok, info = daily_report_dispatch._telegram_send(
+            "-1003906516349", "<blockquote>تقرير VIP</blockquote>", []
+        )
+
+    assert ok is False
+    assert len(calls) == 2  # HTML once + plain once, no same-text retries
+    assert info["error"] == "Bad Request: chat not found"
+    assert info["parse_error"] == descriptions[0]
+    assert info["error_code"] == 400
+
+
+def test_telegram_non_parse_400_is_not_retried_and_error_is_surfaced():
+    calls = []
+
+    def fake_post(url, json=None, timeout=None):
+        calls.append(dict(json))
+        resp = MagicMock()
+        resp.status_code = 400
+        resp.json.return_value = {
+            "ok": False,
+            "error_code": 400,
+            "description": "Bad Request: chat not found",
+        }
+        return resp
+
+    with patch.dict(
+        os.environ,
+        {
+            "ARTORO_AI_BOT": "bot-secret",
+            "TELEGRAM_RELAY_URL": "https://relay.example.test/functions/v1/telegram-relay",
+        },
+        clear=False,
+    ), patch("api.daily_report_dispatch.requests.post", side_effect=fake_post), patch(
+        "api.daily_report_dispatch.time.sleep", return_value=None
+    ):
+        ok, info = daily_report_dispatch._telegram_send("-1003906516349", "<b>تقرير</b>", [])
+
+    assert ok is False
+    assert len(calls) == 1
+    assert info["error"] == "Bad Request: chat not found"
