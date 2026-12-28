@@ -5,12 +5,20 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import PricingClient from "../../app/pricing/PricingClient";
 import { TRIAL_SUCCESS_EVENT } from "../trial-onboarding";
 import { invalidateUserQuotaCache } from "../user-quota-client";
+import { resetHfBrowserClientForTests } from "../hf-browser-client";
 
 let mockUser: { id: string } | null = { id: "test-user" };
+let mockSession: { user: { id: string }; access_token: string } | null | undefined;
+let mockAuthLoading = false;
 const mockPush = jest.fn();
 
 jest.mock("../../contexts/AuthContext", () => ({
-  useAuth: () => ({ user: mockUser }),
+  useAuth: () => ({
+    user: mockUser, loading: mockAuthLoading,
+    session: mockSession === undefined
+      ? (mockUser ? {user: mockUser, access_token: "synthetic-" + mockUser.id} : null)
+      : mockSession,
+  }),
 }));
 jest.mock("../../contexts/LanguageContext", () => ({
   useLanguage: () => ({ language: "en" }),
@@ -29,12 +37,15 @@ describe("pricing entitlement refresh", () => {
   const originalFetch = global.fetch;
 
   beforeEach(() => {
+    resetHfBrowserClientForTests();
     jest.spyOn(window, "scrollTo").mockImplementation(() => {});
   });
 
   afterEach(() => {
     global.fetch = originalFetch;
     mockUser = { id: "test-user" };
+    mockSession = undefined;
+    mockAuthLoading = false;
     window.history.replaceState(null, "", "/");
     localStorage.clear();
     sessionStorage.clear();
@@ -97,6 +108,66 @@ describe("pricing entitlement refresh", () => {
       expect(calls.some(([url, init]) => url === "/api/analytics/events" &&
         JSON.parse(init.body).event_name === "affiliate_discount_applied")).toBe(true);
     });
+  });
+
+  it("reuses restored session credentials without a second private config download on token rotation", async () => {
+    mockUser = null;
+    mockSession = null;
+    mockAuthLoading = true;
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/payment/")) return { ok: true, json: async () => ({ enabled: true, plans: [
+        {id: "pro", amount_egp: 150, days: 30}, {id: "chat_only", amount_egp: 100, days: 30},
+        {id: "vip_only", amount_egp: 100, days: 30},
+      ] }) } as Response;
+      if (url.includes("/api/user/quota")) return { ok: true, json: async () => ({ok: true, plan: {is_pro: false}}) } as Response;
+      throw new Error("unexpected fixture request");
+    }) as typeof fetch;
+    const view = render(<PricingClient />);
+    const calls = () => (global.fetch as jest.Mock).mock.calls.filter(([url]) => String(url).includes("/api/payment/"));
+    await waitFor(() => expect(calls()).toHaveLength(1));
+    expect(String(calls()[0][0])).toContain("public-config");
+    expect(screen.queryByRole("region", {name: "Compare plans at a glance"})).toBeNull();
+    mockAuthLoading = false;
+    view.rerender(<PricingClient />);
+    await screen.findByRole("region", {name: "Compare plans at a glance"});
+    expect(calls()).toHaveLength(1);
+
+    mockUser = {id: "new-account"};
+    mockSession = null;
+    view.rerender(<PricingClient />);
+    await act(async () => {});
+    expect(calls()).toHaveLength(1);
+    expect(screen.queryByRole("region", {name: "Compare plans at a glance"})).toBeNull();
+    mockSession = {user: {id: "other-account"}, access_token: "fixture-mismatched-token"};
+    view.rerender(<PricingClient />);
+    await act(async () => {});
+    expect(calls()).toHaveLength(1);
+    mockSession = {user: mockUser, access_token: "fixture-session-token"};
+    view.rerender(<PricingClient />);
+    await waitFor(() => expect(calls()).toHaveLength(2));
+    expect(String(calls()[1][0])).toContain("require_auth=1");
+    expect(calls()[1][1].headers.Authorization).toBe("Bearer fixture-session-token");
+    expect(calls()[1][1].headers["X-EGXBOTS-Config-Owner"]).toBe("new-account");
+    await screen.findByRole("region", {name: "Compare plans at a glance"});
+    mockUser = {id: "new-account"};
+    mockSession = {user: mockUser, access_token: "fixture-rotated-token"};
+    view.rerender(<PricingClient />);
+    await act(async () => {});
+    expect(calls()).toHaveLength(2);
+  });
+
+  it.each([401, 403])("does not expose a price or checkout when an owned config is rejected with %s", async (status) => {
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/payment/easykash/config")) return {ok: false, status, json: async () => ({detail: "fixture rejection"})} as Response;
+      if (url.includes("/api/user/quota")) return {ok: true, json: async () => ({ok: true, plan: {is_pro: false}})} as Response;
+      throw new Error("unexpected fixture request");
+    }) as typeof fetch;
+    render(<PricingClient />);
+    expect(await screen.findByText(/Plans are temporarily unavailable/)).toBeTruthy();
+    expect(screen.queryByRole("region", {name: "Compare plans at a glance"})).toBeNull();
+    expect((global.fetch as jest.Mock).mock.calls.some(([url]) => String(url).includes("easykash/create"))).toBe(false);
   });
 
   it("puts the configured plan totals in a quick comparison without starting payment", async () => {

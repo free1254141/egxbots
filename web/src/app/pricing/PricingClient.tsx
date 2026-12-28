@@ -101,7 +101,11 @@ export default function PricingClient() {
   const brandName = isSaudi ? "TASI BOTS" : isUae ? "UAE BOTS" : isQatar ? "QSE BOTS" : "EGX BOTS";
   const displayAmount = (egp: number) => toDisplayAmount(egp, market);
   const formatPrice = (egp: number) => `${displayAmount(egp).toLocaleString()} ${currencyLabel}`;
-  const { user } = useAuth();
+  const { user, session, loading: authLoading } = useAuth();
+  const configUserId = user?.id ?? null;
+  const configTokenRef = useRef<string | null>(null);
+  configTokenRef.current = session?.user?.id === configUserId ? session?.access_token ?? null : null;
+  const configTokenReady = !configUserId || Boolean(configTokenRef.current);
   const router = useRouter();
 
   const [loading, setLoading] = useState(true);
@@ -552,23 +556,33 @@ export default function PricingClient() {
   }, [step, localOrder, pollRestart, isPro, isSaudi, isGulfPricing, telegramProUrl, telegramSaudiProUrl]);
 
   useEffect(() => {
+    if (!configTokenReady) {
+      // Do not fetch anonymous config on behalf of a known account.
+      setLocalConfig(null);
+      setConfigOwner(null);
+      setLoading(true);
+      return;
+    }
     let cancelled = false;
+    const controller = new AbortController();
+    setLoading(true);
     const loadConfig = async () => {
       try {
         const headers: Record<string, string> = {};
-        if (user) {
-          try {
-            const sb = createSupabaseBrowserClient();
-            const { data } = await sb.auth.getSession();
-            if (data?.session?.access_token) {
-              headers["Authorization"] = `Bearer ${data.session.access_token}`;
-            }
-          } catch {}
+        // AuthContext already restores the session. Do not await a second
+        // getSession() before the account config, or rerun on token rotation.
+        // Anonymous config may load in parallel with auth restoration; the
+        // render owner gate below won't show it as another account's pricing.
+        if (configUserId && configTokenRef.current) {
+          headers["Authorization"] = `Bearer ${configTokenRef.current}`;
+          headers["X-EGXBOTS-Config-Owner"] = configUserId;
         }
-        const response = user
-          ? await fetch("/api/payment/easykash/config", {
+        if (cancelled) return;
+        const response = configUserId
+          ? await fetch("/api/payment/easykash/config?require_auth=1", {
               headers,
               cache: "no-store",
+              signal: controller.signal,
             })
           : await hfPublicFetch(
               "/api/payment/public-config",
@@ -582,7 +596,7 @@ export default function PricingClient() {
         if (!cancelled) setLocalConfig(null);
       } finally {
         if (!cancelled) {
-          setConfigOwner(user?.id ?? null);
+          setConfigOwner(configUserId);
           setLoading(false);
         }
       }
@@ -590,8 +604,9 @@ export default function PricingClient() {
     void loadConfig();
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [user]);
+  }, [configUserId, configTokenReady]);
 
   // Funnel step 1 of 3 (GTM): the visitor reached pricing.
   useEffect(() => {
@@ -905,7 +920,7 @@ export default function PricingClient() {
     }
   }, [user?.id]);
 
-  if (loading || configOwner !== (user?.id ?? null)) {
+  if (loading || authLoading || !configTokenReady || configOwner !== configUserId) {
     return (
       <div className="min-h-[60vh] flex flex-col items-center justify-center py-12 px-4 text-center space-y-4">
         <h1 className="text-2xl sm:text-4xl font-black text-zinc-950 dark:text-white tracking-tight">
@@ -2281,7 +2296,8 @@ export default function PricingClient() {
         type="button"
         onClick={handleStartTrial}
         disabled={trialLoading}
-        className="mt-3 inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-black text-black hover:bg-emerald-400 disabled:opacity-50 sm:mt-0 sm:w-auto"
+        aria-busy={trialLoading}
+        className="trial-primary-action mt-3 inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-black disabled:opacity-60 sm:mt-0 sm:w-auto"
       >
         {trialLoading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
         {isAr ? "ابدأ التجربة المجانية" : "Start 3-Day Free Trial"}
@@ -3264,7 +3280,8 @@ export default function PricingClient() {
                 type="button"
                 onClick={handleStartTrial}
                 disabled={trialLoading}
-                className="w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black py-3 px-4 text-xs font-black uppercase tracking-wider shadow-sm transition-all cursor-pointer flex items-center justify-center gap-2"
+                aria-busy={trialLoading}
+                className="trial-primary-action flex min-h-11 w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-xs font-black uppercase tracking-wider shadow-sm disabled:opacity-60"
               >
                 {trialLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
                 <span>{isAr ? "جرّب Pro مجاناً 3 أيام ⚡" : "Try Pro Free for 3 Days ⚡"}</span>

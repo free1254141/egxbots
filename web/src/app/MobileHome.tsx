@@ -22,14 +22,22 @@ type Signal = {
     is_locked?: boolean;
 };
 
+type StrategyId = "medium_swings" | "short_swings" | "fast_scanner";
 type StrategyGroup = {
-    id: "medium_swings" | "short_swings" | "fast_scanner";
+    id: StrategyId;
     ar: string;
     en: string;
     signals: Signal[];
     total: number;
     gated: boolean;
 };
+
+const STRATEGY_ORDER: StrategyId[] = ["medium_swings", "short_swings", "fast_scanner"];
+type StrategyState = {
+    scope: string;
+    results: Partial<Record<StrategyId, StrategyGroup | null>>;
+};
+type MarketRows<T> = { market: string; items: T[] };
 
 const money = (v: number | null | undefined) =>
     v === null || v === undefined || !Number.isFinite(v)
@@ -46,26 +54,54 @@ export default function MobileHome() {
     const { market, currencyLabel } = useMarket();
     const { snapshot, loading } = usePortfolio();
     const { user } = useAuth();
-    const [groups, setGroups] = useState<StrategyGroup[]>([]);
-    const [groupsLoading, setGroupsLoading] = useState(true);
-    const [belowCost, setBelowCost] = useState<CostComparisonItem[]>([]);
-    const [disclosures, setDisclosures] = useState<DisclosureItem[]>([]);
+    const accountId = user?.id;
+    const supportedMarket = market === "egx" || market === "tasi";
+    const scope = accountId && supportedMarket ? `${accountId}:${market}` : null;
+    const [strategyState, setStrategyState] = useState<StrategyState | null>(null);
+    const [belowCostState, setBelowCostState] = useState<MarketRows<CostComparisonItem> | null>(null);
+    const [disclosureState, setDisclosureState] = useState<MarketRows<DisclosureItem> | null>(null);
+    const results: StrategyState["results"] = scope && strategyState?.scope === scope ? strategyState.results : {};
+    const groups = STRATEGY_ORDER.flatMap(id => {
+        const group = results[id];
+        return group && group.total > 0 ? [group] : [];
+    });
+    const groupsLoading = supportedMarket && (!accountId || STRATEGY_ORDER.some(id => results[id] === undefined));
+    const groupsUnavailable = STRATEGY_ORDER.some(id => results[id] === null);
+    const belowCost = belowCostState?.market === market ? belowCostState.items : [];
+    const disclosures = disclosureState?.market === market ? disclosureState.items : [];
 
     useEffect(() => {
+        // The mobile shell can mount from a non-sensitive previous-login hint
+        // while authentication restores. Do not start private reads until the
+        // user is known, and never reuse another account or market's results.
+        if (!scope || !accountId || (market !== "tasi" && market !== "egx")) return;
+        const marketParam = market;
         let mounted = true;
-        setGroupsLoading(true);
-        const marketParam = market === "tasi" ? "tasi" : "egx";
-        const medium = hfPublicFetch(`/api/market/ai-signals?market=${market}`, undefined, { cacheTtlMs: 60_000 })
-            .then((res) => (res.ok ? res.json() : null))
-            .then((data): StrategyGroup => ({
+        setStrategyState({ scope, results: {} });
+        const settle = (id: StrategyId, group: StrategyGroup | null) => {
+            if (!mounted) return;
+            setStrategyState(prev => prev?.scope === scope
+                ? { scope, results: { ...prev.results, [id]: group } }
+                : { scope, results: { [id]: group } });
+        };
+        const readJson = (res: Response) => {
+            if (!res.ok) throw new Error("Strategy temporarily unavailable");
+            return res.json();
+        };
+
+        // These endpoints are independent. Paint each as soon as it arrives,
+        // retaining strategy order and differentiating an outage from zero trades.
+        void hfPublicFetch(`/api/market/ai-signals?market=${marketParam}`, undefined, { cacheTtlMs: 60_000 })
+            .then(readJson)
+            .then((data) => settle("medium_swings", {
                 id: "medium_swings", ar: "المتوسطة", en: "Medium",
                 signals: Array.isArray(data?.signals) ? data.signals.slice(0, 3) : [],
                 total: Number(data?.total_open || data?.signals?.length || 0),
                 gated: Boolean(data?.gated || data?.is_pro === false),
             }))
-            .catch((): StrategyGroup => ({ id: "medium_swings", ar: "المتوسطة", en: "Medium", signals: [], total: 0, gated: false }));
-        const short = requestShortSwings(user?.id || "anonymous", false, marketParam)
-            .then((data): StrategyGroup => ({
+            .catch(() => settle("medium_swings", null));
+        void requestShortSwings(accountId, false, marketParam)
+            .then((data) => settle("short_swings", {
                 id: "short_swings", ar: "القصيرة", en: "Short",
                 signals: (data.active_trades || []).slice(0, 3).map((t) => ({
                     symbol: t.symbol, name: t.name_ar, current_price: t.current_price ?? undefined,
@@ -74,10 +110,10 @@ export default function MobileHome() {
                 total: data.active_trades?.length ?? data.total_active ?? 0,
                 gated: !data.is_pro,
             }))
-            .catch((): StrategyGroup => ({ id: "short_swings", ar: "القصيرة", en: "Short", signals: [], total: 0, gated: false }));
-        const fast = fetch(`/api/user/scanner-alerts?market=${marketParam}`, { cache: "no-store" })
-            .then((res) => (res.ok ? res.json() : null))
-            .then((data): StrategyGroup => ({
+            .catch(() => settle("short_swings", null));
+        void fetch(`/api/user/scanner-alerts?market=${marketParam}`, { cache: "no-store" })
+            .then(readJson)
+            .then((data) => settle("fast_scanner", {
                 id: "fast_scanner", ar: "اللحظية", en: "Intraday",
                 signals: Array.isArray(data?.active_signals) ? data.active_signals.slice(0, 3).map((t: any) => ({
                     symbol: t.symbol, name: t.name_ar, current_price: t.current_price, return_pct: t.return_pct,
@@ -85,50 +121,45 @@ export default function MobileHome() {
                 total: Array.isArray(data?.active_signals) ? data.active_signals.length : 0,
                 gated: data?.is_pro === false,
             }))
-            .catch((): StrategyGroup => ({ id: "fast_scanner", ar: "اللحظية", en: "Intraday", signals: [], total: 0, gated: false }));
-        Promise.all([medium, short, fast]).then((all) => {
-            if (!mounted) return;
-            // Strategies with no trades do not appear on the home screen.
-            setGroups(all.filter((g) => g.total > 0));
-            setGroupsLoading(false);
-        });
+            .catch(() => settle("fast_scanner", null));
         return () => { mounted = false; };
-    }, [market, user?.id]);
+    }, [scope, accountId, market]);
 
     useEffect(() => {
         let mounted = true;
-        if (market === "egx") {
-            hfPublicFetch("/api/public/disclosures-page-data", undefined, { cacheTtlMs: 300_000 })
-                .then((res) => (res.ok ? res.json() : null))
-                .then((payload) => {
-                    if (!mounted || !payload) return;
-                    const pool = Array.isArray(payload.allPool) ? payload.allPool : [];
-                    const analytics = analyzeDisclosures(pool, payload.priceMap || {});
-                    setBelowCost(analytics.costDiscountTop.filter((i) => i.is_below_cost).slice(0, 3));
-                })
-                .catch(() => {});
-        } else {
-            setBelowCost([]);
-        }
-        hfPublicFetch(`/api/disclosures?limit=12&offset=0&market=${market}`, undefined, { cacheTtlMs: 60_000 })
+        // Start the small recent-disclosure request independently; the larger
+        // analytics payload need not be downloaded to display recent headlines.
+        void hfPublicFetch(`/api/disclosures?limit=12&offset=0&market=${market}`, undefined, { cacheTtlMs: 60_000 })
             .then((res) => (res.ok ? res.json() : null))
             .then((json) => {
                 if (!mounted || !json) return;
                 const rows: DisclosureItem[] = Array.isArray(json.data) ? json.data : [];
                 const rank = (d: DisclosureItem) => (d.sentiment === "bullish" ? 0 : d.sentiment === "bearish" ? 2 : 1);
-                setDisclosures([...rows].sort((a, b) => rank(a) - rank(b) || String(b.disclosure_date).localeCompare(String(a.disclosure_date))).slice(0, 3));
+                setDisclosureState({ market, items: [...rows].sort((a, b) => rank(a) - rank(b) || String(b.disclosure_date).localeCompare(String(a.disclosure_date))).slice(0, 3) });
             })
             .catch(() => {});
+        if (market === "egx") {
+            void hfPublicFetch("/api/public/disclosures-page-data", undefined, { cacheTtlMs: 300_000 })
+                .then((res) => (res.ok ? res.json() : null))
+                .then((payload) => {
+                    if (!mounted || !payload) return;
+                    const pool = Array.isArray(payload.allPool) ? payload.allPool : [];
+                    const analytics = analyzeDisclosures(pool, payload.priceMap || {});
+                    setBelowCostState({ market, items: analytics.costDiscountTop.filter((i) => i.is_below_cost).slice(0, 3) });
+                })
+                .catch(() => {});
+        }
         return () => { mounted = false; };
     }, [market]);
 
     const equity = snapshot?.totals?.equity ?? null;
     const profitPct = snapshot?.totals?.profit_pct ?? null;
-    const positions = snapshot?.positions?.length ?? 0;
+    const positions = snapshot?.positions?.length;
+    const waitingForPortfolio = !accountId || (loading && !snapshot);
     const cash = snapshot?.cash_balance ?? null;
 
     return (
-        <main dir={isAr ? "rtl" : "ltr"} className="mx-auto w-full max-w-lg px-4 pb-28 pt-[4.75rem] md:hidden">
+        <div dir={isAr ? "rtl" : "ltr"} className="mx-auto w-full max-w-lg px-4 pb-28 pt-[4.75rem] md:hidden">
             {/* Portfolio hero: the one big number on this screen */}
             <section className="rounded-xl border-[3px] border-black bg-[#FFE600] p-5 text-black shadow-[5px_5px_0px_rgba(0,0,0,1)] dark:border-white dark:shadow-[5px_5px_0px_rgba(255,255,255,0.35)]">
                 <div className="flex items-center justify-between text-xs font-black text-black/70">
@@ -137,11 +168,11 @@ export default function MobileHome() {
                         {isAr ? "قيمة محفظتي" : "My portfolio value"}
                     </span>
                     <span>
-                        {positions} {isAr ? "سهم" : "stocks"}
+                        {positions ?? "—"} {isAr ? "سهم" : "stocks"}
                     </span>
                 </div>
                 <p className="mt-3 text-4xl font-black font-mono tracking-tight text-black" dir="ltr">
-                    {loading && equity === null ? "…" : money(equity)}
+                    {waitingForPortfolio && equity === null ? "…" : money(equity)}
                     <span className="ms-2 text-sm font-bold text-black/60">{currencyLabel}</span>
                 </p>
                 <div className="mt-2 flex items-center justify-between text-xs font-bold text-black/70">
@@ -155,7 +186,13 @@ export default function MobileHome() {
                             {profitPct.toFixed(1)}%
                         </span>
                     ) : (
-                        <span>{isAr ? "لسه مفيش مراكز" : "No positions yet"}</span>
+                        <span>{waitingForPortfolio
+                            ? (isAr ? "جارٍ تحميل المحفظة…" : "Loading portfolio…")
+                            : !snapshot
+                                ? (isAr ? "بيانات المحفظة غير متاحة" : "Portfolio data unavailable")
+                                : positions === 0
+                                    ? (isAr ? "لسه مفيش مراكز" : "No positions yet")
+                                    : (isAr ? "الربح غير متاح" : "Profit unavailable")}</span>
                     )}
                     <span>
                         {isAr ? "السيولة" : "Cash"}: <span className="font-mono" dir="ltr">{money(cash)}</span>
@@ -182,15 +219,15 @@ export default function MobileHome() {
                         {isAr ? "كل الفرص ←" : "All opportunities →"}
                     </Link>
                 </div>
-                {groupsLoading ? (
-                    <div className="mt-4 space-y-3" aria-hidden="true">
-                        {[0, 1].map((i) => <div key={i} className="h-16 animate-pulse rounded-2xl bg-zinc-200/70 dark:bg-zinc-800/70" />)}
-                    </div>
-                ) : groups.length === 0 ? (
+                {!supportedMarket && <p className="mt-4 text-sm text-zinc-600 dark:text-zinc-300">
+                    {isAr ? "أنظمة الصفقات غير متاحة لهذا السوق." : "Trade strategies are not available for this market."}
+                </p>}
+                {supportedMarket && !groupsLoading && !groupsUnavailable && groups.length === 0 && (
                     <p className="mt-4 rounded-xl border-2 border-black bg-white p-5 text-sm font-black text-zinc-600 shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-zinc-900 dark:text-zinc-300 dark:shadow-[3px_3px_0px_rgba(255,255,255,0.3)]">
                         {isAr ? "لا توجد توصية نشطة حاليًا في أي استراتيجية." : "No active recommendation in any strategy right now."}
                     </p>
-                ) : groups.map((group) => (
+                )}
+                {groups.map((group) => (
                     <div key={group.id} className="mt-5">
                         <div className="flex items-center justify-between">
                             <h3 className="text-sm font-black text-black dark:text-white">
@@ -232,6 +269,12 @@ export default function MobileHome() {
                         )}
                     </div>
                 ))}
+                {groupsLoading && <div className="mt-4 space-y-3" role="status" aria-label={isAr ? "جاري تحميل باقي الاستراتيجيات" : "Loading remaining strategies"}>
+                    {[0, 1].map((i) => <div key={i} aria-hidden="true" className="h-16 animate-pulse rounded-2xl bg-zinc-200/70 dark:bg-zinc-800/70" />)}
+                </div>}
+                {groupsUnavailable && <p role="status" className="mt-4 text-sm text-zinc-600 dark:text-zinc-300">
+                    {isAr ? "تعذر تحميل بعض الاستراتيجيات. البيانات المعروضة تخص الأنظمة المتاحة فقط." : "Some strategies could not be loaded. Showing only available systems."}
+                </p>}
                 <p className="mt-4 text-[11px] font-semibold leading-relaxed text-zinc-500 dark:text-zinc-500">
                     {isAr ? "إعدادات فنية للبحث والتعليم، وليست توصيات استثمارية." : "Technical setups for research and education, not investment advice."}
                 </p>
@@ -295,6 +338,6 @@ export default function MobileHome() {
                     </ul>
                 </section>
             )}
-        </main>
+        </div>
     );
 }

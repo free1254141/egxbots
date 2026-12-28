@@ -23,6 +23,7 @@ import { getSavedWallpaperConfig, CHAT_WALLPAPERS, DEFAULT_WALLPAPER_ID, DEFAULT
 import { isChatAdminEmail } from "@/lib/chat-sharing";
 import { toast } from "sonner";
 import TrialJourneyCard from "@/components/TrialJourneyCard";
+import { usePricingUtilitySlot } from "@/lib/use-pricing-utility-slot";
 import { consumeTrialAutostart, ONBOARDING_CHAT_DRAFT_EVENT, OPEN_TRIAL_SETUP_EVENT, TRIAL_AUTOSTART_EVENT, TRIAL_CHAT_OFFER_SLOT, type OnboardingChatDraft } from "@/lib/trial-onboarding";
 import { fetchUserQuotaCached } from "@/lib/user-quota-client";
 import { hfPublicFetch } from "@/lib/hf-browser-client";
@@ -34,7 +35,7 @@ function ArtoroBrandMark({ size = "header" }: { size?: "header" | "launcher" | "
     return (
         <span className={`artoro-brand-mark artoro-brand-mark--${size}`} role="img" aria-label="ARTORO V3">
             <span className="artoro-brand-mark__core">
-                <NextImage src="/favicon_io/apple-touch-icon.png" alt="ARTORO AI" width={48} height={48} className="h-full w-full object-contain" priority unoptimized />
+                <NextImage src="/favicon_io/apple-touch-icon.png" alt="ARTORO AI" width={48} height={48} className="h-full w-full object-contain" priority={size !== "launcher"} unoptimized />
             </span>
             {size !== "header" && <span className="artoro-brand-mark__version" aria-hidden="true">V3</span>}
         </span>
@@ -426,6 +427,7 @@ export default function ChatWidget() {
     const replyMeasurementKeyRef = useRef("");
 
     const isChartRoute = pathname === "/chart" || pathname.startsWith("/chart");
+    const { pricingRoute, pricingUtilitySlot } = usePricingUtilitySlot(pathname);
     const [input, setInput] = useState("");
     const [onboardingDraft, setOnboardingDraft] = useState<{ owner: string; returnToPortfolio: boolean } | null>(null);
     const [draftFocusRequest, setDraftFocusRequest] = useState(0);
@@ -932,6 +934,16 @@ export default function ChatWidget() {
     if (!isOpen && !isChatRoute) {
         if (isChartRoute) {
             return null;
+        }
+        if (pricingRoute) {
+            return pricingUtilitySlot ? createPortal(
+                <button type="button" onClick={() => setIsOpen(true)}
+                    className="pricing-inline-artoro inline-flex min-h-11 items-center gap-2 rounded-xl border border-zinc-300 bg-white px-3 text-xs font-black text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                    aria-label={language === "ar" ? "افتح ARTORO V3" : "Open ARTORO V3"}>
+                    <ArtoroBrandMark size="header" />
+                    <span>{language === "ar" ? "افتح ARTORO" : "Open ARTORO"}</span>
+                </button>, pricingUtilitySlot
+            ) : null;
         }
         return (
             <button

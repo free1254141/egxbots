@@ -217,3 +217,45 @@ test.each([
 ])("notification strategy view %s selects %s", (view, expected) => {
     expect(tradeViewFromQuery(view)).toBe(expected);
 });
+
+test("pricing puts the Android install launcher in document flow and keeps the same download dialog", () => {
+    jest.mocked(usePathname).mockReturnValue("/pricing");
+    const ua = jest.spyOn(navigator, "userAgent", "get").mockReturnValue("Android Chrome");
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = jest.fn().mockReturnValue({ matches: false });
+    localStorage.removeItem("artoro_pwa_dismissed");
+    try {
+        const view = render(<><div id="pricing-utility-slot" /><PwaInstallPrompt /></>);
+        const slot = view.container.querySelector("#pricing-utility-slot") as HTMLElement;
+        const button = within(slot).getByRole("button", { name: "تثبيت ARTORO" });
+        expect(view.container.querySelector(".artoro-install-launcher")).toBeNull();
+        expect(slot.querySelector(".pricing-inline-install")).not.toBeNull();
+        fireEvent.click(button);
+        const dialog = screen.getByRole("dialog", { name: "ثبّت ARTORO وخلي السوق يوصلك" });
+        expect(within(dialog).getByRole("link", {name: "تحميل تطبيق ARTORO الآن"}).getAttribute("href")).toBe(ANDROID_APK_URL);
+        fireEvent.keyDown(document, {key: "Escape"});
+        expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+        ua.mockRestore();
+        window.matchMedia = originalMatchMedia;
+    }
+});
+
+
+test("a slow pricing navigation keeps the installer out of the way, then mounts it when the slot arrives", async () => {
+    jest.mocked(usePathname).mockReturnValue("/pricing");
+    const ua = jest.spyOn(navigator, "userAgent", "get").mockReturnValue("Android Chrome");
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = jest.fn().mockReturnValue({ matches: false });
+    localStorage.removeItem("artoro_pwa_dismissed");
+    try {
+        const view = render(<><PwaInstallPrompt key="pwa" /></>);
+        expect(screen.queryByRole("button", { name: "تثبيت ARTORO" })).toBeNull();
+        view.rerender(<><PwaInstallPrompt key="pwa" /><div id="pricing-utility-slot" key="slot" /></>);
+        expect(await screen.findByRole("button", { name: "تثبيت ARTORO" })).not.toBeNull();
+        expect(view.container.querySelector(".artoro-install-launcher")).toBeNull();
+    } finally {
+        ua.mockRestore();
+        window.matchMedia = originalMatchMedia;
+    }
+});

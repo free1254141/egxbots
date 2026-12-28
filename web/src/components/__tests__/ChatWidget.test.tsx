@@ -307,3 +307,21 @@ test.each(["/login", "/signup", "/forgot-password", "/update-password"])("chat n
     expect(container.innerHTML).toBe("");
     mockPathname = "/";
 });
+
+test("pricing places the real chat launcher in the inline utility slot", () => {
+    mockPathname = "/pricing";
+    chat.isOpen = false;
+    try {
+        const view = render(<><div id="pricing-utility-slot" /><ChatWidget /></>);
+        const slot = view.container.querySelector("#pricing-utility-slot");
+        const button = screen.getByRole("button", {name: "افتح ARTORO V3"});
+        expect(slot?.contains(button)).toBe(true);
+        expect(view.container.querySelector(".mobile-nav-chat-launcher")).toBeNull();
+        chat.setIsOpen.mockClear();
+        fireEvent.click(button);
+        expect(chat.setIsOpen).toHaveBeenCalledWith(true);
+    } finally {
+        mockPathname = "/";
+        chat.isOpen = true;
+    }
+});

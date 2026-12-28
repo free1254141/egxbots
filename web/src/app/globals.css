@@ -1424,7 +1424,26 @@ html.dark .auth-secondary { color: #fff; }
   box-shadow: 5px 5px 0 var(--brutal-shadow, #000);
 }
 html.dark .onboarding-surface, html.dark .onboarding-dialog { color: #fff; }
-.onboarding-badge { background: var(--onboarding-accent, #fde047); color: #000; border: 2px solid var(--brutal-border, #000); }
+/* CTA foreground and background always move together, even on touch/sticky hover. */
+.onboarding-badge {
+  background: #fde047;
+  color: #18181b;
+  border: 2px solid var(--brutal-border, #000);
+}
+.onboarding-badge:hover, .onboarding-badge:focus-visible { background: #fef08a; color: #18181b; }
+.onboarding-badge:active { background: #fbbf24; color: #18181b; }
+.onboarding-badge > :is(span, svg) { color: inherit; }
+.trial-primary-action { background: #34d399; color: #052e16; }
+.trial-primary-action:hover, .trial-primary-action:focus-visible { background: #6ee7b7; color: #052e16; }
+.trial-primary-action:active { background: #10b981; color: #052e16; }
+.trial-primary-action > :is(span, svg) { color: inherit; }
+:is(.onboarding-badge, .trial-primary-action, .onboarding-choice button, .onboarding-choice a):focus-visible {
+  outline: 3px solid #18181b;
+  outline-offset: 3px;
+}
+html.dark :is(.onboarding-badge, .trial-primary-action, .onboarding-choice button, .onboarding-choice a):focus-visible {
+  outline-color: #fde047;
+}
 .onboarding-link { color: #18181b; }
 html.dark .onboarding-link { color: #fde047; }
 .onboarding-input { background: #fff; color: #000; border: 3px solid #000; border-radius: 0; }
@@ -1439,7 +1458,12 @@ html.dark .onboarding-example { background: #27230f; color: #fef9c3; }
   color: inherit;
 }
 .onboarding-choice { box-shadow: 3px 3px 0 var(--brutal-shadow, #000); }
-.onboarding-choice:hover { background: #fef9c3; color: #000; }
+/* Only interactive controls get a hover treatment; a passive card must not
+   turn pale under a pointer while its dark-mode body copy remains light. */
+@media (hover: hover) {
+  :is(button, a).onboarding-choice:hover { background: #fef9c3; color: #18181b; }
+  html.dark :is(button, a).onboarding-choice:hover { background: #18243a; color: #f4f4f5; }
+}
 .onboarding-step-current { background: var(--onboarding-accent, #fde047); color: #000; box-shadow: 3px 3px 0 var(--brutal-shadow, #000); }
 .onboarding-overlay {
   position: fixed;
@@ -1464,6 +1488,23 @@ html.dark .onboarding-example { background: #27230f; color: #fef9c3; }
   .auth-screen input { font-size: 16px; }
 }
 
+.pricing-utility-slot {
+  min-height: 3.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  padding: .5rem 0;
+}
+.pricing-utility-slot > * { flex: 0 0 auto; max-width: 100%; }
+.pricing-inline-artoro:focus-visible, .artoro-install-launcher button:focus-visible,
+.pricing-inline-install button:focus-visible {
+  outline: 3px solid #ca8a04;
+  outline-offset: 2px;
+}
+html.dark :is(.pricing-inline-artoro, .artoro-install-launcher button, .pricing-inline-install button):focus-visible {
+  outline-color: #fde047;
+}
 .artoro-install-launcher {
   bottom: calc(65px + env(safe-area-inset-bottom, 0px));
 }

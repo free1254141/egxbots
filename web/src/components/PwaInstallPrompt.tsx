@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { usePathname } from "next/navigation";
 import { BellRing, CheckCircle2, Download, Link2, Smartphone, X } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { ANDROID_APK_URL } from "@/lib/android-download";
 import { trackApkDownload } from "@/lib/apk-download-track";
 import { useDialogFocus } from "@/lib/use-dialog-focus";
+import { usePricingUtilitySlot } from "@/lib/use-pricing-utility-slot";
 
 const DISMISSED_KEY = "artoro_pwa_dismissed";
 
@@ -16,6 +18,7 @@ export default function PwaInstallPrompt() {
   const ar = language === "ar";
   const [mode, setMode] = useState<"install" | "update" | null>(null);
   const [open, setOpen] = useState(false);
+  const { pricingRoute, pricingUtilitySlot } = usePricingUtilitySlot(pathname);
   const dialog = useRef<HTMLDivElement>(null);
   const isChat = /^\/chat(\/|$)/.test(pathname ?? "");
   const updating = mode === "update";
@@ -54,19 +57,23 @@ export default function PwaInstallPrompt() {
     try { localStorage.setItem(DISMISSED_KEY, String(Date.now())); } catch {}
   }
 
-  return (
-    <div dir={ar ? "rtl" : "ltr"} className="neobrutal-layout">
-      <div className="artoro-install-launcher fixed left-3 z-40 flex items-center gap-1 rounded-full border border-zinc-200 bg-white/95 p-1 shadow-lg backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/95">
+  const launcher = (
+      <div dir={ar ? "rtl" : "ltr"} className={`${pricingRoute ? "pricing-inline-install" : "artoro-install-launcher fixed left-3 z-40"} flex items-center gap-1 rounded-xl border border-zinc-200 bg-white p-1 shadow-sm dark:border-zinc-800 dark:bg-zinc-950`}>
         <button type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}
-          className="flex min-h-9 items-center gap-1.5 rounded-full bg-amber-400 px-3 text-xs font-black text-zinc-950 transition hover:bg-amber-300">
+          className="flex min-h-11 items-center gap-1.5 rounded-lg bg-amber-400 px-3 text-xs font-black text-zinc-950 hover:bg-amber-300">
           <Download size={16} aria-hidden="true" />
           {updating ? (ar ? "تحديث ARTORO" : "Update ARTORO") : (ar ? "تثبيت ARTORO" : "Install ARTORO")}
         </button>
         <button type="button" onClick={dismiss} aria-label={ar ? "إخفاء اقتراح التثبيت" : "Dismiss install suggestion"}
-          className="grid h-9 w-9 place-items-center rounded-full text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white">
+          className="grid h-11 w-11 place-items-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800">
           <X size={16} aria-hidden="true" />
         </button>
       </div>
+  );
+
+  return (
+    <div dir={ar ? "rtl" : "ltr"} className="neobrutal-layout">
+      {pricingRoute ? pricingUtilitySlot && createPortal(launcher, pricingUtilitySlot) : launcher}
 
       {open && (
         <div className="artoro-install-overlay fixed inset-0 z-[10020] flex overflow-y-auto overscroll-contain bg-black/60"

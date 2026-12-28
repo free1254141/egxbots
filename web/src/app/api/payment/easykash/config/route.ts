@@ -18,8 +18,12 @@ const PAYMENT_CONFIG_HEADERS = {
 };
 
 export async function GET(req: NextRequest) {
+  const requireAuth = req.nextUrl.searchParams.get("require_auth") === "1";
   try {
     let authHeader = req.headers.get("Authorization") || "";
+    if (requireAuth && !authHeader) {
+      return NextResponse.json({ detail: "Unauthorized" }, { status: 401, headers: PAYMENT_CONFIG_HEADERS });
+    }
 
     if (!authHeader) {
       try {
@@ -31,10 +35,17 @@ export async function GET(req: NextRequest) {
       } catch {}
     }
 
-    const backendUrl = `${BACKEND_URL}/payment/easykash/config`;
+    // HF exposes the strict authenticated handler under /api. The legacy
+    // unprefixed payment handler does not enforce require_auth; keep it only
+    // for callers that have not opted in to the strict contract.
+    const backendUrl = requireAuth
+      ? new URL("/api/payment/easykash/config?require_auth=1", BACKEND_URL).toString()
+      : `${BACKEND_URL}/payment/easykash/config`;
 
     const headers: Record<string, string> = {};
     if (authHeader) headers["Authorization"] = authHeader;
+    const expectedOwner = req.headers.get("X-EGXBOTS-Config-Owner");
+    if (requireAuth && expectedOwner) headers["X-EGXBOTS-Config-Owner"] = expectedOwner;
 
     const response = await fetch(backendUrl, {
       headers,
@@ -48,6 +59,6 @@ export async function GET(req: NextRequest) {
       headers: PAYMENT_CONFIG_HEADERS,
     });
   } catch {
-    return NextResponse.json({ enabled: false, mode: "disabled", provider: "easykash" }, { status: 503 });
+    return NextResponse.json({ enabled: false, mode: "disabled", provider: "easykash" }, { status: 503, ...(requireAuth ? { headers: PAYMENT_CONFIG_HEADERS } : {}) });
   }
 }

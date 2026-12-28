@@ -4175,6 +4175,14 @@ def get_payment_public_config():
 def get_payment_config_auth(request: Request):
     viewer = resolve_verified_viewer(request)
     uid = viewer.get("user_id") if viewer.get("authenticated") else None
+    if request.query_params.get("require_auth") == "1":
+        # Owned pricing must never silently fall back to anonymous/default
+        # pricing on an expired or rejected token. Keep legacy no-flag reads.
+        if not uid:
+            return JSONResponse({"detail": "Unauthorized"}, status_code=401, headers=_PRIVATE_NO_STORE)
+        expected_owner = request.headers.get("x-egxbots-config-owner")
+        if expected_owner and str(uid) != expected_owner:
+            return JSONResponse({"detail": "Account changed"}, status_code=403, headers=_PRIVATE_NO_STORE)
     from api.easykash_payments import payment_config
     cfg = payment_config(user_id=uid)
     final_cfg = _apply_founders_offer(cfg, _get_founders_offer_status())

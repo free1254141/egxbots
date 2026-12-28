@@ -22,5 +22,10 @@ export const metadata = {
 };
 
 export default function PricingPage() {
-  return <PricingClient />;
+  return (
+    <>
+      <div id="pricing-utility-slot" className="pricing-utility-slot" />
+      <PricingClient />
+    </>
+  );
 }

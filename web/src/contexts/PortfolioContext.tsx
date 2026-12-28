@@ -114,6 +114,8 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   } | null>(null);
   const snapshot = stored && stored.owner === user?.id ? stored.snapshot : null;
   const generation = useRef(0);
+  const activeOwner = useRef(user?.id);
+  activeOwner.current = user?.id;
   const [loading, setLoading] = useState(false);
 
   const refresh = useCallback(
@@ -156,13 +158,16 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         const response = await hfAuthFetch("/api/portfolio", (force || backgroundRevalidate) ? { cache: "no-store" } : undefined, { requireToken: true });
         if (response.ok) {
           const next = await response.json();
-          if (generation.current === version) {
+          if (generation.current === version && activeOwner.current === user.id) {
             setStored({ owner: user.id, snapshot: next });
             writeCachedPortfolioSnapshot(cacheKey, next);
           }
         }
+      } catch {
+        // A transient transport failure must not become an unhandled promise
+        // rejection or replace a known snapshot with fabricated empty values.
       } finally {
-        if (generation.current === version) setLoading(false);
+        if (generation.current === version && activeOwner.current === user.id) setLoading(false);
       }
     },
     [pathname, user?.id],
