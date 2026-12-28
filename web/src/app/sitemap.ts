@@ -6,7 +6,7 @@ import { getPublicReports, reportUrl } from '@/lib/social/public-reports'
 import { PILLAR_ARTICLE_DATES } from '@/lib/seo/pillar-index'
 import { fetchHfPublicJson } from '@/lib/hf-public-read'
 
-export const revalidate = 604800;
+export const revalidate = 86400;
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const baseUrl = 'https://egxbots.com'

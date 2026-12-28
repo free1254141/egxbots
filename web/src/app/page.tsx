@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import LandingClient from "./LandingClient";
 import MobileAccountLanding from "./MobileAccountLanding";
 
@@ -6,6 +7,10 @@ import MobileAccountLanding from "./MobileAccountLanding";
  * document itself is generated statically at build time and served from CDN.
  */
 export const dynamic = "force-static";
+
+export const metadata: Metadata = {
+  alternates: { canonical: "https://egxbots.com" },
+};
 
 const SITEWIDE_SCHEMA = {
   "@context": "https://schema.org",
@@ -37,7 +42,8 @@ const SITEWIDE_SCHEMA = {
       "areaServed": ["EG", "SA", "AE", "QA", "KW"],
       "sameAs": [
         "https://t.me/egxbots",
-        "https://www.facebook.com/egxbots"
+        "https://www.facebook.com/egxbots",
+        "https://www.tiktok.com/@egx_bots"
       ],
       "address": {
         "@type": "PostalAddress",

@@ -632,7 +632,7 @@ export default function LandingClient() {
                                         ? "منصة واحدة لمتابعة أسواق الإمارات (دبي DFM وأبوظبي ADX): إفصاحات الشركات ملخصة بالذكاء الاصطناعي، وشات تحليلي يرد على أسئلتك عن الأسهم الإماراتية."
                                         : "One place to follow UAE markets (Dubai DFM & Abu Dhabi ADX): AI-summarized company disclosures and an analytical chat for your UAE stock questions.")
                                     : (isAr
-                                        ? "منصة واحدة لفهم السوق المصري: تقييم يومي للفرص، ماسح فني قابل للتخصيص، ونتائج تاريخية تساعدك على اتخاذ قرار واعٍ."
+                                        ? "اسعار الاسهم اليوم في البورصة المصرية مع تحليل فني بالذكاء الاصطناعي: تقييم يومي للفرص، ماسح فني قابل للتخصيص، ونتائج تاريخية تساعدك على اتخاذ قرار واعٍ."
                                         : "One place to understand the Egyptian market: daily opportunity rankings, a configurable technical scanner, and historical results for more informed decisions.")}
                     </p>
 
@@ -641,6 +641,14 @@ export default function LandingClient() {
                         <span className="landing-trust-chip">{isGccChatOnly ? (isAr ? "إفصاحات ملخصة بالذكاء الاصطناعي" : "AI-summarized disclosures") : (isAr ? "نتائج واختبارات تاريخية" : "Historical tests & results")}</span>
                         <span className="landing-trust-chip">{isAr ? "أداة تعليمية وليست توصية شخصية" : "Educational tool, not personal advice"}</span>
                     </div>
+
+                    <nav aria-label="روابط السوق" className="landing-fade-up landing-delay-4 mb-6 flex flex-wrap items-center justify-center gap-2 px-4 text-xs sm:text-sm font-black">
+                        <Link href="/stocks" className="underline underline-offset-4">اسعار الاسهم اليوم</Link>
+                        <Link href="/markets" className="underline underline-offset-4">الأسواق العربية والخليجية</Link>
+                        <Link href="/markets/saudi" className="underline underline-offset-4">اسعار الاسهم السعودية</Link>
+                        <Link href="/blogs/egx30" className="underline underline-offset-4">مؤشر EGX30</Link>
+                        <Link href="/scanner/market" className="underline underline-offset-4">ماسح السوق</Link>
+                    </nav>
 
                     {/* Primary action — kept right under the value proposition so a
                         first-time visitor can act without scrolling five screens. */}

@@ -29,14 +29,11 @@ export const viewport: Viewport = {
 
 export const metadata: Metadata = {
   metadataBase: new URL('https://egxbots.com'),
-  alternates: {
-    canonical: 'https://egxbots.com',
-  },
   title: {
-    default: "EGX BOTS | شات الذكاء الاصطناعي وتحليل الأسهم المصرية والسعودية والخليجية (EGX & TASI)",
+    default: "EGX BOTS | اسعار الاسهم اليوم في البورصة المصرية وتحليل الأسهم بالذكاء الاصطناعي",
     template: "%s | EGX BOTS"
   },
-  description: "منصة وشات الذكاء الاصطناعي ARTORO على egxbots.com: أفضل شات بوت متخصص في تحليل أسهم البورصة المصرية (EGX)، السوق السعودي (تداول تاسي TASI)، أسهم الإمارات (DFM & ADX)، بورصة قطر (QSE)، والذهب (XAUUSD) بالدعم والمقاومة والسعر العادل والشرعية.",
+  description: "اسعار الاسهم اليوم في البورصة المصرية (EGX) مع تحليل فني بالذكاء الاصطناعي من EGX BOTS: دعم ومقاومة وسعر عادل وشرعية، وتحليل أسهم السوق السعودي (تداول تاسي TASI) والإمارات (DFM & ADX) وقطر (QSE) والذهب.",
   keywords: [
     "EGX BOTS",
     "egxbots",
@@ -63,6 +60,9 @@ export const metadata: Metadata = {
     "بوت تحليل الاسهم",
     "إي جي إكس بوتس",
     "البورصة المصرية",
+    "اسعار الاسهم",
+    "اسعار الاسهم اليوم",
+    "اسعار الاسهم السعودية اليوم",
     "EGX",
     "TASI",
     "ذكاء اصطناعي",
@@ -82,7 +82,7 @@ export const metadata: Metadata = {
     locale: "ar_AR",
     alternateLocale: ["ar_SA", "ar_AE", "ar_QA", "ar_KW", "ar_EG"],
     url: "https://egxbots.com",
-    title: "EGX BOTS | تحليل الأسهم المصرية والسعودية (EGX & TASI) بالذكاء الاصطناعي",
+    title: "EGX BOTS | اسعار الاسهم اليوم في البورصة المصرية وتحليل الأسهم بالذكاء الاصطناعي",
     description: "منصة EGX BOTS لتحليل أسهم البورصة المصرية (EGX) والسوق السعودي تداول (TASI) بالذكاء الاصطناعي: رادار الصفقات، تقييمات AI Score، المحاكاة التاريخية، ومستويات الدعم والمقاومة.",
     siteName: "EGX BOTS",
     images: [

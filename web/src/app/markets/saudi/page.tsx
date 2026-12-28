@@ -3,9 +3,9 @@ import { getPublicTasiStockDirectory } from "@/lib/seo/stock-directory";
 import MarketDirectoryPage from "@/components/seo/MarketDirectoryPage";
 
 export const preferredRegion = "fra1";
-export const revalidate = 604800;
+export const revalidate = 86400;
 const url = "https://egxbots.com/markets/saudi";
-const title = "دليل الأسهم السعودية تداول (TASI) والتحليل الفني | ARTORO";
+const title = "اسعار الاسهم السعودية اليوم | دليل أسهم تداول (TASI) والتحليل الفني | EGX BOTS";
 const description = "استعرض شركات السوق السعودي تداول بالاسم والرمز، مثل أرامكو والراجحي وسابك وSTC، وافتح بيانات كل سهم ومؤشراته وتاريخ تحديثها. بيانات بحثية وليست أسعارًا لحظية أو توصية استثمارية.";
 export const metadata: Metadata = {
   title: { absolute: title }, description,
