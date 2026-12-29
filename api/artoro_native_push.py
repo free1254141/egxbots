@@ -23,6 +23,7 @@ from functools import lru_cache
 from threading import Lock
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -31,6 +32,9 @@ PROJECT = "saas-stocks"
 PACKAGES = {"com.egxbots.artoro", "com.egxbots.artoro.pilot"}
 TOKEN_RE = re.compile(r"[A-Za-z0-9:_-]{32,1024}")
 EVENT_KEY_RE = re.compile(r"[A-Za-z0-9:_-]{1,160}")
+FCM_RECEIPT_RE = re.compile(rf"projects/{re.escape(PROJECT)}/messages/[A-Za-z0-9:_.%~-]{{1,140}}")
+MANUAL_MEDIUM_SOURCE = "manual_medium"
+MANUAL_MEDIUM_VERSION = "manual_medium_v1"
 _auth_lock = Lock()
 _auth_force_generation = 0
 
@@ -199,7 +203,8 @@ def _error_code(response: requests.Response) -> str:
 
 
 def _send_once(row: Dict[str, Any], kind: str, event_key: str, package: str,
-               access: Optional[str], copy: Dict[str, Any]) -> Tuple[str, str, Optional[str], Optional[str]]:
+               access: Optional[str], copy: Dict[str, Any], *,
+               strict_receipt: bool = False) -> Tuple[str, str, Optional[str], Optional[str]]:
     """Returns (status, error_code, access_token_if_refreshed, message_id)."""
     if access is None:
         try:
@@ -214,14 +219,21 @@ def _send_once(row: Dict[str, Any], kind: str, event_key: str, package: str,
             timeout=(3, 7), allow_redirects=False,
         )
     except requests.RequestException:
-        return "retryable", "NETWORK", access, None
+        # The provider may have accepted a request whose response was lost.
+        return ("unconfirmed" if strict_receipt else "retryable"), "NETWORK", access, None
     if response.ok:
         try:
-            message_id = str((response.json() or {}).get("name") or "")[:200] or None
+            raw = response.json()
+            name = raw.get("name") if isinstance(raw, dict) else None
+            message_id = name[:200] if isinstance(name, str) and name else None
         except ValueError:
             message_id = None
+        if strict_receipt and (response.status_code != 200 or not message_id or not FCM_RECEIPT_RE.fullmatch(message_id)):
+            return "unconfirmed", "INVALID_PROVIDER_RECEIPT", access, None
         return "accepted", "", access, message_id
     code = _error_code(response)
+    if strict_receipt and (response.status_code == 408 or response.status_code >= 500):
+        return "unconfirmed", code, access, None
     if response.status_code == 401 or code in {"UNAUTHENTICATED", "ACCESS_TOKEN_EXPIRED"}:
         try:
             refreshed = _access_token(force=True)
@@ -236,13 +248,19 @@ def _send_once(row: Dict[str, Any], kind: str, event_key: str, package: str,
 
 
 def _deliver_with_retry(row: Dict[str, Any], kind: str, event_key: str, package: str,
-                        copy: Dict[str, Any], max_attempts: int = 3) -> Dict[str, Any]:
+                        copy: Dict[str, Any], max_attempts: int = 3, *,
+                        strict_receipt: bool = False) -> Dict[str, Any]:
     access: Optional[str] = None
     status, code, message_id = "retryable", "NO_ATTEMPT", None
     attempts = 0
     for attempt in range(1, max(1, min(max_attempts, 4)) + 1):
         attempts = attempt
-        status, code, new_access, message_id = _send_once(row, kind, event_key, package, access, copy)
+        if strict_receipt:
+            status, code, new_access, message_id = _send_once(
+                row, kind, event_key, package, access, copy, strict_receipt=True,
+            )
+        else:
+            status, code, new_access, message_id = _send_once(row, kind, event_key, package, access, copy)
         if new_access:
             access = new_access
         if status == "accepted":
@@ -339,6 +357,48 @@ def _pro_user_ids(db: Any, user_ids: Iterable[str]) -> set:
     return result
 
 
+def _site_followup_billing_enabled() -> bool:
+    # Same configured policy as web plan-gate; absent/mismatched rollout
+    # configuration does not justify subscriber fanout.
+    raw = os.getenv("NEXT_PUBLIC_PAYMENTS_ENABLED") or os.getenv("PAYMENTS_ENABLED") or "false"
+    return raw.strip().lower() not in {"", "0", "false", "no", "off"}
+
+
+def _site_followup_pro_user_ids(db: Any, user_ids: Iterable[str]) -> set:
+    """Match the followup site's verified paid subscription gate, not VIP-only lanes."""
+    from api.plan_limits import ALL_PAID_PLAN_IDS
+
+    users = sorted({str(uid) for uid in user_ids if uid})
+    granted: set = set()
+    now = datetime.now(timezone.utc)
+    for start in range(0, len(users), 100):
+        chunk = users[start:start + 100]
+        try:
+            rows = (db.table("subscriptions")
+                    .select("user_id,plan_id,status,current_period_end")
+                    .in_("user_id", chunk).in_("status", ["active", "trialing"])
+                    .execute().data or [])
+        except Exception:
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            uid = str(row.get("user_id") or "")
+            if (uid not in chunk or str(row.get("plan_id") or "").lower() not in ALL_PAID_PLAN_IDS
+                    or str(row.get("status") or "").lower() not in {"active", "trialing"}):
+                continue
+            end = row.get("current_period_end")
+            if end:
+                try:
+                    expiry = datetime.fromisoformat(str(end).replace("Z", "+00:00"))
+                    if expiry.tzinfo is None or expiry <= now:
+                        continue
+                except (TypeError, ValueError):
+                    continue
+            granted.add(uid)
+    return granted
+
+
 def _candidate_rows(db: Any, audience: str, user_id: Optional[str]) -> Iterable[Dict[str, Any]]:
     devices = _all_devices(db)
     if user_id is not None:
@@ -350,16 +410,19 @@ def _candidate_rows(db: Any, audience: str, user_id: Optional[str]) -> Iterable[
         for row in devices:
             yield row
         return
-    pro_users = _pro_user_ids(db, {str(row.get("user_id")) for row in devices})
+    user_ids = {str(row.get("user_id")) for row in devices}
+    pro_users = (_site_followup_pro_user_ids(db, user_ids) if audience == "followup_site_pro"
+                 else _pro_user_ids(db, user_ids))
     for row in devices:
         is_pro = str(row.get("user_id")) in pro_users
-        if (audience == "pro" and is_pro) or (audience == "free" and not is_pro):
+        if (audience in {"pro", "followup_site_pro"} and is_pro) or (audience == "free" and not is_pro):
             yield row
 
 
 def _log_event(db: Any, event_key: str, kind: str, subkind: str, copy: Dict[str, str],
                audience: str, source: str, outcomes: List[Dict[str, Any]],
-               started_at: str, finished_at: str, sent: int, failed: int, devices: int) -> None:
+               started_at: str, finished_at: str, sent: int, failed: int, devices: int,
+               *, unconfirmed: int = 0) -> None:
     try:
         payload = {
             "event_key": event_key, "kind": kind, "subkind": subkind,
@@ -367,9 +430,11 @@ def _log_event(db: Any, event_key: str, kind: str, subkind: str, copy: Dict[str,
             "audience": audience, "source": source,
             # "completed" = every device was accepted by FCM (HTTP 200).
             # It does NOT mean delivered/displayed on the device.
-            "status": "failed" if devices == 0 else ("completed" if failed == 0 else ("partial_failure" if sent else "failed")),
+            "status": ("completed" if sent and not failed and not unconfirmed else
+                       "partial_failure" if sent else "unconfirmed" if unconfirmed else "failed"),
             "delivery_state": "fcm_accepted_only",
             "devices": devices, "accepted": sent, "failed": failed,
+            **({"unconfirmed": unconfirmed} if unconfirmed else {}),
             "started_at": started_at, "finished_at": finished_at,
             "results": outcomes[:200],
         }
@@ -394,6 +459,17 @@ def dispatch_event(db: Any, kind: str, event_key: str, *,
         if not settings:
             return {"status": "disabled"}
         package, owner = settings
+        strict_receipt = source == MANUAL_MEDIUM_SOURCE
+        if strict_receipt:
+            if subkind == "medium_followup" and package != "com.egxbots.artoro":
+                # Pending customer followups may only go to the original app.
+                # This also fails closed if _settings changes or misreports later.
+                return {"status": "wrong_followup_package"}
+            if owner is not None:
+                # Pilot-only receipt is not proof of subscriber distribution.
+                return {"status": "owner_test_only"}
+            if audience != "pro" or user_id is not None or not _site_followup_billing_enabled():
+                return {"status": "followup_entitlement_unavailable"}
         if not EVENT_KEY_RE.fullmatch(event_key or ""):
             return {"status": "bad_event"}
         kind = kind if kind in MESSAGES else "signal"
@@ -416,11 +492,12 @@ def dispatch_event(db: Any, kind: str, event_key: str, *,
         copy_title, copy_body, copy_href, copy_subkind = _copy_for(kind, subkind, title, body, href)
         copy = {"subkind": copy_subkind, "title": copy_title, "body": copy_body, "href": copy_href}
         started_at = datetime.now(timezone.utc).isoformat()
-        sent = failed = devices = 0
+        sent = failed = devices = unconfirmed = 0
         outcomes: List[Dict[str, Any]] = []
         access = None
         with ThreadPoolExecutor(max_workers=8) as pool:
-            for rows_batch in _iter_candidate_batches(db, audience, user_id, owner):
+            recipients_audience = "followup_site_pro" if strict_receipt else audience
+            for rows_batch in _iter_candidate_batches(db, recipients_audience, user_id, owner):
                 candidates = {str(r["id"]): r for r in rows_batch if TOKEN_RE.fullmatch(str(r.get("token") or ""))}
                 if not candidates:
                     continue
@@ -458,8 +535,11 @@ def dispatch_event(db: Any, kind: str, event_key: str, *,
                     except Exception:
                         access = None
                 devices += len(reserved)
-                for device, result in zip(reserved, pool.map(
-                        lambda item: _deliver_with_retry(item, kind, event_key, package, copy), reserved)):
+                def deliver(item):
+                    if strict_receipt:
+                        return _deliver_with_retry(item, kind, event_key, package, copy, strict_receipt=True)
+                    return _deliver_with_retry(item, kind, event_key, package, copy)
+                for device, result in zip(reserved, pool.map(deliver, reserved)):
                     status = result["status"]
                     device_id = str(device["id"])
                     outcome = {
@@ -476,6 +556,11 @@ def dispatch_event(db: Any, kind: str, event_key: str, *,
                     outcomes.append(outcome)
                     if status == "accepted":
                         sent += 1
+                        continue
+                    if strict_receipt and status == "unconfirmed":
+                        # Keep the reservation: do not retry a possibly accepted
+                        # push, including on the next worker invocation.
+                        unconfirmed += 1
                         continue
                     failed += 1
                     if status == "unregistered":
@@ -499,8 +584,13 @@ def dispatch_event(db: Any, kind: str, event_key: str, *,
                         except Exception:
                             pass
         finished_at = datetime.now(timezone.utc).isoformat()
-        _log_event(db, event_key, kind, copy_subkind, copy, audience, source, outcomes,
-                   started_at, finished_at, sent, failed, devices)
+        if not strict_receipt or devices:
+            if strict_receipt:
+                _log_event(db, event_key, kind, copy_subkind, copy, audience, source, outcomes,
+                           started_at, finished_at, sent, failed, devices, unconfirmed=unconfirmed)
+            else:
+                _log_event(db, event_key, kind, copy_subkind, copy, audience, source, outcomes,
+                           started_at, finished_at, sent, failed, devices)
         # Persist one inbox item per account even when several devices accepted it.
         accepted_users = {row.get("user_id") for row in outcomes
                           if row.get("status") == "accepted" and row.get("user_id")}
@@ -514,8 +604,11 @@ def dispatch_event(db: Any, kind: str, event_key: str, *,
                     ignore_duplicates=True).execute()
             except Exception as exc:
                 logger.warning("ARTORO notification inbox failed (%s)", type(exc).__name__)
-        status = "completed" if failed == 0 and sent > 0 else ("skipped" if devices == 0 else ("partial_failure" if sent else "failed"))
-        return {"status": status, "accepted": sent, "failed": failed, "devices": devices}
+        status = ("completed" if sent and not failed and not unconfirmed else
+                  "skipped" if devices == 0 else "partial_failure" if sent else
+                  "unconfirmed" if unconfirmed else "failed")
+        return {"status": status, "accepted": sent, "failed": failed, "devices": devices,
+                **({"unconfirmed": unconfirmed} if strict_receipt else {})}
     except Exception as exc:
         logger.warning("ARTORO native push event failed (%s)", type(exc).__name__)
         return {"status": "failed"}
@@ -612,6 +705,90 @@ def recommendation_exit_href(recommendation_id: Any, exchange: Any, *, closed: b
     if not re.fullmatch(r"[1-9][0-9]{0,18}", value) or int(value) > 9223372036854775807:
         return fallback
     return f"{fallback}&{'closed_id' if closed else 'recommendation_id'}={value}"
+
+
+def notify_confirmed_manual_medium(db: Any, recommendation_id: Any, decision_id: Any) -> Dict[str, Any]:
+    """Dispatch a PRO app notification for the verified, persisted manual entry.
+
+    Server-side only; call after the approved publication path has confirmed
+    the active row. Never use for a premarket idea / assumed fill.
+    """
+    href = recommendation_exit_href(recommendation_id, "EGX", closed=False)
+    if "&recommendation_id=" not in href:
+        return {"status": "invalid_reference"}
+    numeric_id = int(recommendation_id)
+    try:
+        decision = str(UUID(str(decision_id)))
+    except (ValueError, TypeError, AttributeError):
+        return {"status": "invalid_reference"}
+    try:
+        rows = (db.table("scan_results")
+                .select("id,exchange,status,signal,is_public,model_name,rich_details")
+                .eq("id", numeric_id).eq("exchange", "EGX")
+                .eq("status", "open").eq("signal", "BUY").eq("is_public", True)
+                .limit(2).execute().data)
+        row = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+        if (not isinstance(row, dict) or str(row.get("id")) != str(numeric_id)
+                or row.get("exchange") != "EGX" or row.get("status") != "open"
+                or row.get("signal") != "BUY" or row.get("is_public") is not True
+                or row.get("model_name") != "manual_reviewed"):
+            return {"status": "not_confirmed"}
+        details = row.get("rich_details")
+        source = details.get("recommendation_source") if isinstance(details, dict) else None
+        if (not isinstance(source, dict) or source.get("kind") != "manual"
+                or source.get("version") != MANUAL_MEDIUM_VERSION
+                or source.get("decision_id") != decision):
+            return {"status": "not_confirmed"}
+        try:
+            approved_at = datetime.fromisoformat(str(source.get("approved_at") or "").replace("Z", "+00:00"))
+        except ValueError:
+            return {"status": "not_confirmed"}
+        if approved_at.tzinfo is None or approved_at > datetime.now(timezone.utc):
+            return {"status": "not_confirmed"}
+    except Exception as exc:
+        logger.warning("ARTORO manual medium publication not verified (%s)", type(exc).__name__)
+        return {"status": "confirmation_unavailable"}
+    return dispatch_event(
+        db, "signal", f"manual-medium:{numeric_id}", audience="pro",
+        subkind="recommendation_new", title="متابعة المدى المتوسط",
+        body="اتأكد دخول متابعة المدى المتوسط — افتح ARTORO للتفاصيل.",
+        href=href, source=MANUAL_MEDIUM_SOURCE,
+    )
+
+
+def notify_approved_medium_followup(db: Any, plan_id: Any, *, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Send a pending followup in the dedicated 07:00 Cairo morning slot only."""
+    try:
+        exact_id = str(UUID(str(plan_id)))
+    except (ValueError, TypeError, AttributeError):
+        return {"status": "invalid_reference"}
+    instant = now if now is not None else datetime.now(timezone.utc)
+    if not isinstance(instant, datetime) or instant.tzinfo is None or instant.utcoffset() is None:
+        return {"status": "invalid_clock"}
+    cairo = instant.astimezone(ZoneInfo("Africa/Cairo"))
+    # Approval/home visibility is independent of the customer's requested
+    # morning push slot. A delayed operator run must not notify at opening.
+    if cairo.hour != 7 or cairo.minute >= 3:
+        return {"status": "outside_notification_window"}
+    try:
+        from api.manual_medium import CheckpointLedger, read_approved_manual_plan
+        plan = read_approved_manual_plan(
+            CheckpointLedger(db), exact_id, instant, has_site_pro=True, require_morning_dispatch=True,
+        )
+    except Exception as exc:
+        logger.warning("ARTORO pending followup not verified (%s)", type(exc).__name__)
+        return {"status": "confirmation_unavailable"}
+    if (not isinstance(plan, dict) or plan.get("id") != exact_id
+            or plan.get("kind") != "manual_conditional_plan" or plan.get("status") != "pending"
+            or plan.get("exchange") != "EGX" or plan.get("needs_confirmation") is not True):
+        return {"status": "not_confirmed"}
+    return dispatch_event(
+        db, "signal", f"medium-followup:{exact_id}", audience="pro",
+        subkind="medium_followup", title="متابعة جديدة",
+        body="متابعة للمدى المتوسط، الدخول مشروط — افتح ARTORO للتفاصيل.",
+        href=f"/?market=egx&followup_id={exact_id}#medium-followups",
+        source=MANUAL_MEDIUM_SOURCE,
+    )
 
 
 def report_notification_href(db: Any, day: str, kind: str) -> str:

@@ -54,6 +54,21 @@ async def artoro_push_dispatch(request: Request, x_admin_key: str = Header(defau
             href="/profile/android-push", source="hf_admin_test",
         )
 
+    if action == "approved_medium_followup":
+        from api.artoro_native_push import notify_approved_medium_followup
+        # Admin gate above; the helper rereads a single approved checkpoint.
+        # Never accept caller-supplied ticker, title, price, audience or href.
+        return await asyncio.to_thread(
+            notify_approved_medium_followup, _database(), body.get("plan_id"),
+        )
+
+    if action == "confirmed_manual_medium":
+        from api.artoro_native_push import notify_confirmed_manual_medium
+        return await asyncio.to_thread(
+            notify_confirmed_manual_medium, _database(),
+            body.get("recommendation_id"), body.get("decision_id"),
+        )
+
     if action == "broadcast_activation":
         event_key = str(body.get("event_key") or f"activation:{int(time.time())}")
         return await asyncio.to_thread(

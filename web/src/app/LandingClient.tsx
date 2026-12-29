@@ -37,6 +37,7 @@ import { useState, useEffect } from "react";
 import { trackEvent } from "@/lib/gtm";
 import { toDisplayAmount } from "@/lib/saudi-pricing";
 import RecommendationsTable from "@/components/RecommendationsTable";
+import ManualMediumFollowups from "@/components/ManualMediumFollowups";
 import LandingMarketLinks from "@/components/seo/LandingMarketLinks";
 
 const STATS = [
@@ -839,6 +840,8 @@ export default function LandingClient() {
                 </div>
 
             </section>
+
+            {market === "egx" && user?.id && <ManualMediumFollowups viewerId={user.id} isAr={isAr} />}
 
             {/* Recommendations Preview Section (Exactly 3 Rows with MORE redirecting) */}
             <section className="px-4 sm:px-6 lg:px-8 py-20 border-t-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-950">

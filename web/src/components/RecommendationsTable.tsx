@@ -13,6 +13,8 @@ import { useAIScanner } from "@/contexts/AIScannerContext";
 import { isSaudiSymbol } from "@/lib/saudi-stocks";
 import { percentageChangeSinceEntry } from "@/lib/recommendationMetrics";
 import StockLogo from "./StockLogo";
+import RecommendationDetailLevels from "./RecommendationDetailLevels";
+import detailStyles from "./RecommendationDetail.module.css";
 import SignalExplanation from "./SignalExplanation";
 import { explainSignal, finiteNumber } from "@/lib/signal-explanation";
 import { useTheme } from "@/contexts/ThemeContext";
@@ -1315,7 +1317,8 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         const d = (dk: string, lt: string) => isDark ? dk : lt;
         const richDetails = row.top_reasons && typeof row.top_reasons === "object" && !Array.isArray(row.top_reasons) ? row.top_reasons : null;
         const legacyReasons = Array.isArray(row.top_reasons) ? row.top_reasons : [];
-        const aiScoreNum = Math.round((row.precision || 0) * 10);
+        const precision = finiteNumber(row.precision);
+        const aiScoreNum = precision === null ? null : Math.round(precision * 10);
         const cInfo = getCountryFlag(null, row.exchange);
         const rowCurrencyCode = getRowCurrencyCode(row);
         const rowCurrencyLabel = getRowCurrencyLabel(row);
@@ -1323,12 +1326,15 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         // ── Computed values ──
         const plPct = isAnonymousView ? null : (row.profit_loss_pct ?? null);
         const currentPrice = row.last_close || 0;
+        const recordedEntry = finiteNumber(row.entry_price);
         const entryPrice = row.entry_price || (plPct && plPct !== -100 ? (currentPrice / (1 + plPct / 100)) : currentPrice) || 0;
 
         const adjustments: any[] = row.adjustments || [];
         const lastAdj = adjustments.length > 0 ? adjustments[adjustments.length - 1] : null;
         const targetPrice = lastAdj?.new_target ? Number(lastAdj.new_target) : (row.target_price || 0);
         const stopLoss = lastAdj?.new_stop ? Number(lastAdj.new_stop) : (row.stop_loss || 0);
+        const recordedTarget = finiteNumber(targetPrice);
+        const recordedStop = finiteNumber(stopLoss);
 
         const hasTarget2 = !!richDetails?.target_2;
         const rawTarget2 = hasTarget2 ? Number(richDetails.target_2) : 0;
@@ -1370,7 +1376,6 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         const isTrailingStop = levelExplanation.protectedStop;
         const rrRatio = levelExplanation.rewardRisk;
         const potReturn = levelExplanation.remainingPct || 0;
-        const changePct = row.change_pct ?? null;
         const lastUpdated = isAnonymousView ? row.created_at || null : (row.updated_at || row.created_at || null);
         const pctChangeSinceRec = isAnonymousView ? null : (isClosed
             ? (row.exit_price && entryPrice > 0 ? ((row.exit_price - entryPrice) / entryPrice) * 100 : plPct)
@@ -1380,7 +1385,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
         const scoreColor = (v: number, max: number) => {
             const pct = v / max;
-            return pct >= 0.7 ? "text-emerald-400" : pct >= 0.5 ? "text-amber-400" : "text-rose-400";
+            return pct >= 0.7 ? d("text-emerald-300", "text-emerald-800") : pct >= 0.5 ? d("text-amber-300", "text-amber-800") : d("text-rose-300", "text-rose-800");
         };
 
         const scoreBarColor = (v: number, max: number) => {
@@ -1391,118 +1396,78 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         if (!mounted) return null;
 
         return createPortal(
-            <div role="dialog" aria-modal="true" aria-label={isAr ? "تفاصيل التوصية" : "Recommendation details"} className={`fixed inset-0 z-[2147483647] flex flex-col ${d("bg-zinc-950/95", "bg-zinc-100/90")} backdrop-blur-md animate-in fade-in duration-200`} dir={isAr ? "rtl" : "ltr"} onClick={closeRecommendation}>
-                {/* Top floating control bar */}
-                <div className={`flex items-center justify-between gap-4 px-4 sm:px-8 py-4 border-b-2 ${d("border-white/10", "border-zinc-300")} ${d("bg-zinc-950/90", "bg-white/90")} backdrop-blur-md flex-shrink-0`} onClick={e => e.stopPropagation()}>
-                    <div className="flex items-center gap-3 min-w-0">
-                        <StockLogo symbol={row.symbol} logoUrl={row.logo_url} size="md" />
-                        <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                                <h2 className={`text-xl sm:text-2xl font-black ${d("text-white", "text-zinc-900")} uppercase tracking-tight`}>{row.symbol}</h2>
-                                <span className={`text-[10px] font-bold ${d("text-zinc-400", "text-zinc-500")} ${d("bg-zinc-800", "bg-zinc-100")} px-2 py-0.5 border ${d("border-white/5", "border-zinc-200")}`}>{row.exchange}</span>
-                                <span className="text-base">{cInfo.flag}</span>
-                                {row.status?.toLowerCase() === "win" || row.status?.toLowerCase() === "loss" ? (
-                                    <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 ${d("bg-zinc-700 text-white", "bg-zinc-200 text-zinc-900")} font-black text-[10px]`}>
-                                        <Minus className="w-3 h-3" /> {translate("exit")}
-                                    </span>
-                                ) : row.signal?.toUpperCase() === "BUY" ? (
-                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-500 text-zinc-950 font-black text-[10px]">
-                                        <TrendingUp className="w-3 h-3" /> {translate("buy")}
-                                    </span>
-                                ) : (
-                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-rose-500 text-zinc-950 font-black text-[10px]">
-                                        <TrendingDown className="w-3 h-3" /> {translate("sell")}
-                                    </span>
-                                )}
-                                {getStatusBadge(row.status, isAnonymousView ? null : row.profit_loss_pct)}
-                            </div>
-                            <p className={`text-xs sm:text-sm ${d("text-zinc-400", "text-zinc-600")} font-medium truncate mt-0.5`}>{row.name}</p>
-                        </div>
-                    </div>
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                        <button
-                            onClick={() => setShareRow(row)}
-                            className="h-9 px-2 sm:px-3 bg-indigo-600 text-white hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 text-xs font-black flex items-center gap-1.5 transition-colors active:scale-95 border-2 border-black"
-                            title={translate("shareTrade")}
-                        >
-                            <Share2 className="w-3.5 h-3.5" />
-                            <span className="hidden sm:inline">{translate("shareTrade")}</span>
-                        </button>
-                        <button
-                            onClick={() => {
-                                const baseSym = row.symbol.split('.')[0].toLowerCase();
-                                router.push(`/stocks/${baseSym}`);
-                            }}
-                            className="h-9 px-2 sm:px-3 bg-teal-400 text-zinc-950 hover:bg-teal-300 text-xs font-black flex items-center gap-1.5 transition-colors active:scale-95 border-2 border-black"
-                        >
-                            <BarChart2 className="w-3.5 h-3.5" />
-                            <span className="hidden sm:inline">{isAr ? "التحليل" : "Analysis"}</span>
-                        </button>
-                        <button
-                            onClick={() => router.push(`/chart?symbol=${encodeURIComponent(row.symbol.toUpperCase())}&exchange=${encodeURIComponent(row.exchange || "EGX")}`)}
-                            className="h-9 px-2 sm:px-3 bg-white text-zinc-950 hover:bg-zinc-200 text-xs font-black flex items-center gap-1.5 transition-colors active:scale-95 border-2 border-black"
-                        >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            <span className="hidden sm:inline">{isAr ? "الشارت" : "Chart"}</span>
-                        </button>
-                        <button
-                            onClick={closeRecommendation}
-                            className="h-9 px-2 sm:px-3 flex items-center gap-1.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-black transition-colors active:scale-95 border-2 border-black"
-                            aria-label={isAr ? "إغلاق" : "Close"}
-                        >
-                            <X className="w-3.5 h-3.5" />
-                            <span className="hidden sm:inline">{isAr ? "إغلاق" : "Close"}</span>
-                        </button>
-                    </div>
-                </div>
-
-                {/* Scrollable content */}
-                <div className="relative z-10 flex-1 overflow-y-auto" style={{ scrollbarWidth: "thin" }}>
-                    <div className="max-w-6xl mx-auto p-4 sm:p-8 space-y-8" onClick={e => e.stopPropagation()}>
-
-                         {/* Stock Symbol, Logo, and Full Name Header Card */}
-                         <div className={`flex items-center gap-4 ${d("bg-zinc-900", "bg-white")} border-2 ${d("border-white/5", "border-zinc-300")} p-5`}>
-                            <StockLogo symbol={row.symbol} logoUrl={row.logo_url} size="lg" />
+            <div className={`fixed inset-0 z-[2147483647] grid place-items-center bg-black/70 ${detailStyles.overlay}`} dir={isAr ? "rtl" : "ltr"} onClick={closeRecommendation}>
+                <div role="dialog" aria-modal="true" aria-label={isAr ? `تفاصيل التوصية: ${row.symbol}` : `Recommendation details: ${row.symbol}`} className={`${detailStyles.panel} flex h-full max-w-6xl flex-col overflow-hidden rounded-2xl border shadow-2xl ${d("border-zinc-700 bg-zinc-950", "border-zinc-300 bg-white")}`} onClick={e => e.stopPropagation()}>
+                    <header className={`shrink-0 border-b px-3 py-2.5 sm:px-6 sm:py-3 ${d("border-zinc-800 bg-zinc-900 text-white", "border-zinc-200 bg-zinc-50 text-zinc-900")}`}>
+                        <div className="flex items-start gap-2.5">
+                            <StockLogo symbol={row.symbol} logoUrl={row.logo_url} size="md" />
                             <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                <h1 className={`text-2xl sm:text-3xl font-black ${d("text-white", "text-zinc-900")} uppercase tracking-tight`}>{row.symbol}</h1>
-                                <span className={`text-[10px] font-bold ${d("text-zinc-400", "text-zinc-600")} ${d("bg-zinc-800", "bg-zinc-100")} px-2 py-0.5 border ${d("border-white/5", "border-zinc-200")}`}>{row.exchange}</span>
-                                    <span className="text-xl">{cInfo.flag}</span>
-                                {row.status?.toLowerCase() === "win" || row.status?.toLowerCase() === "loss" ? (
-                                    <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 ${d("bg-zinc-700 text-white", "bg-zinc-200 text-zinc-900")} font-black text-[10px]`}>
-                                        <Minus className="w-3 h-3" /> {translate("exit")}
-                                    </span>
-                                    ) : row.signal?.toUpperCase() === "BUY" ? (
-                                        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-500 text-zinc-950 font-black text-[10px] uppercase`}>
-                                            <TrendingUp className="w-3 h-3" /> {translate("buy")}
-                                        </span>
-                                    ) : (
-                                        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 bg-rose-500 text-zinc-950 font-black text-[10px] uppercase`}>
-                                            <TrendingDown className="w-3 h-3" /> {translate("sell")}
-                                        </span>
-                                    )}
-                                    {getStatusBadge(row.status, isAnonymousView ? null : row.profit_loss_pct)}
-                                </div>
-                                <p className={`text-sm sm:text-base ${d("text-zinc-300", "text-zinc-700")} font-bold mt-1`}>{row.name}</p>
+                                <p className={`text-[11px] font-bold ${d("text-zinc-400", "text-zinc-600")}`}>{isAr ? "تفاصيل التوصية" : "Recommendation details"}</p>
+                                <h2 className="break-words text-lg font-black leading-tight sm:text-2xl"><bdi>{row.symbol}</bdi></h2>
+                                {row.name && <p className={`break-words text-sm leading-snug ${d("text-zinc-200", "text-zinc-700")}`}>{row.name}</p>}
                             </div>
+                            <button
+                                type="button"
+                                onClick={closeRecommendation}
+                                className={`${detailStyles.action} grid place-items-center rounded-lg border transition-colors ${d("border-zinc-700 bg-zinc-800 text-white hover:bg-zinc-700", "border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-100")}`}
+                                aria-label={isAr ? "إغلاق" : "Close"}
+                            >
+                                <X className="h-5 w-5" aria-hidden="true" />
+                            </button>
                         </div>
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-bold ${d("border-zinc-700 text-zinc-200", "border-zinc-300 text-zinc-700")}`}>
+                                <span aria-hidden="true">{cInfo.flag}</span><bdi>{row.exchange}</bdi>
+                            </span>
+                            {isClosed ? (
+                                <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-black ${d("bg-zinc-800 text-white", "bg-zinc-200 text-zinc-900")}`}>
+                                    <Minus className="h-3 w-3" aria-hidden="true" /> {translate("exit")}
+                                </span>
+                            ) : row.signal?.toUpperCase() === "BUY" ? (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-300 px-2 py-0.5 text-xs font-black text-emerald-950">
+                                    <TrendingUp className="h-3 w-3" aria-hidden="true" /> {translate("buy")}
+                                </span>
+                            ) : row.signal?.toUpperCase() === "SELL" ? (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-rose-300 px-2 py-0.5 text-xs font-black text-rose-950">
+                                    <TrendingDown className="h-3 w-3" aria-hidden="true" /> {translate("sell")}
+                                </span>
+                            ) : null}
+                            {getStatusBadge(row.status, isAnonymousView ? null : row.profit_loss_pct)}
+                        </div>
+                    </header>
 
-                             {/* ── Hero Price Card ── */}
-                             <div className={`grid grid-cols-1 lg:grid-cols-3 gap-4`}>
-                                 <div className={`lg:col-span-2 bg-gradient-to-br ${d("from-indigo-600/20", "from-indigo-50")} ${d("to-violet-600/10", "to-violet-50")} border-2 ${d("border-indigo-500/20", "border-indigo-200")} p-6 sm:p-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6`}>
-                                <div>
-                                    <p className={`text-xs font-bold uppercase tracking-widest ${d("text-indigo-300", "text-indigo-600")} mb-1`}>
-                                        {isClosed 
-                                            ? (isAr ? "سعر الخروج" : "Exit Price") 
-                                            : (isAr ? "السعر الحالي" : "Current Price")}
-                                    </p>
-                                        <div className="flex items-baseline gap-3">
-                                            <span className={`text-4xl sm:text-5xl font-black ${d("text-white", "text-zinc-900")}`}>
-                                            {isClosed && row.exit_price 
-                                                ? `${fmtStockPrice(row.exit_price, entryPrice)}` 
-                                                : (currentPrice ? `${fmtStockPrice(currentPrice, entryPrice)}` : "—")}
-                                        </span>
-                                        <span className={`text-sm font-bold ${d("text-zinc-400", "text-zinc-500")}`}>{rowCurrencyLabel}</span>
+                    <div className={`relative z-10 flex-1 ${detailStyles.scroller}`} style={{ scrollbarWidth: "thin" }}>
+                        <div className="mx-auto max-w-6xl space-y-4 p-3 sm:space-y-6 sm:p-6">
+                            <RecommendationDetailLevels
+                                isAr={isAr}
+                                dark={isDark}
+                                currencyLabel={rowCurrencyLabel}
+                                levels={[
+                                    { kind: "entry", label: isAr ? "سعر الدخول" : "Entry", value: recordedEntry !== null && recordedEntry > 0 ? fmtStockPrice(recordedEntry) : null },
+                                    { kind: "target", label: isAr ? "الهدف الأول" : "Target 1", value: recordedTarget !== null && recordedTarget > 0 ? fmtStockPrice(recordedTarget, entryPrice) : null },
+                                    { kind: "stop", label: isTrailingStop ? (isAr ? "وقف الأرباح" : "Trailing stop") : (isAr ? "وقف الخسارة" : "Stop loss"), value: recordedStop !== null && recordedStop > 0 ? fmtStockPrice(recordedStop, entryPrice) : null },
+                                ]}
+                            />
+                            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label={isAr ? "إجراءات التوصية" : "Recommendation actions"}>
+                                <button type="button" onClick={() => setShareRow(row)} className={`${detailStyles.action} flex min-w-0 items-center justify-center gap-1 rounded-lg bg-indigo-700 px-1 text-xs font-black text-white hover:bg-indigo-600 sm:px-3`}>
+                                    <Share2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span className="break-words">{isAr ? "مشاركة" : "Share"}</span>
+                                </button>
+                                <button type="button" onClick={() => { const baseSym = row.symbol.split(".")[0].toLowerCase(); router.push(`/stocks/${baseSym}`); }} className={`${detailStyles.action} flex min-w-0 items-center justify-center gap-1 rounded-lg bg-teal-300 px-1 text-xs font-black text-teal-950 hover:bg-teal-200 sm:px-3`}>
+                                    <BarChart2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span className="break-words">{isAr ? "التحليل" : "Analysis"}</span>
+                                </button>
+                                <button type="button" onClick={() => router.push(`/chart?symbol=${encodeURIComponent(row.symbol.toUpperCase())}&exchange=${encodeURIComponent(row.exchange || "EGX")}`)} className={`${detailStyles.action} flex min-w-0 items-center justify-center gap-1 rounded-lg border px-1 text-xs font-black sm:px-3 ${d("border-zinc-700 bg-zinc-800 text-white hover:bg-zinc-700", "border-zinc-300 bg-zinc-100 text-zinc-900 hover:bg-zinc-200")}`}>
+                                    <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span className="break-words">{isAr ? "الشارت" : "Chart"}</span>
+                                </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+                                <div className={`min-w-0 space-y-2 rounded-xl border p-3 sm:p-4 lg:col-span-2 ${d("border-zinc-800 bg-zinc-900 text-white", "border-zinc-200 bg-zinc-50 text-zinc-900")}`}>
+                                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                        <p className={`text-xs font-bold ${d("text-zinc-300", "text-zinc-600")}`}>{isClosed ? (isAr ? "سعر الخروج المسجل" : "Recorded exit price") : (isAr ? "آخر سعر مسجل" : "Last recorded price")}</p>
+                                        {(() => {
+                                            const price = finiteNumber(isClosed ? row.exit_price : row.last_close);
+                                            return <span className="text-xl font-black tabular-nums"><bdi>{price !== null && price > 0 ? fmtStockPrice(price, entryPrice) : "—"}</bdi>{price !== null && price > 0 && <span className={`ms-1.5 text-xs ${d("text-zinc-300", "text-zinc-600")}`}>{rowCurrencyLabel}</span>}</span>;
+                                        })()}
                                     </div>
                                     <div className="flex items-center gap-2 mt-2 flex-wrap">
                                         {plPct != null && (
@@ -1523,76 +1488,53 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                         )}
                                     </div>
                                     {lastUpdated && (
-                                        <p className={`text-[10px] ${d("text-zinc-500", "text-zinc-400")} mt-1.5 flex items-center gap-1`}>
+                                        <p className={`text-xs ${d("text-zinc-400", "text-zinc-600")} mt-1.5 flex items-center gap-1`}>
                                             <span className={`w-1.5 h-1.5 rounded-full ${d("bg-zinc-500", "bg-zinc-400")} inline-block`} />
                                             {isAr ? "آخر تحديث" : "Last updated"}: {formatDate(lastUpdated)}
                                         </p>
                                     )}
                                     {isClosed && exitReason && (
-                                        <p className={`text-xs font-bold text-indigo-300 dark:text-indigo-400 mt-2 flex items-center gap-1.5`}>
+                                        <p className={`text-xs font-bold mt-2 flex items-center gap-1.5 break-words ${d("text-indigo-300", "text-indigo-800")}`}>
                                             <span className="w-2 h-2 rounded-full bg-indigo-500 inline-block animate-pulse" />
                                             {isAr ? `سبب الخروج: ${exitReason}` : `Exit Reason: ${exitReason}`}
                                         </p>
                                     )}
-                                </div>
-                                <div className={`flex flex-col gap-2 text-sm min-w-[140px]`}>
-                                    <div className={`flex justify-between gap-4`}>
-                                        <span className={`${d("text-zinc-400", "text-zinc-600")}`}>{isAr ? "الهدف" : "Target"}</span>
-                                        <span className={`font-black text-emerald-400`}>{targetPrice ? fmtStockPrice(targetPrice, entryPrice) : "—"}</span>
-                                    </div>
-                                    <div className={`flex justify-between gap-4`}>
-                                        <span className={`${d("text-zinc-400", "text-zinc-600")}`}>{isTrailingStop ? (isAr ? "وقف الأرباح" : "Trailing Stop") : (isAr ? "وقف الخسارة" : "Stop Loss")}</span>
-                                        <span className={`font-black ${isTrailingStop ? "text-emerald-400" : "text-rose-400"}`}>{stopLoss ? fmtStockPrice(stopLoss, entryPrice) : "—"}</span>
-                                    </div>
-                                    {hasTarget2 && (
-                                        <div className="flex justify-between gap-4">
-                                            <span className={`${d("text-zinc-400", "text-zinc-600")}`}>{isAr ? "الهدف 2" : "Target 2"}</span>
-                                            <span className={`font-black text-amber-400`}>{fmtStockPrice(target2, entryPrice)}</span>
-                                        </div>
+                                    {hasTarget2 && target2 > 0 && (
+                                        <p className={`text-xs ${d("text-amber-300", "text-amber-900")}`}>
+                                            {isAr ? "الهدف الثاني:" : "Target 2:"} <bdi className="font-black">{fmtStockPrice(target2, entryPrice)}</bdi> {rowCurrencyLabel}
+                                        </p>
                                     )}
+                                </div>
+                                <div className={`flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 sm:px-4 ${d("border-zinc-800 bg-zinc-900 text-zinc-200", "border-zinc-200 bg-zinc-50 text-zinc-700")}`}>
+                                    <span className="text-xs font-bold">{isAr ? "تقييم الذكاء المسجل" : "Recorded AI score"}</span>
+                                    <bdi className="text-base font-black">{aiScoreNum === null ? "—" : `${aiScoreNum}/10`}</bdi>
                                 </div>
                             </div>
 
-                             {/* AI Score Big Card */}
-                             <div className={`${d("bg-zinc-900", "bg-white")} border-2 ${d("border-white/10", "border-zinc-300")} p-6 flex flex-col items-center justify-center gap-3`}>
-                                <div className="relative w-28 h-28">
-                                     <svg className="w-full h-full -rotate-90" viewBox="0 0 100 100">
-                                         <circle cx="50" cy="50" r="42" fill="none" stroke={isDark ? "rgb(255 255 255 / 0.06)" : "rgb(0 0 0 / 0.06)"} strokeWidth="8" />
-                                        <circle
-                                            cx="50" cy="50" r="42" fill="none"
-                                            stroke={aiScoreNum >= 7 ? "#22c55e" : aiScoreNum >= 5 ? "#f59e0b" : "#f43f5e"}
-                                            strokeWidth="8" strokeLinecap="round"
-                                            strokeDasharray={2 * Math.PI * 42}
-                                            strokeDashoffset={2 * Math.PI * 42 - (aiScoreNum / 10) * (2 * Math.PI * 42)}
-                                            className="transition-all duration-1000 ease-out"
-                                        />
-                                    </svg>
-                                    <div className="absolute inset-0 flex flex-col items-center justify-center">
-                                        <span className={`text-3xl font-black ${scoreColor(aiScoreNum, 10)}`}>{aiScoreNum}</span>
-                                        <span className={`text-[10px] font-bold ${d("text-zinc-500", "text-zinc-500")} uppercase`}>/10</span>
-                                    </div>
-                                </div>
-                                <span className={`text-xs font-black uppercase tracking-widest ${d("text-zinc-400", "text-zinc-500")}`}>{isAr ? "تقييم الذكاء" : "AI Score"}</span>
-                            </div>
-                        </div>
+                        {richDetails?.brief_rationale && (
+                            <section className={`space-y-1.5 rounded-xl border p-3 sm:p-4 ${d("border-zinc-800 bg-zinc-900 text-zinc-200", "border-zinc-200 bg-zinc-50 text-zinc-800")}`}>
+                                <h3 className="text-sm font-black">{isAr ? "ملخص أسباب الإشارة" : "Signal rationale"}</h3>
+                                <p className="break-words text-sm leading-relaxed">{isAr ? richDetails.brief_rationale : translateRationaleText(richDetails.brief_rationale, "brief", row.symbol, rowCurrencyCode)}</p>
+                            </section>
+                        )}
 
                         {/* ── Sub Scores ── */}
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                             {[
-                                { label: isAr ? "الفني" : "Technical", val: row.technical_score || 5, color: "sky" },
-                                { label: isAr ? "الأساسي" : "Fundamental", val: row.fundamental_score || 5, color: "violet" },
-                                { label: isAr ? "تقييم النموذج المسجل" : "Recorded Model Metric", val: Math.round(row.precision * 100), max: 100, suffix: "%", color: "emerald" },
+                                { label: isAr ? "الفني" : "Technical", val: finiteNumber(row.technical_score), color: "sky" },
+                                { label: isAr ? "الأساسي" : "Fundamental", val: finiteNumber(row.fundamental_score), color: "violet" },
+                                { label: isAr ? "تقييم النموذج المسجل" : "Recorded Model Metric", val: precision === null ? null : Math.round(precision * 100), max: 100, suffix: "%", color: "emerald" },
                             ].map((item, idx) => {
                                 const max = item.max || 10;
-                                const pct = Math.min(100, (item.val / max) * 100);
+                                const pct = item.val === null ? 0 : Math.max(0, Math.min(100, (item.val / max) * 100));
                                 return (
                                     <div key={idx} className={`${d("bg-zinc-900/50", "bg-zinc-50")} border ${d("border-white/5", "border-zinc-200")} p-4 space-y-3`}>
                                     <div className={`flex items-center justify-between`}>
                                         <span className={`text-xs font-bold uppercase tracking-widest ${d("text-zinc-400", "text-zinc-600")}`}>{item.label}</span>
-                                        <span className={`text-xl font-black ${scoreColor(item.val, max)}`}>{item.val}{item.suffix || ""}</span>
+                                        <span className={`text-xl font-black ${item.val === null ? "" : scoreColor(item.val, max)}`}>{item.val === null ? "—" : `${item.val}${item.suffix || ""}`}</span>
                                     </div>
                                     <div className={`w-full h-2 ${d("bg-white/5", "bg-zinc-200")} overflow-hidden`}>
-                                            <div className={`h-full ${scoreBarColor(item.val, max)} transition-all duration-700`} style={{ width: `${pct}%` }} />
+                                            <div className={`h-full ${item.val === null ? "" : scoreBarColor(item.val, max)} transition-all duration-700`} style={{ width: `${pct}%` }} />
                                         </div>
                                     </div>
                                 );
@@ -1606,19 +1548,8 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                         }} />
 
                         {/* ── Rationale ── */}
-                        {richDetails && (
+                        {(richDetails?.technical_rationale || richDetails?.fundamental_rationale) && (
                             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                                {richDetails.brief_rationale && (
-                                    <div className={`lg:col-span-2 ${d("bg-indigo-500/[0.05]", "bg-indigo-50")} border-l-4 border-indigo-500 p-5`}>
-                                        <h3 className={`text-xs font-black uppercase tracking-widest text-indigo-400 mb-3 flex items-center gap-2`}>
-                                            <Info className="w-3.5 h-3.5" />
-                                            {isAr ? "تفسير النموذج وقت إصدار الإشارة" : "Model rationale at signal issuance"}
-                                        </h3>
-                                        <p className="text-sm sm:text-base text-zinc-800 dark:text-zinc-200 leading-relaxed font-medium" dir={isAr ? "rtl" : "ltr"}>
-                                            {isAr ? richDetails.brief_rationale : translateRationaleText(richDetails.brief_rationale, "brief", row.symbol, rowCurrencyCode)}
-                                        </p>
-                                    </div>
-                                )}
                                 {richDetails.technical_rationale && (
                                     <div className={`${d("bg-zinc-900/50", "bg-zinc-50")} border ${d("border-white/5", "border-zinc-200")} p-5`}>
                                         <h4 className={`text-xs font-black uppercase tracking-widest text-sky-400 mb-3 flex items-center gap-2`}>
@@ -1731,7 +1662,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                     {isAr ? "تفاصيل الصفقة" : "Trade Details"}
                                 </h4>
                                 {[
-                                    { label: isAr ? "سعر الدخول" : "Entry Price", value: entryPrice ? `${fmtStockPrice(entryPrice)} ${rowCurrencyLabel}` : "—", color: d("text-white", "text-zinc-900") },
+                                    { label: isAr ? "سعر الدخول" : "Entry Price", value: recordedEntry !== null && recordedEntry > 0 ? `${fmtStockPrice(recordedEntry)} ${rowCurrencyLabel}` : "—", color: d("text-white", "text-zinc-900") },
                                     { 
                                         label: isAr ? "الهدف الأول" : "Target 1", 
                                         subLabel: hasAtr ? (isAr ? "دخول + 2.0x ATR" : "Entry + 2.0x ATR") : undefined,
@@ -1771,14 +1702,14 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                     ...(isClosed && row.exit_price ? [{ label: isAr ? "سعر الخروج" : "Exit Price", value: `${fmtStockPrice(row.exit_price, entryPrice)} ${rowCurrencyLabel}`, color: isWin ? "text-emerald-400" : "text-rose-400" }] : []),
                                     ...(isClosed && exitReason ? [{ label: isAr ? "سبب الخروج" : "Exit Reason", value: exitReason, color: isWin ? "text-emerald-400" : "text-rose-400" }] : []),
                                 ].map((item, idx) => (
-                                    <div key={idx} className={`flex items-center justify-between py-2 border-b ${d("border-white/5", "border-zinc-200")} last:border-0`}>
-                                        <div className="flex flex-col">
+                                    <div key={idx} className={`flex flex-wrap items-start justify-between gap-x-3 gap-y-1 py-2 border-b ${d("border-white/5", "border-zinc-200")} last:border-0`}>
+                                        <div className="min-w-0 flex-1 flex flex-col">
                                             <span className={`text-xs ${d("text-zinc-500", "text-zinc-500")}`}>{item.label}</span>
                                             {item.subLabel && (
                                                 <span className={`text-[9px] ${d("text-zinc-600", "text-zinc-400")} font-mono mt-0.5`}>{item.subLabel}</span>
                                             )}
                                         </div>
-                                        <span className={`text-sm font-black ${item.color}`}>{item.value}</span>
+                                        <span className={`break-words text-sm font-black ${item.color}`}>{item.value}</span>
                                     </div>
                                 ))}
                             </div>
@@ -1791,7 +1722,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                     </span>
                                     <span className={`text-xs font-bold ${d("text-zinc-500", "text-zinc-500")}`}>{row.symbol}</span>
                                 </div>
-                                <div style={{ height: 520 }}>
+                                <div className="h-[320px] sm:h-[520px]">
                                     {(() => {
                                         const toDayTs = (iso?: string | null) => {
                                             if (!iso) return undefined;
@@ -1844,7 +1775,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                                     });
                                                 }
                                             };
-                                            addLine("rec-entry", isAr ? "سعر الدخول" : "Entry", entryPrice, "#3b82f6");
+                                            if (recordedEntry !== null) addLine("rec-entry", isAr ? "سعر الدخول" : "Entry", recordedEntry, "#3b82f6");
                                             addLine("rec-target1", isAr ? "الهدف الأول" : "Target 1", targetPrice, "#10b981");
                                             if (hasTarget2 && target2 > 0) {
                                                 addLine("rec-target2", isAr ? "الهدف الثاني" : "Target 2", target2, "#f59e0b");
@@ -1882,13 +1813,14 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                         <div className="flex justify-center pt-4 pb-8">
                             <button
                                 onClick={closeRecommendation}
-                                className="h-12 px-8 bg-rose-600 hover:bg-rose-500 text-white text-sm font-black flex items-center gap-2 transition-colors active:scale-95"
+                                className={`${detailStyles.action} h-12 rounded-lg px-8 bg-rose-600 hover:bg-rose-500 text-white text-sm font-black flex items-center gap-2 transition-colors active:scale-95`}
                             >
                                 <X className="w-5 h-5" />
                                 {isAr ? "إغلاق التفاصيل" : "Close Details"}
                             </button>
                         </div>
 
+                        </div>
                     </div>
                 </div>
             </div>,
@@ -2413,11 +2345,11 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
             {/* Dialog */}
             {renderDialog()}
             {mounted && tabParam === linkedTab && closedLinkId !== null && closureNotice && createPortal(
-                <div role="dialog" aria-modal="true" aria-label={isAr ? (closeOnly ? "تفاصيل إغلاق التوصية" : "تفاصيل تحديث التوصية") : (closeOnly ? "Closed recommendation details" : "Recommendation update")} dir={isAr ? "rtl" : "ltr"} className="fixed inset-0 z-[2147483647] grid place-items-center bg-black/80 p-4">
-                    <div className="w-full max-w-md rounded-2xl bg-white p-6 text-zinc-950 dark:bg-zinc-900 dark:text-white">
+                <div role="dialog" aria-modal="true" aria-label={isAr ? (closeOnly ? "تفاصيل إغلاق التوصية" : "تفاصيل تحديث التوصية") : (closeOnly ? "Closed recommendation details" : "Recommendation update")} dir={isAr ? "rtl" : "ltr"} className={`fixed inset-0 z-[2147483647] grid place-items-center bg-black/80 ${detailStyles.overlay}`}>
+                    <div className={`${detailStyles.panel} ${detailStyles.scroller} w-full max-w-md rounded-2xl bg-white p-4 text-zinc-950 dark:bg-zinc-900 dark:text-white sm:p-6`}>
                         <div className="flex items-center justify-between gap-3 mb-4">
                             <h2 className="font-black">{isAr ? (closeOnly ? "تفاصيل التوصية المغلقة" : "تفاصيل تحديث التوصية") : (closeOnly ? "Closed recommendation details" : "Recommendation update")}</h2>
-                            <button type="button" aria-label={isAr ? "إغلاق" : "Close"} onClick={closeRecommendation} className="p-2"><X size={20} /></button>
+                            <button type="button" aria-label={isAr ? "إغلاق" : "Close"} onClick={closeRecommendation} className={`${detailStyles.action} grid place-items-center rounded-lg border border-zinc-300 dark:border-zinc-700`}><X size={20} aria-hidden="true" /></button>
                         </div>
                         {closureNotice.kind === "loading" ? (
                             <p role="status">{isAr ? "جار تحميل التوصية المحددة..." : "Loading the selected recommendation..."}</p>

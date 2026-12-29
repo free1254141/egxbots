@@ -87,6 +87,10 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
     toDate?: string;
     signalTime?: string;
     signalPrice?: number;
+    targetPrice?: number;
+    stopPrice?: number;
+    stockName?: string;
+    outcomeLabel?: string | null;
     exitTime?: string;
     exitPrice?: number;
     status?: string;
@@ -1062,6 +1066,10 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                         toDate: sig.exit_date || new Date().toISOString().split("T")[0],
                         signalTime: sig.entry_time,
                         signalPrice: sig.entry_price,
+                        targetPrice: sig.target_1,
+                        stopPrice: sig.stop_loss,
+                        stockName: isAr ? sig.name_ar : sig.name_en || sig.name_ar,
+                        outcomeLabel: scannerOutcomeLabel(sig, isAr),
                         exitTime: sig.exit_time,
                         exitPrice: sig.exit_price,
                         status: sig.status,
@@ -1300,6 +1308,10 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                             toDate: sig.exit_date || new Date().toISOString().split("T")[0],
                             signalTime: sig.entry_time,
                             signalPrice: sig.entry_price,
+                            targetPrice: sig.target_1,
+                            stopPrice: sig.stop_loss,
+                            stockName: isAr ? sig.name_ar : sig.name_en || sig.name_ar,
+                            outcomeLabel: scannerOutcomeLabel(sig, isAr),
                             exitTime: sig.exit_time,
                             exitPrice: sig.exit_price,
                             status: sig.status,
@@ -1881,6 +1893,10 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                       toDate: sig.exit_date,
                       signalTime: sig.entry_time,
                       signalPrice: sig.entry_price,
+                      targetPrice: sig.target_1,
+                      stopPrice: sig.stop_loss,
+                      stockName: isAr ? sig.name_ar : sig.name_en || sig.name_ar,
+                      outcomeLabel: scannerOutcomeLabel(sig, isAr),
                       exitTime: sig.exit_time,
                       exitPrice: sig.exit_price,
                       status: sig.status,
@@ -2062,6 +2078,10 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                                     toDate: s.exit_date,
                                     signalTime: s.entry_time,
                                     signalPrice: s.entry_price,
+                                    targetPrice: s.target_1,
+                                    stopPrice: s.stop_loss,
+                                    stockName: isAr ? s.name_ar : s.name_en || s.name_ar,
+                                    outcomeLabel: scannerOutcomeLabel(s, isAr),
                                     exitTime: s.exit_time,
                                     exitPrice: s.exit_price,
                                     status: s.status,
@@ -2182,6 +2202,10 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
                                     toDate: s.exit_date,
                                     signalTime: s.entry_time,
                                     signalPrice: s.entry_price,
+                                    targetPrice: s.target_1,
+                                    stopPrice: s.stop_loss,
+                                    stockName: isAr ? s.name_ar : s.name_en || s.name_ar,
+                                    outcomeLabel: scannerOutcomeLabel(s, isAr),
                                     exitTime: s.exit_time,
                                     exitPrice: s.exit_price,
                                     status: s.status,
@@ -2404,6 +2428,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
       {/* ── 10. 15-MINUTE INTRADAY SESSION CANDLESTICK CHART MODAL ── */}
       {chartModalStock && (
         <ScannerIntradayChartModal
+          key={`${chartModalStock.symbol}:${chartModalStock.date}:${chartModalStock.signalTime || ""}`}
           isOpen={Boolean(chartModalStock)}
           onClose={() => setChartModalStock(null)}
           symbol={chartModalStock.symbol}
@@ -2411,6 +2436,11 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
           toDate={chartModalStock.toDate}
           signalTime={chartModalStock.signalTime}
           signalPrice={chartModalStock.signalPrice}
+          targetPrice={chartModalStock.targetPrice}
+          stopPrice={chartModalStock.stopPrice}
+          stockName={chartModalStock.stockName}
+          outcomeLabel={chartModalStock.outcomeLabel}
+          currencyLabel={currencyLabel}
           exitTime={chartModalStock.exitTime}
           exitPrice={chartModalStock.exitPrice}
           status={chartModalStock.status}

@@ -55,6 +55,7 @@ _scheduler_lock = threading.RLock()
 _saudi_scheduler_lock = threading.RLock()
 _gcc_scheduler_lock = threading.RLock()
 _scheduler_thread = None
+_manual_watch_notification_thread = None
 _stop_event = threading.Event()
 _last_recommendation_retry_at = time.monotonic()
 _last_vip_revocation_at = time.monotonic()
@@ -767,6 +768,43 @@ def _run_early_inventory_if_due(now_utc, enabled, active_days, last_slot):
     return slot
 
 
+def _run_pending_medium_watch_notifications_if_due(now_utc, enabled, last_slot):
+    """Quiet poll before the approved slot; durable channel claims inside."""
+    if not enabled:
+        return last_slot
+    from api.manual_medium import approved_morning_watch_window
+    slot = approved_morning_watch_window(now_utc)
+    if slot is None or last_slot == slot.date().isoformat():
+        return last_slot
+    try:
+        from api import stock_ai
+        from api.manual_medium_vip import dispatch_approved_watch_notifications
+        stock_ai._init_supabase()
+        if not stock_ai.supabase:
+            return last_slot
+        result = dispatch_approved_watch_notifications(stock_ai.supabase, now=now_utc)
+        status = result.get("status")
+        if status in {"preflight_unverified","no_approved_slot_plan"}:
+            return last_slot
+        print(f"[MANUAL_MEDIUM] Morning delivery check: {status}; "
+              f"VIP {(result.get('vip') or {}).get('status')}; "
+              f"Android {[(key, value.get('status'), value.get('accepted',0)) for key,value in (result.get('android') or {}).items()]}")
+    except Exception as exc:
+        print(f"[MANUAL_MEDIUM] Morning delivery unavailable ({type(exc).__name__})")
+        return last_slot
+    return slot.date().isoformat()
+
+
+def _manual_watch_notification_worker():
+    """Independent of long daily/marketing jobs, bound to the scheduler lifecycle."""
+    last_slot = None
+    while not _stop_event.is_set():
+        with _scheduler_lock:
+            enabled = _scheduler_state["enabled"]
+        last_slot = _run_pending_medium_watch_notifications_if_due(_now_utc(),enabled,last_slot)
+        _stop_event.wait(15)
+
+
 def _scheduler_worker():
     global _scheduler_state, _last_recommendation_retry_at, _last_vip_revocation_at, _last_subscription_reminders_at, _last_marketing_lifecycle_at, _last_short_swings_retry_at, _last_easykash_reconcile_at, _last_abandoned_recovery_at, _last_founder_winback_at, _last_expired_subscription_alert_date
     print("[DAILY-JOB-SCHEDULER] Worker started.")
@@ -949,7 +987,7 @@ def _scheduler_worker():
 
 
 def start_daily_job_scheduler():
-    global _scheduler_thread, _stop_event
+    global _scheduler_thread, _manual_watch_notification_thread, _stop_event
     if _scheduler_thread and _scheduler_thread.is_alive():
         return
     _hydrate_config_from_supabase()
@@ -957,6 +995,11 @@ def start_daily_job_scheduler():
     _stop_event.clear()
     _scheduler_thread = threading.Thread(target=_scheduler_worker, daemon=True, name="daily-job-scheduler")
     _scheduler_thread.start()
+    if not _manual_watch_notification_thread or not _manual_watch_notification_thread.is_alive():
+        _manual_watch_notification_thread = threading.Thread(
+            target=_manual_watch_notification_worker, daemon=True, name="manual-watch-notifications",
+        )
+        _manual_watch_notification_thread.start()
     print("[DAILY-JOB-SCHEDULER] Scheduler thread started.")
 
 

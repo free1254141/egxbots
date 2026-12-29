@@ -97,6 +97,10 @@ router = APIRouter(
 )
 
 
+from api.manual_medium_admin import bind_manual_medium_admin
+bind_manual_medium_admin(router)
+
+
 def _chunks(items: list, size: int):
     """Yield successive n-sized chunks from items."""
     for i in range(0, len(items), size):

@@ -41,6 +41,8 @@ import {
   Activity
 } from "lucide-react";
 import StockLogo from "./StockLogo";
+import RecommendationDetailLevels, { positiveStoredDetailPrice } from "./RecommendationDetailLevels";
+import detailStyles from "./RecommendationDetail.module.css";
 import type { TradeView } from "./TradeStrategyTabs";
 import ShortSwingTradeChart from "./short-swings/TradeChart";
 import { requestShortSwings, invalidateShortSwingsRequest } from "@/lib/short-swings-client";
@@ -2984,7 +2986,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
       {selectedActiveTrade && createPortal(
         <div
           onClick={() => setSelectedActiveTrade(null)}
-          className="fixed inset-0 z-[2147483647] bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-in fade-in duration-150"
+          className={`fixed inset-0 z-[2147483647] grid place-items-center bg-black/70 ${detailStyles.overlay}`}
           dir={isAr ? "rtl" : "ltr"}
         >
           <div
@@ -2992,10 +2994,10 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
             role="dialog"
             aria-modal="true"
             aria-label={isAr ? "تفاصيل الصفقة القصيرة" : "Short trade details"}
-            className="relative w-full max-w-6xl border-4 border-black dark:border-white bg-white dark:bg-zinc-950 shadow-[8px_8px_0px_#000] dark:shadow-[8px_8px_0px_#fff] overflow-hidden my-auto max-h-[92vh] flex flex-col text-black dark:text-white"
+            className={`relative w-full max-w-5xl overflow-hidden rounded-2xl border border-zinc-300 bg-white text-zinc-900 shadow-2xl dark:border-zinc-700 dark:bg-zinc-950 dark:text-white flex flex-col ${detailStyles.panel}`}
           >
             {/* Header */}
-            <div className="p-4 sm:p-5 border-b-4 border-black dark:border-white bg-[#FFE600] text-black flex items-center justify-between gap-3">
+            <div className="shrink-0 border-b border-zinc-200 bg-zinc-50 p-3 text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white flex items-start justify-between gap-2.5 sm:p-5">
               <div className="flex items-center gap-3 min-w-0">
                 {selectedActiveTrade.is_locked ? (
                   <div className="w-10 h-10 border-2 border-black bg-black text-[#FFE600] flex items-center justify-center shrink-0">
@@ -3004,9 +3006,10 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                 ) : (
                   <StockLogo symbol={selectedActiveTrade.symbol} size="md" />
                 )}
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-lg font-black font-mono">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold text-zinc-600 dark:text-zinc-400">{isAr ? "تفاصيل الصفقة القصيرة" : "Short trade details"}</p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h3 className="break-words text-lg font-black font-mono">
                       {selectedActiveTrade.is_locked ? "••••••" : selectedActiveTrade.symbol}
                     </h3>
                     {!selectedActiveTrade.is_locked && isShariaCompliant(selectedActiveTrade.symbol) && (
@@ -3014,29 +3017,40 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                         حلال
                       </span>
                     )}
-                    {selectedActiveTrade.is_breakeven_protected && (
+                    {!selectedActiveTrade.is_locked && selectedActiveTrade.is_breakeven_protected && (
                       <span className="px-1.5 py-0.5 border border-black bg-emerald-300 text-black text-[9px] font-black">
                         مؤمنة بربح التعادل
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-zinc-800 font-bold truncate">
-                    {selectedActiveTrade.is_locked ? "صفقة مشفرة للمشتركين" : (selectedActiveTrade.name_ar || selectedActiveTrade.sector)} • خطف الزخم والوقف المتحرك
+                  <p className="break-words text-sm leading-snug text-zinc-600 dark:text-zinc-300">
+                    {selectedActiveTrade.is_locked
+                      ? (isAr ? "متاح للمشتركين" : "Available to subscribers")
+                      : (isAr ? selectedActiveTrade.name_ar || selectedActiveTrade.sector : selectedActiveTrade.name_en || selectedActiveTrade.sector || selectedActiveTrade.name_ar)}
                   </p>
+                  {!selectedActiveTrade.is_locked && (
+                    <p className="mt-1 text-xs font-bold text-zinc-700 dark:text-zinc-200">
+                      {selectedActiveTrade.is_pending_entry
+                        ? (isAr ? "دخول مشروط · انتظار الافتتاح" : "Conditional entry · Awaiting open")
+                        : selectedActiveTrade.exit_date ? (isAr ? "إشارة مغلقة" : "Closed signal") : (isAr ? "قيد المتابعة" : "Tracking")}
+                    </p>
+                  )}
                 </div>
               </div>
 
               <button
                 onClick={() => setSelectedActiveTrade(null)}
-                className="w-9 h-9 border-2 border-black bg-white hover:bg-zinc-100 text-black flex items-center justify-center shadow-[2px_2px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all font-black shrink-0"
+                type="button"
+                aria-label={isAr ? "إغلاق" : "Close"}
+                className={`${detailStyles.action} grid place-items-center rounded-lg border border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-white dark:hover:bg-zinc-700`}
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
 
             {/* Modal Body */}
             {selectedActiveTrade.is_locked ? (
-              <div className="p-8 text-center space-y-4">
+              <div className={`p-5 text-center space-y-4 sm:p-8 ${detailStyles.scroller}`}>
                 <div className="w-16 h-16 border-4 border-black bg-amber-400 mx-auto flex items-center justify-center shadow-[4px_4px_0px_#000]">
                   <Lock className="w-8 h-8 text-black" />
                 </div>
@@ -3048,7 +3062,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                 </div>
                 <Link
                   href="/pricing"
-                  className="inline-flex items-center gap-2 px-6 py-3 border-2 border-black bg-black text-[#FFE600] font-black text-sm uppercase shadow-[3px_3px_0px_#000]"
+                  className={`${detailStyles.action} inline-flex items-center justify-center gap-2 rounded-lg border border-black bg-black px-4 py-2 text-sm font-black text-[#FFE600]`}
                   prefetch={false}
                 >
                   <Crown className="w-4 h-4 text-[#FFE600]" />
@@ -3056,59 +3070,44 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                 </Link>
               </div>
             ) : (
-              <div className="p-4 sm:p-6 overflow-y-auto space-y-5">
-                {/* 4 KPI Grid */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
-                  <div className="p-3 border-2 border-black bg-zinc-50 dark:bg-zinc-900">
-                    <span className="text-[10px] text-zinc-500 font-black uppercase block">
-                      {selectedActiveTrade.is_pending_entry ? "التنفيذ المقترح" : "سعر الدخول"}
-                    </span>
-                    <span className="text-base font-black font-mono mt-0.5 block">
-                      {selectedActiveTrade.is_pending_entry
-                        ? "افتتاح الغد"
-                        : `${selectedActiveTrade.entry_price != null ? safeNum(selectedActiveTrade.entry_price).toFixed(2) : "—"} ${currencyLabel}`}
-                    </span>
-                  </div>
-
-                  <div className="p-3 border-2 border-black bg-zinc-50 dark:bg-zinc-900">
-                    <span className="text-[10px] text-zinc-500 font-black uppercase block">
-                      {selectedActiveTrade.exit_date ? "سعر الخروج" : selectedActiveTrade.is_pending_entry ? "إغلاق اليوم (مرجعي)" : "السعر الحالي"}
-                    </span>
-                    <span className="text-base font-black font-mono mt-0.5 block">
+              <div className={`space-y-4 p-3 sm:p-6 ${detailStyles.scroller}`}>
+                <RecommendationDetailLevels
+                  isAr={isAr}
+                  dark={theme === "dark"}
+                  currencyLabel={currencyLabel}
+                  levels={[
+                    { kind: "entry", label: isAr ? "سعر الدخول" : "Entry", value: selectedActiveTrade.is_pending_entry ? null : positiveStoredDetailPrice(selectedActiveTrade.entry_price)?.toFixed(2) ?? null },
+                    { kind: "target", label: isAr ? "الهدف المسجل" : "Recorded target", value: positiveStoredDetailPrice(selectedActiveTrade.take_profit)?.toFixed(2) ?? null },
+                    { kind: "stop", label: selectedActiveTrade.is_pending_entry ? (isAr ? "الوقف المبدئي" : "Initial stop") : (isAr ? "الوقف المسجل" : "Recorded stop"), value: (positiveStoredDetailPrice(selectedActiveTrade.trailing_stop) ?? positiveStoredDetailPrice(selectedActiveTrade.stop_loss))?.toFixed(2) ?? null },
+                  ]}
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="min-w-0 rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+                    <div className="text-xs font-bold text-zinc-600 dark:text-zinc-300">
                       {selectedActiveTrade.exit_date
-                        ? `${selectedActiveTrade.exit_price != null ? safeNum(selectedActiveTrade.exit_price).toFixed(2) : "—"} ${currencyLabel}`
-                        : selectedActiveTrade.is_pending_entry
-                        ? `${selectedActiveTrade.reference_close != null ? safeNum(selectedActiveTrade.reference_close).toFixed(2) : safeNum(selectedActiveTrade.current_price).toFixed(2)} ${currencyLabel}`
-                        : `${selectedActiveTrade.current_price != null ? safeNum(selectedActiveTrade.current_price).toFixed(2) : "—"} ${currencyLabel}`}
-                    </span>
+                        ? (isAr ? "الخروج المسجل" : "Recorded exit")
+                        : selectedActiveTrade.is_pending_entry ? (isAr ? "الإغلاق المرجعي" : "Reference close") : (isAr ? "آخر سعر مسجل" : "Last recorded price")}
+                    </div>
+                    {(() => {
+                      const value = selectedActiveTrade.exit_date
+                        ? positiveStoredDetailPrice(selectedActiveTrade.exit_price)
+                        : selectedActiveTrade.is_pending_entry ? positiveStoredDetailPrice(selectedActiveTrade.reference_close) ?? positiveStoredDetailPrice(selectedActiveTrade.current_price) : positiveStoredDetailPrice(selectedActiveTrade.current_price);
+                      return <p className="break-words text-base font-black"><bdi>{value?.toFixed(2) ?? "—"}</bdi>{value !== null && <span className="ms-1 text-xs">{currencyLabel}</span>}</p>;
+                    })()}
                   </div>
-
-                  <div className="p-3 border-2 border-black bg-amber-50 dark:bg-amber-950/30">
-                    <span className="text-[10px] text-amber-700 dark:text-amber-400 font-black uppercase block">
-                      {selectedActiveTrade.is_pending_entry ? (isAr ? "الوقف المبدئي حسب الماسح" : "Scanner-specific initial stop") : (isAr ? "الوقف المتحرك (" + trailLabel + ")" : "Trailing stop (" + trailLabel + ")")}
-                    </span>
-                    <span className="text-base font-black font-mono text-amber-600 dark:text-amber-400 mt-0.5 block">
-                      {selectedActiveTrade.trailing_stop != null ? safeNum(selectedActiveTrade.trailing_stop).toFixed(2) : "—"} {currencyLabel}
-                    </span>
-                  </div>
-
-                  <div className={`p-3 border-2 border-black ${selectedActiveTrade.is_pending_entry ? "bg-amber-100 dark:bg-amber-950/40" : (safeNum(selectedActiveTrade.return_pct) >= 0 ? "bg-emerald-100 dark:bg-emerald-950/40" : "bg-rose-100 dark:bg-rose-950/40")}`}>
-                    <span className="text-[10px] text-zinc-600 font-black uppercase block">
-                      {selectedActiveTrade.exit_date ? "العائد النهائي" : selectedActiveTrade.is_pending_entry ? "حالة الإشارة" : "العائد الحالي"}
-                    </span>
-                    <span
-                      dir="ltr"
-                      className={`text-base font-black font-mono mt-0.5 block ${selectedActiveTrade.is_pending_entry ? "text-amber-900 dark:text-amber-200" : (safeNum(selectedActiveTrade.return_pct) >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300")}`}
-                    >
+                  <div className="min-w-0 rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+                    <div className="text-xs font-bold text-zinc-600 dark:text-zinc-300">
                       {selectedActiveTrade.is_pending_entry
-                        ? "0.0% (انتظار الافتتاح)"
-                        : formatShortSwingReturn(selectedActiveTrade.return_pct, 2)}
-                    </span>
+                        ? (isAr ? "حالة الإشارة" : "Signal status")
+                        : (isAr ? "العائد المسجل" : "Recorded return")}
+                    </div>
+                    <p className="break-words text-sm font-black">
+                      {selectedActiveTrade.is_pending_entry
+                        ? (isAr ? "لم يُسجل الدخول بعد" : "Entry not recorded yet")
+                        : <bdi>{formatShortSwingReturn(selectedActiveTrade.return_pct, 2)}</bdi>}
+                    </p>
                   </div>
                 </div>
-
-                <ShortSwingTradeChart key={`${selectedActiveTrade.symbol}-${selectedActiveTrade.entry_date}-${selectedActiveTrade.exit_date || "open"}`} trade={selectedActiveTrade} isAr={isAr} theme={theme === "dark" ? "dark" : "light"} computedAt={data?.computed_at} />
-
                 {/* Signal Breakdown Section */}
                 {!selectedActiveTrade.exit_date && <div className="space-y-3">
                   {/* Card 1: Entry Signal Rationale */}
@@ -3116,17 +3115,22 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                     <div className="flex items-center gap-2">
                       <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                       <h4 className="text-xs font-black uppercase text-emerald-900 dark:text-emerald-200">
-                        {selectedActiveTrade.is_pending_entry ? "إشارة الدخول الاستباقية لجلسة الغد" : "إشارة وتوقيت الدخول (Momentum Entry Setup)"}
+                        {selectedActiveTrade.is_pending_entry ? (isAr ? "إشارة دخول مشروطة" : "Conditional entry setup") : (isAr ? "إشارة وتوقيت الدخول" : "Entry signal & timing")}
                       </h4>
                     </div>
                     <p className="text-xs font-bold text-zinc-800 dark:text-zinc-200 leading-relaxed">
                       {selectedActiveTrade.is_pending_entry ? (
                         <span>
-                          تم رصد إعداد دخول معلّق وفق شروط السوق. المرجع <strong>{safeNum(selectedActiveTrade.reference_close || selectedActiveTrade.current_price).toFixed(2)} {currencyLabel}</strong>؛ الدخول مشروط ببيانات الجلسة وقاعدة الفجوة (حتى +2%)، وليس أمرًا منفذًا.
+                          {isAr ? "سعر الإغلاق المرجعي:" : "Reference close:"}{" "}
+                          <strong><bdi>{(positiveStoredDetailPrice(selectedActiveTrade.reference_close) ?? positiveStoredDetailPrice(selectedActiveTrade.current_price))?.toFixed(2) ?? "—"}</bdi> {currencyLabel}</strong>.{" "}
+                          {isAr ? "الدخول مشروط ببيانات الجلسة وقاعدة الفجوة (حتى +2%)، وليس أمرًا منفذًا." : "Entry depends on session data and the gap rule (up to +2%); it is not an execution."}
                         </span>
                       ) : (
                         <span>
-                          دخل السهم بتاريخ <strong>{selectedActiveTrade.entry_date}</strong> بسعر <strong>{selectedActiveTrade.entry_price != null ? safeNum(selectedActiveTrade.entry_price).toFixed(2) : "—"} {currencyLabel}</strong> بناءً على إعداد النظام الخاص بالسوق. هذا سجل مرجعي؛ لا يثبت أن العميل نُفّذ له شراء بهذا السعر.
+                          {isAr ? "مرجع دخول الإشارة:" : "Signal entry reference:"}{" "}
+                          <strong><bdi>{positiveStoredDetailPrice(selectedActiveTrade.entry_price)?.toFixed(2) ?? "—"}</bdi> {currencyLabel}</strong>{" "}
+                          <bdi>{selectedActiveTrade.entry_date}</bdi>.{" "}
+                          {isAr ? "هذا السجل لا يثبت أن العميل نُفّذ له شراء بهذا السعر." : "This does not prove a customer fill at this price."}
                         </span>
                       )}
                     </p>
@@ -3178,22 +3182,24 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
                     </p>
                   </div>
                 </div>}
+                <ShortSwingTradeChart key={`${selectedActiveTrade.symbol}-${selectedActiveTrade.entry_date}-${selectedActiveTrade.exit_date || "open"}`} trade={selectedActiveTrade} isAr={isAr} theme={theme === "dark" ? "dark" : "light"} computedAt={data?.computed_at} />
+
                 {/* Footer Buttons */}
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-3 border-t-2 border-black dark:border-white">
                   <Link
                     href={`/chart?symbol=${encodeURIComponent(selectedActiveTrade.symbol)}`}
-                    className="h-10 px-5 border-2 border-black bg-black text-[#FFE600] font-black text-xs uppercase flex items-center justify-center gap-2 shadow-[2px_2px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all"
+                    className={`${detailStyles.action} rounded-lg border border-black bg-black px-4 py-2 text-center text-xs font-black text-[#FFE600] flex items-center justify-center gap-2`}
                     prefetch={false}
                   >
                     <BarChart2 className="w-4 h-4" />
-                    <span>عرض الرسم البياني الحي للسهم (Chart)</span>
+                    <span>{isAr ? "عرض الرسم البياني" : "View chart"}</span>
                   </Link>
 
                   <button
                     onClick={() => setSelectedActiveTrade(null)}
-                    className="h-10 px-5 border-2 border-black bg-white hover:bg-zinc-100 text-black font-black text-xs uppercase shadow-[2px_2px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all"
+                    className={`${detailStyles.action} rounded-lg border border-zinc-300 bg-white px-4 py-2 text-center text-xs font-black text-zinc-900 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-white`}
                   >
-                    إغلاق النافذة
+                    {isAr ? "إغلاق النافذة" : "Close details"}
                   </button>
                 </div>
               </div>

@@ -20,6 +20,7 @@ import LiveBotTab from "./components/LiveBotTab";
 import ScheduleTab from "./components/ScheduleTab";
 import HistoricalSimilarityTab from "./components/HistoricalSimilarityTab";
 import DailyJobsTab from "./components/DailyJobsTab";
+import ManualMediumWatchStage from "./components/ManualMediumWatchStage";
 import UsersTab from "./components/UsersTab";
 import AIChatbotTab from "./components/AIChatbotTab";
 import BillingTab from "./components/BillingTab";
@@ -608,7 +609,10 @@ export default function AdminPage() {
                 ) : activeMainTab === "bot" ? (
                     <LiveBotTab />
                 ) : activeMainTab === "jobs" ? (
-                    <DailyJobsTab />
+                    <>
+                        <ManualMediumWatchStage />
+                        <DailyJobsTab />
+                    </>
                 ) : activeMainTab === "schedule" ? (
                     <ScheduleTab />
                 ) : activeMainTab === "alerts" ? (

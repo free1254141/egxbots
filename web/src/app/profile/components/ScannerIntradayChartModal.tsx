@@ -2,18 +2,15 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import RecommendationDetailLevels, { positiveStoredDetailPrice } from "@/components/RecommendationDetailLevels";
+import detailStyles from "@/components/RecommendationDetail.module.css";
 import {
   X,
-  TrendingUp,
-  Clock,
-  Target,
-  Zap,
-  Activity,
   Calendar as CalendarIcon,
   Loader2,
-  Sparkles,
   Info
 } from "lucide-react";
+import { SCANNER_PROFILES, type ScannerType } from "@/lib/scannerTradePlan";
 import { createChart, ColorType, IChartApi, ISeriesApi, CrosshairMode } from "lightweight-charts";
 
 interface ScannerIntradayChartModalProps {
@@ -24,6 +21,11 @@ interface ScannerIntradayChartModalProps {
   toDate?: string;
   signalTime?: string;
   signalPrice?: number;
+  targetPrice?: number;
+  stopPrice?: number;
+  stockName?: string;
+  outcomeLabel?: string | null;
+  currencyLabel?: string;
   exitTime?: string;
   exitPrice?: number;
   status?: string;
@@ -102,6 +104,11 @@ export default function ScannerIntradayChartModal({
   toDate,
   signalTime = "10:15",
   signalPrice,
+  targetPrice,
+  stopPrice,
+  stockName,
+  outcomeLabel,
+  currencyLabel,
   exitTime,
   exitPrice,
   status,
@@ -109,6 +116,7 @@ export default function ScannerIntradayChartModal({
   isAr = true,
   onGainLoaded,
 }: ScannerIntradayChartModalProps) {
+  const unit = currencyLabel ?? (isAr ? "ج.م" : "EGP");
   const [data, setData] = useState<IntradaySessionPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,13 +130,13 @@ export default function ScannerIntradayChartModal({
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
-    if (isOpen) {
-      window.addEventListener("keydown", handleEsc);
-      document.body.style.overflow = "hidden";
-    }
+    if (!isOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    window.addEventListener("keydown", handleEsc);
+    document.body.style.overflow = "hidden";
     return () => {
       window.removeEventListener("keydown", handleEsc);
-      document.body.style.overflow = "unset";
+      document.body.style.overflow = previousOverflow;
     };
   }, [isOpen, onClose]);
 
@@ -164,6 +172,7 @@ export default function ScannerIntradayChartModal({
         });
       }
     } else {
+      setData(null);
       setLoading(true);
       setError(null);
     }
@@ -342,8 +351,8 @@ export default function ScannerIntradayChartModal({
         color: "#FFE600",
         shape: "arrowUp",
         text: isAr
-          ? `📍 إشارة دخول (${signalCandle.origTime}) • ${data.signal.price || signalCandle.close} ج.م`
-          : `📍 Signal Entry (${signalCandle.origTime}) • ${data.signal.price || signalCandle.close} EGP`,
+          ? `📍 إشارة دخول (${signalCandle.origTime}) • ${data.signal.price || signalCandle.close} ${unit}`
+          : `📍 Signal Entry (${signalCandle.origTime}) • ${data.signal.price || signalCandle.close} ${unit}`,
       });
     }
 
@@ -362,16 +371,17 @@ export default function ScannerIntradayChartModal({
         shape: "arrowDown",
         text: isAr
           ? (isPositiveGain
-              ? `🎯 أعلى قمة بعد الإشارة (${peakCandle.origTime}) • ${data.session_high} ج.م (+${data.signal.max_gain_pct}%)`
-              : `🔻 أعلى مستوى بعد الإشارة (${peakCandle.origTime}) • ${data.session_high} ج.م (0.0%)`)
+              ? `🎯 أعلى قمة بعد الإشارة (${peakCandle.origTime}) • ${data.session_high} ${unit} (+${data.signal.max_gain_pct}%)`
+              : `🔻 أعلى مستوى بعد الإشارة (${peakCandle.origTime}) • ${data.session_high} ${unit} (0.0%)`)
           : (isPositiveGain
-              ? `🎯 Peak After Signal (${peakCandle.origTime}) • ${data.session_high} EGP (+${data.signal.max_gain_pct}%)`
-              : `🔻 Highest After Signal (${peakCandle.origTime}) • ${data.session_high} EGP (0.0%)`),
+              ? `🎯 Peak After Signal (${peakCandle.origTime}) • ${data.session_high} ${unit} (+${data.signal.max_gain_pct}%)`
+              : `🔻 Highest After Signal (${peakCandle.origTime}) • ${data.session_high} ${unit} (0.0%)`),
       });
     }
 
     // 3. Exit Marker (if closed or stopped out)
-    if (exitPrice || status === "target_hit" || status === "stopped_out") {
+    const recordedExit = positiveStoredDetailPrice(exitPrice);
+    if (!outcomeLabel && recordedExit !== null) {
       let exitIdx = -1;
       if (toDate && exitTime) {
         exitIdx = formattedData.findIndex((c) => c.origDatetime >= `${toDate} ${exitTime}`);
@@ -385,15 +395,15 @@ export default function ScannerIntradayChartModal({
         }
       }
       const exitCandle = exitIdx !== -1 ? formattedData[exitIdx] : formattedData[formattedData.length - 1];
-      const isWin = status === "target_hit" || (exitPrice && signalPrice && exitPrice > signalPrice);
+      const isWin = status === "target_hit" || (signalPrice && recordedExit > signalPrice);
       markers.push({
         time: exitCandle.time,
         position: isWin ? "aboveBar" : "belowBar",
         color: isWin ? "#10b981" : "#ef4444",
         shape: isWin ? "arrowDown" : "arrowUp",
         text: isAr
-          ? (isWin ? `🏁 خروج / جني أرباح • ${exitPrice || exitCandle.close} ج.م` : `🛑 كسر الوقف / خروج • ${exitPrice || exitCandle.close} ج.م`)
-          : (isWin ? `🏁 Exit / Target • ${exitPrice || exitCandle.close} EGP` : `🛑 Stop Loss Hit • ${exitPrice || exitCandle.close} EGP`),
+          ? (isWin ? `🏁 خروج / جني أرباح • ${recordedExit} ${unit}` : `🛑 كسر الوقف / خروج • ${recordedExit} ${unit}`)
+          : (isWin ? `🏁 Exit / Target • ${recordedExit} ${unit}` : `🛑 Stop Loss Hit • ${recordedExit} ${unit}`),
       });
     }
 
@@ -419,240 +429,118 @@ export default function ScannerIntradayChartModal({
         chartInstanceRef.current = null;
       }
     };
-  }, [data, isAr, signalTime, toDate, status, exitPrice]);
+  }, [data, isAr, signalTime, toDate, status, exitPrice, exitTime, signalPrice, outcomeLabel, unit]);
 
   if (!isOpen) return null;
 
+  const profile = SCANNER_PROFILES[scannerType as ScannerType];
+  const profileTitle = profile ? (isAr ? profile.titleAr : profile.titleEn) : (isAr ? "رصد فني" : "Technical scan");
+  const isStoppedOut = status === "stopped_out";
+  const isTargetHit = status === "target_hit";
+  const isClosed = isStoppedOut || isTargetHit || status === "expired" || status === "breakeven";
+  const statusLabel = outcomeLabel || (isStoppedOut
+    ? (isAr ? "وقف الخسارة" : "Stop hit")
+    : isTargetHit ? (isAr ? "تحقق الهدف" : "Target hit")
+    : isClosed ? (isAr ? "إشارة مغلقة" : "Closed signal")
+    : status === "active" ? (isAr ? "قيد المتابعة" : "Tracking") : null);
+  const storedSignal = positiveStoredDetailPrice(signalPrice);
+  const storedExit = outcomeLabel ? null : positiveStoredDetailPrice(exitPrice);
+  const priceChange = storedSignal !== null && storedExit !== null
+    ? (storedExit / storedSignal - 1) * 100 : null;
+  const formatPrice = (value: unknown) => {
+    const price = positiveStoredDetailPrice(value);
+    return price === null ? null : price.toFixed(price < 2 ? 3 : 2);
+  };
+
   return createPortal(
-    <div
-      className="fixed inset-0 z-[11000] flex items-center justify-center p-3 sm:p-6"
-      dir={isAr ? "rtl" : "ltr"}
-    >
-      {/* Backdrop */}
-      <div
-        className="fixed inset-0 bg-black/85 backdrop-blur-md transition-opacity"
-        onClick={onClose}
-      />
-
-      {/* Modal Container */}
-      <div className="relative w-full max-w-4xl bg-zinc-950 border-4 border-black dark:border-white shadow-[8px_8px_0px_rgba(0,0,0,1)] dark:shadow-[8px_8px_0px_rgba(255,255,255,1)] flex flex-col max-h-[92vh] z-10 animate-in zoom-in-95 duration-150 overflow-hidden text-white">
-        {/* Modal Header */}
-        <div className="p-2.5 sm:p-5 border-b-2 sm:border-b-4 border-black dark:border-white bg-[#FFE600] text-black flex items-center justify-between gap-2 sm:gap-4">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-            <div className="hidden sm:flex h-10 w-10 border-2 border-black bg-black text-[#FFE600] items-center justify-center font-black shadow-[2px_2px_0px_rgba(0,0,0,1)] shrink-0">
-              <TrendingUp className="w-5 h-5" />
+    <div className={`fixed inset-0 z-[11000] grid place-items-center bg-black/80 ${detailStyles.overlay}`} dir={isAr ? "rtl" : "ltr"} onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label={isAr ? `تفاصيل الإشارة اللحظية: ${symbol}` : `Intraday signal details: ${symbol}`} className={`relative flex w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-zinc-700 bg-zinc-950 text-white shadow-2xl ${detailStyles.panel}`} onClick={event => event.stopPropagation()}>
+        <header className="flex shrink-0 items-start justify-between gap-2.5 border-b border-zinc-800 bg-zinc-900 px-3 py-2.5 sm:px-5 sm:py-4">
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] font-bold text-zinc-400">{isAr ? "تفاصيل الإشارة اللحظية" : "Intraday signal details"}</p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h3 className="min-w-0 break-words text-lg font-black leading-tight text-white sm:text-2xl"><bdi>{symbol}</bdi></h3>
+              {statusLabel && <span className="rounded-md border border-amber-800 bg-amber-950 px-2 py-0.5 text-xs font-bold text-amber-200">{statusLabel}</span>}
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-                <span className="font-mono text-sm sm:text-xl font-black bg-black text-[#FFE600] px-2 py-0.5 border-2 border-black shadow-[2px_2px_0px_rgba(0,0,0,1)] shrink-0">
-                  {symbol}
-                </span>
-                <h3 className="text-xs sm:text-lg font-black uppercase tracking-tight truncate">
-                  <span className="sm:hidden">
-                    {data?.is_multiday ? (isAr ? "مسار الصفقة الكامل" : "Trade Journey") : (isAr ? "شارت 15 دقيقة • الجلسة" : "15M Candlestick")}
-                  </span>
-                  <span className="hidden sm:inline">
-                    {data?.is_multiday
-                      ? (isAr ? `شارت شمع 15 دقيقة • مسار الصفقة الكامل (${data.date} إلى ${data.to_date})` : `15M Candlestick • Full Trade Path (${data.date} to ${data.to_date})`)
-                      : (isAr ? `شارت شمع 15 دقيقة • جلسة التداول الكاملة (${date})` : `15M Candlestick • Full Trading Session (${date})`)}
-                  </span>
-                </h3>
-              </div>
-              <p className="text-[10px] sm:text-xs font-mono font-bold text-black mt-0.5 sm:mt-1 flex items-center gap-1.5 sm:gap-2">
-                <CalendarIcon className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-                <span>{data?.is_multiday ? `${data.date} ➔ ${data.to_date}` : date}</span>
-                <span>•</span>
-                <span dir="ltr" className="inline-block font-mono">
-                  {data?.is_multiday ? (isAr ? "متابعة متواصلة من الدخول" : "Live Trajectory") : "10:00 AM - 02:30 PM (EGX Session)"}
-                </span>
-              </p>
-            </div>
+            {stockName && <p className="break-words text-sm leading-snug text-zinc-200">{stockName}</p>}
+            <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-zinc-300">
+              <CalendarIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <bdi>{data?.is_multiday && data.to_date ? `${data.date} – ${data.to_date}` : date}</bdi>
+              <span aria-hidden="true">·</span>
+              <span>{isAr ? "شموع 15 دقيقة" : "15-minute candles"}</span>
+            </p>
           </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 w-8 sm:h-10 sm:w-10 border-2 border-black bg-black hover:bg-rose-600 text-white flex items-center justify-center shadow-[2px_2px_0px_rgba(0,0,0,1)] font-black transition-all active:translate-x-0.5 active:translate-y-0.5 shrink-0"
-            title={isAr ? "إغلاق (Esc)" : "Close"}
-          >
-            <X className="w-4 h-4 sm:w-5 sm:h-5" />
+          <button type="button" onClick={onClose} aria-label={isAr ? "إغلاق" : "Close"} className={`${detailStyles.action} grid place-items-center rounded-lg border border-zinc-700 bg-zinc-800 text-white hover:bg-zinc-700`}>
+            <X className="h-5 w-5" aria-hidden="true" />
           </button>
-        </div>
+        </header>
 
-        {/* Loading State */}
-        {loading && (
-          <div className="p-16 flex flex-col items-center justify-center gap-3 bg-zinc-900">
-            <Loader2 className="w-8 h-8 animate-spin text-[#FFE600]" />
-            <span className="font-mono font-bold text-xs text-zinc-400">
-              {isAr ? "جاري جلب شموع الـ 15 دقيقة للجلسة وحساب القمم..." : "Loading 15m session candles & peak metrics..."}
-            </span>
-          </div>
-        )}
+        <div className={`space-y-3 p-3 sm:space-y-4 sm:p-5 ${detailStyles.scroller}`}>
+          <RecommendationDetailLevels
+            isAr={isAr}
+            dark
+            currencyLabel={unit}
+            levels={[
+              { kind: "entry", label: isAr ? "سعر الإشارة" : "Signal price", value: formatPrice(storedSignal) },
+              { kind: "target", label: isAr ? "الهدف الأول" : "Target 1", value: formatPrice(targetPrice) },
+              { kind: "stop", label: isAr ? "وقف الخسارة" : "Stop loss", value: formatPrice(stopPrice) },
+            ]}
+          />
 
-        {/* Error State */}
-        {error && !loading && (
-          <div className="p-10 text-center bg-zinc-900 font-bold text-xs text-rose-400">
-            {error}
-          </div>
-        )}
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-3">
+            <h4 className="flex items-center gap-1.5 text-sm font-black text-white"><Info className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />{isAr ? "سبب الرصد" : "Scanner reason"}</h4>
+            <p className="mt-1 break-words text-sm text-zinc-300">{profileTitle}</p>
+            {outcomeLabel && <p className="mt-1 text-xs text-amber-200">{outcomeLabel} · {isAr ? "لا يوجد تنفيذ مؤكد." : "No confirmed execution."}</p>}
+          </section>
 
-        {/* Content Body */}
-        {!loading && data && (() => {
-          const isStoppedOut = status === "stopped_out";
-          const isTargetHit = status === "target_hit";
-          const isClosed = isStoppedOut || isTargetHit || status === "expired";
-          const entryP = signalPrice || data.signal.price || 1;
-          const finalExitP = exitPrice || data.session_close;
-          const realizedReturn = exitPrice
-            ? Number((((exitPrice - entryP) / entryP) * 100).toFixed(2))
-            : Number((((data.session_close - entryP) / entryP) * 100).toFixed(2));
-          const isRealizedWin = realizedReturn > 0;
+          {((loading || !data) && !error) && (
+            <div role="status" className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900 p-3 text-sm text-zinc-300">
+              <Loader2 className="h-5 w-5 shrink-0 animate-spin text-amber-300" aria-hidden="true" />
+              {isAr ? "جار تحميل شموع الجلسة..." : "Loading session candles…"}
+            </div>
+          )}
+          {error && !loading && <p role="alert" className="rounded-lg border border-rose-800 bg-rose-950/40 p-3 text-sm text-rose-200">{error}</p>}
 
-          return (
-            <div className="p-3 sm:p-6 space-y-3 sm:space-y-4 overflow-y-auto flex-1">
-              {/* Session Performance KPI Chips Bar */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2.5 font-mono text-xs font-bold">
-                {/* Open */}
-                <div className="p-2 sm:p-2.5 bg-zinc-900 border-2 border-zinc-700">
-                  <span className="text-[10px] text-zinc-400 block">{isAr ? "افتتاح الجلسة" : "Session Open"}</span>
-                  <span className="text-xs sm:text-sm font-black text-white">{data.session_open} ج.م</span>
-                </div>
-
-                {/* Signal Trigger */}
-                <div className="p-2 sm:p-2.5 bg-amber-950/40 border-2 border-amber-500 text-amber-300">
-                  <span className="text-[10px] text-amber-400 block flex items-center gap-1 truncate">
-                    <Clock className="w-3 h-3 shrink-0" />
-                    {isAr ? `الإشارة (${data.signal.time})` : `Signal (${data.signal.time})`}
-                  </span>
-                  <span className="text-xs sm:text-sm font-black">{data.signal.price} ج.م</span>
-                </div>
-
-                {/* Peak High After Signal */}
-                <div className="p-2 sm:p-2.5 bg-zinc-900 border-2 border-zinc-700 text-zinc-300">
-                  <span className="text-[10px] text-zinc-400 block flex items-center gap-1 truncate">
-                    <Target className="w-3 h-3 shrink-0" />
-                    {isAr ? `أعلى قمة بعد الإشارة (${data.peak_time})` : `Peak (${data.peak_time})`}
-                  </span>
-                  <span className="text-xs sm:text-sm font-black text-white">{data.session_high} ج.م</span>
-                </div>
-
-                {/* Outcome Chip (Target Hit / Stopped Out / Active) */}
-                {isStoppedOut ? (
-                  <div className="p-2 sm:p-2.5 bg-rose-600 text-white border-2 border-black font-black">
-                    <span className="text-[10px] uppercase block truncate">{isAr ? "نتيجة الصفقة (وقف الخسارة)" : "Stop Loss Hit"}</span>
-                    <span className="text-sm sm:text-base font-black">{realizedReturn}%</span>
+          {!loading && !error && data && (
+            <>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {[
+                  { label: isAr ? "افتتاح الجلسة" : "Session open", value: formatPrice(data.session_open) },
+                  ...(storedSignal === null && formatPrice(data.signal.price) !== null ? [{ label: isAr ? "سعر مرجعي في الشارت" : "Chart reference price", value: formatPrice(data.signal.price) }] : []),
+                  { label: isAr ? "أعلى قمة بعد الإشارة" : "Peak after signal", value: formatPrice(data.session_high), time: data.peak_time },
+                  { label: isAr ? "آخر سعر في الشارت" : "Last chart price", value: formatPrice(data.session_close) },
+                  { label: isAr ? "الخروج المسجل" : "Recorded exit", value: formatPrice(storedExit) },
+                ].map(({ label, value, time }) => (
+                  <div key={label} className="min-w-0 rounded-lg border border-zinc-800 bg-zinc-900 p-2.5">
+                    <p className="break-words text-xs font-bold text-zinc-300">{label}{time && <small className="ms-1"><bdi>{time}</bdi></small>}</p>
+                    <p className="break-words text-sm font-black"><bdi>{value ?? "—"}</bdi>{value !== null && <span className="ms-1 text-xs text-zinc-300">{unit}</span>}</p>
                   </div>
-                ) : isTargetHit ? (
-                  <div className="p-2 sm:p-2.5 bg-emerald-500 text-black border-2 border-black font-black">
-                    <span className="text-[10px] uppercase block truncate">{isAr ? "نتيجة الصفقة (تحقق الهدف)" : "Target Hit"}</span>
-                    <span className="text-sm sm:text-base font-black">+{realizedReturn}%</span>
-                  </div>
-                ) : (
-                  <div className="p-2 sm:p-2.5 bg-amber-400 text-black border-2 border-black font-black">
-                    <span className="text-[10px] uppercase block truncate">{isAr ? "أقصى صعود لحظي (نشطة)" : "Max Peak Gain"}</span>
-                    <span className="text-sm sm:text-base font-black">+{data.signal.max_gain_pct}%</span>
-                  </div>
+                ))}
+              </div>
+
+              <div className="overflow-hidden rounded-xl border border-zinc-800 bg-[#09090b] p-1.5 sm:p-2">
+                <div ref={chartContainerRef} className="h-[280px] w-full sm:h-[360px]" />
+              </div>
+
+              <p className="rounded-xl border border-zinc-800 bg-zinc-900 p-3 text-sm leading-relaxed text-zinc-300">
+                {isAr ? "وقت الإشارة:" : "Signal time:"} <bdi className="font-black text-white">{data.signal.time || "—"}</bdi>.
+                {" "}{isAr ? "الحركة القصوى في الشارت:" : "Peak chart move:"}{" "}
+                <bdi className="font-black text-white">{Number.isFinite(data.signal.max_gain_pct) ? `${data.signal.max_gain_pct}%` : "—"}</bdi>.
+                {priceChange !== null && (
+                  <>{" "}{isAr ? "فرق السعر المسجل قبل التكاليف:" : "Recorded price change before costs:"} <bdi className="font-black text-white">{`${priceChange > 0 ? "+" : ""}${priceChange.toFixed(2)}%`}</bdi>.</>
                 )}
-
-                {/* Close / Exit Price */}
-                <div className="p-2 sm:p-2.5 bg-zinc-900 border-2 border-zinc-700 col-span-2 sm:col-span-1">
-                  <span className="text-[10px] text-zinc-400 block">
-                    {isClosed ? (isAr ? "سعر الخروج" : "Exit Price") : (isAr ? "آخر سعر لحظي" : "Current Price")}
-                  </span>
-                  <span className="text-xs sm:text-sm font-black text-white">{finalExitP} ج.م</span>
-                </div>
-              </div>
-
-              {/* Candlestick Chart Canvas */}
-              <div className="border-2 sm:border-4 border-black dark:border-white p-1.5 sm:p-2 bg-[#09090b] shadow-[2px_2px_0px_rgba(0,0,0,1)] sm:shadow-[4px_4px_0px_rgba(0,0,0,1)]">
-                <div ref={chartContainerRef} className="w-full h-[280px] sm:h-[360px]" />
-              </div>
-
-              {/* Narrative Timeline Explanation */}
-              <div className="p-3.5 bg-zinc-900 border-2 border-zinc-700 flex items-start gap-2.5 text-xs font-bold text-zinc-300 leading-relaxed">
-                <Info className="w-4 h-4 text-[#FFE600] shrink-0 mt-0.5" />
-                <p>
-                  {isAr ? (
-                    isStoppedOut ? (
-                      <>
-                        <strong className="text-rose-400">إغلاق الصفقة (وقف الخسارة):</strong> رصد الإسكانر السهم في تمام الساعة{" "}
-                        <span className="text-[#FFE600] font-mono font-black">{data.signal.time}</span> بسعر{" "}
-                        <span className="text-white font-mono font-black">{data.signal.price} ج.م</span>.
-                        {data.signal.max_gain_pct > 0 && (
-                          <> سجل السهم قمة مؤقتة عند <span className="text-zinc-300 font-mono font-black">{data.session_high} ج.م</span> (+{data.signal.max_gain_pct}%)، ثم تراجع </>
-                        )}
-                        وكسر مستوى وقف الخسارة المحدد عند{" "}
-                        <span className="text-rose-400 font-mono font-black">{exitPrice ? `${exitPrice} ج.م` : "نقطة الوقف"}</span> بنتيجة محققة{" "}
-                        <span className="text-rose-400 font-mono font-black">{realizedReturn}%</span>. تم تفعيل الخروج الإجباري الصارم لحماية رأس المال ومنع الانزلاق مع الهبوط المتتالي.
-                      </>
-                    ) : isTargetHit ? (
-                      <>
-                        <strong className="text-emerald-400">نجاح الصفقة (تحقيق الهدف):</strong> رصد الإسكانر السهم في تمام الساعة{" "}
-                        <span className="text-[#FFE600] font-mono font-black">{data.signal.time}</span> بسعر{" "}
-                        <span className="text-white font-mono font-black">{data.signal.price} ج.م</span>. وواصل السهم صعوده بنجاح حتى حقق الهدف الأول عند سعر{" "}
-                        <span className="text-emerald-400 font-mono font-black">{exitPrice || data.session_high} ج.م</span> محققاً عائداً صافياً بلغ{" "}
-                        <span className="text-emerald-400 font-mono font-black">+{realizedReturn}%</span>.
-                      </>
-                    ) : (data.signal.max_gain_pct || 0) > 0 ? (
-                      <>
-                        <strong className="text-[#FFE600]">قراءة مسار الإشارة (صفقة نشطة):</strong> رصد الإسكانر السهم في تمام الساعة{" "}
-                        <span className="text-[#FFE600] font-mono font-black">{data.signal.time}</span> عند سعر{" "}
-                        <span className="text-white font-mono font-black">{data.signal.price} ج.م</span>. وواصل السهم صعوده
-                        بعد الإشارة حتى سجل أعلى قمة حتى الآن في تمام الساعة{" "}
-                        <span className="text-emerald-400 font-mono font-black">{data.peak_time}</span> بسعر{" "}
-                        <span className="text-emerald-400 font-mono font-black">{data.session_high} ج.م</span> (+{data.signal.max_gain_pct}%)، والصفقة مستمرة قيد المتابعة الحية.
-                      </>
-                    ) : (
-                      <>
-                        <strong className="text-white">قراءة مسار الإشارة:</strong> رصد الإسكانر السهم في تمام الساعة{" "}
-                        <span className="text-[#FFE600] font-mono font-black">{data.signal.time}</span> عند سعر{" "}
-                        <span className="text-white font-mono font-black">{data.signal.price} ج.م</span>. لم يسجل السهم قمة
-                        صاعدة إضافية بعد التنبيه وتراجع/استقر دون سعر الدخول ملتزماً بحدود إدارة المخاطر ووقف الخسارة.
-                      </>
-                    )
-                  ) : (
-                    isStoppedOut ? (
-                      <>
-                        <strong className="text-rose-400">Trade Closed (Stop Loss):</strong> Entered at{" "}
-                        <span className="text-[#FFE600] font-mono font-black">{data.signal.time}</span> @{" "}
-                        <span className="text-white font-mono font-black">{data.signal.price} EGP</span>. Broke stop loss at{" "}
-                        <span className="text-rose-400 font-mono font-black">{exitPrice || "SL"} EGP</span> ({realizedReturn}%). Exited under disciplined capital protection.
-                      </>
-                    ) : isTargetHit ? (
-                      <>
-                        <strong className="text-emerald-400">Trade Successful (Target Hit):</strong> Entered at{" "}
-                        <span className="text-[#FFE600] font-mono font-black">{data.signal.time}</span> @{" "}
-                        <span className="text-white font-mono font-black">{data.signal.price} EGP</span>. Target 1 achieved at{" "}
-                        <span className="text-emerald-400 font-mono font-black">{exitPrice || data.session_high} EGP</span> (+{realizedReturn}%).
-                      </>
-                    ) : (
-                      <>
-                        <strong className="text-[#FFE600]">Active Signal:</strong> Entered at{" "}
-                        <span className="text-[#FFE600] font-mono font-black">{data.signal.time}</span> @{" "}
-                        <span className="text-white font-mono font-black">{data.signal.price} EGP</span>. Peak reached:{" "}
-                        <span className="text-emerald-400 font-mono font-black">{data.session_high} EGP</span> (+{data.signal.max_gain_pct}%).
-                      </>
-                    )
-                  )}
-                </p>
-              </div>
-            </div>
-          );
-        })()}
-
-        {/* Modal Footer */}
-        <div className="p-4 border-t-4 border-black dark:border-white bg-zinc-900 flex items-center justify-between">
-          <span className="text-xs font-mono font-bold text-zinc-400">
-            {isAr ? "البيانات محفوظة ومؤرشفة سحابياً في Supabase (market_cache)" : "Intraday session data cached in Supabase (market_cache)"}
-          </span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-5 py-2 border-2 border-black bg-rose-500 hover:bg-rose-600 text-white font-black text-xs uppercase shadow-[2px_2px_0px_rgba(0,0,0,1)] active:translate-x-0.5 active:translate-y-0.5 transition-all"
-          >
-            {isAr ? "إغلاق الشارت" : "Close Chart"}
-          </button>
+                {" "}{isAr ? "تعرض هذه البيانات مسار الإشارة، ولا تثبت تنفيذ صفقة للعميل." : "This is signal history, not proof of customer execution."}
+              </p>
+            </>
+          )}
         </div>
+
+        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-zinc-800 bg-zinc-900 p-3 sm:px-5">
+          <span className="min-w-0 text-xs font-bold text-zinc-400">{data && !error ? (isAr ? "أرشيف شموع Supabase" : "Supabase candle archive") : ""}</span>
+          <button type="button" onClick={onClose} className={`${detailStyles.action} rounded-lg border border-zinc-700 bg-zinc-800 px-4 text-xs font-black text-white hover:bg-zinc-700`}>
+            {isAr ? "إغلاق الشارت" : "Close chart"}
+          </button>
+        </footer>
       </div>
     </div>,
     document.body
