@@ -136,12 +136,11 @@ def price_sync_coverage(step):
     import re
     step = step or {}
     coverage = step.get('coverage')
-    if isinstance(coverage, dict) and coverage.get('scope') == 'exchange':
-        try:
-            done, total = int(coverage['success']), int(coverage['total'])
-            return (done, total) if 0 <= done <= total and total > 0 else None
-        except (KeyError, TypeError, ValueError):
+    if coverage is not None:
+        if not isinstance(coverage, dict) or coverage.get('scope') != 'exchange':
             return None
+        done,total = coverage.get('success'),coverage.get('total')
+        return (done,total) if type(done) is int and type(total) is int and 0<=done<=total and total>0 else None
     match = re.search(r'(?:Synced|Recovered)\s+(\d+)\s*/\s*(\d+)', str(step.get('details') or ''))
     if match:
         done, total = int(match[1]), int(match[2])
@@ -158,7 +157,12 @@ def price_sync_usable(step, min_coverage=None):
     """
     step = step or {}
     if step.get('status') == 'success':
-        return True
+        # Preserve legacy confirmed status without structured metadata; new
+        # contradictory/malformed coverage must never authorize a dependent.
+        if step.get('coverage') is None:
+            return True
+        coverage = price_sync_coverage(step)
+        return bool(coverage and coverage[0] == coverage[1])
     if step.get('status') not in {'failed', 'partial'}:
         return False
     if min_coverage is None:

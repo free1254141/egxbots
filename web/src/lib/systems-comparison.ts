@@ -1,4 +1,4 @@
-export type ComparisonPeriod = "august" | "september" | "full_year";
+export type ComparisonPeriod = "august" | "september" | "full_year" | `year:${number}` | `month:${number}-${string}`;
 export type ComparisonSource = "medium" | "short" | "fast";
 export type SourceStatus = "loading" | "ready" | "error" | "empty" | "unavailable";
 
@@ -22,12 +22,53 @@ function numberValue(value: unknown): number | null {
   return Number.isFinite(number) ? number : null;
 }
 
+// A row's update time is not the session in which it closed. Keep historical
+// aliases for existing callers; new UI uses explicit year/month keys.
+function validSessionDate(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4}-\d{2}-\d{2})(?:$|[T ])/.exec(value);
+  if (!match) return null;
+  const stamp = Date.parse(`${match[1]}T00:00:00Z`);
+  return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 10) === match[1] ? match[1] : null;
+}
+export function comparisonCloseDate(row: Row, source: ComparisonSource): string | null {
+  const values = source === "medium"
+    ? [row.rich_details?.evaluation?.closed_on, row.rich_details?.evaluation?.exit_date, row.rich_details?.exit_date,
+      row.exit_date, row.closed_at, row.recorded_close_at]
+    : [row.exit_date, row.closed_at];
+  for (const value of values) {
+    if (value == null || value === "") continue;
+    // A present but malformed authoritative date is not evidence.
+    return validSessionDate(value);
+  }
+  return null;
+}
 function inPeriod(row: Row, source: ComparisonSource, period: ComparisonPeriod): boolean {
-  const date = String(source === "medium"
-    ? row.rich_details?.evaluation?.exit_date ?? row.rich_details?.exit_date ?? row.exit_date ?? row.closed_at ?? row.recorded_close_at ?? row.updated_at ?? ""
-    : row.exit_date ?? row.closed_at ?? "");
-  const prefix = period === "august" ? "2026-08" : period === "september" ? "2026-09" : "2026";
-  return date.startsWith(prefix + (period === "full_year" ? "-" : ""));
+  const date = comparisonCloseDate(row, source);
+  if (!date) return false;
+  const prefix = period === "august" ? "2026-08" : period === "september" ? "2026-09" : period === "full_year" ? "2026" : period.split(":")[1];
+  if (!prefix || !/^\d{4}(?:-(?:0[1-9]|1[0-2]))?$/.test(prefix)) return false;
+  return date.startsWith(prefix + "-");
+}
+
+export function comparisonPeriodOptions(
+  records: Record<ComparisonSource, Row[]>, currentYear: number,
+): { years: number[]; monthsByYear: Record<number, string[]> } {
+  const years = new Set([currentYear]);
+  const monthsByYear: Record<number, Set<string>> = {};
+  for (const source of ["medium", "short", "fast"] as const) {
+    for (const row of records[source]) {
+      if (!terminal(row, source)) continue;
+      const date = comparisonCloseDate(row, source);
+      if (!date) continue;
+      const year = Number(date.slice(0, 4));
+      // A future calendar year in stored data cannot create a valid period.
+      if (year > currentYear) continue;
+      years.add(year);
+      (monthsByYear[year] ??= new Set()).add(date.slice(0, 7));
+    }
+  }
+  return { years: [...years].sort((a, b) => b - a), monthsByYear: Object.fromEntries(Object.entries(monthsByYear).map(([year, months]) => [year, [...months].sort().reverse()])) };
 }
 
 function terminal(row: Row, source: ComparisonSource): boolean {
@@ -90,6 +131,12 @@ export function calculateComparisonMetric(
     summary: isAr ? "لا توجد سجلات في الفترة المحددة." : "No records in the selected period.",
   };
   const allEligible = rows.filter((row) => eligible(row, source));
+  const dated = rows.filter((row) => terminal(row, source) && inPeriod(row, source, period));
+  // An empty period differs from a period with records which lack evidence.
+  if (!dated.length && !rows.some(row => terminal(row, source) && !comparisonCloseDate(row, source))) return {
+    ...base, status: "empty", tradeCount: 0,
+    summary: isAr ? "لا توجد نتائج مغلقة مؤرخة في الفترة المحددة." : "No dated closed outcomes in the selected period.",
+  };
   const trades = allEligible.filter((row) => inPeriod(row, source, period));
   if (!trades.length) return {
     ...base, status: "unavailable", performanceBasis: "unverified",
@@ -123,9 +170,14 @@ export function calculateComparisonMetric(
     : "unverified";
   const winRate = wins.length / trades.length * 100;
   const totalReturn = values.reduce((sum, value) => sum + value, 0);
+  const profitFactor = lossValues.length > 0 ? gains / losses : null;
+  if (!Number.isFinite(totalReturn) || !Number.isFinite(gains) || !Number.isFinite(losses) || (profitFactor !== null && !Number.isFinite(profitFactor))) return {
+    ...base, status: "unavailable", performanceBasis: "unverified",
+    summary: isAr ? "تعذر تجميع العوائد في رقم محدود؛ راجع السجلات." : "Returns could not be aggregated into a finite metric; review the records.",
+  };
   return {
     status: "ready", tradeCount: trades.length, winRate, totalReturn,
-    profitFactor: lossValues.length > 0 ? gains / losses : null,
+    profitFactor,
     avgHolding, bestTrade: symbol ? `${symbol} +${values[bestIndex].toFixed(1)}%` : dash,
     performanceBasis,
     summary: isAr

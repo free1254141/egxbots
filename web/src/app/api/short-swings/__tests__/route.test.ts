@@ -93,7 +93,9 @@ describe("GET /api/short-swings Route", () => {
     expect(body.active_trades).toHaveLength(1);
     const active = body.active_trades[0];
     expect(active.is_locked).toBe(true);
-    expect(active.symbol).toBe("COMI");
+    expect(active.symbol).toBe("**");
+    expect(active.signal_id).toBeNull();
+    expect(JSON.stringify(active)).not.toContain("COMI");
     expect(active.entry_price).toBeNull();
     expect(active.current_price).toBeNull();
     expect(active.reference_close).toBeNull();

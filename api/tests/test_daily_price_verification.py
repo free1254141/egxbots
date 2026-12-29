@@ -10,7 +10,7 @@ START = datetime(2026, 10, 14, 14, tzinfo=timezone.utc)
 
 
 def bar(symbol='A', **changes):
-    return dict(symbol=symbol, date=SESSION, open=10, high=12, low=9,
+    return dict(symbol=symbol, exchange='EGX', date=SESSION, open=10, high=12, low=9,
                 close=11, volume=10, updated_at='2026-10-14T14:01:00+00:00', **changes)
 
 
@@ -82,7 +82,7 @@ def test_read_is_projected_batched_and_bounded():
     requests = []
     class Query:
         def select(self, projection):
-            assert projection == 'symbol,date,open,high,low,close,volume,updated_at'
+            assert projection == 'symbol,exchange,date,open,high,low,close,volume,updated_at'
             return self
         def eq(self, key, value): return self
         def in_(self, key, symbols): self.symbols = symbols; return self

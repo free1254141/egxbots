@@ -74,8 +74,7 @@ def test_confirm_dispatch_slot_never_stores_boolean_message_id(monkeypatch):
     eng.confirm_dispatch_slot("dispatch-1", True)
     eng.confirm_dispatch_slot("dispatch-2", 4321)
 
-    assert calls[0][1] == {"p_dispatch_id": "dispatch-1"}
-    assert calls[1][1] == {"p_dispatch_id": "dispatch-2", "p_message_id": 4321}
+    assert calls == [("confirm_scanner_dispatch", {"p_dispatch_id": "dispatch-2", "p_message_id": 4321})]
 
 
 def test_late_and_extended_signal_is_labelled_not_presented_as_fresh():

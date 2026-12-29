@@ -1591,6 +1591,7 @@ def _recommendation_decision_log_entry(audit: Dict[str, Any]) -> Dict[str, Any]:
         "model": audit.get("model"),
         "model_card_provenance": audit.get("model_card_provenance"),
         "published": audit.get("published"),
+        "publication_confirmation": audit.get("publication_confirmation"),
         "top_candidates": [
             {key: row.get(key) for key in (
                 "symbol", "entry", "target", "stop", "risk_reward",
@@ -1742,6 +1743,11 @@ def _generate_daily_market_outlook(market_date: str, gate: Dict[str, Any], recom
 
 
 def _send_daily_market_outlook(market_date: str, gate: Dict[str, Any], recommendations_created: int) -> bool:
+    # A market outlook must not advertise a final recommendation count while
+    # the canonical publication state is unresolved. Do not call the composer.
+    if gate.get("no_buy_reason_code") in {"publication_confirmation_unavailable","publication_confirmation_incomplete"}:
+        print("[DAILY_OUTLOOK] Deferred: recommendation publication confirmation unresolved.")
+        return False
     enabled = os.getenv("TELEGRAM_DAILY_MARKET_OUTLOOK_ENABLED", "false").strip().lower()
     if enabled not in {"1", "true", "yes", "on"}:
         print("[DAILY_OUTLOOK] Telegram delivery disabled pending approval of the preview message.")
@@ -2885,6 +2891,8 @@ TECHNICAL_NO_BUY_CODES = frozenset({
     "sector_check_unavailable",
     "sector_data_not_aligned",
     "publication_not_accepted",
+    "publication_confirmation_unavailable",
+    "publication_confirmation_incomplete",
     "council_unavailable",
 })
 
@@ -3269,8 +3277,10 @@ async def generate_daily_recommendations(
             return no_buy("liquidity_filter", "لم يستوف أي سهم شروط السيولة اللازمة لتقييم الدخول.")
         print("[RECOMMENDATIONS] ML scan returned no BUY recommendations.")
         invalid_quality_count = int(audit["scan_health"].get("invalid_quality_data_count") or 0)
-        if invalid_quality_count:
-            return no_buy("no_ml_signals", f"لم تُرصد إشارة مستوفية في الأسهم ذات البيانات المؤكدة؛ استُبعد {invalid_quality_count} سهمًا بسبب نقص بيانات الجودة، وليس رفضًا من النموذج.")
+        stale_feature_count = int(audit["scan_health"].get("stale_feature_data_count") or 0)
+        excluded_data_count = invalid_quality_count + stale_feature_count
+        if excluded_data_count:
+            return no_buy("no_ml_signals", f"لم تُرصد إشارة مستوفية في الأسهم ذات البيانات المؤكدة؛ استُبعد {excluded_data_count} سهمًا بسبب نقص أو تأخر البيانات الفنية، وليس رفضًا من النموذج.")
         return no_buy("no_ml_signals", "لم يرصد المسح المكتمل إشارات شراء تستوفي حد الجودة المطلوب اليوم.")
         
     print(f"[RECOMMENDATIONS] ML scan found {len(results)} BUY signals.")
@@ -3502,6 +3512,10 @@ async def generate_daily_recommendations(
     # Preserve entry-time scores/features: rescanning must not rewrite the data
     # needed to audit the original decision or advance its evaluation checkpoint.
     inserted_count = 0
+    attempted_symbols = set()
+    acknowledged_symbols = set()
+    rejection_reasons = []
+    uncertain_symbol = None
 
     batch_id = str(uuid.uuid4())
     for i, res_item in enumerate(results):
@@ -3554,31 +3568,40 @@ async def generate_daily_recommendations(
             "updated_at": dt.datetime.utcnow().isoformat()
         }
         
+        attempted_symbols.add(str(symbol).upper())
         try:
             publication = supabase.rpc("publish_public_recommendation", {
                 "p_row": row_data, "p_daily_limit": daily_limit,
                 "p_rolling_limit": rolling_limit, "p_open_limit": open_limit,
                 "p_cooldown_days": 7,
             }).execute()
-            published = publication.data or {}
+            published = publication.data
+            if not isinstance(published, dict) or published.get("status") not in {"inserted","rejected"}:
+                # A missing/malformed acknowledgement is not proof of rollback.
+                raise ValueError("Unrecognized publication acknowledgement")
             medium_shadow.stage(shadow_tape,"publication_rpc",symbol, {"status":published.get("status"),"reason":published.get("reason")})
             if published.get("status") == "inserted":
                 inserted_count += 1
+                acknowledged_symbols.add(str(symbol).upper())
             else:
                 reason = published.get("reason", "unknown")
+                rejection_reasons.append(reason)
                 print(f"[RECOMMENDATIONS] Skipped {symbol}: {reason}")
                 if reason in {"daily_capacity", "rolling_capacity", "open_capacity"}:
                     break
         except Exception as ins_err:
+            uncertain_symbol = str(symbol).upper()
             medium_shadow.stage(shadow_tape,"publication_rpc",symbol,{"status":"error","reason":type(ins_err).__name__})
-            # Missing RPC/network failure must never fall back to unbounded inserts.
-            print(f"[RECOMMENDATIONS] Publication unavailable: {ins_err}")
+            # Stop issuing requests, but inspect this exact batch once. The
+            # transaction may have committed before its acknowledgement failed.
+            print(f"[RECOMMENDATIONS] Publication acknowledgement unavailable: {type(ins_err).__name__}")
             break
 
     # Re-read the rows created by this batch from the canonical table. Telegram
     # must use the exact same persisted snapshot that the website reads.
     persisted_recommendations = []
-    if inserted_count:
+    confirmation_error = False
+    if inserted_count or uncertain_symbol:
         try:
             persisted_res = (
                 supabase.table("scan_results")
@@ -3588,17 +3611,61 @@ async def generate_daily_recommendations(
                 )
                 .eq("batch_id", batch_id)
                 .eq("status", "open")
+                .eq("exchange", "EGX")
+                .eq("is_public", True)
                 .order("created_at")
+                .limit(daily_limit + 1)
                 .execute()
             )
-            persisted_recommendations = persisted_res.data or []
+            rows = persisted_res.data
+            if not isinstance(rows, list):
+                raise ValueError("Invalid publication confirmation response")
+            seen_symbols, seen_ids = set(), set()
+            for row in rows:
+                if not isinstance(row, dict):
+                    confirmation_error = True
+                    continue
+                symbol = str(row.get("symbol") or "").upper()
+                row_id = row.get("id")
+                if (not row_id or row_id in seen_ids or symbol in seen_symbols
+                        or str(row.get("batch_id")) != batch_id or row.get("exchange") != "EGX"
+                        or row.get("status") != "open" or symbol not in attempted_symbols):
+                    confirmation_error = True
+                    continue
+                seen_ids.add(row_id)
+                seen_symbols.add(symbol)
+                persisted_recommendations.append(row)
+            if len(persisted_recommendations) > daily_limit:
+                confirmation_error = True
+                persisted_recommendations = persisted_recommendations[:daily_limit]
         except Exception as read_err:
-            print(f"[RECOMMENDATIONS] Could not re-read newly persisted recommendations: {read_err}")
+            confirmation_error = True
+            persisted_recommendations = []
+            print(f"[RECOMMENDATIONS] Publication confirmation unavailable: {type(read_err).__name__}")
 
-    print(
-        f"[RECOMMENDATIONS] Batch result: {len(persisted_recommendations)} new rows ready for publication."
-    )
-    audit.update(published=len(persisted_recommendations), reason_code="published" if persisted_recommendations else "publication_not_accepted")
+    confirmed_symbols = {str(row["symbol"]).upper() for row in persisted_recommendations}
+    unresolved = (confirmation_error or not acknowledged_symbols.issubset(confirmed_symbols)
+                  or bool(uncertain_symbol and uncertain_symbol not in confirmed_symbols))
+    audit["publication_confirmation"] = {
+        "acknowledged":inserted_count, "confirmed":len(persisted_recommendations),
+        "unresolved":unresolved, "rejection_reasons":rejection_reasons,
+    }
+    if not persisted_recommendations:
+        if unresolved:
+            audit["published"] = None
+            return no_buy("publication_confirmation_unavailable", "تعذر تأكيد نتيجة طلب النشر؛ حالة التوصيات غير محسومة ولا يمكن الجزم بعدم إنشائها.")
+        if rejection_reasons and all(r in {"duplicate_or_cooldown","daily_capacity","rolling_capacity","open_capacity"} for r in rejection_reasons):
+            audit["published"] = 0
+            return no_buy("publication_capacity_or_cooldown", "لم تُضف توصيات جديدة بسبب السعة أو وجود إشارة سابقة أو فترة التهدئة.")
+        audit["published"] = 0
+        return no_buy("publication_not_accepted", "لم يعتمد مخزن التوصيات نشر المرشحين.")
+    print(f"[RECOMMENDATIONS] Batch result: {len(persisted_recommendations)} confirmed rows ready for publication.")
+    audit.update(published=len(persisted_recommendations), reason_code="published",technical_block=False)
+    if unresolved:
+        partial_reason = "تم تأكيد بعض التوصيات، لكن نتيجة باقي طلبات النشر غير محسومة."
+        audit.update(reason_code="publication_confirmation_incomplete", reason=partial_reason, technical_block=True)
+        if run_context is not None:
+            run_context.update(no_buy_reason_code="publication_confirmation_incomplete",no_buy_reason=partial_reason)
     if shadow_tape is not None:
         for confirmed in persisted_recommendations:
             medium_shadow.stage(shadow_tape,"publication_confirmed",confirmed.get("symbol"),{"status":"persisted"})
@@ -3615,12 +3682,7 @@ async def generate_daily_recommendations(
         web_origin = get_web_origin()
         current_date = dt.datetime.now(ZoneInfo("Africa/Cairo")).strftime("%Y-%m-%d")
 
-        # Send only recommendations confirmed persisted in scan_results. Never
-        # publish a Telegram row the website cannot read from the database.
-        if not persisted_recommendations:
-            print("[RECOMMENDATIONS] No new recommendations persisted to scan_results; skipping Telegram card.")
-            return no_buy("publication_not_accepted", "لم يعتمد مخزن التوصيات نشر المرشحين بسبب السعة/فترة التهدئة/تكرار السهم أو تعذر الحفظ؛ لم يُنشأ شراء جديد.")
-
+        # Send only recommendations confirmed persisted in scan_results.
         telegram_message = _build_daily_recommendations_message(
             persisted_recommendations,
             current_date,
@@ -4211,7 +4273,7 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                     from api.daily_price_verification import verify_daily_prices
                     from api.recommendation_freshness import expected_session
                     sync_result = verify_daily_prices(stock_ai.supabase, sync_result, expected_session(), verification_start,
-                                                      fallback=not dry_run)
+                                                      fallback=not dry_run, expected_tickers=symbols)
                     # The sync provider must positively verify quote observation
                     # timestamps. Never turn a daily OHLC date into a live quote.
                     observed_quotes = sync_result.get('observed_quotes')
@@ -4318,7 +4380,15 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                     print(f"[INDICATORS] Batch upserting {len(all_indicator_records)} records...")
                     _batch_upsert_indicators(all_indicator_records, batch_size=200)
             
-                _record_step("calculate_indicators", ind_fail == 0, f"{ind_success} success, {ind_fail} failed, {len(all_indicator_records)} records", ind_success + ind_fail)
+                from api.recommendation_freshness import current_indicator_symbols, expected_session
+                from api.daily_job_outcome import effective_daily_steps
+                sync_step = next((step for step in effective_daily_steps(steps_log) if step.get("step") == "sync_prices"), {})
+                source_evidence = _close_quote_evidence() if sync_step.get("verified_quotes") is not None else None
+                current_symbols = current_indicator_symbols(all_indicator_records, symbols_raw, expected_session(), source_evidence)
+                _record_step("calculate_indicators", ind_fail == 0 and bool(current_symbols),
+                             f"{ind_success} processed, {ind_fail} failed, {len(all_indicator_records)} records; "
+                             f"{len(current_symbols)} current-session symbols / "
+                             f"{len(source_evidence) if source_evidence is not None else len(symbols_raw)} considered", len(current_symbols))
             except Exception as e:
                 _record_step("calculate_indicators", False, str(e)[:200], 0)
                 print(f"[INDICATORS] Error: {e}")
@@ -4520,11 +4590,11 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                     verified_quotes=_close_quote_evidence(),
                 )
                 no_buy_code = market_gate_context.get("no_buy_reason_code")
-                technical_block = bool(not generated_count and is_technical_no_buy(no_buy_code))
-                if generated_count and generated_count > 0:
+                technical_block = bool(is_technical_no_buy(no_buy_code))
+                if technical_block:
+                    decision_details = f"Retryable block ({no_buy_code}); confirmed={generated_count or 0} - {market_gate_context.get('no_buy_reason') or ''}"
+                elif generated_count and generated_count > 0:
                     decision_details = f"Generated {generated_count} recommendations (Adaptive Mode)"
-                elif technical_block:
-                    decision_details = f"Retryable block ({no_buy_code}) - {market_gate_context.get('no_buy_reason') or ''}"
                 elif market_gate.get("blocked") and not generated_count:
                     decision_details = f"Skipped - {market_gate.get('reason')}"
                 else:
@@ -4533,7 +4603,7 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                 # would prevent the bounded stage recovery from retrying it after
                 # the data refresh and close the session with no output at all.
                 _record_step("generate_recommendations", not technical_block, decision_details[:1000], int(generated_count or 0))
-                if not generated_count:
+                if not generated_count and no_buy_code not in {"publication_confirmation_unavailable","publication_confirmation_incomplete"}:
                     if technical_block:
                         market_gate_context["no_buy_reason"] = (
                             "تعذر تأكيد بيانات السوق أو القطاعات أو إتمام النشر الفني؛ "

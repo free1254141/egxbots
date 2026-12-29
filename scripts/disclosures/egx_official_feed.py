@@ -261,6 +261,10 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
         "feed_cairo_day": day,
         "latest_discovered_date": max(detected_dates, default=None),
         "today_discovered": sum(d == day for d in detected_dates),
+        # Missing official attachments are not a completed ingestion, but a
+        # historical unattached notice outside the discovery window must not
+        # permanently block every future day's report.
+        "discovered_without_attachment": sum(not x.get("source_url") for x in records),
     }
     with closing(_open_ledger(path)) as db:
         with db:

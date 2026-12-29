@@ -2720,7 +2720,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                 <div className="p-4 border-4 border-black dark:border-white bg-sky-300 text-black font-bold flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 text-xs shadow-[4px_4px_0px_rgba(0,0,0,1)]">
                                     <div className="flex items-center gap-2 text-black">
                                         <Clock className="w-4 h-4 shrink-0 text-black" />
-                                        <span className="text-black font-bold">{isAr ? "نتائج الإشارات المغلقة ظاهرة فوراً دون رمز السهم؛ الإشارات المفتوحة متأخرة 15 يوماً." : "Closed signal results appear immediately without stock symbols; open signals are delayed by 15 days."}</span>
+                                        <span className="text-black font-bold">{isAr ? "نتائج الإشارات المغلقة ظاهرة فوراً، وتُخفى هويتها خلال فترة التأخير. سجّل الدخول للاطلاع على الإشارات المفتوحة المتاحة بعد التأخير." : "Closed results appear immediately; identities are hidden during the delay. Sign in to see eligible delayed open signals."}</span>
                                     </div>
                                     <a
                                         href="/login?redirect=%2Fscanner%2Fbacktests%3Ftab%3Dbots"
@@ -2736,7 +2736,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                             <div className="p-4 border-4 border-black dark:border-white bg-amber-300 text-black font-bold flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 text-xs shadow-[4px_4px_0px_rgba(0,0,0,1)]">
                                 <div className="flex items-center gap-2 text-black">
                                     <Clock className="w-4 h-4 shrink-0 text-black" />
-                                    <span className="text-black font-bold">{isAr ? "Free: الإشارات المفتوحة متأخرة 15 يوماً، والمغلقة بلا رمز، والعوائد فوق 50% غير مدرجة؛ لذلك إحصاءات Free ليست سجل الأداء الكامل. Pro يعرض السجل الكامل." : "Free: open signals are delayed 15 days, closed symbols are hidden, and wins above 50% are excluded. Free statistics are not the full performance record; Pro shows the complete history."}</span>
+                                    <span className="text-black font-bold">{isAr ? "Free: الإشارات المفتوحة المتاحة بعد 15 يوماً للمسجلين؛ الفرص المفتوحة بعائد فوق 50% تظل هويتها محجوبة. نتائج الإشارات المغلقة تظهر فوراً، وتُتاح الهوية بعد فترة التأخير. إحصاءات العرض المجاني قد لا تشمل السجل الكامل." : "Free: eligible open signals are delayed 15 days for signed-in users; open opportunities above 50% remain identity-locked. Closed outcomes appear immediately and their identities are released after the delay. Free statistics may be incomplete."}</span>
                                 </div>
                                 <a
                                     href="/pricing"

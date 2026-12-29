@@ -707,7 +707,8 @@ def _process_symbol(
         if diagnostic is not None and to_date is not None:
             model_day = pd.to_datetime(candidate.index[-1], errors="coerce")
             if pd.isna(model_day) or model_day.date().isoformat() != to_date:
-                diagnostic.update(status="model_error", reason="stale_model_features")
+                diagnostic.update(status="stale_feature_data", rejection="stale_model_features",
+                                  reason="stale_model_features")
                 return None
         candidate = candidate.iloc[[-1]].copy()
 
@@ -1596,10 +1597,11 @@ def fast_scan(
         # It consumes decision coverage, but must not veto other verified BUYs
         # when the existing market coverage requirement remains satisfied.
         invalid_quality = counts.get("invalid_quality_data", 0)
-        decision_coverage = ((scanned - invalid_quality) / expected_active if expected_active else 0.0)
+        stale_feature = counts.get("stale_feature_data", 0)
+        decision_coverage = ((scanned - invalid_quality - stale_feature) / expected_active if expected_active else 0.0)
         min_cov = bounded_setting("PRICE_SYNC_MIN_COVERAGE", 0.8, 0.05, 1.0)
         rejects = dict(Counter(row.get("rejection", "unknown") for row in diagnostics.values()
-                               if row["status"] in {"filtered", "evaluated","invalid_quality_data"}))
+                               if row["status"] in {"filtered", "evaluated","invalid_quality_data","stale_feature_data"}))
         # A fully evaluated liquidity-only day is a real hold, unlike missing
         # model output or missing/unusable features.
         liquidity_only = bool(scanned and rejects.get("liquidity", 0) == scanned)
@@ -1614,6 +1616,7 @@ def fast_scan(
             "current_active_coverage": round(coverage, 4),
             "decision_input_coverage": round(decision_coverage,4),
             "invalid_quality_data_count":invalid_quality,
+            "stale_feature_data_count":stale_feature,
             "recently_active_missing": recently_active_missing,
             "unknown_missing_history": unknown_missing,
             "expected_active": expected_active,
@@ -1628,6 +1631,10 @@ def fast_scan(
             "invalid_quality_data_sample": [
                 {"symbol":sym,"reason":row.get("reason"),"rejection_detail":row.get("rejection_detail")}
                 for sym,row in diagnostics.items() if row["status"] == "invalid_quality_data"
+            ][:20],
+            "stale_feature_data_sample": [
+                {"symbol":sym,"reason":row.get("reason")}
+                for sym,row in diagnostics.items() if row["status"] == "stale_feature_data"
             ][:20],
             "error_sample": [{"symbol": sym, **{k:v for k,v in row.items() if k != medium_shadow.SECTION}} for sym, row in diagnostics.items()
                              if row["status"] in {"model_error", "invalid_history", "pending"}][:20],

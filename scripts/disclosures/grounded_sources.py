@@ -623,7 +623,7 @@ def _verified_publish_retry(entry, document, stored):
 
 
 def preview_manifest(entries, complete=deepseek_complete, *, read=read_official_document, related_reader=None,
-                     budget=None, publish_verified=None, verified_retries=None):
+                     budget=None, publish_verified=None, verified_retries=None, published_sources=None):
     if not isinstance(entries, list) or len(entries) > 25:
         raise ValueError("preview requires a list of at most 25 official documents")
     budget = budget or DisclosureRunBudget()
@@ -649,6 +649,11 @@ def preview_manifest(entries, complete=deepseek_complete, *, read=read_official_
         prepared = False
         try:
             doc = read(entry, budget=budget) if read is read_official_document else read(entry)
+            if published_sources is not None:
+                prior = _verified_published_source(entry, doc, published_sources.get(identity))
+                if prior is not None:
+                    result.append(prior)
+                    continue
             if publish_verified is not None and verified_retries:
                 reused = _verified_publish_retry(entry, doc, verified_retries.get(identity))
                 if reused is not None:
@@ -815,6 +820,35 @@ def _matches_verified_source(row, row_id, source_hash, source_url):
     )
 
 
+def _verified_published_source(entry, document, row):
+    """After a ledger reset, skip an existing exact verified source without a model call."""
+    if not isinstance(row, dict):
+        return None
+    md = row.get("metadata")
+    grounding = md.get("grounded_disclosure") if isinstance(md, dict) else None
+    if not isinstance(grounding, dict):
+        return None
+    url = document.get("source_url")
+    identity = entry.get("announcement_id")
+    if (not identity or not document.get("pages") or document.get("source_kind") != "official"
+            or url not in _source_candidates(entry)
+            or grounding.get("source_kind") != "official"
+            or grounding.get("version") != TABLE_VERSION
+            or grounding.get("announcement_id") != identity
+            or grounding.get("attachments") != entry.get("attachments")
+            or grounding.get("isin") != entry.get("isin")
+            or row.get("disclosure_date") != entry.get("published_date")
+            or row.get("title") != entry.get("title")
+            or row.get("symbol") not in document.get("allowed_symbols", [])
+            or any(grounding.get(k) != document.get(k) for k in ("mirror_url", "mirror_source", "fetched_via"))):
+        return None
+    row_id = grounded_identifiers(identity, "")[0]
+    if not _matches_verified_source(row, row_id, document_source_hash(document), url):
+        return None
+    return {"status": "verified", "reason": "already_published", "publish_status": "already_published",
+            "_ledger_state": "published", "row_id": row_id, "source_url": url}
+
+
 def _publish_verified(client, entry, outcome):
     """Publish one verified proposal through the service-role-only revision RPC."""
     if outcome.get("status") != "verified" or not isinstance(outcome.get("record"), dict):
@@ -893,6 +927,10 @@ def _publish_verified(client, entry, outcome):
     revision = getattr(response, "data", None)
     if isinstance(revision, list) and len(revision) == 1:
         revision = revision[0]
+    # The revision SQL returns one positive bigint (including idempotent replay).
+    # An absent/malformed response does not establish a durable successful write.
+    if type(revision) is not int or revision <= 0:
+        raise ValueError("revision RPC did not return a valid revision ID")
     return {**outcome, "publish_status": "published", "row_id": row_id,
             "revision_id": revision, "publish_channel": "revision_rpc",
             "_ledger_state": "published"}
@@ -1001,16 +1039,18 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
         # Manual recovery uses the same deterministic announcement row ID as
         # live publication. A confirmed, unchanged recovered announcement must
         # not consume a second model call just because the local queue is stale.
-        known = {}
+        known, published_sources = {}, {}
         ids = {grounded_identifiers(entry.get("announcement_id") or entry["source_url"], "")[0]: entry
                for entry in entries}
         try:
             result = (client.table("egx_disclosures")
-                      .select("id,disclosure_date,title,source_url,metadata")
+                      .select("id,symbol,disclosure_date,title,source_url,metadata")
                       .in_("id", list(ids)).limit(len(ids)).execute())
             for existing in result.data or []:
                 entry = ids.get(existing.get("id"))
                 grounding = (existing.get("metadata") or {}).get("grounded_disclosure") or {}
+                if entry and grounding.get("status") == "verified":
+                    published_sources[entry["announcement_id"]] = existing
                 if (entry and grounding.get("manual_review") is True
                         and grounding.get("status") == "verified"
                         and not grounding.get("manual_review_scope")
@@ -1030,10 +1070,11 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
                     }
         except Exception:
             # No read proof means no skip. The existing guarded publish path remains.
-            known = {}
+            known, published_sources = {}, {}
         pending = [entry for entry in entries if entry.get("announcement_id") not in known]
         remaining = iter(preview_manifest(pending, budget=budget, related_reader=related_reader, read=read_entry,
-                                         publish_verified=publish, verified_retries=verified_retries))
+                                         publish_verified=publish, verified_retries=verified_retries,
+                                         published_sources=published_sources))
         outcomes = [known[entry["announcement_id"]] if entry.get("announcement_id") in known else next(remaining)
                     for entry in entries]
         return outcomes, budget.usage()

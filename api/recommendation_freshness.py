@@ -33,6 +33,15 @@ def quote_health(row, session, *, require_trading=False):
     return 'verified'
 
 
+def current_indicator_symbols(records, expected_symbols, session, verified_quotes=None):
+    expected=set(expected_symbols)
+    if verified_quotes is not None:
+        expected &= set(verified_quotes)
+    return {row['symbol'] for row in records if isinstance(row,dict)
+            and row.get('symbol') in expected and row.get('exchange')=='EGX'
+            and row.get('date')==session}
+
+
 def is_nontrading_quote(row):
     """Recognize a provider's flat, valid quote; never invent a session bar."""
     try:

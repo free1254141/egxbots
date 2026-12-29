@@ -573,7 +573,7 @@ def test_scanner_holds_stale_prior_day_entries_and_filters_runaway_live_gap(monk
     monkeypatch.setattr(eng, "supabase_upsert", lambda *_a, **_kw: True)
     monkeypatch.setattr(eng, "_egx_market_benchmark_gate", lambda _date: {"available": True, "downtrend": False})
     monkeypatch.setattr(eng, "_cas_scanner_state", lambda _expected, state: (saved_states.append(("bot_states", {"state": state})) or {"state": state, "updated_at": "2026-12-08T08:00:00+00:00"}))
-    monkeypatch.setattr(eng, "_load_egx_cross_system_open_symbols", lambda: set())
+    monkeypatch.setattr(eng, "_load_egx_cross_system_open_symbols", lambda **_kw: set())
 
     def _fake_get(endpoint, timeout=15):
         if "order=date.desc" in endpoint:
@@ -738,7 +738,7 @@ def _install_verified_egx_snapshot_fixture(monkeypatch, *, ticker, quote, matche
     monkeypatch.setattr(eng, "confirm_dispatch_slot", lambda lock, mid: confirmed.append((lock, mid)))
     monkeypatch.setattr(eng, "supabase_upsert", lambda *_a, **_kw: True)
     monkeypatch.setattr(eng, "_egx_market_benchmark_gate", lambda _date: {"available": True, "downtrend": False})
-    monkeypatch.setattr(eng, "_load_egx_cross_system_open_symbols", lambda: set())
+    monkeypatch.setattr(eng, "_load_egx_cross_system_open_symbols", lambda **_kw: set())
     monkeypatch.setattr(
         eng, "_cas_scanner_state",
         lambda _expected, state: (saved.append(deepcopy(state)) or

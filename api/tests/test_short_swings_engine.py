@@ -422,7 +422,12 @@ def _run_offline_engine(monkeypatch, tmp_path, rows, now_iso="2026-10-12T16:00:0
 
     # Exercise the normal archive + verified-tail + close-evidence flow, with
     # both data sources supplied as deterministic in-memory fixtures.
-    monkeypatch.setitem(sys.modules, "api.stock_ai", types.SimpleNamespace(_init_supabase=lambda: None, supabase=object()))
+    # The engine imports the package attribute through from api import stock_ai;
+    # sys.modules alone can leave another test's already-imported object bound.
+    import api
+    fake_stock_ai = types.SimpleNamespace(_init_supabase=lambda: None, supabase=object())
+    monkeypatch.setitem(sys.modules, "api.stock_ai", fake_stock_ai)
+    monkeypatch.setattr(api, "stock_ai", fake_stock_ai, raising=False)
     monkeypatch.setattr("api.hf_history_cache.load_history_snapshot", lambda _: pd.DataFrame(rows))
     monkeypatch.setattr(engine, "_load_verified_egx_tail", lambda *_args, **_kwargs: (
         pd.DataFrame(rows), {"policy": engine.EGX_HISTORY_POLICY, "status": "verified",

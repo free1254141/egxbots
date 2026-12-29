@@ -168,13 +168,21 @@ def _sanitize_json_value(value: Any) -> Any:
     return value
 
 
+def short_swings_snapshot_version(item):
+    """Session close outranks late intraday delivery retries for the same date."""
+    phase_rank = {"morning": 1, "midday": 2, "close": 3}
+    return (item.get("as_of") or "", phase_rank.get(item.get("phase"), 0),
+            item.get("computed_at") or "")
+
+
 def _persist_saved_snapshot(client, result):
     from api.daily_recovery_state import read_checkpoint, replace_checkpoint
     clean_result = _sanitize_json_value(result)
     old = read_checkpoint(client, "short_swings_latest")
     saved = ((old or {}).get("payload") or {}).get("swings") or {}
-    version = lambda item: (item.get("as_of") or "", item.get("computed_at") or "")
-    if version(saved) > version(clean_result):
+    if short_swings_snapshot_version(saved) >= short_swings_snapshot_version(clean_result):
+        # Equal calculation may already carry the durable publication receipt.
+        # Do not overwrite it from the pre-delivery calculation.
         return False
     if not replace_checkpoint(client, "short_swings_latest", {"swings": clean_result}, old):
         raise RuntimeError("Cannot persist shared short-swings display snapshot")
@@ -1895,7 +1903,8 @@ def compute_short_swings(
         if is_saudi:
             _persist_saudi_snapshot(result)
         elif supabase:
-            _persist_saved_snapshot(supabase, result)
+            if not _persist_saved_snapshot(supabase, result):
+                return result  # Older or equal calculation must not win local display either.
     except Exception as error:
         print(f"[SHORT_SWINGS] Durable snapshot save failed: {type(error).__name__}: {str(error)[:200]}")
         result["snapshot_persistence_error"] = type(error).__name__
@@ -1952,7 +1961,8 @@ def classify_egx_display_snapshot(data, now=None):
     return value
 
 
-def get_cached_short_swings(exchange: str = "EGX") -> Dict[str, Any]:
+def _read_cached_short_swings_snapshot(exchange: str = "EGX") -> Dict[str, Any]:
+    """Read the existing shared snapshot and perform its one-time durable restore."""
     global _SNAPSHOT_BOOTSTRAPPED, _SAUDI_SNAPSHOT_BOOTSTRAPPED
     ex = _normalize_exchange(exchange)
     is_saudi = ex == "TADAWUL"
@@ -1973,11 +1983,11 @@ def get_cached_short_swings(exchange: str = "EGX") -> Dict[str, Any]:
                                 local.append(json.load(stream))
                         except (OSError, ValueError):
                             pass
-                    saved_version = (saved["as_of"], saved.get("computed_at") or "")
                     def rank(d):
                         health = d.get("data_health") or {}
                         verified = health.get("policy") == EGX_HISTORY_POLICY and health.get("status") == "verified"
-                        return (bool(verified) if not is_saudi else True, d.get("as_of") or "", d.get("computed_at") or "")
+                        return ((True, d.get("as_of") or "", d.get("computed_at") or "") if is_saudi else
+                                (bool(verified), *short_swings_snapshot_version(d)))
                     if not local or rank(saved) >= max(rank(d) for d in local):
                         _write_snapshot_files(saved, paths=target_paths)
             except Exception as error:
@@ -2003,13 +2013,93 @@ def get_cached_short_swings(exchange: str = "EGX") -> Dict[str, Any]:
         def rank(d):
             health = d.get("data_health") or {}
             return (health.get("policy") == EGX_HISTORY_POLICY and health.get("status") == "verified",
-                    d.get("as_of") or "", d.get("computed_at") or "")
-        return classify_egx_display_snapshot(max(candidates, key=rank))
+                    *short_swings_snapshot_version(d))
+        return max(candidates, key=rank)
     fallback = {"status": "unavailable", "as_of": None, "active_trades": [],
                 "closed_trades": [], "kpis": None}
     if is_saudi:
         fallback.update({"market": "TASI", "currency": "SAR"})
-    return fallback if is_saudi else classify_egx_display_snapshot(fallback)
+    return fallback
+
+
+def get_cached_short_swings(exchange: str = "EGX") -> Dict[str, Any]:
+    data = _read_cached_short_swings_snapshot(exchange)
+    return data if _normalize_exchange(exchange) == "TADAWUL" else classify_egx_display_snapshot(data)
+
+
+def get_internal_carried_short_exposure(now=None):
+    """EGX-only exposure symbols; None = unknown, empty set = verified zero.
+
+    The public display intentionally hides stale actionable rows. The internal
+    overlap guard needs the carried pending/open inventory from today's verified
+    snapshot or the *exact* prior exchange close. Read the same raw shared
+    snapshot (including its existing one-time restore); never load history,
+    quotes, model output, or make a separate query for overlap.
+    """
+    from zoneinfo import ZoneInfo
+    from api.egx_trading_calendar import is_egx_session, EGX_SESSION_OPEN, EGX_SESSION_CLOSE
+    try:
+        cairo = ZoneInfo("Africa/Cairo")
+        now = now or dt.datetime.now(cairo)
+        if now.tzinfo is None:
+            return None
+        now = now.astimezone(cairo)
+        today = now.date()
+        previous = today - dt.timedelta(days=1)
+        for _ in range(14):
+            if is_egx_session(previous):
+                break
+            previous -= dt.timedelta(days=1)
+        else:
+            return None
+        data = _read_cached_short_swings_snapshot("EGX")
+        if not isinstance(data, dict) or data.get("status") != "ok":
+            return None
+        if str(data.get("exchange") or data.get("market") or "EGX").upper() != "EGX":
+            return None
+        health = data.get("data_health")
+        if (not isinstance(health, dict) or health.get("policy") != EGX_HISTORY_POLICY
+                or health.get("status") != "verified"):
+            return None
+        date = dt.date.fromisoformat(data["as_of"])
+        phase = data.get("phase")
+        if phase not in {"morning", "midday", "close"}:
+            return None
+        current = date == today and is_egx_session(today) and now.time() >= EGX_SESSION_OPEN
+        if not current and (date != previous or phase != "close"):
+            return None
+        # Close completeness matters for a carry: unknown prices/positions in
+        # a partial close cannot be treated as a complete zero-exposure list.
+        if phase == "close" and (data.get("session_complete") is not True
+                or health.get("close_evidence") != "exact_verified_row_versions"
+                or bool(health.get("close_unresolved_symbols"))):
+            return None
+        stamp = dt.datetime.fromisoformat(str(data["computed_at"]).replace("Z", "+00:00"))
+        if stamp.tzinfo is None or stamp > now:
+            return None
+        local = stamp.astimezone(cairo)
+        if local.date() != date:
+            return None
+        if (phase == "close" and local.time() < EGX_SESSION_CLOSE
+                or phase != "close" and not EGX_SESSION_OPEN <= local.time() < EGX_SESSION_CLOSE):
+            return None
+        active = data.get("active_trades")
+        if (not isinstance(active, list) or type(data.get("total_active")) is not int
+                or data["total_active"] != len(active)):
+            return None
+        symbols = set()
+        for trade in active:
+            if (not isinstance(trade, dict) or type(trade.get("is_pending_entry")) is not bool
+                    or not isinstance(trade.get("symbol"), str)):
+                return None
+            symbol = trade["symbol"].strip().upper().split(".")[0]
+            if (not symbol or not symbol.replace("_", "").replace("-", "").isalnum()
+                    or symbol in symbols or symbol in EGX_NON_EQUITY_INDEX_SYMBOLS):
+                return None
+            symbols.add(symbol)
+        return symbols
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return None
 
 if __name__ == "__main__":
     res = compute_short_swings()

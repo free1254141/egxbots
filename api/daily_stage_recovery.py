@@ -133,7 +133,7 @@ def execute_stage(name, phase, job_id, previous):
         from api.recommendation_freshness import expected_session
         session = expected_session()
         # Reuse only the verified free-provider result. Never invoke EODHD.
-        result = verify_daily_prices(bot.stock_ai.supabase, result, session, verification_start, fallback=False)
+        result = verify_daily_prices(bot.stock_ai.supabase, result, session, verification_start, fallback=False, expected_tickers=selected)
         bot.stock_ai.clear_exchange_bulk_cache('EGX')
         clear_egx_candle_cache()
         return merge_exchange_price_recovery(previous, result, selected, session,
@@ -153,8 +153,10 @@ def execute_stage(name, phase, job_id, previous):
                 if error: failures.append(symbol)
                 rows.extend(records)
         if rows: bot._batch_upsert_indicators(rows, batch_size=200)
-        return {'success': bool(symbols) and not failures, 'count': len(symbols)-len(failures),
-                'details': f'{len(rows)} indicator records; {len(failures)} failures'}
+        from api.recommendation_freshness import current_indicator_symbols, expected_session
+        current = current_indicator_symbols(rows, symbols, expected_session(), previous.get("verified_quotes"))
+        return {'success': bool(current) and not failures, 'count': len(current),
+                'details': f'{len(rows)} indicator records; {len(failures)} failures; {len(current)} current-session symbols'}
     if name == 'ml_scores_update':
         from api.update_ml_scores import update_all_scores
         result = update_all_scores(bulk_cache_ttl_seconds=7200)
@@ -314,13 +316,14 @@ def retry_failed_daily_stages(now):
         # Market-data consumers must not run over a still-incomplete price sync or indicator calculation.
         from api.price_sync_policy import price_sync_usable
         if name in REQUIRES_PRICES and not _price_ready_for_phase(latest.get('sync_prices'), phase):
-            result = {'success': False, 'details': 'Price sync incomplete; dependent recovery withheld', 'count': 0}
+            result = {'success': False, 'details': 'Price sync incomplete; dependent recovery withheld', 'count': 0, 'execution_started':False, 'withheld':True}
         elif name in REQUIRES_INDICATORS and latest.get('calculate_indicators', {}).get('status') != 'success':
-            result = {'success': False, 'details': 'Indicators incomplete; dependent recovery withheld', 'count': 0}
+            result = {'success': False, 'details': 'Indicators incomplete; dependent recovery withheld', 'count': 0, 'execution_started':False, 'withheld':True}
         else:
             try:
                 previous = latest.get(name, {})
-                if phase == 'close' and name in {'update_positions', 'evaluate_recommendations', 'generate_recommendations', 'short_swings_daily'}:
+                if (phase == 'close' and name in {'update_positions', 'evaluate_recommendations', 'generate_recommendations', 'short_swings_daily'}) or (
+                        name == 'calculate_indicators' and latest.get('sync_prices',{}).get('verified_quotes') is not None):
                     from api.recommendation_freshness import evidence_from_steps
                     previous = {**previous, 'verified_quotes': evidence_from_steps(list(latest.values()))}
                 result = execute_stage(name, phase, job['id'], previous)
@@ -339,7 +342,10 @@ def retry_failed_daily_stages(now):
                                   and _price_ready_for_phase(latest.get(name), phase)
                                   and int(result["coverage"].get("success",0)) > int((previous_step.get("coverage") or {}).get("success",0))):
             changed.append(name)
-        replace_checkpoint(client, key, {'status': status, 'attempts': 1, 'stage': name, 'phase': phase}, claim)
+        withheld = bool(result.get('withheld') or result.get('execution_started') is False)
+        replace_checkpoint(client, key, {'status': 'blocked' if withheld else status,
+                                          'attempts': 0 if withheld else 1, 'stage': name, 'phase': phase,
+                                          'execution_started': not withheld}, claim)
     if changed:
         from api.cache_invalidation import select_cache_tags, invalidate_cache_tags
         all_steps = json.loads(job['steps']) if isinstance(job['steps'], str) else job['steps']

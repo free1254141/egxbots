@@ -176,7 +176,7 @@ def disclosure_step_result(result, *, utc_now=None):
         return False, "Invalid disclosure sync result", 0, {}
     status = str(result.get("status") or "unknown")
     keys = ("discovered", "reviewed", "verified", "published", "deferred", "source_unavailable",
-            "publish_failed", "already_published", "needs_review")
+            "publish_failed", "already_published", "needs_review", "discovered_without_attachment")
     counts = {k: result[k] for k in keys if type(result.get(k)) is int and result[k] >= 0}
     added = result.get("added", 0)
     added = added if type(added) is int and added >= 0 else 0
@@ -201,6 +201,7 @@ def disclosure_step_result(result, *, utc_now=None):
         type(queue.get(k)) is int and queue[k] > 0
         for k in ("queued", "reserved", "source_unavailable", "publish_retry", "needs_review", "multiple_attachments")
     )
+    unresolved = unresolved or counts.get("discovered_without_attachment", 0) > 0
     evidence["queue_incomplete"] = bool(unresolved)
     if status == "shadow":
         return True, "Skipped: " + detail, added, evidence

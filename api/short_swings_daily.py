@@ -284,6 +284,38 @@ def _delivery_key(as_of, kind, trade, channel, phase="close"):
     return f"short_swing_delivery_{digest}"
 
 
+def _valid_delivery_receipts(receipts):
+    return (isinstance(receipts, list) and bool(receipts)
+            and all(isinstance(row, dict) and type(row.get("message_id")) is int
+                    and row["message_id"] > 0 for row in receipts))
+
+
+def _fresh_intraday_delivery(trade, as_of):
+    # A durable calculation/known-rejected retry is not permission to broadcast
+    # an expired intraday quote. Check the same bounded timestamps again at send.
+    from api.egx_trading_calendar import is_egx_session
+    from api.short_swings_engine import PROVIDER_DATA_DELAY_SECONDS
+    try:
+        now = dt.datetime.now(ZoneInfo("Africa/Cairo"))
+        if now.date().isoformat() != as_of or not is_egx_session(now.date()):
+            return False
+        minute = now.hour * 60 + now.minute
+        if not 600 <= minute < 870:
+            return False
+        observed = dt.datetime.fromisoformat(str(trade.get("observed_at") or "").replace("Z", "+00:00"))
+        stamp = dt.datetime.fromisoformat(str(trade.get("price_as_of") or "").replace("Z", "+00:00"))
+        if observed.tzinfo is None or stamp.tzinfo is None or stamp > observed:
+            return False
+        local = stamp.astimezone(now.tzinfo)
+        if (observed.astimezone(now.tzinfo).date() != now.date() or local.date() != now.date()
+                or not 600 <= local.hour * 60 + local.minute < 870):
+            return False
+        return (0 <= (now - observed).total_seconds() <= 900
+                and 0 <= (now - stamp).total_seconds() <= PROVIDER_DATA_DELAY_SECONDS + 300)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _dispatch_trade(sb, trade, kind, channel, as_of, legacy_state, phase="close"):
     """One durable claim, one signal, one channel. Uncertain sends never retry."""
     from api.daily_recovery_state import read_checkpoint, replace_checkpoint, utc_now
@@ -306,6 +338,20 @@ def _dispatch_trade(sb, trade, kind, channel, as_of, legacy_state, phase="close"
             return "sent_unreconciled"
     if status in {"sent", "skipped", "ambiguous", "dispatching"}:
         return "ambiguous" if status == "dispatching" else status
+    # Only a known-unsent expired entry or an explicitly rejected delivery can
+    # be replaced by a different, independently qualified CLOSE pending signal.
+    # Ambiguous/claimed/sent deliveries above remain immutable and never resend.
+    expired = status == "expired_unsent"
+    prior_trade = previous.get("trade_snapshot") or {}
+    close_replacement = (kind == "entry" and phase == "close" and trade.get("is_pending_entry")
+                         and prior_trade.get("entry_kind") == "intraday_observed"
+                         and trade.get("entry_kind") != "intraday_observed"
+                         and not previous.get("receipts")
+                         and (expired or (status == "failed" and not _fresh_intraday_delivery(prior_trade, as_of))))
+    if close_replacement:
+        previous = {"attempts": previous.get("attempts", 0), "superseded_expired_intraday": True}
+    elif expired:
+        return "skipped"
     if previous.get("attempts", 0) >= 4:
         return "failed"
     builders = {("entry", "vip"): build_vip_entry_message, ("entry", "free"): build_free_entry_message,
@@ -316,6 +362,13 @@ def _dispatch_trade(sb, trade, kind, channel, as_of, legacy_state, phase="close"
         return "ambiguous"
     from copy import deepcopy
     trade_snapshot = deepcopy(previous.get("trade_snapshot") or trade)
+    if kind == "entry" and trade_snapshot.get("entry_kind") == "intraday_observed" and not _fresh_intraday_delivery(trade_snapshot, as_of):
+        # No send was attempted on this call. Persist terminal expired intent
+        # without falsely reporting a receipt or counting another attempt.
+        expired_payload = {**previous, "status": "expired_unsent", "as_of": as_of,
+                           "channel": channel, "kind": kind, "trade_snapshot": trade_snapshot,
+                           "reason": "intraday_quote_expired_before_dispatch"}
+        return "skipped" if replace_checkpoint(sb, key, expired_payload, old) else "ambiguous"
     message = previous.get("message") or builders[(kind, channel)]([trade_snapshot], as_of, get_web_origin())
     payload = {**previous, "status": "dispatching", "message": message, "trade_snapshot": trade_snapshot,
                "attempts": previous.get("attempts", 0) + 1, "as_of": as_of,
@@ -335,7 +388,7 @@ def _dispatch_trade(sb, trade, kind, channel, as_of, legacy_state, phase="close"
         outcome = sender(message, service, managed_delivery=True)
         receipts = getattr(outcome, "receipts", [])
         error = getattr(outcome, "error", None) or {}
-        if bool(outcome) and receipts:
+        if bool(outcome) and _valid_delivery_receipts(receipts):
             status = "sent"
             if kind == "entry" and channel == "vip":
                 from api.short_swing_published import record_published_signal
@@ -384,6 +437,75 @@ def _snapshot_reusable(swings, as_of, phase, verified_quotes):
     from api.short_swings_engine import egx_close_evidence_fingerprint
     return ((swings.get("data_health") or {}).get("close_input_evidence_fingerprint")
             == egx_close_evidence_fingerprint(verified_quotes))
+
+
+def _mark_acknowledged_entries(swings, records):
+    """Annotate, never replace, the exact price reference acknowledged by VIP."""
+    from copy import deepcopy
+    import math
+    result = deepcopy(swings)
+    known = {}
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        evidence = record.get("publication_evidence") or {}
+        if evidence.get("channel") == "vip" and _valid_delivery_receipts(evidence.get("receipts")):
+            known[(record.get("symbol"), record.get("signal_date"))] = record
+    changed = False
+    published_symbols = set(result.get("today_published_entry_symbols") or [])
+    for trade in result.get("active_trades", []):
+        if (trade.get("published") is True or trade.get("signal_date") != result.get("as_of")
+                or not (trade.get("is_pending_entry") or trade.get("is_new_entry"))):
+            continue
+        record = known.get((trade.get("symbol"), trade.get("signal_date")))
+        if not record:
+            continue
+        try:
+            raw_price = trade.get("reference_close") or trade.get("entry_price")
+            if trade.get("entry_kind") == "intraday_observed":
+                raw_price = trade.get("entry_price")
+            exact_price = math.isclose(float(raw_price), float(record.get("reference_close")),
+                                       abs_tol=1e-9, rel_tol=0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        intraday = trade.get("entry_kind") == "intraday_observed"
+        if (not exact_price or intraday != (record.get("entry_kind") == "intraday_observed")
+                or (intraday and (record.get("entry_date") != trade.get("entry_date")
+                                 or record.get("observed_at") != trade.get("observed_at")))):
+            continue
+        trade["published"] = True
+        if trade.get("is_pending_entry"):
+            trade["status"] = "إشارة منشورة بانتظار الدخول"
+            published_symbols.add(trade["symbol"])
+        trade["entry_price_basis"] = "published_signal_reference"
+        trade["customer_execution_verified"] = False
+        changed = True
+    if changed:
+        result["today_published_entry_symbols"] = sorted(published_symbols)
+    return result, changed
+
+
+def _reconcile_published_display(sb, swings):
+    from api.daily_recovery_state import read_checkpoint, replace_checkpoint
+    from api.short_swing_published import load_published_signals
+    from api import short_swings_engine as engine
+    records = load_published_signals(sb)
+    annotated, changed = _mark_acknowledged_entries(swings, records)
+    if not changed:
+        return annotated, False
+    old = read_checkpoint(sb, "short_swings_latest")
+    current = ((old or {}).get("payload") or {}).get("swings") or {}
+    if engine.short_swings_snapshot_version(current) != engine.short_swings_snapshot_version(swings):
+        return annotated, False  # A newer phase/result owns the current display.
+    display, update = _mark_acknowledged_entries(current, records)
+    if update:
+        if not replace_checkpoint(sb, "short_swings_latest", {"swings": display}, old):
+            raise RuntimeError("Cannot reconcile published short-swings display")
+    # A previous CAS might have committed before its response was lost.
+    # Even when the durable display was already annotated, save that verified
+    # same-version view locally so a warm process cannot keep stale flags.
+    engine._write_snapshot_files(display)
+    return annotated, update
 
 
 def _refresh_short_swings_display(invalidate, tag):
@@ -497,11 +619,12 @@ def _run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_
         # delivery. HF rebuilds can restore it without replaying history.
         display_row = read_checkpoint(sb, "short_swings_latest")
         display = ((display_row or {}).get("payload") or {}).get("swings") or {}
-        display_version = (display.get("as_of") or "", display.get("computed_at") or "")
-        version = (swings.get("as_of") or "", swings.get("computed_at") or "")
+        from api.short_swings_engine import short_swings_snapshot_version
+        display_version = short_swings_snapshot_version(display)
+        version = short_swings_snapshot_version(swings)
         display_warning = None
         if version >= display_version:
-            if not replace_checkpoint(sb, "short_swings_latest", {"swings": swings}, display_row):
+            if version > display_version and not replace_checkpoint(sb, "short_swings_latest", {"swings": swings}, display_row):
                 raise RuntimeError("Cannot persist shared short-swings display snapshot")
             from api.cache_invalidation import invalidate_cache_tags, TAG_SHORT_SWINGS
             display_warning = _refresh_short_swings_display(invalidate_cache_tags, TAG_SHORT_SWINGS)
@@ -523,6 +646,17 @@ def _run_daily_short_swings(trigger="manual", dry_run=False, phase="close", job_
         delivery_report.update({name: all(state == "sent" for state in group)
                                 for name, group in receipt_groups.items()})
         failures = [state for state in states if state not in {"sent", "skipped"}]
+        if entries:
+            try:
+                payload["swings"], display_changed = _reconcile_published_display(sb, swings)
+                if display_changed:
+                    from api.cache_invalidation import invalidate_cache_tags, TAG_SHORT_SWINGS
+                    display_warning = _refresh_short_swings_display(invalidate_cache_tags, TAG_SHORT_SWINGS)
+                    delivery_report["display_warning"] = display_warning
+            except Exception:
+                # Delivery receipt and immutable entry ledger are already durable.
+                # Retry reconciliation via the same claim without re-sending.
+                failures.append("published_display_reconciliation_failed")
         if unresolved:
             failures.append(f"awaiting_verified_close:{len(unresolved)}")
         payload.update(status="partial" if failures else "completed", delivery_states=states,

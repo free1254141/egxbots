@@ -383,28 +383,18 @@ def acquire_dispatch_slot(
 
 
 def confirm_dispatch_slot(dispatch_id: Optional[str], message_id: Optional[int]):
-    if not dispatch_id:
+    message_id = _message_id_of(message_id)
+    if not dispatch_id or message_id is None:
         return
     try:
-        payload = {"p_dispatch_id": dispatch_id}
-        # `True`/`False` are ints in Python; sending them would persist message_id=1.
-        # Only a real Telegram message id is meaningful here.
-        if message_id is not None and not isinstance(message_id, bool) and int(message_id) > 0:
-            payload["p_message_id"] = int(message_id)
-        supabase_rpc("confirm_scanner_dispatch", payload)
+        supabase_rpc("confirm_scanner_dispatch", {"p_dispatch_id":dispatch_id,"p_message_id":message_id})
     except Exception as e:
         logger.warning(f"[SCANNER_LOCK] confirm_dispatch_slot error: {e}")
 
 
 def _message_id_of(send_result: Any) -> Optional[int]:
-    """Extract a real Telegram message id from send_telegram_alert's return value."""
-    if isinstance(send_result, bool) or send_result is None:
-        return None
-    try:
-        value = int(send_result)
-    except (TypeError, ValueError):
-        return None
-    return value if value > 0 else None
+    """Telegram's JSON receipt is a positive integer; no boolean/string/float coercion."""
+    return send_result if type(send_result) is int and send_result > 0 else None
 
 
 def release_dispatch_slot(dispatch_id: Optional[str]):
@@ -1629,25 +1619,117 @@ def compute_scanner_signals_kpis(
     Legacy unverified observations are reported separately; no historical
     customer brokerage fills are inferred.
     """
-    counted = [s for s in final_closed
-               if s.get("delivered") is True and s.get("kpi_counted") is not False
-               and s.get("is_unverified") is not True
-               and s.get("outcome_evidence") in (None, "", "provider_observed_model_exit_not_actual_fill")
-               and s.get("status") in (None, "target_hit", "stopped_out", "expired", "breakeven", "win", "loss")
-               and _safe_finite_float(s.get("return_pct")) is not None]
+    def identity(s):
+        if s.get("id"):
+            return ("id", str(s["id"]))
+        if s.get("symbol") and s.get("entry_date") and s.get("scanner_type"):
+            return ("id", f"{_norm_scanner_symbol(s['symbol'])}_{s['entry_date']}_{s['scanner_type']}")
+        return None  # ambiguous historical rows are never merged by price alone
+
+    fields = ("symbol","entry_date","scanner_type","status","delivered","kpi_counted","is_unverified",
+              "return_pct","net_return_pct","entry_price","exit_price","entry_evidence","outcome_evidence",
+              "delivered_at","entry_observed_at","exit_observed_at","exit_recorded_at",
+              "entry_observation_price","exit_observation_quote","entry_state","delivered_message_id")
+    groups = {}
+    unique = []
+    for s in final_closed:
+        key = identity(s)
+        if key is None:
+            unique.append(s)
+        else:
+            groups.setdefault(key, []).append(s)
+    excluded_duplicate_or_conflict = 0
+    for group in groups.values():
+        if len(group) == 1:
+            unique.append(group[0])
+        elif all(all(x.get(k) == group[0].get(k) for k in fields) for x in group[1:]):
+            unique.append(group[0])
+            excluded_duplicate_or_conflict += len(group)-1
+        else:
+            # Conflicting records have no justified winner; preserve rows in
+            # archival storage, exclude the entire identity from metrics.
+            excluded_duplicate_or_conflict += len(group)
+
+    def valid_gross(s):
+        value = _safe_finite_float(s.get("return_pct"))
+        if value is None or value < -100:
+            return False  # long-only price return cannot lose more than 100%
+        values = [_safe_finite_float(s.get(k)) for k in ("entry_price","exit_price")]
+        if any(s.get(k) is not None and (v is None or v <= 0)
+               for k,v in zip(("entry_price","exit_price"),values)):
+            return False
+        entry, exit_ = values
+        if entry is not None and exit_ is not None:
+            implied = (exit_/entry-1)*100
+            if not math.isfinite(implied) or abs(implied-value) > .011:
+                return False  # two-decimal return rounding only; no arbitrary upper cap
+        return True
+
+    eligible = [s for s in unique if s.get("delivered") is True
+                and s.get("kpi_counted") is not False and s.get("is_unverified") is not True
+                and s.get("outcome_evidence") in (None, "", "provider_observed_model_exit_not_actual_fill")
+                and s.get("status") in (None, "target_hit", "stopped_out", "expired", "breakeven", "win", "loss")]
+    counted = [s for s in eligible if valid_gross(s)]
     excluded_undelivered = sum(1 for s in final_closed if s.get("delivered") is False)
     legacy_unknown = sum(1 for s in final_closed if s.get("delivered") is None)
     excluded_without_outcome = len(final_closed) - len(counted) - excluded_undelivered - legacy_unknown
-    verified = [s for s in counted if
-                s.get("outcome_evidence") == "provider_observed_model_exit_not_actual_fill"
-                and s.get("entry_evidence") == "post_publication_provider_quote_not_actual_fill"]
+    def claims_observed(s):
+        return s.get("outcome_evidence") == "provider_observed_model_exit_not_actual_fill" and s.get("entry_evidence") == "post_publication_provider_quote_not_actual_fill"
+
+    def verified_provenance(s):
+        clocks = [_parse_observation_time(s.get(k)) for k in
+                  ("delivered_at","entry_observed_at","exit_observed_at","exit_recorded_at")]
+        received, entry, exit_, recorded = clocks
+        prices = [_safe_finite_float(s.get(k)) for k in
+                  ("entry_price","exit_price","entry_observation_price","exit_observation_quote","max_entry_price")]
+        if (not claims_observed(s) or s.get("entry_state") != "reference_eligible"
+            or not _message_id_of(s.get("delivered_message_id"))
+            or not all(clocks) or not received < entry <= exit_ <= recorded
+            or not all(v is not None and v > 0 for v in prices)):
+            return False
+        ref, exit_price, entry_quote, exit_quote, cap = prices
+        if ref > cap or entry_quote > cap:
+            return False
+        high = _safe_finite_float(s.get("exit_observation_high"))
+        low = _safe_finite_float(s.get("exit_observation_low"))
+        # A fixed target reference may lie *below* the next observed price,
+        # since scanner ticks only retain new causal extrema, not a trade tape.
+        # Validate the documented lifecycle rule, never claim exact target fill.
+        tol = .00005
+        has_range = s.get("exit_observation_high") is not None or s.get("exit_observation_low") is not None
+        if has_range and (high is None or low is None or not 0 < low <= exit_quote <= high):
+            return False
+        if math.isclose(exit_price, exit_quote, rel_tol=0, abs_tol=tol):
+            return True
+        if not has_range:
+            return False
+        if s.get("status") in {"stopped_out","breakeven"} or s.get("is_breakeven") is True:
+            return low-tol <= exit_price <= high+tol
+        target = _safe_finite_float(s.get("target_1"))
+        opening = _safe_finite_float(s.get("exit_observation_open"))
+        if s.get("status") == "target_hit" and s.get("exit_mode") != "runner" and target is not None:
+            return bool(0 < target <= exit_price+tol <= high+2*tol
+                        and (math.isclose(exit_price,target,rel_tol=0,abs_tol=tol)
+                             or (opening is not None and opening >= target
+                                 and math.isclose(exit_price,opening,rel_tol=0,abs_tol=tol))))
+        return False
+
+    verified = [s for s in counted if verified_provenance(s)]
+
+    def valid_net(s):
+        explicit = _safe_finite_float(s.get("net_return_pct"))
+        # This KPI explicitly models one fixed round-trip cost, not arbitrary
+        # legacy fees. A contradictory stored net is not evidence; recompute
+        # from the verified/recorded gross using the documented cost.
+        modeled = float(s["return_pct"]) - SLIPPAGE_PCT
+        return explicit if explicit is not None and abs(explicit-modeled) <= .011 else None
 
     def _rets(signals: List[Dict[str, Any]], net: bool) -> List[float]:
         out: List[float] = []
         for s in signals:
             gross = float(s.get("return_pct") or 0.0)
             if net:
-                explicit = _safe_finite_float(s.get("net_return_pct"))
+                explicit = valid_net(s)
                 out.append(explicit if explicit is not None else gross - SLIPPAGE_PCT)
             else:
                 out.append(gross)
@@ -1657,15 +1739,25 @@ def compute_scanner_signals_kpis(
         wins = [r for r in rets if r > 0]
         losses = [r for r in rets if r < 0]
         decided = len(wins) + len(losses)
-        sum_wins = sum(wins)
-        sum_losses = abs(sum(losses))
+        # Scale sums before division so even several finite giant legacy values
+        # cannot create non-finite JSON. No invented maximum return. PF which
+        # cannot be represented (or lacks a loss denominator) is unknown.
+        scale = max((abs(r) for r in rets), default=0.0) or 1.0
+        sum_wins = math.fsum(r/scale for r in wins)
+        sum_losses = math.fsum(-r/scale for r in losses)
+        pf = sum_wins / sum_losses if sum_losses > 0 else None
+        if pf is not None and not math.isfinite(pf):
+            pf = None
+        from statistics import mean
+        def finite_mean(values):
+            return mean(values) if values else 0.0
         return {
             "win_rate_pct": round((len(wins) / decided) * 100, 1) if decided > 0 else 0.0,
             "strict_win_rate_pct": round((len(wins) / len(rets)) * 100, 1) if rets else 0.0,
-            "avg_return_pct": round(sum(rets) / len(rets), 2) if rets else 0.0,
-            "avg_win_pct": round(sum_wins / len(wins), 1) if wins else 0.0,
-            "avg_loss_pct": round(sum_losses / len(losses), 1) if losses else 0.0,
-            "profit_factor": round(sum_wins / sum_losses, 2) if sum_losses > 0 else None,
+            "avg_return_pct": round(finite_mean(rets), 2),
+            "avg_win_pct": round(finite_mean(wins), 1),
+            "avg_loss_pct": round(-finite_mean(losses), 1),
+            "profit_factor": round(pf, 2) if pf is not None else None,
             "top_win_pct": max(wins, default=0.0),
         }
 
@@ -1692,7 +1784,10 @@ def compute_scanner_signals_kpis(
         "excluded_undelivered": excluded_undelivered,
         "legacy_unknown_delivery": legacy_unknown,
         "excluded_without_outcome": excluded_without_outcome,
-        "net_fallback_missing_or_invalid": sum(1 for x in counted if _safe_finite_float(x.get("net_return_pct")) is None),
+        "net_fallback_missing_or_invalid": sum(1 for x in counted if valid_net(x) is None),
+        "excluded_duplicate_or_conflict": excluded_duplicate_or_conflict,
+        "invalid_return_evidence": len(eligible)-len(counted),
+        "incomplete_observation_provenance": sum(1 for x in counted if claims_observed(x) and not verified_provenance(x)),
         "verified_observed_model_closed": len(verified),
         "legacy_recorded_unverified_closed": len(counted) - len(verified),
         "verified_observed_model_net_avg_return_pct": verified_net["avg_return_pct"] if verified else None,
@@ -1931,7 +2026,7 @@ _EGX_SHADOW_MAX_SYMBOLS = 1000
 def _build_egx_shadow_audit(*, decision_at, validation_at, live_meta, live_snapshot, latest_by_symbol,
                             eval_universe, baseline, baseline_current, benchmark_gate,
                             allow_new_entries, entry_overlay_required, blocked_symbols,
-                            candidate_audit):
+                            candidate_audit, cross_system_exposure_verified=True):
     """Capture only already-consumed market evidence and actual filter decisions.
 
     The upper bound on availability is the fetch completion, not an imputed
@@ -1994,7 +2089,9 @@ def _build_egx_shadow_audit(*, decision_at, validation_at, live_meta, live_snaps
         "allow_new_entries": bool(allow_new_entries), "entry_overlay_required": entry_overlay_required,
         "eligible_count": len(eval_universe), "captured_symbols": len(rows),
         "timestamp_usable_count": sum(r["timestamp_replay_usable"] for r in rows),
-        "blocked_symbols": sorted(blocked_symbols), "blocked_known_by": decision.isoformat(),
+        "blocked_symbols": sorted(blocked_symbols),
+        "cross_system_exposure_verified": bool(cross_system_exposure_verified),
+        "blocked_known_by": decision.isoformat() if cross_system_exposure_verified else None,
         "market_filter_context": candidate_audit.get("market"), "rows": rows,
         "lifecycle_or_delivery_verified": False,
         "independent_execution_tape": False,
@@ -2242,30 +2339,35 @@ def load_egx_scanner_baseline(session, *, price_history=None, calculate=None):
     return result
 
 
-def _load_egx_cross_system_open_symbols() -> Set[str]:
-    """Collect symbols currently open in EGX System 1 (scan_results) or System 2 (Short Swings)."""
+def _load_egx_cross_system_open_symbols(now=None) -> Optional[Set[str]]:
+    """Known complete cross-system exposure; None means unknown, not empty.
+
+    Short uses internal carried exposure from the same existing snapshot
+    loader, not the display view that hides yesterday's active inventory.
+    A bounded medium result hitting the read limit may be truncated.
+    """
     blocked: Set[str] = set()
     try:
         rows = supabase_get(
             "scan_results?exchange=eq.EGX&is_public=eq.true&status=eq.open&select=symbol&limit=50"
         )
-        for row in rows or []:
+        if not isinstance(rows,list) or len(rows)>=50:
+            return None
+        for row in rows:
+            if not isinstance(row,dict):
+                return None
             sym = _norm_scanner_symbol(row.get("symbol"))
-            if sym:
-                blocked.add(sym)
+            if not sym:
+                return None
+            blocked.add(sym)
+        from api.short_swings_engine import get_internal_carried_short_exposure
+        short = get_internal_carried_short_exposure(now=now)
+        if not isinstance(short,set) or any(not isinstance(sym,str) or not sym for sym in short):
+            return None
+        blocked.update(_norm_scanner_symbol(sym) for sym in short)
     except Exception as exc:
-        logger.warning(f"[SCANNER_PY] cross-system scan_results check skipped: {exc}")
-
-    try:
-        from api.short_swings_engine import get_cached_short_swings
-
-        swings = get_cached_short_swings(exchange="EGX")
-        for t in (swings or {}).get("active_trades") or []:
-            sym = _norm_scanner_symbol(t.get("symbol"))
-            if sym:
-                blocked.add(sym)
-    except Exception as exc:
-        logger.warning(f"[SCANNER_PY] cross-system short_swings check skipped: {exc}")
+        logger.warning("[SCANNER_PY] cross-system exposure unavailable: %s", type(exc).__name__)
+        return None
     return blocked
 
 
@@ -2274,7 +2376,7 @@ def _safe_finite_float(val: Any, default: Optional[float] = None) -> Optional[fl
         return default
     try:
         num = float(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return num if math.isfinite(num) else default
 
@@ -2349,7 +2451,11 @@ def _egx_observation_rejection(row: Dict[str, Any], now_dt: datetime) -> Optiona
     if not is_egx_session(local):
         return "non_trading_date"
     age = (now_dt.astimezone(timezone.utc) - observed).total_seconds()
-    delay = _safe_finite_float(row.get("data_delay_seconds"), TV_DATA_DELAY_SECONDS) or TV_DATA_DELAY_SECONDS
+    # The provider parser only admits a positive delay up to 3600 seconds.
+    # Never let malformed caller metadata enlarge the freshness window.
+    delay = _safe_finite_float(row.get("data_delay_seconds", TV_DATA_DELAY_SECONDS))
+    if delay is None or not 0 < delay <= 3600 or delay != int(delay):
+        return "invalid_provider_delay"
     if age < 0:
         return "future_timestamp"
     if age > delay + MAX_OBSERVATION_EXTRA_LAG_SECONDS:
@@ -3277,7 +3383,9 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
 
     benchmark_gate = _egx_market_benchmark_gate(cairo["date_str"])
     egx_downtrend = benchmark_gate["downtrend"]
-    cross_open_syms = _load_egx_cross_system_open_symbols()
+    cross_open_syms = _load_egx_cross_system_open_symbols(now=wall_now)
+    cross_system_exposure_verified = cross_open_syms is not None
+    cross_open_syms = cross_open_syms or set()
 
     # Only actually current per-symbol observations qualify. Force is a run
     # override, NEVER a freshness, duplicate, or execution override.
@@ -3328,7 +3436,8 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         _norm_scanner_symbol(x.get("symbol")) for x in current_closed
         if x.get("entry_date") == cairo["date_str"]
     )
-    allow_new_entries = _allows_egx_scanner_entries(baseline_current, live_overlay_applied, cairo, benchmark_gate)
+    allow_new_entries = bool(cross_system_exposure_verified and
+                             _allows_egx_scanner_entries(baseline_current, live_overlay_applied, cairo, benchmark_gate))
     shadow_dir = os.getenv("EGX_SCANNER_SHADOW_AUDIT_DIR")
     candidate_audit = {} if shadow_dir else None
     eval_res = evaluate_scanner_candidates(
@@ -3350,6 +3459,7 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
                 baseline=baseline, baseline_current=baseline_current, benchmark_gate=benchmark_gate,
                 allow_new_entries=allow_new_entries, entry_overlay_required=min_live_required,
                 blocked_symbols=blocked_fresh, candidate_audit=candidate_audit,
+                cross_system_exposure_verified=cross_system_exposure_verified,
             ))
         except Exception as exc:
             # Optional, bounded, local study only. Never block live state or alerts.
@@ -3910,6 +4020,7 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         "validated_symbol_count": len(observation_universe),
         "market_benchmark_gate": benchmark_gate,
         "new_entries_allowed": allow_new_entries,
+        "cross_system_exposure_verified": cross_system_exposure_verified,
         "observation_evidence_version": OBSERVATION_EVIDENCE_VERSION,
         "stage_results": stage_results,
         "alerts_dispatched": alerts_dispatched,
@@ -3968,6 +4079,7 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         "data_source": data_source,
         "market_benchmark_gate": benchmark_gate,
         "new_entries_allowed": allow_new_entries,
+        "cross_system_exposure_verified": cross_system_exposure_verified,
         "provider": TV_PROVIDER,
         "update_mode": live_meta.get("update_mode"),
         "data_delay_seconds": data_delay_seconds,

@@ -110,7 +110,7 @@ def collect_scan(tape, diagnostics, health, metadata):
         tape["scan_health"]={k:clean(health.get(k)) for k in (
             "complete","scanned","expected_active","inventory_count","model_evaluated",
             "filtered_before_model","status_counts","rejection_counts","inventory","reason",
-            "decision_input_coverage","invalid_quality_data_count")}
+            "decision_input_coverage","invalid_quality_data_count","stale_feature_data_count")}
         tape["diagnostic_count"]=len(diagnostics)
         rows=[]
         for symbol,row in sorted(diagnostics.items())[:MAX_ROWS]:
@@ -149,7 +149,7 @@ def save(tape, audit, session, verified_quotes=None):
         tape["run_decision"]={k:clean(audit.get(k)) for k in (
             "date","reason_code","technical_block","market_mode","market_gate_reason",
             "model","model_card_provenance","market_context","published","dormant_council_voters",
-            "council_aggregation","sector_rejected")}
+            "council_aggregation","sector_rejected","publication_confirmation")}
         # Preserve actual gate assessments, no new scans and no implied passes.
         for key in ("data_rejected","candidates","council_rejected","structure_checks"):
             rows=audit.get(key) or []

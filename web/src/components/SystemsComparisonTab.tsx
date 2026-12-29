@@ -3,10 +3,7 @@ import Link from "next/link";
 import {
   Layers,
   Zap,
-  TrendingUp,
   Target,
-  ShieldAlert,
-  Award,
   Scale,
   ShieldCheck,
   BarChart3,
@@ -15,7 +12,7 @@ import {
 import { useMarket } from "@/contexts/MarketContext";
 import { isSaudiSymbol } from "@/lib/saudi-stocks";
 import { hfAuthFetch } from "@/lib/hf-browser-client";
-import { calculateComparisonMetric, formatComparisonPercent, formatComparisonProfitFactor, type ComparisonPeriod, type SourceStatus, readComparisonResponse } from "@/lib/systems-comparison";
+import { calculateComparisonMetric, formatComparisonPercent, formatComparisonProfitFactor, type ComparisonPeriod, type SourceStatus, readComparisonResponse, comparisonPeriodOptions } from "@/lib/systems-comparison";
 
 interface SystemsComparisonTabProps {
   isAr?: boolean;
@@ -82,12 +79,18 @@ export default function SystemsComparisonTab({
     return () => { cancelled = true; };
   }, [matchingInitialRecs, market]);
 
-  const [selectedPeriod, setSelectedPeriod] = useState<ComparisonPeriod>("full_year");
+  const currentYear = Number(new Intl.DateTimeFormat("en", { year: "numeric", timeZone: isSaudi ? "Asia/Riyadh" : "Africa/Cairo" }).format(new Date()));
+  const periods = useMemo(() => comparisonPeriodOptions({ medium: mediumRows, short: shortTrades, fast: fastSignals }, currentYear), [mediumRows, shortTrades, fastSignals, currentYear]);
+  const [selectedPeriod, setSelectedPeriod] = useState<ComparisonPeriod>(`year:${currentYear}`);
+  const selectionYear = Number(selectedPeriod.split(":")[1]?.slice(0, 4));
+  const selectedYear = periods.years.includes(selectionYear) ? selectionYear : currentYear;
+  const months = periods.monthsByYear[selectedYear] || [];
+  const activePeriod: ComparisonPeriod = selectedPeriod.startsWith(`month:${selectedYear}-`) && months.includes(selectedPeriod.slice(6)) ? selectedPeriod : `year:${selectedYear}`;
   const current = useMemo(() => ({
-    medium: calculateComparisonMetric(mediumRows, "medium", selectedPeriod, sourceStatus.medium, isAr),
-    short: calculateComparisonMetric(shortTrades, "short", selectedPeriod, sourceStatus.short, isAr),
-    fast: calculateComparisonMetric(fastSignals, "fast", selectedPeriod, sourceStatus.fast, isAr),
-  }), [mediumRows, shortTrades, fastSignals, selectedPeriod, sourceStatus, isAr]);
+    medium: calculateComparisonMetric(mediumRows, "medium", activePeriod, sourceStatus.medium, isAr),
+    short: calculateComparisonMetric(shortTrades, "short", activePeriod, sourceStatus.short, isAr),
+    fast: calculateComparisonMetric(fastSignals, "fast", activePeriod, sourceStatus.fast, isAr),
+  }), [mediumRows, shortTrades, fastSignals, activePeriod, sourceStatus, isAr]);
 
   return (
     <div className="space-y-6" dir={isAr ? "rtl" : "ltr"}>
@@ -152,43 +155,21 @@ export default function SystemsComparisonTab({
         </div>
       )}
 
-      {/* ── 2. Period Selector Buttons ── */}
+      {/* Compare the actual available closed-session periods, not fixed months. */}
       <div className="flex flex-wrap items-center gap-2 border-4 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 p-1.5 shadow-[4px_4px_0px_#000] dark:shadow-[4px_4px_0px_#fff]">
-        <button
-          onClick={() => setSelectedPeriod("full_year")}
-          className={`flex-1 sm:flex-none py-2.5 px-4 border-2 border-black font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer ${
-            selectedPeriod === "full_year"
-              ? "bg-[#FFE600] text-black shadow-[2px_2px_0px_#000]"
-              : "bg-white dark:bg-zinc-950 text-black dark:text-white hover:bg-zinc-200 dark:hover:bg-zinc-800"
-          }`}
-        >
-          <Award className="w-4 h-4 text-black dark:text-amber-400" />
-          <span>{isAr ? "عام 2026 (العينة المتاحة)" : "2026 (Available Sample)"}</span>
-        </button>
-
-        <button
-          onClick={() => setSelectedPeriod("august")}
-          className={`flex-1 sm:flex-none py-2.5 px-4 border-2 border-black font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer ${
-            selectedPeriod === "august"
-              ? "bg-[#FFE600] text-black shadow-[2px_2px_0px_#000]"
-              : "bg-white dark:bg-zinc-950 text-black dark:text-white hover:bg-zinc-200 dark:hover:bg-zinc-800"
-          }`}
-        >
-          <TrendingUp className="w-4 h-4 text-emerald-600" />
-          <span>{isAr ? "أغسطس 2026" : "August 2026"}</span>
-        </button>
-
-        <button
-          onClick={() => setSelectedPeriod("september")}
-          className={`flex-1 sm:flex-none py-2.5 px-4 border-2 border-black font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer ${
-            selectedPeriod === "september"
-              ? "bg-[#FFE600] text-black shadow-[2px_2px_0px_#000]"
-              : "bg-white dark:bg-zinc-950 text-black dark:text-white hover:bg-zinc-200 dark:hover:bg-zinc-800"
-          }`}
-        >
-          <ShieldAlert className="w-4 h-4 text-rose-600" />
-          <span>{isAr ? "سبتمبر 2026" : "September 2026"}</span>
-        </button>
+        <label className="flex flex-1 sm:flex-none items-center gap-2 font-black text-xs sm:text-sm">
+          {isAr ? "السنة" : "Year"}
+          <select aria-label={isAr ? "سنة المقارنة" : "Comparison year"} className="min-w-0 flex-1 border-2 border-black dark:border-white bg-white dark:bg-zinc-950 text-black dark:text-white px-3 py-2 font-black" value={selectedYear} onChange={(event) => setSelectedPeriod(`year:${Number(event.target.value)}`)}>
+            {periods.years.map(year => <option key={year} value={year}>{year}</option>)}
+          </select>
+        </label>
+        <label className="flex flex-1 sm:flex-none items-center gap-2 font-black text-xs sm:text-sm">
+          {isAr ? "الفترة" : "Period"}
+          <select aria-label={isAr ? "شهر أو عام المقارنة" : "Comparison month or year"} className="min-w-0 flex-1 border-2 border-black dark:border-white bg-white dark:bg-zinc-950 text-black dark:text-white px-3 py-2 font-black" value={activePeriod} onChange={(event) => setSelectedPeriod(event.target.value as ComparisonPeriod)}>
+            <option value={`year:${selectedYear}`}>{isAr ? "العام (العينة المتاحة)" : "Year (available sample)"}</option>
+            {months.map(month => <option key={month} value={`month:${month}`}>{new Intl.DateTimeFormat(isAr ? "ar-EG" : "en", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${month}-01T00:00:00Z`))}</option>)}
+          </select>
+        </label>
       </div>
 
       {/* ── 3. Head-to-Head 3-Systems Period Scorecard ── */}
