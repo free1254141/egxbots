@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Clock,
   Bot,
@@ -44,6 +44,15 @@ interface Props {
   onCountChange?: (count: number) => void;
 }
 
+// Format wall-clock Cairo presets without converting the stored HH:mm value.
+export function formatAutomationPresetTime(time: string, isAr: boolean): string {
+  const [hours, minutes] = time.split(":");
+  const hour = Number(hours);
+  const isPm = hour >= 12;
+  const suffix = isAr ? (isPm ? "م" : "ص") : (isPm ? "PM" : "AM");
+  return `${String(hour % 12 || 12).padStart(2, "0")}:${minutes} ${suffix}`;
+}
+
 const PRESET_PROMPTS = [
   {
     title: "ملخص ما قبل الجلسة",
@@ -78,6 +87,15 @@ export default function ScheduledAutomationsCard({
   const userId = user?.id ?? null;
   const isAr = language === "ar";
   const formRef = useRef<HTMLFormElement | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const formOpener = useRef<HTMLButtonElement | null>(null);
+  const mountForm = useCallback((element: HTMLFormElement | null) => {
+    formRef.current = element;
+    if (element) {
+      // The phone portal may remount the form. Focus only the currently mounted editor.
+      element.querySelector<HTMLButtonElement>("[data-automation-close]")?.focus({ preventScroll: true });
+    }
+  }, []);
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -187,7 +205,27 @@ export default function ScheduledAutomationsCard({
     setFormTime(preset.defaultTime);
   };
 
+  const rememberOpener = (button: HTMLButtonElement) => {
+    formOpener.current = button;
+  };
+
+  const restoreOpenerFocus = () => {
+    const opener = formOpener.current;
+    formOpener.current = null;
+    if (!opener) return;
+    requestAnimationFrame(() => {
+      const trigger = opener.dataset.automationTrigger;
+      if (!sectionRef.current) return;
+      // Add buttons disappear while the editor is open: locate their newly mounted equivalent.
+      const restored = opener.isConnected ? opener : Array.from(
+        sectionRef.current.querySelectorAll<HTMLButtonElement>("[data-automation-trigger]")
+      ).find((button) => button.dataset.automationTrigger === trigger);
+      (restored ?? sectionRef.current).focus({ preventScroll: true });
+    });
+  };
+
   const resetForm = () => {
+    if (showAddForm) restoreOpenerFocus();
     setFormName("");
     setFormPrompt("");
     setFormTime("08:30");
@@ -311,7 +349,7 @@ export default function ScheduledAutomationsCard({
       const res = await fetch(`/api/automations/${auto.id}/test`, { method: "POST" });
       const data = await res.json();
       if (res.ok && data.ok) {
-        setSuccessMsg("تم إرسال الاستشارة التجريبية فوراً إلى حساب التليجرام بنجاح! 🚀");
+        setSuccessMsg(isAr ? "تم إرسال نتيجة التشغيل التجريبي إلى تليجرام؛ راجع حالة التقرير أدناه." : "Test delivery sent to Telegram; see the report status below.");
         if (onQuotaConsumed) onQuotaConsumed();
         void loadAutomations(true);
       } else {
@@ -332,7 +370,8 @@ export default function ScheduledAutomationsCard({
     }
   };
 
-  const handleStartEdit = (auto: Automation) => {
+  const handleStartEdit = (auto: Automation, button: HTMLButtonElement) => {
+    rememberOpener(button);
     setEditingId(auto.id);
     setFormName(auto.name);
     setFormPrompt(auto.prompt);
@@ -344,7 +383,7 @@ export default function ScheduledAutomationsCard({
   };
 
   return (
-    <section className="relative z-10 min-w-0 rounded-xl sm:rounded-2xl p-4 sm:p-6 bg-white dark:bg-zinc-900 border-2 sm:border-4 border-black dark:border-white shadow-[4px_4px_0px_rgba(0,0,0,1)] sm:shadow-[6px_6px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] transition-all space-y-5">
+    <section ref={sectionRef} tabIndex={-1} className="relative z-10 min-w-0 rounded-xl sm:rounded-2xl p-4 sm:p-6 bg-white dark:bg-zinc-900 border-2 sm:border-4 border-black dark:border-white shadow-[4px_4px_0px_rgba(0,0,0,1)] sm:shadow-[6px_6px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] transition-all space-y-5">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b-4 border-black dark:border-white pb-4">
         <div className="flex items-start sm:items-center gap-3 min-w-0">
@@ -383,8 +422,10 @@ export default function ScheduledAutomationsCard({
           </div>
           {!showAddForm && automations.length < 5 && isPro && (
             <button
-              onClick={() => {
+              data-automation-trigger="header-add"
+              onClick={(event) => {
                 resetForm();
+                rememberOpener(event.currentTarget);
                 setShowAddForm(true);
               }}
               className="px-4 py-2 flex items-center gap-2 border-2 sm:border-4 border-black dark:border-white bg-emerald-500 hover:bg-emerald-400 text-white font-black text-xs uppercase tracking-wider shadow-[3px_3px_0px_rgba(0,0,0,1)] cursor-pointer active:translate-x-[1px] active:translate-y-[1px]"
@@ -468,7 +509,7 @@ export default function ScheduledAutomationsCard({
       {/* Add / Edit Form Modal / Inline */}
       {showAddForm && (
         <PhoneFormPortal>
-        <form ref={formRef} onSubmit={handleSave} role="dialog" aria-modal="true" dir={isAr ? "rtl" : "ltr"} aria-label={isAr ? "إضافة أتمتة" : "Add automation"} className="max-sm:fixed max-sm:inset-0 max-sm:z-[10020] max-sm:h-[100dvh] max-sm:flex max-sm:flex-col max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:bg-zinc-50 max-sm:dark:bg-zinc-950 max-sm:rounded-none max-sm:border-0 max-sm:shadow-none min-w-0 p-4 sm:p-5 border-2 sm:border-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-800/80 rounded-xl space-y-4 shadow-[4px_4px_0px_rgba(0,0,0,1)]">
+        <form ref={mountForm} data-scheduled-automation-editor onSubmit={handleSave} role="dialog" aria-modal="true" dir={isAr ? "rtl" : "ltr"} aria-label={isAr ? "إضافة أتمتة" : "Add automation"} className="max-sm:fixed max-sm:inset-0 max-sm:z-[10020] max-sm:h-[100dvh] max-sm:flex max-sm:flex-col max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:bg-zinc-50 max-sm:dark:bg-zinc-950 max-sm:rounded-none max-sm:border-0 max-sm:shadow-none min-w-0 p-4 sm:p-5 border-2 sm:border-4 border-black dark:border-white bg-zinc-50 dark:bg-zinc-800/80 rounded-xl space-y-4 shadow-[4px_4px_0px_rgba(0,0,0,1)]">
           <div className="flex items-center justify-between border-b-2 border-black dark:border-white pb-3">
             <h3 className="font-black text-base flex items-center gap-2 text-black dark:text-white">
               <Bot className="w-5 h-5 text-sky-500" />
@@ -476,6 +517,8 @@ export default function ScheduledAutomationsCard({
             </h3>
             <button
               type="button"
+              data-automation-close
+              aria-label={isAr ? "إغلاق نموذج الأتمتة" : "Close automation form"}
               onClick={resetForm}
               className="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 grid place-items-center p-1 border border-black bg-zinc-200 hover:bg-zinc-300 text-black font-bold"
             >
@@ -498,7 +541,7 @@ export default function ScheduledAutomationsCard({
                     className="p-2 border-2 border-black dark:border-white bg-white dark:bg-zinc-900 hover:bg-[#FFE600] text-black dark:text-white hover:text-black font-bold text-xs text-right shadow-[2px_2px_0px_rgba(0,0,0,1)] cursor-pointer transition-colors"
                   >
                     <div className="font-black">{p.title}</div>
-                    <div className="text-[10px] text-zinc-500">{p.defaultTime} ص</div>
+                    <div className="text-[10px] text-zinc-500"><bdi dir="ltr">{formatAutomationPresetTime(p.defaultTime, isAr)}</bdi></div>
                   </button>
                 ))}
               </div>
@@ -622,7 +665,11 @@ export default function ScheduledAutomationsCard({
           </p>
           {isPro && !showAddForm && (
             <button
-              onClick={() => setShowAddForm(true)}
+              data-automation-trigger="empty-add"
+              onClick={(event) => {
+                rememberOpener(event.currentTarget);
+                setShowAddForm(true);
+              }}
               className="px-5 py-2.5 border-4 border-black dark:border-white bg-[#FFE600] text-black font-black text-xs uppercase tracking-wider shadow-[3px_3px_0px_rgba(0,0,0,1)] hover:bg-yellow-400 cursor-pointer"
             >
               <Plus className="w-4 h-4 inline-block mr-1" />
@@ -669,11 +716,21 @@ export default function ScheduledAutomationsCard({
                 {auto.last_run_at && (
                   <div className="flex flex-wrap items-center gap-2 text-[10px] text-zinc-500">
                     <span>
-                      {isAr ? "آخر إرسال:" : "Last run:"} {new Date(auto.last_run_at).toLocaleString("ar-EG")}
+                      {isAr ? "آخر تشغيل:" : "Last run:"} {new Date(auto.last_run_at).toLocaleString(isAr ? "ar-EG" : "en-GB", { timeZone: "Africa/Cairo" })} {isAr ? "(القاهرة)" : "(Cairo)"}
                     </span>
                     {auto.last_status === "success" && (
                       <span className="text-emerald-600 font-black flex items-center gap-0.5">
                         <CheckCircle2 className="w-3 h-3" /> {isAr ? "ناجح" : "Success"}
+                      </span>
+                    )}
+                    {auto.last_status === "report_partial" && (
+                      <span className="text-amber-600 dark:text-amber-400 font-black flex items-center gap-0.5">
+                        <AlertTriangle className="w-3 h-3" /> {isAr ? "تقرير جزئي — بيانات غير مكتملة" : "Partial report — incomplete data"}
+                      </span>
+                    )}
+                    {auto.last_status === "report_unavailable" && (
+                      <span className="text-red-700 dark:text-red-400 font-black flex items-center gap-0.5">
+                        <AlertTriangle className="w-3 h-3" /> {isAr ? "تعذر إعداد التقرير" : "Report unavailable"}
                       </span>
                     )}
                     {auto.last_status === "quota_exceeded" && (
@@ -718,7 +775,8 @@ export default function ScheduledAutomationsCard({
                   {/* Edit */}
                   <button
                     type="button"
-                    onClick={() => handleStartEdit(auto)}
+                    data-automation-trigger={`edit-${auto.id}`}
+                    onClick={(event) => handleStartEdit(auto, event.currentTarget)}
                     className="p-1.5 border-2 border-black dark:border-white bg-[#FFE600] text-black font-black text-xs shadow-[2px_2px_0px_rgba(0,0,0,1)] cursor-pointer active:translate-x-[1px] active:translate-y-[1px]"
                     title={isAr ? "تعديل" : "Edit"}
                   >
