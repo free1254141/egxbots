@@ -867,17 +867,21 @@ class IndicatorCache:
     def _cache_key(self, symbol: str, exchange: str) -> str:
         return f"{exchange.upper()}_{symbol.upper()}"
 
-    def _data_hash(self, df: pd.DataFrame) -> str:
-        # Hash length and last close/volume to detect data changes
-        if df.empty: return "empty"
-        
-        last_row = df.iloc[-1]
-        close = last_row.get("close", last_row.get("Close", 0))
-        vol = last_row.get("volume", last_row.get("Volume", 0))
-        sec_ret = last_row.get("sector_avg_return", "") if "sector_avg_return" in df.columns else ""
-        
-        data_str = f"{len(df)}_{close}_{vol}_{sec_ret}"
-        return hashlib.md5(data_str.encode()).hexdigest()[:12]
+    def _data_hash(self, df: pd.DataFrame) -> Optional[str]:
+        if df.empty:
+            return None
+        # Historical corrections, an OHLC change at the same closing price,
+        # and metadata/sector revisions all alter the feature contract.
+        # Include index, column order and dtypes as well as observed values.
+        try:
+            digest = hashlib.sha256()
+            digest.update(repr(tuple(zip(df.columns, map(repr, df.dtypes)))).encode("utf-8"))
+            digest.update(repr((type(df.index).__name__, repr(df.index.dtype), df.index.names)).encode("utf-8"))
+            digest.update(pd.util.hash_pandas_object(df, index=True).values.tobytes())
+            return digest.hexdigest()
+        except (TypeError, ValueError):
+            # Unsupported/unhashable inputs may be computed but never reused.
+            return None
 
     def get_with_indicators(self, symbol: str, exchange: str, df: pd.DataFrame, indicator_func) -> pd.DataFrame:
         cache_key = f"IND_{self._cache_key(symbol, exchange)}"
@@ -885,17 +889,18 @@ class IndicatorCache:
 
         with self.lock:
             entry = self.cache.get(cache_key)
-            if entry and (time.time() - entry["ts"] < self.max_age) and entry.get("data_hash") == data_hash:
+            if data_hash is not None and entry and (time.time() - entry["ts"] < self.max_age) and entry.get("data_hash") == data_hash:
                 return entry["data"].copy()
 
         df_with_ind = indicator_func(df)
 
-        with self.lock:
-            self.cache[cache_key] = {
-                "data": df_with_ind.copy(),
-                "data_hash": data_hash,
-                "ts": time.time(),
-            }
+        if data_hash is not None:
+            with self.lock:
+                self.cache[cache_key] = {
+                    "data": df_with_ind.copy(),
+                    "data_hash": data_hash,
+                    "ts": time.time(),
+                }
         return df_with_ind
 
     def get_with_massive_features(self, symbol: str, exchange: str, df: pd.DataFrame) -> pd.DataFrame:
@@ -905,17 +910,18 @@ class IndicatorCache:
 
         with self.lock:
             entry = self.cache.get(cache_key)
-            if entry and (time.time() - entry["ts"] < self.max_age) and entry.get("data_hash") == data_hash:
+            if data_hash is not None and entry and (time.time() - entry["ts"] < self.max_age) and entry.get("data_hash") == data_hash:
                 return entry["data"].copy()
 
         df_with_feat = add_massive_features(df)
 
-        with self.lock:
-            self.cache[cache_key] = {
-                "data": df_with_feat.copy(),
-                "data_hash": data_hash,
-                "ts": time.time(),
-            }
+        if data_hash is not None:
+            with self.lock:
+                self.cache[cache_key] = {
+                    "data": df_with_feat.copy(),
+                    "data_hash": data_hash,
+                    "ts": time.time(),
+                }
         return df_with_feat
 
     def clear(self, symbol: Optional[str] = None, exchange: Optional[str] = None):
@@ -2882,6 +2888,27 @@ def add_technical_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["OBV_Lag1"] = out["OBV"].shift(1)
     out["OBV_Diff"] = out["OBV"].diff().fillna(0.0)
 
+    # Preserve the feature contract of the currently deployed EGX and KING
+    # artifacts. These are the original training definitions, not new gates.
+    out["SMA_Cross"] = (out["SMA_50"] - out["SMA_200"]) / out["SMA_200"].replace(0, np.nan)
+    out["EMA_Cross"] = (out["EMA_50"] - out["EMA_200"]) / out["EMA_200"].replace(0, np.nan)
+    out["Price_vs_SMA200"] = (out["Close"] - out["SMA_200"]) / out["SMA_200"].replace(0, np.nan)
+    out["MACD_Hist"] = out["MACD"] - out["MACD_Signal"]
+    gain7 = delta.where(delta > 0, 0.0).rolling(window=7).mean()
+    loss7 = (-delta.where(delta < 0, 0.0)).rolling(window=7).mean()
+    out["RSI_7"] = 100 - (100 / (1 + gain7 / loss7.replace(0.0, np.nan)))
+    
+    # KING's archived training code scores yesterday's signal against the
+    # close-to-close move known today; no future close or shifted-back label.
+    out["feat_rsi_signal"] = np.select([out["RSI"] < 30, out["RSI"] > 70], [1, -1], default=0)
+    out["feat_ema_signal"] = np.select([out["EMA_50"] > out["EMA_200"], out["EMA_50"] < out["EMA_200"]], [1, -1], default=0)
+    out["feat_bb_signal"] = np.select([out["Close"] < out["BB_Lower"], out["Close"] > out["BB_Upper"]], [1, -1], default=0)
+    target_up = (out["Close"] > out["Close"].shift(1)).astype(int)
+    for name in ("rsi", "ema", "bb"):
+        previous = out[f"feat_{name}_signal"].shift(1)
+        correct = ((previous.eq(1) & target_up.eq(1)) | (previous.eq(-1) & target_up.eq(0))).astype(int)
+        out[f"feat_{name}_acc"] = correct.rolling(window=30).mean().fillna(0.5)
+
     # Do not dropna here, let prepare_for_ai handle it so we can drop columns if needed
     return out
 
@@ -2983,57 +3010,21 @@ def prepare_for_ai(
 
     out = df.copy()
     
-    # Use lowercase columns if needed or standardizing to capitalized
-    close_col = "Close" if "Close" in out.columns else "close"
-    open_col = "Open" if "Open" in out.columns else "open"
-    high_col = "High" if "High" in out.columns else "high"
-    low_col = "Low" if "Low" in out.columns else "low"
+    # Use the same causal labels as the training pipeline. In particular use
+    # ATR known at the signal close and treat an OHLC bar touching both
+    # barriers as an unconfirmed win (stop first), not a winning trade.
+    from api.trading_config import TradingParameters
+    from api.unified_labeling import TripleBarrierLabeler
     resolved_mode = _resolve_barrier_mode(target_pct, stop_loss_pct, barrier_mode)
-    
-    # Ensure ATR_14 exists
-    if "ATR_14" not in out.columns:
-        out["ATR_14"] = out[close_col].rolling(14).std().bfill()
+    params = TradingParameters(
+        target_pct=target_pct,
+        stop_loss_pct=stop_loss_pct,
+        barrier_mode="percent" if resolved_mode == "percent" else "atr_multiplier",
+        look_forward_days=look_forward_days,
+        require_volume_confirmation=False,
+    )
+    out = TripleBarrierLabeler(params).label_training_data(out, drop_labels=False)
 
-    # Entry is next-day open to avoid signal-entry leakage
-    out['entry_price'] = out[open_col].shift(-1)
-    shifted_atr = out['ATR_14'].shift(-1)
-
-    if resolved_mode == "percent":
-        out['tp_barrier'] = out['entry_price'] * (1 + float(target_pct))
-        out['sl_barrier'] = out['entry_price'] * (1 - float(stop_loss_pct))
-    else:
-        # Dynamic barriers based on ATR
-        out['tp_barrier'] = out['entry_price'] + (shifted_atr * float(target_pct))
-        out['sl_barrier'] = out['entry_price'] - (shifted_atr * float(stop_loss_pct))
-
-    out['Target'] = 0
-    
-    # Vectorized barrier check using loop (needed for first-hit logic)
-    high_vals = out[high_col].values
-    low_vals = out[low_col].values
-    tp_vals = out['tp_barrier'].values
-    sl_vals = out['sl_barrier'].values
-    targets = np.zeros(len(out), dtype=int)
-    
-    for i in range(len(out) - look_forward_days - 1):
-        if not np.isfinite(tp_vals[i]) or not np.isfinite(sl_vals[i]):
-            continue
-        for j in range(1, look_forward_days + 1):
-            idx = i + j
-            if idx >= len(out):
-                break
-            if high_vals[idx] >= tp_vals[i]:
-                targets[i] = 1
-                break
-            if low_vals[idx] <= sl_vals[i]:
-                targets[i] = 0
-                break
-    
-    out['Target'] = targets
-
-    # Cleanup
-    out.drop(columns=['entry_price', 'tp_barrier', 'sl_barrier'], inplace=True, errors='ignore')
-    
     # Keep more rows by filling numeric gaps
     for c in ["marketCap", "peRatio", "eps", "dividendYield"]:
         if c in out.columns:
@@ -3929,7 +3920,12 @@ def run_pipeline(
             
             # Re-ensure basic indicators are there (without wiping massive features)
             try:
-                required_indicator_cols = {"SMA_50", "CMF_20", "MM_Accumulation", "MM_Distribution"}
+                required_indicator_cols = {
+                    "SMA_50", "CMF_20", "MM_Accumulation", "MM_Distribution",
+                    "SMA_Cross", "EMA_Cross", "Price_vs_SMA200", "MACD_Hist", "RSI_7",
+                    "feat_rsi_signal", "feat_rsi_acc", "feat_ema_signal", "feat_ema_acc",
+                    "feat_bb_signal", "feat_bb_acc",
+                }
                 if not required_indicator_cols.issubset(set(feat.columns)):
                     feat_with_ind = _get_data_with_indicators_cached(sym, exchange or "US", feat, add_technical_indicators)
                     if feat_with_ind is not None and not feat_with_ind.empty:

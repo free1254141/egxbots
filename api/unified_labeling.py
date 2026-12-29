@@ -331,7 +331,8 @@ class TripleBarrierLabeler:
             vol_ma_vals = volume_ma_20.values
         
         # Label each row
-        for i in range(len(out) - self.params.look_forward_days - 1):
+        # The final row with the entire horizon available is also labelable.
+        for i in range(max(0, len(out) - self.params.look_forward_days)):
             if not (np.isfinite(tp_vals[i]) and np.isfinite(sl_vals[i])):
                 continue
             

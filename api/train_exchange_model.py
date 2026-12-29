@@ -966,103 +966,20 @@ def prepare_for_ai(
     # Stricter labeling for EGX: reduce window to 5 days for higher precision
     effective_look_forward = 5 if require_volume_confirmation else look_forward_days
 
-    # التأكد من وجود الأعمدة الأساسية
-    close_col = "Close" if "Close" in out.columns else "close"
-    high_col = "High" if "High" in out.columns else "high"
-    low_col = "Low" if "Low" in out.columns else "low"
-    open_col = (
-        "Open"
-        if "Open" in out.columns
-        else ("open" if "open" in out.columns else close_col)
-    )
-    volume_col = (
-        "Volume"
-        if "Volume" in out.columns
-        else ("volume" if "volume" in out.columns else None)
-    )
+    # Actual training and this compatibility entrypoint share the unified
+    # causal barrier contract. Preserve the legacy horizon and volume policy.
     resolved_mode = _resolve_barrier_mode(target_pct, stop_loss_pct, barrier_mode)
-
-    if "ATR_14" not in out.columns:
-        # حساب بديل سريع للـ ATR لو مش موجود
-        out["ATR_14"] = out[close_col].rolling(14).std().bfill()
-
-    # حساب متوسط الحجم على 20 يوم (لتأكيد volume)
-    volume_ma_20 = None
-    if require_volume_confirmation and volume_col:
-        volume_ma_20 = out[volume_col].rolling(20).mean()
-
-    # الدخول من افتتاح اليوم التالي لمنع تسريب البيانات (Look-ahead Bias)
-    out["entry_price"] = out[open_col].shift(-1)
-    shifted_atr = out["ATR_14"].shift(-1)
-
-    if resolved_mode == "percent":
-        out["tp_barrier"] = out["entry_price"] * (1 + float(target_pct))
-        out["sl_barrier"] = out["entry_price"] * (1 - float(stop_loss_pct))
-    else:
-        # حساب الحواجز الديناميكية
-        out["tp_barrier"] = out["entry_price"] + (shifted_atr * float(target_pct))
-        out["sl_barrier"] = out["entry_price"] - (shifted_atr * float(stop_loss_pct))
-
-    out["Target"] = 0
-
-    # استخراج البيانات في مصفوفات لتسريع المعالجة (Vectorization)
-    high_vals = out[high_col].values
-    low_vals = out[low_col].values
-    tp_vals = out["tp_barrier"].values
-    sl_vals = out["sl_barrier"].values
-    volume_vals = out[volume_col].values if volume_col else None
-    vol_ma_vals = volume_ma_20.values if volume_ma_20 is not None else None
-
-    # Vectorized approach: for each row, check if TP or SL was hit in next look_forward_days bars
-    targets = np.zeros(len(out), dtype=int)
-
-    for i in range(len(out) - effective_look_forward - 1):
-        if not np.isfinite(tp_vals[i]) or not np.isfinite(sl_vals[i]):
-            continue
-
-        # Vectorized: check if any high in the window >= TP
-        high_window = high_vals[i + 1 : i + effective_look_forward + 1]
-        low_window = low_vals[i + 1 : i + effective_look_forward + 1]
-
-        tp_hit = np.any(high_window >= tp_vals[i])
-        sl_hit = np.any(low_window <= sl_vals[i])
-
-        # For EGX: require volume confirmation on TP bars
-        volume_confirmed = True
-        if (
-            require_volume_confirmation
-            and volume_vals is not None
-            and vol_ma_vals is not None
-        ):
-            if tp_hit and vol_ma_vals[i] > 0:
-                # Check if volume during TP bars was above threshold
-                tp_idx = np.argmax(high_window >= tp_vals[i])
-                window_volume = volume_vals[i + 1 : i + tp_idx + 2]
-                volume_confirmed = (
-                    np.mean(window_volume) >= vol_ma_vals[i] * min_volume_ratio
-                )
-
-        if tp_hit and not sl_hit and volume_confirmed:
-            targets[i] = 1  # TP hit first + volume confirmed
-        elif sl_hit and not tp_hit:
-            targets[i] = 0  # SL hit first
-        else:
-            # Both or neither hit: check which happened first
-            tp_idx = (
-                np.argmax(high_window >= tp_vals[i]) if tp_hit else len(high_window)
-            )
-            sl_idx = np.argmax(low_window <= sl_vals[i]) if sl_hit else len(low_window)
-            targets[i] = 1 if (tp_idx < sl_idx and volume_confirmed) else 0
-
-    out["Target"] = targets
-
-    # تنظيف الداتا
-    out.drop(
-        columns=["entry_price", "tp_barrier", "sl_barrier"],
-        inplace=True,
-        errors="ignore",
+    if "Open" not in out.columns and "open" not in out.columns:
+        raise ValueError("Missing open price column for next-open labels")
+    params = TradingParameters(
+        target_pct=target_pct,
+        stop_loss_pct=stop_loss_pct,
+        barrier_mode="percent" if resolved_mode == "percent" else "atr_multiplier",
+        look_forward_days=effective_look_forward,
+        require_volume_confirmation=require_volume_confirmation,
+        min_volume_ratio=min_volume_ratio,
     )
-
+    out = TripleBarrierLabeler(params).label_training_data(out, drop_labels=False)
     if drop_labels:
         out = out.iloc[:-look_forward_days].copy()
 

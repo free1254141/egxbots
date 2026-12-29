@@ -153,6 +153,12 @@ def harness(where,bars,index,db_mode="success",prob=.75,real=False,blocked=False
     module("api.routers.scan_tech",_fetch_company_fundamentals=lambda pairs:{f"{s}|{e}":{"Sector":"Research"} for s,e in pairs})
     module("api.market_status_gate",publication_market_gate_problem=lambda g,s:None if g["available"] and g["market_context"]["date"]==s else "market_gate_data_not_aligned")
     module("api.price_sync_policy",bounded_setting=lambda *_:.8)
+    # Load the real shared label policy in the hermetic fixture package.
+    # The application serving preparation now delegates to this policy.
+    for name, relative in (("api.trading_config", "api/trading_config.py"), ("api.unified_labeling", "api/unified_labeling.py")):
+        dependency = module(name)
+        dependency.__file__ = str(ROOT / relative)
+        exec(compile((ROOT / relative).read_text(), dependency.__file__, "exec"), dependency.__dict__)
     prep={"pd":pd,"np":np,"Optional":Optional,"Any":Any,"List":List,"Dict":Dict}
     functions(ROOT/"api/stock_ai.py",["prepare_for_ai","_resolve_barrier_mode","_ensure_feature_columns","get_distribution_gate"],prep)
     accel={}
@@ -227,7 +233,7 @@ def harness(where,bars,index,db_mode="success",prob=.75,real=False,blocked=False
         "_telegram_recommendation_writes_enabled":lambda:True,
         "_notify_central_telegram":lambda rows,*_:db.notified.extend(rows) or False,
         "_telegram_receipts_with_ids":lambda _:[]}
-    functions(dfile,["generate_daily_recommendations","is_technical_no_buy","apply_council_confirmation_boost","ignore_dormant_council_voters"],de)
+    functions(dfile,["generate_daily_recommendations","is_technical_no_buy","apply_council_confirmation_boost","ignore_dormant_council_voters","_is_manual_medium_row"],de)
     quote_evidence={s:STAMP for s in universe}
     def run(repeat=1):
         results=[]
