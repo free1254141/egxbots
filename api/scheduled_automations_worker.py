@@ -1339,7 +1339,7 @@ def _build_automation_snapshot_context(
                     fund_brief_map[_strip_market_symbol_suffix(str(fr["symbol"]))] = fr
             if eff_mkt == "EGX":
                 sr_rows = _supabase_request(
-                    f"scan_results?symbol=in.({sym_in})&status=eq.open&select=symbol,stop_loss&limit=30"
+                    f"scan_results?symbol=in.({sym_in})&status=eq.open&or=(model_name.is.null,model_name.neq.manual_reviewed)&select=symbol,stop_loss&limit=30"
                 ) or []
             else:
                 sr_rows = _market_supabase_request(
@@ -1883,7 +1883,7 @@ def _build_automation_snapshot_context(
             rec_symbol_clause = f"symbol=in.({','.join(all_symbols[:30])})&" if all_symbols else ""
             rec_limit = min(max(len(all_symbols) * 2, 10), 40) if all_symbols else 10
             rec_rows = _supabase_request(
-                f"scan_results?{rec_symbol_clause}is_public=eq.true&status=eq.open&select=symbol,name,entry_price,target_price,stop_loss,last_close,profit_loss_pct&limit={rec_limit}"
+                f"scan_results?{rec_symbol_clause}is_public=eq.true&status=eq.open&or=(model_name.is.null,model_name.neq.manual_reviewed)&select=symbol,name,entry_price,target_price,stop_loss,last_close,profit_loss_pct&limit={rec_limit}"
             )
         else:
             rec_rows = _market_supabase_request(

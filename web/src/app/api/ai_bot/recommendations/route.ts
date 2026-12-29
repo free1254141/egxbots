@@ -10,6 +10,7 @@ import { DAILY_CACHE_TAGS, dailyCacheHeaders } from "@/lib/cache/daily";
 import { getViewerContext } from "@/lib/supabase/viewer-context";
 import { paymentsEnabled } from "@/lib/ai/plan-gate";
 import { validClosedRecommendationId } from "@/lib/closed-recommendation-link";
+import { isManualMediumRow, MANUAL_MEDIUM_MODEL } from "@/lib/manual-medium-active";
 import { applyRecommendationQuotes } from "@/lib/recommendation-quotes";
 
 const FREE_ENCRYPTED_OPEN_RETURN_PCT = 50;
@@ -34,7 +35,7 @@ export async function GET(req: NextRequest) {
       ? Math.min(Math.floor(requestedLimit), 200)
       : 50;
   const recommendationFields =
-    "id,batch_id,symbol,exchange,name,last_close,precision,signal,status,entry_price,target_price,stop_loss,is_public,created_at,updated_at,exit_price,profit_loss_pct,top_reasons,rich_details,adjustments";
+    "id,batch_id,symbol,exchange,name,last_close,model_name,precision,signal,status,entry_price,target_price,stop_loss,is_public,created_at,updated_at,exit_price,profit_loss_pct,top_reasons,rich_details,adjustments";
   
   try {
     const market =
@@ -80,7 +81,8 @@ export async function GET(req: NextRequest) {
       .from("scan_results")
       .select(recommendationFields)
       .eq("is_public", true)
-      .eq("exchange", exchange);
+      .eq("exchange", exchange)
+      .or(`model_name.is.null,model_name.neq.${MANUAL_MEDIUM_MODEL}`);
     const { data, error } = await (closedId !== null
       ? recommendationsQuery.eq("id", closedId).in("status", exactStatuses).limit(1)
       : market === "tasi"
@@ -89,6 +91,7 @@ export async function GET(req: NextRequest) {
     if (error) throw error;
 
     let visibleData: any[] = (data || [])
+      .filter((row: any) => !isManualMediumRow(row))
       .filter((row: any) => closedId !== null
         ? String(row.id) === closedId && row.exchange === exchange && row.is_public === true && exactStatuses.includes(row.status)
         : String(row.status || "").toLowerCase() !== "cancelled")

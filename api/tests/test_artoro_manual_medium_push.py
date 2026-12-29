@@ -343,6 +343,16 @@ class ConfirmedManualMediumTest(unittest.TestCase):
         with patch.dict(sys.modules, {"api.plan_limits": plans}):
             self.assertEqual(exact._site_followup_pro_user_ids(SubscriptionOnlyDB(), [r["user_id"] for r in rows]), expected)
 
+    def test_activated_watch_plan_does_not_implicitly_authorize_active_push(self):
+        row = valid_row()
+        row["rich_details"]["recommendation_source"].update(
+            watch_plan_id=FREE, activation_mode="approved_numeric_intraday_rules")
+        self.db.rows = [row]
+        self.assertEqual(self.send()["status"], "active_followup_notification_not_approved")
+        self.post.assert_not_called()
+        self.assertFalse(self.db.inbox)
+        self.assertFalse(self.db.cache)
+
     def test_billing_disabled_never_sends_paid_followup(self):
         with patch.object(push, "_site_followup_billing_enabled", return_value=False):
             self.assertEqual(self.send()["status"], "followup_entitlement_unavailable")

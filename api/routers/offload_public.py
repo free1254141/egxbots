@@ -737,6 +737,8 @@ def _load_stock_page_data(symbol: str, market: str, explicit_exchange: Optional[
     def _read_one(table: str, fields: str, order_col: str, limit: int):
         q = sb.table(table).select(fields).eq("exchange", exchange)
         q = q.in_("symbol", candidates) if is_saudi else q.eq("symbol", clean_sym)
+        if table == "scan_results" and exchange == "EGX":
+            q = q.or_("model_name.is.null,model_name.neq.manual_reviewed")
         res = q.order(order_col, desc=True).limit(limit).execute()
         return getattr(res, "data", None) or []
 
@@ -1350,7 +1352,7 @@ def _fetch_technical_dataset(market: str) -> Dict[str, List[Dict[str, Any]]]:
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         f_fu = pool.submit(lambda: getattr(sb.table("stock_fundamentals").select("symbol, name, fund_score, data").in_("exchange", exchanges).in_("symbol", unique_syms).limit(len(unique_syms) + 20).execute(), "data", None) or [])
-        f_sc = pool.submit(lambda: getattr(sb.table("scan_results").select("symbol, precision").in_("exchange", exchanges).in_("symbol", unique_syms).order("created_at", desc=True).limit(min(len(unique_syms) * 3, 2000)).execute(), "data", None) or [])
+        f_sc = pool.submit(lambda: getattr(sb.table("scan_results").select("symbol, precision").in_("exchange", exchanges).in_("symbol", unique_syms).or_("model_name.is.null,model_name.neq.manual_reviewed").order("created_at", desc=True).limit(min(len(unique_syms) * 3, 2000)).execute(), "data", None) or [])
         fundamentals = f_fu.result()
         scan_results = f_sc.result()
 

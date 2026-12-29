@@ -268,7 +268,7 @@ def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions
                   weak_symbols_by_date=None, profit_protection=None,
                   max_corporate_action_drop=MAX_CORPORATE_ACTION_DROP,
                   corporate_action_dates=None,
-                  rebase_corporate_actions=True):
+                  rebase_corporate_actions=True, verified_observed_entry=None):
     """Process new bars in order; adjustments take effect on the NEXT bar.
 
     A cursor is a market-data date, never a row's last modification timestamp.
@@ -288,7 +288,9 @@ def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions
     prior_close = positive(by_date[prior_bars[-1]].get("close")) if prior_bars else None
     if prior_close is None:
         prior_close = entry
-    raw_entry_reference = prior_close
+    raw_entry_reference = prior_close if verified_observed_entry is None else positive(verified_observed_entry)
+    if raw_entry_reference is None:
+        raise ValueError("Invalid verified observed entry reference")
     processed_factor = 1.0
     prior_basis_checked = False
     session_dates = sorted(day for day in by_date if day > entry_date and
@@ -424,7 +426,8 @@ def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions
         raise ValueError("Persisted recommendation does not match verified corporate-action basis")
     # Policy activation may happen after this session was already evaluated.
     # Raise tomorrow's stop without re-evaluating today's intraday barriers.
-    if result["last_close"] is None and by_date and cursor in by_date:
+    if (result["last_close"] is None and by_date and cursor in by_date
+            and (verified_observed_entry is None or cursor > entry_date)):
         adjustment = profit_protection_stop(entry, stop, scaled_bars, cursor, profit_protection)
         if adjustment:
             result.update(last_close=adjustment["current_price"], stop_loss=adjustment["new_stop"],

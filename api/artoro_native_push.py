@@ -739,6 +739,10 @@ def notify_confirmed_manual_medium(db: Any, recommendation_id: Any, decision_id:
                 or source.get("version") != MANUAL_MEDIUM_VERSION
                 or source.get("decision_id") != decision):
             return {"status": "not_confirmed"}
+        # Watched-plan activation has independent admission authorization.
+        # That authorization is NOT consent to send a new BUY notification.
+        if source.get("watch_plan_id") is not None or source.get("activation_mode") is not None:
+            return {"status": "active_followup_notification_not_approved"}
         try:
             approved_at = datetime.fromisoformat(str(source.get("approved_at") or "").replace("Z", "+00:00"))
         except ValueError:

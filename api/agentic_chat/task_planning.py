@@ -35,12 +35,36 @@ def _is_iso_date(value: Any) -> bool:
         return False
 
 
+_RESOLVER_HISTORY_SOFT_CAP = 12_000
+_RESOLVER_OLDER_ASSISTANT_CAP = 850
+_OMITTED_ASSISTANT_MIDDLE = "\n[Earlier assistant prose omitted; opening and closing excerpts.]\n"
+
+
 def task_resolution_context(history: Any, latest: str, prior_task: Any = None) -> Dict[str, Any]:
-    """Bound resolver input and include structured prior task as context data."""
+    """Reduce older non-authoritative prose, not user corrections or verified evidence.
+
+    Keep the latest two assistant turns intact (subject to the existing per-row
+    limit) so an acceptance can still resolve the last offer. This affects only
+    the read-only resolver; the main planner still gets its original history,
+    complete current query, and same-turn tool evidence.
+    """
     recent = []
     for item in (history or [])[-12:] if isinstance(history, list) else []:
         if isinstance(item, dict) and item.get("role") in ("user", "assistant"):
             recent.append({"role": item["role"], "content": str(item.get("content") or "")[:3000]})
+    history_chars = sum(len(item["content"]) for item in recent)
+    if history_chars > _RESOLVER_HISTORY_SOFT_CAP:
+        assistants = [item for item in recent if item["role"] == "assistant"]
+        for item in assistants[:-2]:
+            body = item["content"]
+            if len(body) <= _RESOLVER_OLDER_ASSISTANT_CAP:
+                continue
+            remaining = _RESOLVER_OLDER_ASSISTANT_CAP - len(_OMITTED_ASSISTANT_MIDDLE)
+            head = remaining // 2
+            item["content"] = body[:head] + _OMITTED_ASSISTANT_MIDDLE + body[-(remaining - head):]
+            history_chars -= len(body) - len(item["content"])
+            if history_chars <= _RESOLVER_HISTORY_SOFT_CAP:
+                break
     return {"history": recent, "latest": str(latest or "")[:3000], "prior_task": _canonical_prior(prior_task)}
 
 

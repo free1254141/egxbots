@@ -710,6 +710,7 @@ def _load_chart_markers_raw(market: str, effective_exchange: str, symbol: str) -
             .eq("symbol", symbol)
             .eq("exchange", effective_exchange)
             .eq("is_public", True)
+            .or_("model_name.is.null,model_name.neq.manual_reviewed")
             .order("created_at", desc=True)
             .limit(500)
             .execute()
@@ -887,7 +888,7 @@ def _load_recommendations_bundle(market: str, exchange: str, limit: int, closed_
             "entry_price,target_price,stop_loss,is_public,created_at,updated_at,"
             "exit_price,profit_loss_pct,top_reasons,rich_details,adjustments"
         )
-        qb = sb.table("scan_results").select(rec_fields).eq("is_public", True).eq("exchange", exchange)
+        qb = sb.table("scan_results").select(rec_fields).eq("is_public", True).eq("exchange", exchange).or_("model_name.is.null,model_name.neq.manual_reviewed")
         if closed_id is not None:
             statuses = ["open", "win", "loss"] if include_open else ["win", "loss"]
             qb = qb.eq("id", closed_id).in_("status", statuses)
@@ -2281,7 +2282,7 @@ async def api_market_proof(request: Request):
         exchange = get_market_exchange(market)
 
         def _count(status_filter: Optional[str] = None) -> int:
-            qb = sb.table("scan_results").select("id", count="exact").eq("is_public", True).eq("exchange", exchange)
+            qb = sb.table("scan_results").select("id", count="exact").eq("is_public", True).eq("exchange", exchange).or_("model_name.is.null,model_name.neq.manual_reviewed")
             if status_filter:
                 qb = qb.eq("status", status_filter)
             res = qb.limit(1).execute()
@@ -2378,6 +2379,7 @@ async def api_market_recommendation_counts(from_param: Optional[str] = Query(def
                 .select("created_at,status")
                 .eq("is_public", True)
                 .eq("exchange", "EGX")
+                .or_("model_name.is.null,model_name.neq.manual_reviewed")
                 .gte("created_at", f"{from_date}T00:00:00")
                 .order("created_at", desc=False)
                 .range(offset, offset + page_size - 1)

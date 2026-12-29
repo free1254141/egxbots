@@ -16,6 +16,16 @@ export interface ComparisonMetric {
 
 type Row = Record<string, any>;
 
+/** Separate human-reviewed watch observations from the automated model population. */
+export function isManualMediumRow(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Row;
+  return row.model_name === "manual_reviewed" || row.kind === "manual_observed_followup"
+    || row.kind === "manual_conditional_plan" || row.rich_details?.recommendation_source?.kind === "manual"
+    || row.top_reasons?.recommendation_source === "manual" || row.manual_followup === true;
+}
+
+
 function numberValue(value: unknown): number | null {
   if ((typeof value !== "number" && typeof value !== "string") || (typeof value === "string" && !value.trim())) return null;
   const number = Number(value);
@@ -126,6 +136,7 @@ export function calculateComparisonMetric(
         : (isAr ? "الأداء الموثق غير متاح." : "Verified performance is unavailable."),
   };
   if (status !== "ready") return base;
+  if (source === "medium") rows = rows.filter(row => !isManualMediumRow(row));
   if (!rows.length) return {
     ...base, status: "empty", tradeCount: 0,
     summary: isAr ? "لا توجد سجلات في الفترة المحددة." : "No records in the selected period.",

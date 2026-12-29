@@ -1,0 +1,325 @@
+{
+  "synthetic_fixture": true,
+  "stage": {
+    "schema_version": "manual_medium_plan_v1",
+    "session": "2026-12-29",
+    "approval_ref": "7f79f5c9-10d7-4504-a70e-37afe5658804",
+    "status": "approved_pending",
+    "display_from": "2026-12-29T04:08:00+02:00",
+    "expires_at": "2026-12-29T20:00:00+02:00",
+    "plans": [
+      {
+        "id": "4ac8ae04-3817-566d-b322-c4c600451aaa",
+        "symbol": "QAONE",
+        "exchange": "EGX",
+        "kind": "manual_conditional_plan",
+        "status": "pending",
+        "session": "2026-12-29",
+        "entry_trigger": 16.03,
+        "entry_ceiling": 16.17,
+        "target_price": 18.24,
+        "stop_loss": 14.79,
+        "needs_confirmation": true,
+        "source": "manual",
+        "expires_at": "2026-12-29T20:00:00+02:00",
+        "reason_ar": "سبب متابعة اصطناعي & واضح",
+        "reference_close": 16.03,
+        "reference_session": "2026-12-28",
+        "conditions_ar": [
+          "تحقق من تحسن السيولة"
+        ],
+        "resistance_levels": [],
+        "potential_pct_at_ceiling": 12.8015
+      },
+      {
+        "id": "9ff2076a-4770-5f06-9549-aec8c3257dc7",
+        "symbol": "QATWO",
+        "exchange": "EGX",
+        "kind": "manual_conditional_plan",
+        "status": "pending",
+        "session": "2026-12-29",
+        "entry_trigger": 16.03,
+        "entry_ceiling": 16.17,
+        "target_price": 18.24,
+        "stop_loss": 14.79,
+        "needs_confirmation": true,
+        "source": "manual",
+        "expires_at": "2026-12-29T20:00:00+02:00",
+        "reason_ar": "سبب متابعة اصطناعي & واضح",
+        "reference_close": 16.03,
+        "reference_session": "2026-12-28",
+        "conditions_ar": [
+          "تحقق من تحسن السيولة"
+        ],
+        "resistance_levels": [],
+        "potential_pct_at_ceiling": 12.8015
+      },
+      {
+        "id": "ee17dc8f-fec8-5e7f-87d4-4c66d85b6735",
+        "symbol": "QATHREE",
+        "exchange": "EGX",
+        "kind": "manual_conditional_plan",
+        "status": "pending",
+        "session": "2026-12-29",
+        "entry_trigger": 16.03,
+        "entry_ceiling": 16.17,
+        "target_price": 18.24,
+        "stop_loss": 14.79,
+        "needs_confirmation": true,
+        "source": "manual",
+        "expires_at": "2026-12-29T20:00:00+02:00",
+        "reason_ar": "سبب متابعة اصطناعي & واضح",
+        "reference_close": 16.03,
+        "reference_session": "2026-12-28",
+        "conditions_ar": [
+          "تحقق من تحسن السيولة"
+        ],
+        "resistance_levels": [],
+        "potential_pct_at_ceiling": 12.8015
+      }
+    ],
+    "close_rules": {
+      "4ac8ae04-3817-566d-b322-c4c600451aaa": [],
+      "9ff2076a-4770-5f06-9549-aec8c3257dc7": [],
+      "ee17dc8f-fec8-5e7f-87d4-4c66d85b6735": []
+    },
+    "vip_dispatch_at": "2026-12-29T07:00:00+02:00",
+    "_version": "ae89e256-2a73-47b6-955e-19fcbaffedb5"
+  },
+  "scan_rows": [
+    {
+      "batch_id": "8e44b5b3-0ad6-56be-90ad-fb6c50c7d074",
+      "symbol": "QAONE",
+      "exchange": "EGX",
+      "country": "Egypt",
+      "user_id": null,
+      "name": "QAONE",
+      "signal": "BUY",
+      "status": "open",
+      "model_name": "manual_reviewed",
+      "is_public": true,
+      "precision": null,
+      "risk_adjusted_return": null,
+      "features": [],
+      "entry_price": 16.17,
+      "last_close": 16.17,
+      "target_price": 18.24,
+      "stop_loss": 14.79,
+      "top_reasons": {
+        "label_ar": "متابعة المدى المتوسط",
+        "label_en": "Medium-term follow-up",
+        "recommendation_source": "manual",
+        "entry_basis": "verified_delayed_provider_point"
+      },
+      "rich_details": {
+        "recommendation_source": {
+          "kind": "manual",
+          "version": "manual_medium_v1",
+          "decision_id": "946c523e-0635-4434-921a-a7b44aa1f8ad",
+          "approved_at": "2026-12-29T02:20:00+00:00",
+          "watch_plan_id": "4ac8ae04-3817-566d-b322-c4c600451aaa",
+          "activation_mode": "approved_numeric_intraday_rules",
+          "technical_conditions_confirmed": true
+        },
+        "entry_snapshot": {
+          "entry_price": 16.17,
+          "target_price": 18.24,
+          "stop_loss": 14.79,
+          "price_date": "2026-12-29",
+          "quote_receipt": {
+            "source": "tradingview_quote_cache",
+            "version": "manual_medium_delayed_observation_v1",
+            "update_mode": "delayed_streaming_900",
+            "quote_delay_seconds": 900,
+            "symbol": "QAONE",
+            "exchange": "EGX",
+            "price": "16.17",
+            "as_of": "2026-12-29T08:00:00+00:00",
+            "recorded_at": "2026-12-29T08:15:00+00:00",
+            "volume": "50000",
+            "execution": "observed_price_not_broker_fill"
+          },
+          "risk_reward": 1.5,
+          "reason_ar": "سبب متابعة اصطناعي & واضح",
+          "conditions_ar": [
+            "تحقق من تحسن السيولة"
+          ],
+          "entry_trigger": 16.03,
+          "entry_ceiling": 16.17,
+          "reference_close": 16.03,
+          "reference_session": "2026-12-28",
+          "technical_confirmation": {
+            "as_of": "2026-12-29T10:00:00+02:00",
+            "reference_price": 16.17,
+            "source": "causal_same_quote_and_daily_history",
+            "values": {
+              "adx_14": 21,
+              "cmf_20": 0.03
+            }
+          },
+          "market_as_observed": {
+            "session": "2026-12-29",
+            "available": true,
+            "blocked": false,
+            "observed_at": "2026-12-29T10:00:00+02:00"
+          },
+          "sector_as_observed": {
+            "session": "2026-12-29",
+            "available": true,
+            "blocked": false,
+            "observed_at": "2026-12-29T10:00:00+02:00"
+          }
+        },
+        "recommendation_policy": {
+          "version": "fixed_barriers_v2",
+          "max_sessions": 20,
+          "trail_pct": null
+        },
+        "management_policy": {},
+        "evaluation": {
+          "last_evaluated_date": "2026-12-29"
+        }
+      },
+      "id": "11",
+      "created_at": "2026-12-29T10:15:00+02:00",
+      "updated_at": "2026-12-29T10:15:00+02:00"
+    }
+  ],
+  "attempt": {
+    "status": "confirmed",
+    "plan_id": "4ac8ae04-3817-566d-b322-c4c600451aaa",
+    "batch_id": "8e44b5b3-0ad6-56be-90ad-fb6c50c7d074",
+    "quote_receipt": {
+      "source": "tradingview_quote_cache",
+      "version": "manual_medium_delayed_observation_v1",
+      "update_mode": "delayed_streaming_900",
+      "quote_delay_seconds": 900,
+      "symbol": "QAONE",
+      "exchange": "EGX",
+      "price": "16.17",
+      "as_of": "2026-12-29T08:00:00+00:00",
+      "recorded_at": "2026-12-29T08:15:00+00:00",
+      "volume": "50000",
+      "execution": "observed_price_not_broker_fill"
+    },
+    "proposed": {
+      "batch_id": "8e44b5b3-0ad6-56be-90ad-fb6c50c7d074",
+      "symbol": "QAONE",
+      "exchange": "EGX",
+      "country": "Egypt",
+      "user_id": null,
+      "name": "QAONE",
+      "signal": "BUY",
+      "status": "open",
+      "model_name": "manual_reviewed",
+      "is_public": true,
+      "precision": null,
+      "risk_adjusted_return": null,
+      "features": [],
+      "entry_price": 16.17,
+      "last_close": 16.17,
+      "target_price": 18.24,
+      "stop_loss": 14.79,
+      "top_reasons": {
+        "label_ar": "متابعة المدى المتوسط",
+        "label_en": "Medium-term follow-up",
+        "recommendation_source": "manual",
+        "entry_basis": "verified_delayed_provider_point"
+      },
+      "rich_details": {
+        "recommendation_source": {
+          "kind": "manual",
+          "version": "manual_medium_v1",
+          "decision_id": "946c523e-0635-4434-921a-a7b44aa1f8ad",
+          "approved_at": "2026-12-29T02:20:00+00:00",
+          "watch_plan_id": "4ac8ae04-3817-566d-b322-c4c600451aaa",
+          "activation_mode": "approved_numeric_intraday_rules",
+          "technical_conditions_confirmed": true
+        },
+        "entry_snapshot": {
+          "entry_price": 16.17,
+          "target_price": 18.24,
+          "stop_loss": 14.79,
+          "price_date": "2026-12-29",
+          "quote_receipt": {
+            "source": "tradingview_quote_cache",
+            "version": "manual_medium_delayed_observation_v1",
+            "update_mode": "delayed_streaming_900",
+            "quote_delay_seconds": 900,
+            "symbol": "QAONE",
+            "exchange": "EGX",
+            "price": "16.17",
+            "as_of": "2026-12-29T08:00:00+00:00",
+            "recorded_at": "2026-12-29T08:15:00+00:00",
+            "volume": "50000",
+            "execution": "observed_price_not_broker_fill"
+          },
+          "risk_reward": 1.5,
+          "reason_ar": "سبب متابعة اصطناعي & واضح",
+          "conditions_ar": [
+            "تحقق من تحسن السيولة"
+          ],
+          "entry_trigger": 16.03,
+          "entry_ceiling": 16.17,
+          "reference_close": 16.03,
+          "reference_session": "2026-12-28",
+          "technical_confirmation": {
+            "as_of": "2026-12-29T10:00:00+02:00",
+            "reference_price": 16.17,
+            "source": "causal_same_quote_and_daily_history",
+            "values": {
+              "adx_14": 21,
+              "cmf_20": 0.03
+            }
+          },
+          "market_as_observed": {
+            "session": "2026-12-29",
+            "available": true,
+            "blocked": false,
+            "observed_at": "2026-12-29T10:00:00+02:00"
+          },
+          "sector_as_observed": {
+            "session": "2026-12-29",
+            "available": true,
+            "blocked": false,
+            "observed_at": "2026-12-29T10:00:00+02:00"
+          }
+        },
+        "recommendation_policy": {
+          "version": "fixed_barriers_v2",
+          "max_sessions": 20,
+          "trail_pct": null
+        },
+        "management_policy": {},
+        "evaluation": {
+          "last_evaluated_date": "2026-12-29"
+        }
+      }
+    },
+    "_version": "f6791b92-bfb8-4726-abbc-8956ddb95f52",
+    "row_id": "11"
+  },
+  "plan": {
+    "id": "4ac8ae04-3817-566d-b322-c4c600451aaa",
+    "symbol": "QAONE",
+    "exchange": "EGX",
+    "kind": "manual_conditional_plan",
+    "status": "pending",
+    "session": "2026-12-29",
+    "entry_trigger": 16.03,
+    "entry_ceiling": 16.17,
+    "target_price": 18.24,
+    "stop_loss": 14.79,
+    "needs_confirmation": true,
+    "source": "manual",
+    "expires_at": "2026-12-29T20:00:00+02:00",
+    "reason_ar": "سبب متابعة اصطناعي & واضح",
+    "reference_close": 16.03,
+    "reference_session": "2026-12-28",
+    "conditions_ar": [
+      "تحقق من تحسن السيولة"
+    ],
+    "resistance_levels": [],
+    "potential_pct_at_ceiling": 12.8015
+  }
+}

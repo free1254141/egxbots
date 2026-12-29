@@ -50,6 +50,7 @@ OFFLINE_TEST_SUITES = [
     "api/tests/test_private_session_memory.py",
     "api/tests/test_trial_answer_outcome.py",
     "tests/test_chat_completion_contract.py",
+    "api/tests/test_chat_context_budget.py",
     "api/tests/test_level_evidence.py",
     "api/tests/test_tool_evidence.py",
     "api/tests/test_chat_context_merge.py",

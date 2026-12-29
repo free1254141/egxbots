@@ -23,6 +23,9 @@ import pytz
 
 from api.agentic_chat.prompts import AGENTIC_SYSTEM_PROMPT
 from api.agentic_chat.tools_schema import AGENTIC_TOOLS_SCHEMA
+from api.agentic_chat.context_budget import (
+    PromptRequestMetrics, answer_only_request, compact_tool_request, needs_tool_history_catalog,
+)
 from api.agentic_chat.tools_execution import (
     CAIRO_TZ,
     RIYADH_TZ,
@@ -884,6 +887,7 @@ def _build_user_billing_context_line(
 
 def _new_usage_accumulator() -> Dict[str, Any]:
     return {
+        "_context_meter": PromptRequestMetrics(),
         "llm_rounds": 0,
         "prompt_tokens": 0,
         "completion_tokens": 0,
@@ -940,7 +944,13 @@ def _finalize_usage_cost(acc: Dict[str, Any], cached: bool = False) -> Dict[str,
         6,
     )
     prefix_cache_hit_pct = round((hit_t / prompt_t) * 100.0, 1) if prompt_t > 0 else 0.0
+    meter = acc.get("_context_meter")
+    context_metrics = (
+        {"attempts": meter.attempts, "omitted_attempts": meter.omitted_attempts}
+        if isinstance(meter, PromptRequestMetrics) and meter.attempts else None
+    )
     return {
+        **({"context_budget_v1": context_metrics} if context_metrics else {}),
         "llm_rounds": int(acc.get("llm_rounds") or 0),
         "prompt_tokens": prompt_t,
         "completion_tokens": comp_t,
@@ -2676,6 +2686,7 @@ async def _run_agentic_chat_stream_impl(
 ):
     start_time = time.time()
     usage_acc = _new_usage_accumulator()
+    prompt_meter = usage_acc["_context_meter"]
     ui_label = _ui_market_label(ui_exch)
 
     # A standalone signed confirmation is a typed confirmation protocol, not an
@@ -3544,9 +3555,12 @@ async def _run_agentic_chat_stream_impl(
             task = {}
             if (has_conversation_history or session_state.get("task")) and not images:
                 prior_task = session_state.get("task")
+                task_started = time.monotonic()
                 task, context_usage, resolver_available = await resolve_ongoing_task(
-                    client, headers, history, message, session_state.get("task"), symbol_hints=hints
+                    prompt_meter.client(client, "task_resolution"),
+                    headers, history, message, prior_task, symbol_hints=hints,
                 )
+                usage_acc["llm_ms"] += round((time.monotonic() - task_started) * 1000)
                 if task and resolver_available:
                     session_state["task"] = task
                 if context_usage:
@@ -3607,20 +3621,34 @@ async def _run_agentic_chat_stream_impl(
                     "temperature": 0.2,
                     "max_tokens": output_token_limit,
                 }
+                answer_only_round = completion_rephrase_only and not force_completion_tools
+                if answer_only_round:
+                    req_payload = answer_only_request(req_payload)
+                else:
+                    req_payload = compact_tool_request(req_payload)
                 force_completion_tools = False
                 completion_required_tool_names = []
 
                 t_turn1_start = time.time()
+                phase = "review_rephrase" if answer_only_round else "plan_primary"
+                planning_client = prompt_meter.client(client, phase)
                 resp = None
                 for attempt in range(2):
                     try:
-                        resp = await client.post(
+                        resp = await planning_client.post(
                             "https://api.deepseek.com/chat/completions",
                             headers=headers,
                             json=req_payload,
                         )
                         if resp.status_code == 200:
                             break
+                        if (answer_only_round and attempt == 0 and completion_tools
+                                and needs_tool_history_catalog(resp)):
+                            req_payload = answer_only_request(
+                                {**req_payload, "messages": [*formatted_messages, _exchange_clock_message(effective_market)]},
+                                compatibility_tools=completion_tools,
+                            )
+                            continue
                         if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
                             logger.warning(f"[agentic_chat] DeepSeek HTTP {resp.status_code}, retrying in 1.5s...")
                             await anyio.sleep(1.5)
@@ -3651,7 +3679,7 @@ async def _run_agentic_chat_stream_impl(
 
                 # Fallback: Intercept raw DSML markup in content if emitted instead of tool_calls
                 content_raw = assistant_msg.get("content", "")
-                if not tool_calls and content_raw and ("DSML" in content_raw or "dsml" in content_raw):
+                if not answer_only_round and not tool_calls and content_raw and ("DSML" in content_raw or "dsml" in content_raw):
                     dsml_calls = parse_dsml_tool_calls(content_raw)
                     if dsml_calls:
                         logger.info(f"[agentic_chat] Intercepted {len(dsml_calls)} tool calls from raw DSML markup in content")
@@ -3659,6 +3687,9 @@ async def _run_agentic_chat_stream_impl(
                         assistant_msg["tool_calls"] = tool_calls
                         cleaned_content = strip_dsml(content_raw)
                         assistant_msg["content"] = cleaned_content if cleaned_content else None
+                # A review explicitly asking for rephrasing is not a new tool-planning round.
+                if answer_only_round:
+                    tool_calls = None
 
                 _accumulate_deepseek_usage(
                     usage_acc,
@@ -3752,8 +3783,8 @@ async def _run_agentic_chat_stream_impl(
                             evidence_summary += "; prior authenticated image evidence (not saved account): " + json.dumps(history_portfolio_evidence, ensure_ascii=False)[:1200]
                         review_started = time.time()
                         review = await _review_tool_free_draft(
-                            client, headers, message, content or "", available_names, formatted_messages,
-                            evidence_summary=evidence_summary,
+                            prompt_meter.client(client, "completion_review"), headers, message,
+                            content or "", available_names, formatted_messages, evidence_summary=evidence_summary,
                         )
                         usage_acc["llm_ms"] = int(usage_acc.get("llm_ms") or 0) + int(
                             (time.time() - review_started) * 1000
@@ -4476,15 +4507,14 @@ async def _run_agentic_chat_stream_impl(
 
             # If all rounds were consumed by tool calls and no text reply was generated yet:
             if tools_executed_count > 0 and not accumulated_reply:
-                synthesis_payload: Dict[str, Any] = {
+                synthesis_base: Dict[str, Any] = {
                     "model": "deepseek-chat",
                     "messages": [*formatted_messages, _exchange_clock_message(effective_market)],
                     "temperature": 0.3,
                     "max_tokens": output_token_limit,
                 }
-                if not used_fast_track:
-                    synthesis_payload["tools"] = active_tools_schema
-                    synthesis_payload["tool_choice"] = "none"  # Forbid tools so DeepSeek produces only synthesis text
+                synthesis_payload = answer_only_request(synthesis_base)
+                needs_catalog = False
 
                 if not emitted_generating_status:
                     yield f"data: {json.dumps({'type': 'status', 'status': 'generating', 'step_id': 'synthesize', 'message': 'جاري صياغة التقرير النهائي ومراجعة الحارس الآلي للأرقام...'}, ensure_ascii=False)}\n\n"
@@ -4493,15 +4523,23 @@ async def _run_agentic_chat_stream_impl(
                 t_turn2_start = time.time()
                 synth_resp = None
                 last_synth_err: Optional[Exception] = None
+                synthesis_client = prompt_meter.client(client, "synthesis")
                 for synth_attempt in range(2):
                     try:
-                        synth_resp = await client.post(
+                        synth_resp = await synthesis_client.post(
                             "https://api.deepseek.com/chat/completions",
                             headers=headers,
                             json=synthesis_payload,
                         )
                         if synth_resp.status_code == 200:
                             break
+                        if (synth_attempt == 0 and not used_fast_track and active_tools_schema
+                                and needs_tool_history_catalog(synth_resp)):
+                            needs_catalog = True
+                            synthesis_payload = answer_only_request(
+                                synthesis_base, compatibility_tools=active_tools_schema,
+                            )
+                            continue
                         logger.warning(
                             f"[agentic_chat] Synthesis error HTTP {synth_resp.status_code} (attempt {synth_attempt + 1}/2)"
                         )
@@ -4595,16 +4633,21 @@ async def _run_agentic_chat_stream_impl(
                                     visuals_data,
                                     acc_fallback_rows=acc_fallback_rows,
                                 )
-                                retry_payload = {
-                                    **synthesis_payload,
-                                    "tools": active_tools_schema,
-                                    "tool_choice": "none",
-                                }
-                                retry_resp = await client.post(
+                                # Build a fresh message snapshot: the old synthesis payload
+                                # predates these validated tool results.
+                                retry_payload = answer_only_request(
+                                    {**synthesis_base, "messages": [
+                                        *formatted_messages, _exchange_clock_message(effective_market),
+                                    ]},
+                                    compatibility_tools=active_tools_schema if needs_catalog else None,
+                                )
+                                retry_started = time.monotonic()
+                                retry_resp = await prompt_meter.client(client, "synthesis_evidence_retry").post(
                                     "https://api.deepseek.com/chat/completions",
                                     headers=headers,
                                     json=retry_payload,
                                 )
+                                usage_acc["llm_ms"] += round((time.monotonic() - retry_started) * 1000)
                                 if retry_resp.status_code == 200:
                                     retry_json = retry_resp.json()
                                     _accumulate_deepseek_usage(
@@ -4627,23 +4670,23 @@ async def _run_agentic_chat_stream_impl(
                             # rephrase with verified facts, then re-guard.
                             # Any failure keeps the guarded original.
                             try:
-                                rephrase_payload = {
+                                rephrase_payload = answer_only_request({
                                     "model": "deepseek-chat",
-                                    "messages": formatted_messages + [
+                                    "messages": [*formatted_messages, _exchange_clock_message(effective_market),
                                         {"role": "assistant", "content": filtered_synth},
                                         {"role": "system", "content": build_fair_value_rephrase_instruction(
                                             guard_res["warnings"], turn_tool_payloads)},
                                     ],
                                     "temperature": 0.2,
                                     "max_tokens": output_token_limit,
-                                    "tools": active_tools_schema,
-                                    "tool_choice": "none",
-                                }
-                                rephrase_resp = await client.post(
+                                }, compatibility_tools=active_tools_schema if needs_catalog else None)
+                                rephrase_started = time.monotonic()
+                                rephrase_resp = await prompt_meter.client(client, "fair_value_rephrase").post(
                                     "https://api.deepseek.com/chat/completions",
                                     headers=headers,
                                     json=rephrase_payload,
                                 )
+                                usage_acc["llm_ms"] += round((time.monotonic() - rephrase_started) * 1000)
                                 if rephrase_resp.status_code == 200:
                                     rephrase_json = rephrase_resp.json()
                                     _accumulate_deepseek_usage(usage_acc, rephrase_json.get("usage"))

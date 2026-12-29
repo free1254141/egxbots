@@ -1836,7 +1836,7 @@ def get_recommendations(is_landing: bool = False, limit: int = 200, force_refres
     
     if not force_refresh and RECOMMENDATIONS_CACHE["data"] is not None and now < RECOMMENDATIONS_CACHE["expiry"]:
         print("[CACHE] Serving recommendations from in-memory cache")
-        return RECOMMENDATIONS_CACHE["data"]
+        return [r for r in RECOMMENDATIONS_CACHE["data"] if r.get("model_name") != "manual_reviewed"]
         
     print("[CACHE] Cache expired or force_refresh. Fetching recommendations from Supabase...")
     _init_supabase()
@@ -1850,11 +1850,13 @@ def get_recommendations(is_landing: bool = False, limit: int = 200, force_refres
             "id, batch_id, user_id, symbol, exchange, name, model_name, country, last_close, precision, signal, status, entry_price, target_price, stop_loss, risk_adjusted_return, is_public, created_at, updated_at, exit_price, profit_loss_pct, top_reasons, adjustments, features"
         )
         
+        query = query.or_("model_name.is.null,model_name.neq.manual_reviewed")
         if is_landing:
             query = query.eq("is_public", True)
             
         res = query.order("created_at", desc=True).limit(limit + 10).execute()
-        data = [r for r in (res.data or []) if str(r.get("status") or "").lower() != "cancelled"][:limit]
+        data = [r for r in (res.data or []) if str(r.get("status") or "").lower() != "cancelled"
+                and r.get("model_name") != "manual_reviewed"][:limit]
         
         # Cache the result
         RECOMMENDATIONS_CACHE["data"] = data
@@ -1867,7 +1869,7 @@ def get_recommendations(is_landing: bool = False, limit: int = 200, force_refres
         # Return stale cache as fallback if database is down/rate-limited
         if RECOMMENDATIONS_CACHE["data"] is not None:
             print("[CACHE] Serving stale recommendations cache as fallback")
-            return RECOMMENDATIONS_CACHE["data"]
+            return [r for r in RECOMMENDATIONS_CACHE["data"] if r.get("model_name") != "manual_reviewed"]
         raise HTTPException(status_code=500, detail=str(e))
 
 

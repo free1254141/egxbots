@@ -1,0 +1,231 @@
+{
+  "row": {
+    "batch_id": "8e44b5b3-0ad6-56be-90ad-fb6c50c7d074",
+    "symbol": "QAONE",
+    "exchange": "EGX",
+    "country": "Egypt",
+    "user_id": null,
+    "name": "QAONE",
+    "signal": "BUY",
+    "status": "loss",
+    "model_name": "manual_reviewed",
+    "is_public": true,
+    "precision": null,
+    "risk_adjusted_return": null,
+    "features": [],
+    "entry_price": 16.17,
+    "last_close": 14.79,
+    "target_price": 18.24,
+    "stop_loss": 14.79,
+    "top_reasons": {
+      "label_ar": "\u0645\u062a\u0627\u0628\u0639\u0629 \u0627\u0644\u0645\u062f\u0649 \u0627\u0644\u0645\u062a\u0648\u0633\u0637",
+      "label_en": "Medium-term follow-up",
+      "recommendation_source": "manual",
+      "entry_basis": "verified_delayed_provider_point"
+    },
+    "rich_details": {
+      "recommendation_source": {
+        "kind": "manual",
+        "version": "manual_medium_v1",
+        "decision_id": "946c523e-0635-4434-921a-a7b44aa1f8ad",
+        "approved_at": "2026-12-29T02:20:00+00:00",
+        "watch_plan_id": "4ac8ae04-3817-566d-b322-c4c600451aaa",
+        "activation_mode": "approved_numeric_intraday_rules",
+        "technical_conditions_confirmed": true
+      },
+      "entry_snapshot": {
+        "entry_price": 16.17,
+        "target_price": 18.24,
+        "stop_loss": 14.79,
+        "price_date": "2026-12-29",
+        "quote_receipt": {
+          "source": "tradingview_quote_cache",
+          "version": "manual_medium_delayed_observation_v1",
+          "update_mode": "delayed_streaming_900",
+          "quote_delay_seconds": 900,
+          "symbol": "QAONE",
+          "exchange": "EGX",
+          "price": "16.17",
+          "as_of": "2026-12-29T08:00:00+00:00",
+          "recorded_at": "2026-12-29T08:15:00+00:00",
+          "volume": "50000",
+          "execution": "observed_price_not_broker_fill"
+        },
+        "risk_reward": 1.5,
+        "reason_ar": "\u0633\u0628\u0628 \u0645\u062a\u0627\u0628\u0639\u0629 \u0627\u0635\u0637\u0646\u0627\u0639\u064a & \u0648\u0627\u0636\u062d",
+        "conditions_ar": [
+          "\u062a\u062d\u0642\u0642 \u0645\u0646 \u062a\u062d\u0633\u0646 \u0627\u0644\u0633\u064a\u0648\u0644\u0629"
+        ],
+        "entry_trigger": 16.03,
+        "entry_ceiling": 16.17,
+        "reference_close": 16.03,
+        "reference_session": "2026-12-28",
+        "technical_confirmation": {
+          "as_of": "2026-12-29T10:00:00+02:00",
+          "reference_price": 16.17,
+          "source": "causal_same_quote_and_daily_history",
+          "values": {
+            "adx_14": 21,
+            "cmf_20": 0.03
+          }
+        },
+        "market_as_observed": {
+          "session": "2026-12-29",
+          "available": true,
+          "blocked": false,
+          "observed_at": "2026-12-29T10:00:00+02:00"
+        },
+        "sector_as_observed": {
+          "session": "2026-12-29",
+          "available": true,
+          "blocked": false,
+          "observed_at": "2026-12-29T10:00:00+02:00"
+        }
+      },
+      "recommendation_policy": {
+        "version": "fixed_barriers_v2",
+        "max_sessions": 20,
+        "trail_pct": null
+      },
+      "management_policy": {},
+      "evaluation": {
+        "last_evaluated_date": "2026-12-30",
+        "signal_reference": {
+          "ok": true,
+          "reason": "confirmed_delayed_observed_price_not_fill",
+          "price_date": "2026-12-29",
+          "close": null,
+          "observed_price": 16.17
+        },
+        "sessions_held": 1,
+        "exit_reason": "stop_hit",
+        "closed_on": "2026-12-30"
+      },
+      "data_health": {
+        "reason": "verified",
+        "checked_on": "2026-12-30"
+      }
+    },
+    "id": "11",
+    "created_at": "2026-12-29T10:15:00+02:00",
+    "updated_at": "2026-12-30T14:00:00",
+    "exit_price": 14.79,
+    "profit_loss_pct": -8.5343
+  },
+  "attempt": {
+    "status": "confirmed",
+    "plan_id": "4ac8ae04-3817-566d-b322-c4c600451aaa",
+    "batch_id": "8e44b5b3-0ad6-56be-90ad-fb6c50c7d074",
+    "quote_receipt": {
+      "source": "tradingview_quote_cache",
+      "version": "manual_medium_delayed_observation_v1",
+      "update_mode": "delayed_streaming_900",
+      "quote_delay_seconds": 900,
+      "symbol": "QAONE",
+      "exchange": "EGX",
+      "price": "16.17",
+      "as_of": "2026-12-29T08:00:00+00:00",
+      "recorded_at": "2026-12-29T08:15:00+00:00",
+      "volume": "50000",
+      "execution": "observed_price_not_broker_fill"
+    },
+    "proposed": {
+      "batch_id": "8e44b5b3-0ad6-56be-90ad-fb6c50c7d074",
+      "symbol": "QAONE",
+      "exchange": "EGX",
+      "country": "Egypt",
+      "user_id": null,
+      "name": "QAONE",
+      "signal": "BUY",
+      "status": "open",
+      "model_name": "manual_reviewed",
+      "is_public": true,
+      "precision": null,
+      "risk_adjusted_return": null,
+      "features": [],
+      "entry_price": 16.17,
+      "last_close": 16.17,
+      "target_price": 18.24,
+      "stop_loss": 14.79,
+      "top_reasons": {
+        "label_ar": "\u0645\u062a\u0627\u0628\u0639\u0629 \u0627\u0644\u0645\u062f\u0649 \u0627\u0644\u0645\u062a\u0648\u0633\u0637",
+        "label_en": "Medium-term follow-up",
+        "recommendation_source": "manual",
+        "entry_basis": "verified_delayed_provider_point"
+      },
+      "rich_details": {
+        "recommendation_source": {
+          "kind": "manual",
+          "version": "manual_medium_v1",
+          "decision_id": "946c523e-0635-4434-921a-a7b44aa1f8ad",
+          "approved_at": "2026-12-29T02:20:00+00:00",
+          "watch_plan_id": "4ac8ae04-3817-566d-b322-c4c600451aaa",
+          "activation_mode": "approved_numeric_intraday_rules",
+          "technical_conditions_confirmed": true
+        },
+        "entry_snapshot": {
+          "entry_price": 16.17,
+          "target_price": 18.24,
+          "stop_loss": 14.79,
+          "price_date": "2026-12-29",
+          "quote_receipt": {
+            "source": "tradingview_quote_cache",
+            "version": "manual_medium_delayed_observation_v1",
+            "update_mode": "delayed_streaming_900",
+            "quote_delay_seconds": 900,
+            "symbol": "QAONE",
+            "exchange": "EGX",
+            "price": "16.17",
+            "as_of": "2026-12-29T08:00:00+00:00",
+            "recorded_at": "2026-12-29T08:15:00+00:00",
+            "volume": "50000",
+            "execution": "observed_price_not_broker_fill"
+          },
+          "risk_reward": 1.5,
+          "reason_ar": "\u0633\u0628\u0628 \u0645\u062a\u0627\u0628\u0639\u0629 \u0627\u0635\u0637\u0646\u0627\u0639\u064a & \u0648\u0627\u0636\u062d",
+          "conditions_ar": [
+            "\u062a\u062d\u0642\u0642 \u0645\u0646 \u062a\u062d\u0633\u0646 \u0627\u0644\u0633\u064a\u0648\u0644\u0629"
+          ],
+          "entry_trigger": 16.03,
+          "entry_ceiling": 16.17,
+          "reference_close": 16.03,
+          "reference_session": "2026-12-28",
+          "technical_confirmation": {
+            "as_of": "2026-12-29T10:00:00+02:00",
+            "reference_price": 16.17,
+            "source": "causal_same_quote_and_daily_history",
+            "values": {
+              "adx_14": 21,
+              "cmf_20": 0.03
+            }
+          },
+          "market_as_observed": {
+            "session": "2026-12-29",
+            "available": true,
+            "blocked": false,
+            "observed_at": "2026-12-29T10:00:00+02:00"
+          },
+          "sector_as_observed": {
+            "session": "2026-12-29",
+            "available": true,
+            "blocked": false,
+            "observed_at": "2026-12-29T10:00:00+02:00"
+          }
+        },
+        "recommendation_policy": {
+          "version": "fixed_barriers_v2",
+          "max_sessions": 20,
+          "trail_pct": null
+        },
+        "management_policy": {},
+        "evaluation": {
+          "last_evaluated_date": "2026-12-29"
+        }
+      }
+    },
+    "_version": "4d6c8a8a-3ff3-45e4-8f24-72ba6959c040",
+    "row_id": "11",
+    "reason": null
+  },
+  "nowCairo": "2026-12-30T16:00:00+02:00"
+}

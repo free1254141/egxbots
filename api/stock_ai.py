@@ -4191,6 +4191,7 @@ def run_pipeline(
                 .select("id")
                 .eq("symbol", data["symbol"])
                 .eq("status", "open")
+                .or_("model_name.is.null,model_name.neq.manual_reviewed")
                 .execute()
             )
             if existing.data:
@@ -4202,7 +4203,8 @@ def run_pipeline(
                     "features": data["features"],
                     "updated_at": dt.datetime.now().isoformat()
                 }
-                supabase.table("scan_results").update(_sanitize_for_json(update_data)).eq("id", rec_id).execute()
+                (supabase.table("scan_results").update(_sanitize_for_json(update_data))
+                 .eq("id", rec_id).eq("status","open").or_("model_name.is.null,model_name.neq.manual_reviewed").execute())
             else:
                 supabase.table("scan_results").insert(_sanitize_for_json(data)).execute()
         except Exception as e:

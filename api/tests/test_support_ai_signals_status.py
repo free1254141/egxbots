@@ -16,6 +16,11 @@ class _FakeSupportQuery:
     def eq(self, *_args, **_kwargs):
         return self
 
+    def or_(self, expression):
+        assert expression == "model_name.is.null,model_name.neq.manual_reviewed"
+        self._rows = [r for r in self._rows if r.get("model_name") != "manual_reviewed"]
+        return self
+
     def order(self, *_args, **_kwargs):
         return self
 
@@ -138,7 +143,10 @@ class TestSupportAISignalsStatus:
                     }
                 ]
             if tbl == "scan_results":
-                return [{"symbol": "TMGH", "created_at": "2026-12-08T09:00:00+00:00"}]
+                return [
+                    {"symbol": "TMGH", "created_at": "2026-12-08T09:00:00+00:00", "model_name": None},
+                    {"symbol": "QA_MANUAL", "created_at": "2026-12-08T09:01:00+00:00", "model_name": "manual_reviewed"},
+                ]
             return []
 
         fake_sb = _FakeSupportSB(_handler)

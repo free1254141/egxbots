@@ -1,5 +1,6 @@
 "use client";
 
+import { isManualMediumRow } from "@/lib/manual-medium-active";
 import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense } from "react";
 import { createPortal } from "react-dom";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -315,7 +316,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
     // Use AIScannerContext for caching data and strictly isolate rows to the active market
     const { recommendations: contextRecommendations, recsLoading, recsError, loadRecommendations } = useAIScanner();
     const recommendations = useMemo(
-        () => contextRecommendations.filter((row: any) => row?.locked === true || (isSaudi ? isRowSaudi(row) : !isRowSaudi(row))),
+        () => contextRecommendations.filter((row: any) => !isManualMediumRow(row) && (row?.locked === true || (isSaudi ? isRowSaudi(row) : !isRowSaudi(row)))),
         [contextRecommendations, isSaudi, isRowSaudi],
     );
 

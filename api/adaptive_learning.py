@@ -160,6 +160,8 @@ class ManualRetrainer:
             rows = res.data or []
             cleaned = []
             for row in rows:
+                if row.get("model_name") == "manual_reviewed":
+                    continue
                 features = row.get("features")
                 if not features:
                     continue
@@ -247,10 +249,11 @@ def update_actuals(exchange="EGX", look_forward_days=20, target_pct=2.0, stop_lo
             .select("*")\
             .eq("exchange", exchange)\
             .eq("status", "open")\
+            .or_("model_name.is.null,model_name.neq.manual_reviewed")\
             .lte("created_at", cutoff)\
             .execute()
             
-        pending = res.data
+        pending = [r for r in (res.data or []) if r.get("model_name") != "manual_reviewed"]
         if not pending:
             _log("No pending predictions to verify.", log_cb)
             return
@@ -354,6 +357,7 @@ def update_actuals(exchange="EGX", look_forward_days=20, target_pct=2.0, stop_lo
                     })\
                     .eq("id", pred['id'])\
                     .eq("status", "open")\
+                    .or_("model_name.is.null,model_name.neq.manual_reviewed")\
                     .execute()
                 processed_count += 1
 

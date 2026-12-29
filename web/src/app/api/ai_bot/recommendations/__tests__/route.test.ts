@@ -42,6 +42,7 @@ jest.mock("../../../../../lib/supabase/route-data", () => ({
       const builder: any = {
         select: () => builder,
         eq: () => builder,
+        or: () => builder,
         lt: () => builder,
         gte: () => builder,
         in: () => builder,
@@ -244,4 +245,17 @@ it("loads an exact update record without revealing fresh open details to Free", 
   expect(free[0].symbol).toBeUndefined();
   expect(free[0].entry_price).toBeUndefined();
   expect((await GET(request("u-pro", "&closed_id=124&recommendation_id=123"))).status).toBe(400);
+});
+
+test("manual followups never become model-scored or locked placeholders", async () => {
+  FETCH_ROWS.unshift(
+    { ...FETCH_ROWS[0], id: "manual_open", symbol: "QAMANUAL", model_name: "manual_reviewed", precision: null },
+    { ...FETCH_ROWS[0], id: "manual_closed", status: "win", symbol: "QAMANUAL2", model_name: "manual_reviewed", precision: null, profit_loss_pct: 20 },
+  );
+  const { GET } = await import("../route");
+  for (const viewer of [null, "u-free", "u-pro"]) {
+    const response = await GET(request(viewer));
+    expect(response.status).toBe(200);
+    expect((await getRows(response)).some(row => String(row.id).startsWith("manual_"))).toBe(false);
+  }
 });

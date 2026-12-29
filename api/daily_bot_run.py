@@ -1198,6 +1198,7 @@ def generate_weekly_performance_report(trigger: str = "manual", chat_id: Optiona
             .select("symbol, exchange, entry_price, exit_price, profit_loss_pct, status, updated_at")
             .in_("status", ["win", "loss"])
             .eq("is_public", True)
+            .or_("model_name.is.null,model_name.neq.manual_reviewed")
             .gte("updated_at", seven_days_ago)
             .execute()
         )
@@ -1226,6 +1227,8 @@ def generate_weekly_performance_report(trigger: str = "manual", chat_id: Optiona
             supabase.table("scan_results")
             .select("symbol, exchange, entry_price, last_close, profit_loss_pct, precision, created_at")
             .eq("status", "open")
+            .eq("is_public", True)
+            .or_("model_name.is.null,model_name.neq.manual_reviewed")
             .order("created_at", desc=True)
             .limit(5)
             .execute()
@@ -1934,7 +1937,8 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
     # PERF: Select only the columns we actually use — avoids pulling large JSONB fields like `top_reasons`/`features`
     query = supabase.table("scan_results").select(
         "id, symbol, exchange, entry_price, last_close, target_price, stop_loss, "
-        "status, created_at, updated_at, profit_loss_pct, adjustments, rich_details"
+        "status, created_at, updated_at, profit_loss_pct, adjustments, rich_details, "
+        "is_public, signal, batch_id, model_name, precision, risk_adjusted_return"
     ).eq("status", "open").eq("is_public", True).eq("exchange", "EGX")
     if batch_id is not None:
         query = query.eq("batch_id", batch_id)
@@ -2105,21 +2109,45 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                 bars = [bar for bar in bars if bar["date"] <= str(persisted_cursor)[:10]]
             return bars
 
-        reference = resolve_signal_reference(
-            entry_price, reference_bars(merged_prices), created_at_date, price_date,
-            rebased=already_rebased, corporate_action_dates=sym_action_dates,
-        )
-        if not reference["ok"] or merged_prices.empty or merged_prices.date.max() < pd.Timestamp(created_at_date):
-            from api.recommendation_data import repair_history
-            merged_prices, repair = repair_history(supabase, rec, merged_prices, today)
-            if repair.get("status") != "verified":
-                block(rec, "history_repair_failed", details)
+        observed_reference = None
+        intraday = rec.get("model_name") == "manual_reviewed" and bool((details.get("entry_snapshot") or {}).get("quote_receipt"))
+        if intraday:
+            try:
+                from api.manual_medium_observed_lifecycle import load_observed_entry_claim
+                observed_day, observed_reference = load_observed_entry_claim(supabase, rec)
+                if observed_day != created_at_date:
+                    raise ValueError("claimed_session_mismatch")
+                if not already_rebased and float(observed_reference) != entry_price:
+                    raise ValueError("unexplained_observed_entry_revision")
+                if session <= observed_day:
+                    # Only the distinct later-quote lane handles entry-day
+                    # exits; full-session high/low and ATR may predate publication.
+                    report["unchanged"] += 1
+                    continue
+                if merged_prices.empty or not any(str(row["date"])[:10] == observed_day for row in reference_bars(merged_prices)):
+                    block(rec, "missing_observed_entry_session_daily_basis", details)
+                    continue
+                reference = {"ok": True, "reason": "confirmed_delayed_observed_price_not_fill",
+                             "price_date": observed_day, "close": None, "observed_price": float(observed_reference)}
+            except Exception:
+                block(rec, "observed_entry_receipt_unverified", details)
                 continue
-            merged_prices = eligible_history(merged_prices)
+        else:
             reference = resolve_signal_reference(
                 entry_price, reference_bars(merged_prices), created_at_date, price_date,
                 rebased=already_rebased, corporate_action_dates=sym_action_dates,
             )
+            if not reference["ok"] or merged_prices.empty or merged_prices.date.max() < pd.Timestamp(created_at_date):
+                from api.recommendation_data import repair_history
+                merged_prices, repair = repair_history(supabase, rec, merged_prices, today)
+                if repair.get("status") != "verified":
+                    block(rec, "history_repair_failed", details)
+                    continue
+                merged_prices = eligible_history(merged_prices)
+                reference = resolve_signal_reference(
+                    entry_price, reference_bars(merged_prices), created_at_date, price_date,
+                    rebased=already_rebased, corporate_action_dates=sym_action_dates,
+                )
         prices = merged_prices.assign(
             date=merged_prices["date"].dt.strftime("%Y-%m-%d")
         ).to_dict("records") if not merged_prices.empty else []
@@ -2181,6 +2209,7 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                     profit_protection=management,
                     corporate_action_dates=sym_action_dates,
                     rebase_corporate_actions=True,
+                    **({"verified_observed_entry": observed_reference} if intraday else {}),
                 )
         except CorporateActionDiscontinuity as ca:
             try:
@@ -2206,6 +2235,7 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                         profit_protection=management,
                         corporate_action_dates=sym_action_dates,
                         rebase_corporate_actions=True,
+                    **({"verified_observed_entry": observed_reference} if intraday else {}),
                     )
                 except (ValueError, TypeError) as retry_err:
                     print(f"[EVALUATE] Verified rebase failed for {symbol}: {retry_err}; leaving checkpoint unchanged.")
@@ -2273,7 +2303,9 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
             if verified_ca_meta:
                 lifecycle["verified_corporate_action"] = verified_ca_meta
                 for adj_item in new_adjustments:
-                    if isinstance(adj_item, dict) and adj_item.get("type") == "corporate_action_rebase":
+                    if (isinstance(adj_item, dict) and adj_item.get("type") == "corporate_action_rebase"
+                            and (not intraday or str(adj_item.get("effective_after") or "")[:10] ==
+                                 str(verified_ca_meta.get("action_date") or verified_ca_meta.get("date") or "")[:10])):
                         adj_item["confirmed"] = True
                         adj_item["evidence_title"] = verified_ca_meta.get("title")
                         adj_item["action_type"] = verified_ca_meta.get("action_type")
@@ -2368,6 +2400,7 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                         old_values=event_values(rec),
                         new_values=update_data,
                         price_at_event=exit_price,
+                        **({"source":"manual_medium_observed","initial_status":"blocked_read_only"} if intraday else {}),
                     )
                     if not event_rec:
                         _rollback_recommendation_change(rec["id"], status, rec, update_data.get("updated_at"))
@@ -2375,7 +2408,7 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                         update_applied = False
                         new_adjustments = []
                         continue
-                    if event_rec and event_rec.get("id") and _telegram_recommendation_writes_enabled():
+                    if event_rec and event_rec.get("id") and not intraday and _telegram_recommendation_writes_enabled():
                         claim_token = claim_event_delivery(supabase, event_rec["id"])
                         if claim_token:
                             delivered = _send_telegram_exit(
@@ -2408,6 +2441,7 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                     new_values={**update_data, "adjustment_type": adj.get("type")},
                     price_at_event=latest_close,
                     event_identity=adj.get("timestamp") or adj.get("type"),
+                    **({"source":"manual_medium_observed","initial_status":"blocked_read_only"} if intraday else {}),
                 )
                 if not event_rec:
                     _rollback_recommendation_change(rec["id"], "open", rec, update_data.get("updated_at"))
@@ -2416,7 +2450,8 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                     update_applied = False
                     break
                 adjustment_event_ids.append(event_rec["id"])
-                claim_token = claim_event_delivery(supabase, event_rec["id"]) if _telegram_recommendation_writes_enabled() else None
+                claim_token = (claim_event_delivery(supabase, event_rec["id"])
+                               if not intraday and _telegram_recommendation_writes_enabled() else None)
                 if claim_token:
                     delivered = _send_telegram_adjustment(
                         symbol, exchange, adj, event_id=event_rec["id"],
@@ -2822,6 +2857,12 @@ def generate_arabic_rationale(result: dict) -> dict:
     }
 
 
+def _is_manual_medium_row(row):
+    details = row.get("rich_details")
+    source = details.get("recommendation_source") if isinstance(details, dict) else None
+    return row.get("model_name") == "manual_reviewed" or (isinstance(source, dict) and source.get("kind") == "manual")
+
+
 def _build_daily_recommendations_message(
     recommendations: List[Dict[str, Any]],
     current_date: str,
@@ -2837,7 +2878,10 @@ def _build_daily_recommendations_message(
         "━━━━━━━━━━━━━━━━━━━━\n",
     ]
 
-    for idx, row in enumerate(recommendations):
+    model_rows = [row for row in recommendations if not _is_manual_medium_row(row)]
+    if not model_rows:
+        return ""
+    for idx, row in enumerate(model_rows):
         symbol = row.get("symbol")
         entry_price = float(row.get("entry_price") or 0.0)
         target_price = float(row.get("target_price") or 0.0)
@@ -2869,7 +2913,7 @@ def _build_daily_recommendations_message(
         )
 
     msg_lines.append(
-        f"📊 *إجمالي التوصيات الجديدة:* `{len(recommendations)}` أسهم\n\n"
+        f"📊 *إجمالي التوصيات الجديدة:* `{len(model_rows)}` أسهم\n\n"
         "🔗 *الرسوم البيانية والتفاصيل الكاملة:*\n"
         f"👉 [اضغط هنا لفتح المنصة]({web_origin}/scanner/backtests?tab=bots)"
     )
@@ -3682,9 +3726,12 @@ async def generate_daily_recommendations(
         web_origin = get_web_origin()
         current_date = dt.datetime.now(ZoneInfo("Africa/Cairo")).strftime("%Y-%m-%d")
 
-        # Send only recommendations confirmed persisted in scan_results.
+        # A confirmed manual observation is not an automatic model recommendation.
+        model_delivery_rows = [row for row in persisted_recommendations if not _is_manual_medium_row(row)]
+        if not model_delivery_rows:
+            return len(persisted_recommendations)
         telegram_message = _build_daily_recommendations_message(
-            persisted_recommendations,
+            model_delivery_rows,
             current_date,
             web_origin,
         )
@@ -3706,7 +3753,7 @@ async def generate_daily_recommendations(
             payload = existing_payload.get("payload") if isinstance(existing_payload, dict) and existing_payload.get("payload") else {"sent_dates": [], "queued_dates": []}
             receipts = _telegram_receipts_with_ids(delivered)
             if delivered and receipts:
-                _add_medium_delivery(payload, current_date, persisted_recommendations, receipts)
+                _add_medium_delivery(payload, current_date, model_delivery_rows, receipts)
                 supabase.table("market_cache").upsert({
                     "cache_key": "telegram_recommendations_sent",
                     "country": "Egypt",
@@ -4202,9 +4249,50 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                         evaluation[field] += late[field]
                     _record_step('evaluate_recommendations', not (evaluation['blocked'] or evaluation['errors']), json.dumps(evaluation), evaluation['evaluated'])
 
+    async def _check_reviewed_pending_watches():
+        # Deliberately audit-only. This step must not change the 3 recommendation
+        # strategy states or send/trigger an active recommendation.
+        try:
+            from api.manual_medium_watch_checks import audit_reviewed_watch_phase, review_enabled
+            from api.manual_medium_activate import lifecycle_ready, run_approved_intraday_activation, runtime_ready
+            if lifecycle_ready():
+                from api.manual_medium_observed_exit import review_active_same_day_observed_watches
+                await asyncio.to_thread(review_active_same_day_observed_watches, stock_ai.supabase, phase,
+                                        close_versions=_close_quote_evidence() if phase == "close" else None)
+            if runtime_ready():
+                activate = await asyncio.to_thread(run_approved_intraday_activation, stock_ai.supabase, phase)
+                checked_active = activate.get("plans") or {}
+                if checked_active:
+                    verdict_counts = {}
+                    for verdict in checked_active.values():
+                        label = str(verdict.get("reason") or verdict.get("status") or "unknown")[:120]
+                        verdict_counts[label] = verdict_counts.get(label, 0) + 1
+                    _append_step_log("manual_medium_intraday_activation", "success",
+                                     f"No presumed fills; {json.dumps(verdict_counts, ensure_ascii=False)}",
+                                     len(checked_active))
+            if not review_enabled():
+                return
+            result = await asyncio.to_thread(
+                audit_reviewed_watch_phase, stock_ai.supabase, phase, job_run_id,
+                close_versions=_close_quote_evidence() if phase == "close" else None, persist=True,
+            )
+            state=result.get("status")
+            checked=int(result.get("count",0))
+            if state in {"checked_no_activation","already_checked"}:
+                _append_step_log("manual_medium_watch_observation", "success",
+                                 f"{state}; {checked} reviewed without activation", checked)
+            elif state != "no_approved_pending_watches":
+                _append_step_log("manual_medium_watch_observation", "skipped",
+                                 f"Pending manual watch evidence: {state}", 0)
+        except Exception as error:
+            # This optional check must never block the tested daily pipeline.
+            print(f"[MANUAL_MEDIUM] Watch evidence unavailable ({type(error).__name__})")
+
     try:
         # Initial status insert
         _persist_job("running")
+        if phase in {"morning","midday"}:
+            await _check_reviewed_pending_watches()
         # 0. Inventory refresh is an independent early-UTC weekly job.
         # Close only reads its evidence; no late paid retry after consuming quota.
         if phase == "close":
@@ -4523,6 +4611,9 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
             status = "completed" if essential_ok else "failed"
             _persist_job(status)
             return {"status": status, "phase": phase, "job_run_id": job_run_id, **summarise_daily_steps(steps_log)}
+
+        if phase == "close":
+            await _check_reviewed_pending_watches()
 
         # 3. Update open portfolio positions
         print("\n>>> STEP 3: Updating open portfolio positions...")

@@ -3541,6 +3541,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 res_rec_batch = (
                     sb.from_("scan_results")
                     .select("symbol,signal,entry_price,target_price,stop_loss,status,created_at")
+                    .or_("model_name.is.null,model_name.neq.manual_reviewed")
                     .eq("exchange", "EGX")
                     .in_("symbol", egx_syms)
                     .in_("status", ["open", "active"])
@@ -4536,6 +4537,7 @@ def _sync_get_stock_levels_for_market(
             res_rec = (
                 sb.from_("scan_results")
                 .select("symbol,signal,entry_price,target_price,stop_loss,status,created_at")
+                .or_("model_name.is.null,model_name.neq.manual_reviewed")
                 .eq("exchange", exchange_code)
                 .in_("symbol", syms)
                 .in_("status", ["open", "active"])
@@ -5341,7 +5343,7 @@ def _sync_get_recommendations(
     try:
         query = sb.from_("scan_results").select(
             "id,symbol,name,signal,entry_price,target_price,stop_loss,status,created_at,model_name"
-        )
+        ).or_("model_name.is.null,model_name.neq.manual_reviewed")
         if status == "open":
             query = query.in_("status", ["open", "active"])
         elif status == "closed":

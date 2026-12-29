@@ -4222,7 +4222,7 @@ def get_telegram_recommendations_status():
         
         # Fetch today's recommendations (status = open, created in the last 24h)
         today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-        recs_res = supabase.table("scan_results").select("symbol, name, last_close, target_price, stop_loss, precision, exchange, created_at").eq("status", "open").gte("created_at", today_start).order("precision", desc=True).limit(10).execute()
+        recs_res = supabase.table("scan_results").select("symbol, name, last_close, target_price, stop_loss, precision, exchange, created_at").eq("status", "open").or_("model_name.is.null,model_name.neq.manual_reviewed").gte("created_at", today_start).order("precision", desc=True).limit(10).execute()
         
         # Query total profiles with linked telegram_chat_id
         subscriber_count = 0
@@ -4262,6 +4262,7 @@ def send_telegram_recommendations():
             supabase.table("scan_results")
             .select("id,batch_id,symbol,exchange,name,entry_price,target_price,stop_loss,last_close,precision,status,created_at,top_reasons")
             .eq("status", "open")
+            .or_("model_name.is.null,model_name.neq.manual_reviewed")
             .gte("created_at", today_start.astimezone(timezone.utc).isoformat())
             .lt("created_at", tomorrow_start.astimezone(timezone.utc).isoformat())
             .order("created_at")
@@ -4320,6 +4321,7 @@ def get_telegram_dispatch_preview(type: str = "recommendations"):
                 supabase.table("scan_results")
                 .select("id,batch_id,symbol,exchange,name,entry_price,target_price,stop_loss,last_close,precision,status,created_at,top_reasons")
                 .eq("status", "open")
+                .or_("model_name.is.null,model_name.neq.manual_reviewed")
                 .gte("created_at", today_start.astimezone(timezone.utc).isoformat())
                 .lt("created_at", tomorrow_start.astimezone(timezone.utc).isoformat())
                 .order("created_at")
@@ -4349,6 +4351,7 @@ def get_telegram_dispatch_preview(type: str = "recommendations"):
                 supabase.table("scan_results")
                 .select("symbol, exchange, entry_price, exit_price, profit_loss_pct, status, updated_at")
                 .in_("status", ["win", "loss"])
+                .or_("model_name.is.null,model_name.neq.manual_reviewed")
                 .gte("updated_at", seven_days_ago)
                 .execute()
             )
@@ -4376,6 +4379,7 @@ def get_telegram_dispatch_preview(type: str = "recommendations"):
                 supabase.table("scan_results")
                 .select("symbol, exchange, entry_price, last_close, profit_loss_pct, precision, created_at")
                 .eq("status", "open")
+                .or_("model_name.is.null,model_name.neq.manual_reviewed")
                 .order("created_at", desc=True)
                 .limit(5)
                 .execute()

@@ -10,6 +10,7 @@ import { hfPublicFetch } from "@/lib/hf-browser-client";
 import { analyzeDisclosures, type CostComparisonItem, type DisclosureItem } from "@/lib/disclosures-analytics";
 import { useAuth } from "@/contexts/AuthContext";
 import { requestShortSwings } from "@/lib/short-swings-client";
+import ManualMediumFollowups from "@/components/ManualMediumFollowups";
 
 type Signal = {
     symbol: string;
@@ -219,12 +220,21 @@ export default function MobileHome() {
                         {isAr ? "كل الفرص ←" : "All opportunities →"}
                     </Link>
                 </div>
+                {/* The signed-in phone shell replaces LandingClient entirely.
+                    Mount the same private followups here, independent of automated strategy results. */}
+                {market === "egx" && accountId && (
+                    <div className="-mx-4 sm:-mx-6">
+                        <ManualMediumFollowups viewerId={accountId} isAr={isAr} />
+                    </div>
+                )}
                 {!supportedMarket && <p className="mt-4 text-sm text-zinc-600 dark:text-zinc-300">
                     {isAr ? "أنظمة الصفقات غير متاحة لهذا السوق." : "Trade strategies are not available for this market."}
                 </p>}
                 {supportedMarket && !groupsLoading && !groupsUnavailable && groups.length === 0 && (
                     <p className="mt-4 rounded-xl border-2 border-black bg-white p-5 text-sm font-black text-zinc-600 shadow-[3px_3px_0px_rgba(0,0,0,1)] dark:border-white dark:bg-zinc-900 dark:text-zinc-300 dark:shadow-[3px_3px_0px_rgba(255,255,255,0.3)]">
-                        {isAr ? "لا توجد توصية نشطة حاليًا في أي استراتيجية." : "No active recommendation in any strategy right now."}
+                        {market === "egx"
+                            ? (isAr ? "لا توجد صفقات آلية نشطة حاليًا." : "No active automated trades right now.")
+                            : (isAr ? "لا توجد توصية نشطة حاليًا في أي استراتيجية." : "No active recommendation in any strategy right now.")}
                     </p>
                 )}
                 {groups.map((group) => (

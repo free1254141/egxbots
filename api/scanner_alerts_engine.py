@@ -2479,7 +2479,7 @@ _TV_EGX_QUOTE_FIELDS = ("pro_name","short_name","exchange","update_mode","lp",
                         "lp_time","open_price","high_price","low_price","volume","chp")
 
 
-def _fetch_egx_timestamped_quotes(symbols, now_utc, diagnostics):
+def _fetch_egx_timestamped_quotes(symbols, now_utc, diagnostics, *, allow_egx_benchmark_indices=False):
     """One bounded, unauthenticated TradingView quote snapshot request.
 
     Quote-cache provides the actual last-price timestamp along with
@@ -2531,24 +2531,27 @@ def _fetch_egx_timestamped_quotes(symbols, now_utc, diagnostics):
         if symbol in out:
             duplicates.add(symbol)
             continue
+        is_index = allow_egx_benchmark_indices is True and symbol in {"EGX30","EGX100EWI"}
         mode = str(data.get("update_mode") or "")
         if mode != "delayed_streaming_900":
             continue
         delay = _tv_delay_seconds_from_update_mode(mode)
         observed = _tv_price_as_of(data.get("lp_time"), now_utc, delay)
         close, opening, high, low, volume, change = (
-            _safe_finite_float(data.get(key)) for key in
+            _safe_finite_float(data.get(key,0) if is_index and key=="volume" else data.get(key)) for key in
             ("lp","open_price","high_price","low_price","volume","chp"))
         if not observed or any(v is None for v in (close,opening,high,low,volume,change)):
             continue
         valid_ohlc = bool(close>0 and opening>0 and low>0 and high>=max(opening,close)
-                          and low<=min(opening,close) and volume>0)
+                          and low<=min(opening,close) and (volume>=0 if is_index else volume>0))
         if not valid_ohlc:
             continue
         out[symbol] = {"close":close,"open":opening,"high":high,"low":low,"volume":volume,
                        "change_pct":change,"price_as_of":observed.isoformat(),"price_as_of_verified":True,
                        "ohlc_verified":True,"data_delay_seconds":delay,"update_mode":mode,
                        "observation_provider":"tradingview_quote_cache","live_features_verified":False}
+        if is_index:
+            out[symbol]["instrument"]="index"
     for symbol in duplicates:
         out.pop(symbol,None)
     diagnostics["quote_timestamped"] = len(out)

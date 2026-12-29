@@ -402,6 +402,7 @@ def tool_get_platform_signals_status(exchange: str = "EGX") -> Dict[str, Any]:
                 .eq("exchange", exch)
                 .eq("is_public", True)
                 .eq("status", "open")
+                .or_("model_name.is.null,model_name.neq.manual_reviewed")
                 .limit(20)
                 .execute()
             )
