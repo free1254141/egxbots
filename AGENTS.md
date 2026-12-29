@@ -155,3 +155,10 @@ To stay comfortably inside Vercel Hobby limits (Fluid Active CPU, Fast Origin Tr
 ## Git workflow invariant
 
 - The only allowed branch is `main`. Never create or switch to another branch, worktree, or detached working checkout; all agents and reviewers must work directly from the existing `main` checkout.
+
+## EGX BOTS / stokscan_AI: main-only Git workflow (mandatory)
+
+- This rule applies to all work on EGX BOTS (`E:\stokscan_AI`, `free1254141/egxbots`) on every computer, including delegated agents, reviewers, Codex, and temporary checkouts.
+- `main` is the only permitted working and release branch. Never create, switch to, or push another branch, including feature, fix, review, backup, temporary, or agent-generated branches. Never create a Git worktree or detached-HEAD working checkout for this project. Disable or avoid any automatic branch/worktree workflow.
+- Before editing, verify the checkout is on `main` with `git branch --show-current`, and inspect `git status --short --branch`. If it is not on `main` or a conflicting checkout is required, stop and report the blocker; do not create another branch or disturb existing work. Use a normal working directory, non-Git scratch files, or a patch for isolated review and coordinate edits on the same main checkout.
+- Keep changes on local `main`, review diffs and test before committing. Push only to the existing `main` branch after explicit user authorization, retaining the existing deployment restrictions. Never use pull-request workflows that create a branch; never force-push, rewrite published history, or delete existing branches/worktrees without separate explicit authorization. Existing remote-tracking refs and historical graph lines are not permission to create branches.

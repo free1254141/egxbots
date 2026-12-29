@@ -1467,6 +1467,12 @@ def _strip_ui_only_fields_for_llm(result: Any) -> Any:
     if not isinstance(result, dict):
         return result
     stocks = result.get("stocks")
+    if isinstance(stocks, list) and any(isinstance(r, dict) and r.get("ema_200") is not None for r in stocks):
+        result = {**result, "average_basis": (
+            "EMA is exponential. Never use it to decide inclusion in an earlier simple-average screen. "
+            "For a new analysis omit comparisons with earlier screens. If explicitly requested verify SMA "
+            "via get_price_history(last_sessions=N); incomplete observations mean unknown, never below."
+        )}
     acc_stocks = result.get("accumulation_stocks")
     batch_len = max(
         len(stocks) if isinstance(stocks, list) else 0,

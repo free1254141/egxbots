@@ -344,6 +344,9 @@ def screen_market_stocks(sb, market: str, *, sessions=25, min_score=None, direct
         "screen_kind": "moving_average_fundamental_screen", "as_of": days[-1], "first_session": days[0], "sessions": sessions,
         "average_type": "SMA_daily_stored_raw_positive_volume_post_close",
         "direction": direction, "financial_filters": financial,
+        "interpretation": "Count applies only to fully observed eligible securities. Above SMA does not prove an uptrend. Never infer an excluded stock is below SMA or substitute EMA.",
+        "incomplete_closes": {sym: len(bars.get(sym, {})) for sym in sorted(set(eligible) - complete_symbols)
+                              if sym not in invalid},
         "calendar_basis": "observed EGX trading dates (at least two liquid stocks)" if market == "EGX" else "exchange calendar",
         "financial_score_min": float(cutoff) if min_score is not None else None,
         "profitability": "positive_net_income_and_eps" if profitable else None,

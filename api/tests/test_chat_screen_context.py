@@ -46,6 +46,7 @@ def test_price_only_screen(direction, expected):
                                          now=datetime(2026, 12, 28, 20))
     assert [row["symbol"] for row in result["matches"]] == [expected]
     assert result["eligible_missing_history"] == 1
+    assert result["incomplete_closes"] == {"EAST": 1}
     assert result["financial_score_min"] is None and result["profitability"] is None
     assert not result["coverage_complete"]
     with pytest.raises(screen.ScreenArgumentError):
@@ -109,3 +110,11 @@ def test_export_includes_all_matches_without_expanding_prompt(monkeypatch):
     assert len(visuals["market_sma_screen"]["matches"]) == 62
     compact = pipeline._strip_ui_only_fields_for_llm(result)
     assert "_ui_matches" not in compact and len(compact["matches"]) == 20
+
+
+def test_stock_evidence_distinguishes_ema_from_sma():
+    from api.agentic_chat.pipeline import _strip_ui_only_fields_for_llm
+    payload = {"stocks": [{"symbol": "KORA", "ema_200": 2.711}]}
+    evidence = _strip_ui_only_fields_for_llm(payload)
+    assert "exponential" in evidence["average_basis"]
+    assert "average_basis" not in payload
