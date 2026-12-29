@@ -223,12 +223,27 @@ export async function GET(req: NextRequest) {
 
                 const matchedAssistantIds = new Set<string>();
 
+                // Concurrent Telegram replies can arrive after the next question.
+                const timedReplies = new Map<string, (typeof sessionMsgs)[number]>();
+                const claimed = new Set<string>();
+                for (const reply of sessionMsgs) {
+                    if (reply.role !== "assistant" || !(Number(reply.latency_ms) > 0)) continue;
+                    const start = Date.parse(reply.created_at) - Number(reply.latency_ms);
+                    const candidates = sessionMsgs.filter(q => q.role === "user" && !claimed.has(q.id)
+                        && Math.abs(Date.parse(q.created_at) - start) <= 1500);
+                    if (candidates.length === 1) {
+                        timedReplies.set(candidates[0].id, reply);
+                        claimed.add(candidates[0].id);
+                    }
+                }
+
                 for (let i = 0; i < sessionMsgs.length; i++) {
                     const msg = sessionMsgs[i];
                     if (msg.role === "user") {
-                        let assistantMsg: any = null;
-                        for (let j = i + 1; j < sessionMsgs.length; j++) {
-                            if (sessionMsgs[j].role === "assistant") {
+                        let assistantMsg: any = timedReplies.get(msg.id) ?? null;
+                        if (assistantMsg) matchedAssistantIds.add(assistantMsg.id);
+                        for (let j = i + 1; !assistantMsg && j < sessionMsgs.length; j++) {
+                            if (sessionMsgs[j].role === "assistant" && !claimed.has(sessionMsgs[j].id)) {
                                 assistantMsg = sessionMsgs[j];
                                 matchedAssistantIds.add(sessionMsgs[j].id);
                                 break;
