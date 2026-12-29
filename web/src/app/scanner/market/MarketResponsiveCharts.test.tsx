@@ -92,16 +92,19 @@ test("phone explore header shows clickable EGX index cards from existing page da
     expect(source).toContain("points={data?.egx100}");
     expect(source).toContain("stats={egx30Stats}");
     expect(source).toContain("stats={egx100Stats}");
-    // Destinations: EGX30 has a real index page; EGX100 falls back to the
-    // stocks directory (/stocks/egx100 would 404, rows are exchange=INDX);
-    // EGX70 has no verified source, so it is not clickable.
-    expect(source).toContain('href="/stocks/egx30"');
-    expect(source).toContain('href="/stocks"');
+    // Use the appropriate existing chart on the same page, not a stock
+    // detail page or a generic directory. Unsupported EGX70 is not mounted.
+    const frame = source.slice(cardsIdx, tabsIdx);
+    expect(frame).toContain('grid-cols-2');
+    expect(frame).toContain('onOpen={() => openMobileIndex("egx30")}');
+    expect(frame).toContain('onOpen={() => openMobileIndex("egx100")}');
+    expect(frame).not.toContain('symbol="EGX70"');
+    expect(frame).not.toContain('href="/stocks');
+    expect(source).toContain('setActiveTab(index)');
+    expect(source).toContain('setMobileTab("analysis")');
+    expect(source).toContain('aria-controls="market-chart"');
+    expect(source).toContain('disabled={!available}');
+    expect(source).toContain('chart?.scrollIntoView({ behavior: "smooth", block: "start" })');
+    expect(source).toContain('tabVis("analysis")');
     expect(source).not.toContain("/blogs/egx30");
-    expect(source).not.toContain('href="/stocks/egx100"');
-    expect(source).not.toContain('href="/stocks/egx70"');
-    expect(source).toContain("غير متاح");
-    expect(source).toContain('aria-disabled="true"');
-    // Card links never prefetch (Vercel quota guard).
-    expect(source).toContain("prefetch={false}");
 });

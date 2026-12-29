@@ -15,6 +15,8 @@ import { isSaudiSymbol } from "@/lib/saudi-stocks";
 import { percentageChangeSinceEntry } from "@/lib/recommendationMetrics";
 import StockLogo from "./StockLogo";
 import RecommendationDetailLevels from "./RecommendationDetailLevels";
+import { RecommendationDetailChart, RecommendationDetailHeader } from "./RecommendationDetailFrame";
+import ManualMediumFollowups from "./ManualMediumFollowups";
 import detailStyles from "./RecommendationDetail.module.css";
 import SignalExplanation from "./SignalExplanation";
 import { explainSignal, finiteNumber } from "@/lib/signal-explanation";
@@ -166,6 +168,7 @@ interface RecommendationsTableProps {
     limit?: number;
     hideTelegramToggle?: boolean;
     analyticsOnly?: boolean;
+    showMediumFollowups?: boolean;
 }
 
 const fmtStockPrice = (val: number | null | undefined, referencePrice?: number | null): string => {
@@ -288,7 +291,7 @@ function MarketOverviewSummary({ isAr, onOpen }: { isAr: boolean; onOpen: () => 
     );
 }
 
-function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, hideTelegramToggle = false, analyticsOnly = false }: RecommendationsTableProps) {
+function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, hideTelegramToggle = false, analyticsOnly = false, showMediumFollowups = false }: RecommendationsTableProps) {
     const { user, loading: authLoading } = useAuth();
     const { language } = useLanguage();
     const { market, isSaudi } = useMarket();
@@ -322,7 +325,8 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
     // Outdated warning retry state
     const [isOutdated, setIsOutdated] = useState(false);
-    const [hasProAccess, setHasProAccess] = useState(false);
+    const [proViewerId, setProViewerId] = useState<string | null>(null);
+    const hasProAccess = Boolean(user && proViewerId === user.id);
     const proRefreshViewerRef = useRef<string | null>(null);
 
     // Detail dialog state
@@ -389,7 +393,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
     useEffect(() => {
         let active = true;
         if (!user) {
-            setHasProAccess(false);
+            setProViewerId(null);
             return () => { active = false; };
         }
         let checking = false;
@@ -399,9 +403,9 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
             try {
                 const payload = await fetchUserQuotaCached(user.id, { force: forceRefresh });
                 const pro = payload?.plan?.is_pro === true;
-                if (active) setHasProAccess(pro);
+                if (active) setProViewerId(pro ? user.id : null);
             } catch {
-                if (active) setHasProAccess(false);
+                if (active) setProViewerId(null);
             } finally {
                 checking = false;
             }
@@ -409,14 +413,14 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         const handleEntitlementsUpdated = (event?: Event) => {
             const custom = event as CustomEvent<{ is_pro?: boolean }> | undefined;
             if (custom?.detail?.is_pro === true && active) {
-                setHasProAccess(true);
+                setProViewerId(user.id);
             }
             void checkPlan(true);
         };
         const handleStorageEvent = (e: StorageEvent) => {
             if (e.key === "egx_entitlements_timestamp" || e.key === "egx_pro_active") {
                 if (e.key === "egx_pro_active" && e.newValue === "true" && active) {
-                    setHasProAccess(true);
+                    setProViewerId(user.id);
                 }
                 void checkPlan(true);
             }
@@ -1399,14 +1403,14 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         return createPortal(
             <div className={`fixed inset-0 z-[2147483647] grid place-items-center bg-black/70 ${detailStyles.overlay}`} dir={isAr ? "rtl" : "ltr"} onClick={closeRecommendation}>
                 <div role="dialog" aria-modal="true" aria-label={isAr ? `تفاصيل التوصية: ${row.symbol}` : `Recommendation details: ${row.symbol}`} className={`${detailStyles.panel} flex h-full max-w-6xl flex-col overflow-hidden rounded-2xl border shadow-2xl ${d("border-zinc-700 bg-zinc-950", "border-zinc-300 bg-white")}`} onClick={e => e.stopPropagation()}>
-                    <header className={`shrink-0 border-b px-3 py-2.5 sm:px-6 sm:py-3 ${d("border-zinc-800 bg-zinc-900 text-white", "border-zinc-200 bg-zinc-50 text-zinc-900")}`}>
-                        <div className="flex items-start gap-2.5">
-                            <StockLogo symbol={row.symbol} logoUrl={row.logo_url} size="md" />
-                            <div className="min-w-0 flex-1">
-                                <p className={`text-[11px] font-bold ${d("text-zinc-400", "text-zinc-600")}`}>{isAr ? "تفاصيل التوصية" : "Recommendation details"}</p>
-                                <h2 className="break-words text-lg font-black leading-tight sm:text-2xl"><bdi>{row.symbol}</bdi></h2>
-                                {row.name && <p className={`break-words text-sm leading-snug ${d("text-zinc-200", "text-zinc-700")}`}>{row.name}</p>}
-                            </div>
+                    <RecommendationDetailHeader
+                        isDark={isDark}
+                        symbol={row.symbol}
+                        name={row.name}
+                        logoUrl={row.logo_url}
+                        eyebrow={isAr ? "تفاصيل التوصية" : "Recommendation details"}
+                        title={<bdi>{row.symbol}</bdi>}
+                        closeAction={(
                             <button
                                 type="button"
                                 onClick={closeRecommendation}
@@ -1415,8 +1419,8 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                             >
                                 <X className="h-5 w-5" aria-hidden="true" />
                             </button>
-                        </div>
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        )}
+                        badges={<>
                             <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-bold ${d("border-zinc-700 text-zinc-200", "border-zinc-300 text-zinc-700")}`}>
                                 <span aria-hidden="true">{cInfo.flag}</span><bdi>{row.exchange}</bdi>
                             </span>
@@ -1434,8 +1438,8 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                 </span>
                             ) : null}
                             {getStatusBadge(row.status, isAnonymousView ? null : row.profit_loss_pct)}
-                        </div>
-                    </header>
+                        </>}
+                    />
 
                     <div className={`relative z-10 flex-1 ${detailStyles.scroller}`} style={{ scrollbarWidth: "thin" }}>
                         <div className="mx-auto max-w-6xl space-y-4 p-3 sm:space-y-6 sm:p-6">
@@ -1715,15 +1719,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                 ))}
                             </div>
 
-                            <div className={`lg:col-span-2 border-2 ${d("border-white/5", "border-zinc-300")} overflow-hidden ${d("bg-zinc-950", "bg-white")}`}>
-                                <div className={`${d("bg-zinc-900", "bg-zinc-100")} px-4 py-3 border-b ${d("border-white/5", "border-zinc-200")} flex items-center justify-between`}>
-                                    <span className={`text-xs font-black uppercase tracking-widest ${d("text-zinc-300", "text-zinc-600")} flex items-center gap-2`}>
-                                        <BarChart2 className="w-3.5 h-3.5" />
-                                        {isAr ? "الشارت التفاعلي" : "Interactive Chart"}
-                                    </span>
-                                    <span className={`text-xs font-bold ${d("text-zinc-500", "text-zinc-500")}`}>{row.symbol}</span>
-                                </div>
-                                <div className="h-[320px] sm:h-[520px]">
+                            <RecommendationDetailChart isAr={isAr} isDark={isDark} symbol={row.symbol}>
                                     {(() => {
                                         const toDayTs = (iso?: string | null) => {
                                             if (!iso) return undefined;
@@ -1800,8 +1796,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                             />
                                         );
                                     })()}
-                                </div>
-                            </div>
+                            </RecommendationDetailChart>
                         </div>
 
                         {richDetails?.news_source && (
@@ -2486,6 +2481,9 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                 <SystemsComparisonTab isAr={isAr} isPro={isProView} recommendations={recommendations} />
             ) : (
                 <div className="space-y-4 md:space-y-6">
+                    {showMediumFollowups && !isLandingPage && !analyticsOnly && market === "egx" && !authLoading && user && isProView && (
+                        <ManualMediumFollowups key={user.id} viewerId={user.id} isAr={isAr} />
+                    )}
                     {/* Compact system summary first on phones: recommendation
                         count (incl. the empty state) + the averages, without
                         scrolling past banners and big KPI cards. */}

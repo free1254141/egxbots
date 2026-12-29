@@ -1054,7 +1054,7 @@ export default function AIScannerPage() {
                             <div className="mt-3 md:mt-0"><TelegramNotificationCard /></div>
                         </details>
                     )}
-                    <RecommendationsTable hideTelegramToggle={true} />
+                    <RecommendationsTable hideTelegramToggle={true} showMediumFollowups />
                 </div>
             )}
 

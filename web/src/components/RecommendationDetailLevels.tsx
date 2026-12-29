@@ -16,11 +16,13 @@ export function positiveStoredDetailPrice(value: unknown): number | null {
 export default function RecommendationDetailLevels({
     levels,
     currencyLabel,
+    ariaLabel,
     isAr,
     dark,
 }: {
     levels: readonly DetailLevel[];
     currencyLabel: string;
+    ariaLabel?: string;
     isAr: boolean;
     dark: boolean;
 }) {
@@ -29,7 +31,7 @@ export default function RecommendationDetailLevels({
         <dl
             className={styles.levels}
             data-theme={dark ? "dark" : "light"}
-            aria-label={isAr ? "مستويات التوصية" : "Recommendation levels"}
+            aria-label={ariaLabel ?? (isAr ? "مستويات التوصية" : "Recommendation levels")}
         >
             {levels.map(({ kind, label, value }) => (
                 <div className={styles.level} data-kind={kind} key={kind}>

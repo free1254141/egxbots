@@ -110,9 +110,14 @@ test("Home and small-screen contract: conditional copy, non-AI, exact ID, privat
   const route = readFileSync(new URL("../web/src/app/api/ai_bot/manual-medium-plans/route.ts", import.meta.url),"utf8");
   const landing = readFileSync(new URL("../web/src/app/LandingClient.tsx", import.meta.url),"utf8");
   assert.match(landing,/market === "egx" && user\?\.id && <ManualMediumFollowups/);
-  for (const term of ["متابعة المدى المتوسط", "في انتظار تحقق الدخول", "شرط الدخول", "الهدف", "وقف الخسارة", "سبب المتابعة", "min-h-11", "max-h-[92dvh]", "overscroll-contain", "Dialog.Title"]) {
+  for (const term of ["متابعة المدى المتوسط", "في انتظار تحقق الدخول", "شرط الدخول", "الهدف", "وقف الخسارة", "سبب المتابعة", "min-h-11", "detailStyles.overlay", "detailStyles.panel", "detailStyles.scroller", "Dialog.Title"]) {
     assert.ok(component.includes(term), term);
   }
+  const sharedStyles = readFileSync(new URL("../web/src/components/RecommendationDetail.module.css", import.meta.url),"utf8");
+  assert.match(sharedStyles,/height: 100dvh/);
+  assert.match(sharedStyles,/\.panel\s*\{[^}]*max-height: 100%[^}]*overscroll-behavior: contain/s);
+  assert.match(sharedStyles,/\.scroller\s*\{[^}]*overflow-y: auto[^}]*overscroll-behavior-y: contain/s);
+  assert.match(sharedStyles,/\.action\s*\{[^}]*min-width: 44px[^}]*min-height: 44px/s);
   assert.match(component,/plans\.find\(p => p\.id === selectedId\)/);
   assert.match(component,/credentials: "same-origin", cache: "no-store"/);
   assert.doesNotMatch(component,/توصية يدوية|تقييم الذكاء|localStorage|sessionStorage/);
