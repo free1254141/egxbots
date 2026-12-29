@@ -15,6 +15,8 @@ load_dotenv(".env")
 
 FILES_TO_SYNC = [
     "api/agentic_chat/session_screen.py",
+    "api/agentic_chat/automation_screen.py",
+    "api/agentic_chat/rights_issue_evidence.py",
     "api/agentic_chat/index_constituents.py",
     "api/_vendor/tradingview_screener/__init__.py",
     "api/_vendor/tradingview_screener/_license.py",
