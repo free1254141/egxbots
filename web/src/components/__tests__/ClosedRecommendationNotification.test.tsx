@@ -48,6 +48,15 @@ test("medium archive count stays unknown until the initial request settles", asy
     await act(async () => resolve());
     await waitFor(() => expect(screen.getByRole("button", { name: "أرشيف الإشارات (المغلقة) 0" })).toBeTruthy());
 });
+test("medium request rejection displays unavailable instead of an empty archive", async () => {
+    window.history.replaceState(null, "", "/scanner/backtests?tab=bots");
+    mockRecs.length = 0;
+    mockLoad.mockRejectedValueOnce(new Error("offline fixture"));
+    render(<RecommendationsTable />);
+    expect(await screen.findByText(/تعذر تأكيد إشارات المدى المتوسط/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "أرشيف الإشارات (المغلقة) 0" })).toBeNull();
+    expect(screen.queryByText("لم يتم العثور على إشارات تطابق الاختيارات")).toBeNull();
+});
 test("notification URL opens the exact closed trade details, not another trade in the list", async () => {
     jest.mocked(hfAuthFetch).mockResolvedValue(response([{id: 123, symbol: "ABUK", name: "EXACT TRADE", exchange: "EGX", is_public: true,
         status:"loss", precision:.8, entry_price:10, last_close:9, exit_price:9, profit_loss_pct:-10,

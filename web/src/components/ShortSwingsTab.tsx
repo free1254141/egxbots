@@ -975,7 +975,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
       </div>
 
       {/* ── 5. KEY SYSTEM KPIs (Neo-Brutalist Grid - Hidden on Calendar to avoid duplicate stats) ── */}
-      {viewMode !== "calendar" && (
+      {viewMode !== "calendar" && !loading && data && !loadError && (
         <details className="mobile-collapse stats-collapse">
           <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
             {isAr ? "الإحصائيات" : "Statistics"}
@@ -1063,7 +1063,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
       )}
 
       {/* ── 6. VIEW 1: TRADING CALENDAR (تقويم الصفقات) ── */}
-      {viewMode === "calendar" && (
+      {viewMode === "calendar" && !loading && data && !loadError && (
         <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-4 sm:p-6 shadow-[4px_4px_0px_#000] dark:shadow-[4px_4px_0px_#fff] space-y-6">
           {/* ── 1. Top Control Bar: Title, Presets & View Switcher ── */}
           <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4 border-b-2 border-black dark:border-white pb-4">

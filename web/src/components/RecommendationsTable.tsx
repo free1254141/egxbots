@@ -319,9 +319,10 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
     // Use AIScannerContext for caching data and strictly isolate rows to the active market
     const { recommendations: contextRecommendations, recsLoading, recsError, loadRecommendations } = useAIScanner();
     const recsScope = `${user?.id ?? "anonymous"}:${market}:${isLandingPage}:${limit}`;
-    const [settledRecsScope, setSettledRecsScope] = useState<string | null>(null);
-    const recsPending = authLoading || recsLoading || settledRecsScope !== recsScope;
-    const recsVerified = !recsPending && !recsError;
+    const [settledRecs, setSettledRecs] = useState<{ scope: string; failed: boolean } | null>(null);
+    const recsPending = authLoading || recsLoading || settledRecs?.scope !== recsScope;
+    const recsFailed = Boolean(recsError || (settledRecs?.scope === recsScope && settledRecs.failed));
+    const recsVerified = !recsPending && !recsFailed;
     const recommendations = useMemo(
         () => contextRecommendations.filter((row: any) => !isManualMediumRow(row) && (row?.locked === true || (isSaudi ? isRowSaudi(row) : !isRowSaudi(row)))),
         [contextRecommendations, isSaudi, isRowSaudi],
@@ -589,14 +590,19 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         let active = true;
         if (authLoading) return;
         void Promise.resolve(loadRecommendations(isLandingPage, false, limit !== Infinity ? limit : undefined, isSaudi ? "tasi" : "egx"))
-            .then(() => { if (active) setSettledRecsScope(recsScope); }, () => { if (active) setSettledRecsScope(null); });
+            .then(() => { if (active) setSettledRecs({ scope: recsScope, failed: false }); }, () => { if (active) setSettledRecs({ scope: recsScope, failed: true }); });
         return () => { active = false; };
     }, [loadRecommendations, isLandingPage, limit, market, isSaudi, authLoading, recsScope]);
 
     const refreshRecommendationData = useCallback(async () => {
-        await loadRecommendations(isLandingPage, true, limit !== Infinity ? limit : undefined, isSaudi ? "tasi" : "egx");
-        setCalendarRefreshToken(value => value + 1);
-    }, [loadRecommendations, isLandingPage, limit, market]);
+        try {
+            await loadRecommendations(isLandingPage, true, limit !== Infinity ? limit : undefined, isSaudi ? "tasi" : "egx");
+            setSettledRecs(prev => prev?.scope === recsScope ? { scope: recsScope, failed: false } : prev);
+            setCalendarRefreshToken(value => value + 1);
+        } catch {
+            setSettledRecs(prev => prev?.scope === recsScope ? { scope: recsScope, failed: true } : prev);
+        }
+    }, [loadRecommendations, isLandingPage, limit, isSaudi, recsScope]);
 
     // Outdated warning state on error
     useEffect(() => {
@@ -794,13 +800,14 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
     useEffect(() => {
         if (limit !== Infinity || (isLandingPage && !user) || authLoading) return;
         let active = true;
+        setStrategyCounts({ short_swings: null, fast_scanner: null });
         const marketParam = isSaudi ? "tasi" : "egx";
         requestShortSwings(user?.id || "anonymous", false, marketParam)
-            .then((data) => { if (active) setStrategyCounts((prev) => ({ ...prev, short_swings: data.active_trades?.length ?? data.total_active ?? 0 })); })
+            .then((data) => { if (active) setStrategyCounts((prev) => ({ ...prev, short_swings: Array.isArray(data.active_trades) ? data.active_trades.length : typeof data.total_active === "number" ? data.total_active : null })); })
             .catch(() => {});
         fetch(`/api/user/scanner-alerts?market=${marketParam}`, { cache: "no-store" })
             .then((res) => (res.ok ? res.json() : null))
-            .then((data) => { if (active && data?.ok) setStrategyCounts((prev) => ({ ...prev, fast_scanner: Array.isArray(data.active_signals) ? data.active_signals.length : 0 })); })
+            .then((data) => { if (active && data?.ok && data.status !== "unavailable" && Array.isArray(data.active_signals)) setStrategyCounts((prev) => ({ ...prev, fast_scanner: data.active_signals.length })); })
             .catch(() => {});
         return () => { active = false; };
     }, [limit, isLandingPage, user?.id, authLoading, isSaudi]);
@@ -2988,7 +2995,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                             </div>
                         ))}
                     </div>
-                ) : recsError && displayRows.length === 0 ? (
+                ) : recsFailed && displayRows.length === 0 ? (
                     <p role="status" className="p-8 text-center text-sm font-bold">{isAr ? "تعذر تحميل الإشارات. حاول التحديث." : "Signals could not be loaded. Try refreshing."}</p>
                 ) : displayRows.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-16 gap-4 text-zinc-400">

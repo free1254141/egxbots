@@ -803,7 +803,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
       </div>
 
       {/* ── 3. TOP 4 SPOTLIGHT KPI CARDS (Neo-Brutalist Grid - Consistent across Medium, Short & Fast) ── */}
-      {viewMode !== "calendar" && (
+      {viewMode !== "calendar" && dataAvailable === true && (
         <details className="mobile-collapse stats-collapse">
           <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between rounded-2xl border border-zinc-200 bg-white px-4 text-sm font-black text-black dark:border-zinc-800 dark:bg-zinc-900 dark:text-white md:hidden">
             {isAr ? "الإحصائيات" : "Statistics"}
@@ -821,15 +821,15 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-black dark:text-white">
-              {dataAvailable !== false && summaryStats.closedCount > 0 && summaryStats.profitFactor !== null ? summaryStats.profitFactor.toFixed(2) : "—"}
+              {summaryStats.closedCount > 0 && summaryStats.profitFactor !== null ? summaryStats.profitFactor.toFixed(2) : "—"}
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
               {isAr ? "إجمالي أرباح الصفقات ÷ إجمالي الخسائر" : "Gross Profits ÷ Gross Losses"}
             </p>
             <p className="text-[10px] font-bold text-zinc-400 mt-0.5">
               {isAr
-                ? `صافي بعد ${summaryStats.slippagePct}% انزلاق: ${dataAvailable !== false && summaryStats.closedCount > 0 && summaryStats.netProfitFactor !== null ? summaryStats.netProfitFactor.toFixed(2) : "—"}`
-                : `Net of ${summaryStats.slippagePct}% slippage: ${dataAvailable !== false && summaryStats.closedCount > 0 && summaryStats.netProfitFactor !== null ? summaryStats.netProfitFactor.toFixed(2) : "—"}`}
+                ? `صافي بعد ${summaryStats.slippagePct}% انزلاق: ${summaryStats.closedCount > 0 && summaryStats.netProfitFactor !== null ? summaryStats.netProfitFactor.toFixed(2) : "—"}`
+                : `Net of ${summaryStats.slippagePct}% slippage: ${summaryStats.closedCount > 0 && summaryStats.netProfitFactor !== null ? summaryStats.netProfitFactor.toFixed(2) : "—"}`}
             </p>
           </div>
 
@@ -844,7 +844,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-              {dataAvailable !== false && summaryStats.closedCount > 0 ? `${summaryStats.winRate.toFixed(1)}%` : "—"}
+              {summaryStats.closedCount > 0 ? `${summaryStats.winRate.toFixed(1)}%` : "—"}
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
               {isAr
@@ -853,8 +853,8 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
             </p>
             <p className="text-[10px] font-bold text-zinc-400 mt-0.5">
               {isAr
-                ? `صافي: ${dataAvailable !== false && summaryStats.closedCount > 0 ? `${summaryStats.netWinRate.toFixed(1)}%` : "—"} · متوسط صافي ${dataAvailable !== false && summaryStats.closedCount > 0 ? `${summaryStats.netAvgReturn >= 0 ? "+" : ""}${summaryStats.netAvgReturn.toFixed(2)}%` : "—"}`
-                : `Net: ${dataAvailable !== false && summaryStats.closedCount > 0 ? `${summaryStats.netWinRate.toFixed(1)}%` : "—"} · net avg ${dataAvailable !== false && summaryStats.closedCount > 0 ? `${summaryStats.netAvgReturn >= 0 ? "+" : ""}${summaryStats.netAvgReturn.toFixed(2)}%` : "—"}`}
+                ? `صافي: ${summaryStats.closedCount > 0 ? `${summaryStats.netWinRate.toFixed(1)}%` : "—"} · متوسط صافي ${summaryStats.closedCount > 0 ? `${summaryStats.netAvgReturn >= 0 ? "+" : ""}${summaryStats.netAvgReturn.toFixed(2)}%` : "—"}`
+                : `Net: ${summaryStats.closedCount > 0 ? `${summaryStats.netWinRate.toFixed(1)}%` : "—"} · net avg ${summaryStats.closedCount > 0 ? `${summaryStats.netAvgReturn >= 0 ? "+" : ""}${summaryStats.netAvgReturn.toFixed(2)}%` : "—"}`}
             </p>
             {typeof signalsKpis?.legacy_recorded_unverified_closed === "number" && (
               <p className="text-[10px] font-bold text-zinc-500 mt-0.5">
@@ -901,7 +901,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
               </div>
             </div>
             <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-              {dataAvailable !== false && summaryStats.closedCount > 0 && summaryStats.topWin > 0 ? `+${summaryStats.topWin.toFixed(1)}%` : "—"}
+              {summaryStats.closedCount > 0 && summaryStats.topWin > 0 ? `+${summaryStats.topWin.toFixed(1)}%` : "—"}
             </div>
             <p className="text-[10px] font-bold text-zinc-500 mt-1">
               {isAr
@@ -1538,7 +1538,10 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
       )}
 
       {/* ── 6. CALENDAR VIEW (Exact Replica of Short Swings & RecommendationCalendar) ── */}
-      {viewMode === "calendar" && (
+      {viewMode === "calendar" && (loading || dataAvailable !== true) && (
+        <p role="status" className="p-8 text-center text-sm font-bold">{loading ? (isAr ? "جارٍ تحميل إشارات الرصد اللحظي…" : "Loading intraday signals…") : (isAr ? "تعذر تأكيد إشارات الرصد اللحظي. حاول التحديث." : "Intraday signals could not be verified. Try refreshing.")}</p>
+      )}
+      {viewMode === "calendar" && !loading && dataAvailable === true && (
         <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-4 sm:p-6 shadow-[4px_4px_0px_#000] dark:shadow-[4px_4px_0px_#fff] space-y-6">
           {/* Top Control Bar: Presets & Grid/List switcher */}
           <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4 border-b-2 border-black dark:border-white pb-4">
