@@ -60,7 +60,7 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_market_sma_screen",
-            "description": "فلترة سوق الأسهم بالكامل بجمع شروط الربحية (صافي ربح وEPS موجبان)، القوة المالية (تقييم مالي 80/100 افتراضياً)، وإغلاق السعر تحت المتوسط الحسابي SMA لعدد محدد من الجلسات المكتملة. استخدمها مباشرة لطلب جدول الشركات الرابحة القوية التي تتداول تحت متوسط آخر N جلسة، بدلاً من get_technical_scan وget_fair_value وget_price_history لقائمة عشوائية. لا تستخدم EMA أو تخمّن تواريخ. تعرض نطاق المسح، عدد المطابقات، العملات وتواريخ البيانات وجودتها؛ ليست توصية شراء.",
+            "description": "مسح السوق فوق أو تحت متوسط الإغلاق الحسابي SMA لآخر N جلسة. حدّد الاتجاه وعدد الجلسات. لا تضف شروطا مالية إلا بطلب المستخدم. للشركات القوية الرابحة استخدم financial_score_min=80 وprofitable=true ما لم يحدد غير ذلك.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -69,12 +69,14 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                     "index": {"type": "string", "enum": ["EGX30"], "description": "Restrict to official EGX30 constituents. Never infer membership from memory."},
                     "start_date": {"type": "string", "description": "Optional YYYY-MM-DD earliest permitted session, retain the requested N-session SMA."},
                     "end_date": {"type": "string", "description": "Optional YYYY-MM-DD latest completed session. Calculate last N sessions ending at this date, not highs/lows."},
+                    "direction": {"type": "string", "enum": ["above", "below"], "description": "فوق above، تحت below، احفظ الاتجاه في المتابعة"},
+                    "profitable": {"type": "boolean", "description": "شرط صافي الربح وربحية السهم موجبين فقط بطلب المستخدم، الافتراضي false"},
                     "moving_average_sessions": {"type": "integer", "minimum": 2, "maximum": 250, "description": "عدد جلسات المتوسط الحسابي المطلوب؛ 25 إن كان الطلب 25 جلسة"},
-                    "financial_score_min": {"type": "number", "minimum": 0, "maximum": 100, "description": "حد القوة المالية؛ 80 افتراضياً ما لم يحدد المستخدم معياراً مختلفاً"},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "عدد النتائج المعروضة؛ 100 افتراضياً مع إجمالي المطابقات"},
+                    "financial_score_min": {"type": "number", "minimum": 0, "maximum": 100, "description": "اختياري للقوة المالية فقط. احذف الحقل في المسح السعري"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "عدد أمثلة الملخص؛ الجدول المرفق يشمل كل المطابقات"},
                     "is_contextual_followup": dict(_FOLLOWUP_PARAM_SCHEMA),
                 },
-                "required": ["moving_average_sessions", "is_contextual_followup"],
+                "required": ["moving_average_sessions", "direction", "is_contextual_followup"],
             },
         },
     },
@@ -545,7 +547,7 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
         "function": {
             "name": "optimize_portfolio",
             "description": (
-                "محرك بحوث العمليات (Operations Research) لتوزيع رأس المال أو إعادة توازن المحفظة رياضياً تحت قيود المخاطرة والقطاعات "
+                "لا تستخدم للتحليل أو تقييم المحفظة وحدهما. اشترط طلب توزيع أو تدوير صريح. محرك بحوث العمليات (Operations Research) لتوزيع رأس المال أو إعادة توازن المحفظة رياضياً تحت قيود المخاطرة والقطاعات "
                 "(يدعم جميع الأسواق: مصر EGX، السعودية TASI، الإمارات DFM/ADX، قطر QSE). "
                 "يحسب مصفوفة التغاير والارتباط التاريخية (Covariance/Correlation) من الأسعار الفعلية، ويستخرج الأوزان المثلى وعدد الأسهم الصحيح (Integer Shares) "
                 "وتقدير عمولات التداول ومؤشرات التذبذب والتنويع قبل وبعد التحسين. "

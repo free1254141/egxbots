@@ -13,7 +13,7 @@ STATE_KEY = "chat_state_v1"
 MAX_TASK_TEXT = 240
 _TASK_KEYS = {
     "scope", "source_symbols", "excluded_symbols", "sharia_only",
-    "task", "predicates", "session_count", "date_bounds", "universe",
+    "portfolio_action", "task", "predicates", "session_count", "date_bounds", "universe",
     "sort_by", "display_limit", "latest_change", "clarification_needed",
 }
 _CURRENCY_ALIASES = {
@@ -69,6 +69,9 @@ def sanitize_task(raw: Any) -> Dict[str, Any]:
             value = list(dict.fromkeys(x.strip().upper() for x in value[:30]
                                       if isinstance(x, str) and 0 < len(x.strip()) <= 16
                                       and x.strip().isascii() and x.strip().isalnum()))
+        elif key == "portfolio_action":
+            if value not in ("assess", "allocate", "other"):
+                continue
         elif key == "sharia_only":
             if type(value) is not bool:
                 continue

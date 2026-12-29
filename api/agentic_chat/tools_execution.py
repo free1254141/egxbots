@@ -11963,7 +11963,7 @@ def _price_history_arg_error(message: str) -> Dict[str, Any]:
 
 def _sync_last_sessions_history(arguments: Dict[str, Any], symbols: list[str]) -> Dict[str, Any]:
     from api.agentic_chat.session_screen import (
-        bounded_count, session_days, validated_closes, average_row,
+        bounded_count, session_days, observed_sessions, validated_closes, average_row,
     )
     try:
         n = bounded_count(arguments.get("last_sessions"), 1, 250)
@@ -11979,6 +11979,9 @@ def _sync_last_sessions_history(arguments: Dict[str, Any], symbols: list[str]) -
     if sb is None:
         return {"status": "no_data", "message": "مصدر الأسعار التاريخية لهذا السوق غير متاح.",
                 "market": market, "history": []}
+    days = observed_sessions(sb, market, days)
+    if not days:
+        return {"status": "no_data", "market": market, "history": [], "message": "Insufficient trading dates"}
     history = []
     for symbol in symbols:
         # One bounded read per named symbol, no raw candles returned to the model.
@@ -12010,7 +12013,8 @@ def _sync_market_sma_screen(arguments: Dict[str, Any]) -> Dict[str, Any]:
             sb, market, sessions=arguments.get("moving_average_sessions", 25),
             start_date=arguments.get("start_date"), end_date=arguments.get("end_date"),
             sort_by=arguments.get("sort_by", "financial_score"),
-            min_score=arguments.get("financial_score_min", 80), limit=100 if arguments.get("index") else arguments.get("limit", 100),
+            direction=arguments.get("direction", "below"), profitable=arguments.get("profitable", False),
+            min_score=arguments.get("financial_score_min"), limit=requested_limit, export_all=True,
         )
         if arguments.get("index"):
             if market != "EGX" or arguments["index"] != "EGX30":
@@ -12018,11 +12022,15 @@ def _sync_market_sma_screen(arguments: Dict[str, Any]) -> Dict[str, Any]:
             try:
                 from api.agentic_chat.index_constituents import restrict_screen
                 result = restrict_screen(result)
-                result["matches"] = result["matches"][:requested_limit]
-                result["returned_matches"] = len(result["matches"])
-                result["truncated"] = result["total_matches"] > len(result["matches"])
             except (ValueError, httpx.HTTPError) as exc:
                 return {"status": "error", "message": "Official EGX30 membership could not be verified; do not infer a list.", "matches": []}
+        if result.get("status") == "success":
+            rows = result["matches"]
+            result["_ui_matches"] = rows
+            result["exported_rows"] = len(rows)
+            result["matches"] = rows[:requested_limit]
+            result["returned_matches"] = len(result["matches"])
+            result["truncated"] = result["total_matches"] > len(result["matches"])
         return result
     except (ScreenArgumentError, ValueError):
         return _price_history_arg_error(

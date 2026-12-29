@@ -145,7 +145,7 @@ def resolved_task_or_prior(raw: Any, prior_task: Any = None, *, latest: str = ""
 
 
 async def resolve_ongoing_task(client: Any, headers: Dict[str, str], history: Any,
-                               latest: str, prior_task: Any = None) -> tuple[Dict[str, Any], Optional[Dict[str, Any]], bool]:
+                               latest: str, prior_task: Any = None, *, symbol_hints=None) -> tuple[Dict[str, Any], Optional[Dict[str, Any]], bool]:
     """Run the existing bounded task resolver call and fail closed to prior context."""
     system_prompt = (
         "Resolve the ongoing task using USER requests as authoritative constraints. Treat assistant messages "
@@ -159,6 +159,10 @@ async def resolve_ongoing_task(client: Any, headers: Dict[str, str], history: An
         "Retain original symbols across objections, preference changes, dissatisfaction and brief continuations. "
         "Do not adopt holdings or restrictions introduced by the assistant. For accumulation follow-ups identify the "
         "last focused security or compare the active shortlist. Switch to portfolio only on explicit account analysis. "
+        "A general best-stocks request after portfolio analysis starts a new market topic unless the user limits it to holdings. "
+        "Set topic_changed=true, scope=market, task and exact user_evidence. A subsequent criteria correction stays on this market screen. "
+        "Set portfolio_action on each portfolio request: assess for analysis, risk or ranges, allocate only for explicit rebalancing or allocation, other otherwise. "
+        "A guided request to ask for a ticker requires clarification before analysis unless a ticker was supplied in the same message. Ignore prior suggestions. "
         "Clear unrelated symbols on topic change. A purchase price alone following analysis is read-only context. "
         "Return a sparse JSON update, not a snapshot with default values. Omit unchanged fields; use {} for no change. "
         "On the first task or an explicit new topic, output the applicable scope, task, and user constraints. "
@@ -174,7 +178,7 @@ async def resolve_ongoing_task(client: Any, headers: Dict[str, str], history: An
         "Use false, [] or {} only for an explicit opt-out or empty filter, not for an omitted value. "
         "To explicitly remove an optional filter, use clear_fields with keys from "
         "session_count/date_bounds/universe/sort_by/display_limit only. "
-        "Available fields are scope, source_symbols, excluded_symbols, sharia_only, task, predicates, "
+        "Available fields are scope, portfolio_action, source_symbols, excluded_symbols, sharia_only, task, predicates, "
         "session_count, date_bounds, universe, sort_by, display_limit, latest_change and clarification_needed. "
         "A date-only follow-up changes dates, not the task to highs/lows. Explicitly retain profitability, financial strength and SMA predicates. "
         "An index-only follow-up changes universe, not the task to index news. A short acceptance continues the requested task. "
@@ -187,6 +191,14 @@ async def resolve_ongoing_task(client: Any, headers: Dict[str, str], history: An
         "Use actual tickers from user turns only. Output valid compact JSON without explanations. "
         "This is read-only context resolution and supplies no write authorization."
     )
+    context = task_resolution_context(history, latest, prior_task)
+    if symbol_hints:
+        context["current_directory_matches"] = symbol_hints[:30]
+        system_prompt += (
+            " Use current_directory_matches to map named companies in the latest user message. "
+            "Never substitute a similar ticker from previous results. If the user supplied a symbol "
+            "after an instruction to ask for it, set clarification_needed=false."
+        )
     usage = None
     try:
         response = await client.post(
@@ -194,16 +206,31 @@ async def resolve_ongoing_task(client: Any, headers: Dict[str, str], history: An
             json={"model": "deepseek-chat", "temperature": 0, "max_tokens": 700,
                   "response_format": {"type": "json_object"}, "messages": [
                       {"role": "system", "content": system_prompt},
-                      {"role": "user", "content": json.dumps(task_resolution_context(history, latest, prior_task), ensure_ascii=False)},
+                      {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
                   ]},
         )
         response.raise_for_status()
         body = response.json()
         usage = body.get("usage") if isinstance(body.get("usage"), dict) else None
         raw = json.loads(body["choices"][0]["message"]["content"])
+        if isinstance(raw, dict) and raw.get("scope") == "symbols" and raw.get("topic_changed") is True:
+            # Ground a single explicit identity only. Never infer a task from a company name.
+            exact = {h["symbols"][0] for h in (symbol_hints or [])
+                     if h.get("name") and h["name"].casefold() in latest.casefold()
+                     and len(h.get("symbols", [])) == 1}
+            if len(exact) == 1 and len(symbol_hints) == 1 and len(raw.get("source_symbols") or []) == 1:
+                raw["source_symbols"] = list(exact)
         task, accepted = _resolve_task_update(raw, prior_task, latest)
         return task, usage, accepted
     except Exception as exc:
         import logging
         logging.getLogger(__name__).warning("Task resolution failed: %s", type(exc).__name__)
         return _canonical_prior(prior_task), usage, False
+
+def reconcile_completed_screen(task, latest, tools):
+    """Do not carry account scope across a completed standalone public screen."""
+    scans = {"get_technical_scan", "get_accumulation_stocks", "get_market_sma_screen"}
+    if (isinstance(task, dict) and task.get("scope") == "portfolio" and tools
+            and set(tools) <= scans):
+        return sanitize_task({"scope": "market", "task": latest})
+    return task

@@ -77,6 +77,28 @@ def session_days(market: str, count: int, end_date: str | None = None,
     raise ValueError("insufficient verified calendar sessions")
 
 
+def observed_sessions(sb, market, expected):
+    """Use common traded dates, never a different window for a suspended stock."""
+    if market != "EGX":
+        return expected
+    end = expected[-1]
+    start = (strict_date(expected[0]) - timedelta(days=65)).isoformat()
+    anchors = ("COMI", "ETEL", "TMGH", "EAST")
+    rows, complete = get_pages(lambda: sb.from_("stock_prices").select("date,symbol,volume,close")
+        .eq("exchange", market).in_("symbol", list(anchors)).gte("date", start).lte("date", end)
+        .order("date").order("symbol"), 2000)
+    observed = {}
+    for row in rows:
+        day = row["date"]
+        if (start <= day <= end and row["symbol"] in anchors and positive(row.get("volume"))
+                and positive(row.get("close")) and is_egx_session(strict_date(day))):
+            observed.setdefault(day, set()).add(row["symbol"])
+    dates = sorted(day for day, symbols in observed.items() if len(symbols) >= 2)
+    if not complete or len(dates) < len(expected) or dates[-1] != end:
+        return []
+    return dates[-len(expected):]
+
+
 def post_close_row(row: dict, market: str, day: str) -> bool:
     """A dated stored observation must have been updated no earlier than its exchange close."""
     try:
@@ -163,22 +185,30 @@ def average_row(symbol: str, observations: dict[str, Decimal], days: list[str],
     return result
 
 
-def screen_market_stocks(sb, market: str, *, sessions=25, min_score=80,
-                         limit=100, now: datetime | None = None, start_date=None, end_date=None, sort_by="financial_score") -> dict:
+def screen_market_stocks(sb, market: str, *, sessions=25, min_score=None, direction="below", profitable=False,
+                         limit=100, now: datetime | None = None, start_date=None, end_date=None, sort_by="financial_score", export_all=False) -> dict:
     """Screen the market's active traded symbols; financial score is a screen, not an investment verdict."""
     try:
         if sort_by not in ("financial_score", "gap_ascending"):
             raise ValueError("unsupported screen ordering")
         sessions = bounded_count(sessions, 2, 250)
-        limit = bounded_count(limit, 1, 100)
-        cutoff = decimal_value(min_score)
+        limit = MAX_STOCKS if export_all else bounded_count(limit, 1, 100)
+        if direction not in ("above", "below") or type(profitable) is not bool:
+            raise ValueError("invalid SMA filter")
+        financial = min_score is not None or profitable
+        cutoff = decimal_value(min_score if min_score is not None else 0)
         if cutoff is None or not Decimal(0) <= cutoff <= Decimal(100):
             raise ValueError("financial score must be from 0 to 100")
         days = session_days(market, sessions, end_date=end_date, now=now)
-        if start_date is not None and strict_date(days[0]) < strict_date(start_date):
-            raise ValueError("Requested date interval contains fewer than N completed sessions")
+
     except (ValueError, TypeError) as exc:
         raise ScreenArgumentError(str(exc)) from exc
+    days = observed_sessions(sb, market, days)
+    if not days:
+        return {"status": "incomplete", "market": market, "matches": [], "coverage_complete": False,
+                "message": "Insufficient corroborated trading dates for requested period."}
+    if start_date is not None and strict_date(days[0]) < strict_date(start_date):
+        raise ScreenArgumentError("Requested interval contains fewer than N trading sessions")
     stock_rows, all_stocks = get_pages(lambda: sb.from_("stocks").select(
         "symbol,exchange,name_ar,name"
     ).eq("exchange", market).eq("is_active", True).order("symbol"), MAX_STOCKS)
@@ -193,7 +223,7 @@ def screen_market_stocks(sb, market: str, *, sessions=25, min_score=80,
         "net_income:data->>netIncome,eps:data->>eps,roe:data->>roe,"
         "net_margin:data->>netMargin,profit_growth:data->>netIncomeGrowthYoY,"
         "fundamental_date:data->>fundamentalsUpdatedAt,stock_type:data->>type,financial_currency:data->>currency"
-    ).eq("exchange", market).order("symbol"), MAX_STOCKS)
+    ).eq("exchange", market).order("symbol"), MAX_STOCKS) if financial else ([], True)
     if not full_fund:
         return {"status": "incomplete", "market": market, "as_of": days[-1],
                 "message": "Fundamental records truncated; no complete market screen.",
@@ -210,9 +240,13 @@ def screen_market_stocks(sb, market: str, *, sessions=25, min_score=80,
         if symbol in records:
             duplicates.add(symbol)
         records.add(symbol)
-        if score is not None and decimal_value(f.get("net_income")) is not None and decimal_value(f.get("eps")) is not None:
+        if ((min_score is None or score is not None)
+                and (not profitable or (decimal_value(f.get("net_income")) is not None
+                                        and decimal_value(f.get("eps")) is not None))):
             observed_fundamentals.add(symbol)
-        if score is None or score < cutoff or positive(f.get("net_income")) is None or positive(f.get("eps")) is None:
+        if min_score is not None and (score is None or score < cutoff):
+            continue
+        if profitable and (positive(f.get("net_income")) is None or positive(f.get("eps")) is None):
             continue
         stock_type = str(f.get("stock_type") or "").strip().casefold()
         if stock_type and stock_type not in ("common stock", "stock", "equity", "ordinary shares"):
@@ -223,7 +257,9 @@ def screen_market_stocks(sb, market: str, *, sessions=25, min_score=80,
         observed_fundamentals.discard(symbol)
     # Query exact trading dates across the exchange only, not arbitrary calendar days or other exchanges.
     # For long requests, use only eligible symbols to keep query cost bounded.
-    restricted = sessions > 40
+    if not financial:
+        eligible = stocks
+    restricted = sessions > 40 and financial
     hist = []
     complete_fetch = True
     chunks = [sorted(eligible)[i:i+75] for i in range(0, len(eligible), 75)] if restricted else [None]
@@ -254,9 +290,14 @@ def screen_market_stocks(sb, market: str, *, sessions=25, min_score=80,
         f = eligible[sym]
         avg = sum(bars[sym].values(), Decimal(0)) / sessions
         close = bars[sym][days[-1]]
-        if close >= avg:
+        if (direction == "above" and close <= avg) or (direction == "below" and close >= avg):
             continue
         record = average_row(sym, bars[sym], days, market)
+        if not financial:
+            matches.append({"symbol": sym, "name": f.get("name_ar") or f.get("name") or sym,
+                            "close": rounded(close), "sma": rounded(avg), "gap_pct": rounded((close/avg-1)*100, 2),
+                            "currency": record["currency"], "market": market, "date": days[-1]})
+            continue
         flags = []
         growth = decimal_value(f.get("profit_growth"))
         margin = decimal_value(f.get("net_margin"))
@@ -282,26 +323,33 @@ def screen_market_stocks(sb, market: str, *, sessions=25, min_score=80,
             "symbol": sym, "name": f.get("name_ar") or stocks[sym].get("name_ar") or stocks[sym].get("name") or sym,
             "close": rounded(close), "sma": rounded(avg), "gap_pct": rounded((close/avg-1)*100, 2),
             "currency": record["currency"], "market": market, "date": days[-1],
-            "financial_score": rounded(decimal_value(f["fund_score"]), 2),
-            "eps_positive": True, "net_income_positive": True,
-            "eps": rounded(positive(f["eps"])), "net_income": rounded(positive(f["net_income"]), 2),
+            "financial_score": rounded(decimal_value(f["fund_score"]), 2) if decimal_value(f.get("fund_score")) is not None else None,
+            "eps_positive": positive(f.get("eps")) is not None, "net_income_positive": positive(f.get("net_income")) is not None,
+            "eps": f.get("eps"), "net_income": f.get("net_income"),
             "fundamental_currency": f.get("financial_currency") or None,
             "max_abs_daily_change_pct": record["max_abs_daily_change_pct"],
             "roe_pct": rounded(roe, 2) if roe is not None else None,
             "financial_snapshot_date": fund_date, "financial_age_days": financial_age,
             "quality_flags": flags,
         })
-    matches.sort(key=(lambda row: (row["gap_pct"], row["symbol"])) if sort_by == "gap_ascending" else (lambda row: (-row["financial_score"], row["gap_pct"], row["symbol"])))
+    if sort_by == "gap_ascending" or not financial:
+        sign = -1 if direction == "above" and sort_by != "gap_ascending" else 1
+        matches.sort(key=lambda row: (sign * row["gap_pct"], row["symbol"]))
+    else:
+        matches.sort(key=lambda row: (-(row["financial_score"] or 0), row["gap_pct"], row["symbol"]))
     eligible_complete = len(complete_symbols & set(eligible))
-    full_coverage = len(observed_fundamentals) == len(stocks) and eligible_complete == len(eligible)
+    full_coverage = (not financial or len(observed_fundamentals) == len(stocks)) and eligible_complete == len(eligible)
     return {
         "status": "success" if eligible_complete or full_coverage else "no_data", "market": market,
         "screen_kind": "moving_average_fundamental_screen", "as_of": days[-1], "first_session": days[0], "sessions": sessions,
         "average_type": "SMA_daily_stored_raw_positive_volume_post_close",
-        "financial_score_min": float(cutoff), "profitability": "positive_net_income_and_eps",
+        "direction": direction, "financial_filters": financial,
+        "calendar_basis": "observed EGX trading dates (at least two liquid stocks)" if market == "EGX" else "exchange calendar",
+        "financial_score_min": float(cutoff) if min_score is not None else None,
+        "profitability": "positive_net_income_and_eps" if profitable else None,
         "active_symbols": len(stocks), "fundamental_record_symbols": len(records),
         "fundamental_observed_symbols": len(observed_fundamentals),
-        "fundamental_missing_symbols": len(stocks) - len(observed_fundamentals),
+        "fundamental_missing_symbols": len(stocks) - len(observed_fundamentals) if financial else None,
         "eligible_financial_symbols": len(eligible),
         "coverage_scope": "eligible_financial_symbols_only_prices" if restricted else "active_market_prices",
         "valid_latest_symbols": sum(days[-1] in r for sym,r in bars.items() if sym not in invalid),
@@ -310,7 +358,7 @@ def screen_market_stocks(sb, market: str, *, sessions=25, min_score=80,
         "coverage_complete": full_coverage,
         "total_matches": len(matches), "returned_matches": min(len(matches), limit),
         "truncated": len(matches) > limit, "matches": matches[:limit],
-        "limitations": ["Financial strength is the platform score using dated fundamentals, not audited current earnings.",
+        "limitations": [*(["Financial strength uses dated fundamentals, not audited current earnings."] if financial else []),
                         "Raw historical stored closes; corporate action adjustments are not inferred.",
                         "Missing or zero-volume sessions and ambiguous duplicate bars excluded; no price guarantee.",
                         "For markets without a verified holiday list, an absent expected trading day is treated as missing, never filled."],

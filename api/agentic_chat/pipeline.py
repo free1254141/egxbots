@@ -138,7 +138,7 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
         "For an explicit holding horizon or target percentage, verify published strategy holding window, entry/target/stop percentages. A 1–3 session intraday signal does not establish T+0 or a 2–5 session swing; a different target is not a matching setup. If the draft presents such a mismatch as qualifying, require rephrase, not fabricated trades. "
         "If comparison evidence is partial, retry appropriate read-only tools if the requested comparison needs them. Preserve grounded independent stock analysis and clearly identify missing quotes; only select an alternative if the user allows it. "
         "For a follow-up about a rotation plan, if the user asks what changed or whether concentration improved, require a current read-only optimizer result containing matched before/after weights; never infer a reduction from the stated goal. "
-        "If an average of the last N sessions for specific symbols is requested, require get_price_history with last_sessions=N and its average_close, actual number of closes and dated interval. For an exchange-wide screen combining financial strength, profitability and price below the N-session average, require get_market_sma_screen with the exact N and its matched rows, counts, dates, coverage and currencies; do not request unrelated quote or fair-value tools merely because the task is a screen. "
+        "If an average of the last N sessions for specific symbols is requested, require get_price_history with last_sessions=N and its average_close, actual number of closes and dated interval. For an exchange-wide screen above or below the N-session average (financial filters only on request), require get_market_sma_screen with the exact N and its matched rows, counts, dates, coverage and currencies; do not request unrelated quote or fair-value tools merely because the task is a screen. "
         "Do not accept an approximate calendar range or EMA as that average. "
         "Do not confuse broker/order settlement (T+0/T+1), delivery of a scanner alert, reference entry/target, and an actual trade fill. A positive market or stock snapshot does not prove order validity, rollover, eligibility, or execution. "
         "When asked whether named candidates meet strategy gates, check for a direct supported conclusion, not a dangling heading; distinguish EGX/KING AI scores from the composite score, and no published signal from a verified gate result. "
@@ -152,6 +152,7 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
         "Do not claim a numeric relative volume is pending when the same dated value is present. For group valuation ranges compute each member's gap, not only the extreme examples. "
         "If existing evidence or recent explicit user status contradicts a factual claim, set requires_rephrase=true and name the correction in reason; do not ask for tools when existing evidence suffices. "
         "Set alternative_allowed=true in the JSON only if user asks for an unspecified alternative; never for explicitly named comparator. "
+        "Portfolio analysis alone requires view and holding analysis, never optimization or rotation. For guided learning ask for the missing ticker first, but accept one supplied in the same message. "
         "Do not ask for support/resistance if the user only asks for portfolio analysis. "
         "Distinguish this request's scope from the last mentioned stock; keep that stock only "
         "when the user actually refers to it. If the platform signal tool returned no qualifying "
@@ -168,9 +169,9 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
         "تتطلب optimize_portfolio للمحفظة المسجلة ولو جُلبت مستوياتها. توزيع الكاش المتاح فقط على أفضل الفرص يتطلب أيضاً optimize_portfolio مستقلاً بالمبلغ ورموز الفرص المثبتة، use_my_portfolio=false، دون بيع المراكز. مجرد المسح أو عرض المحفظة لا يقدم توزيع مبالغ وكميات. لا تطلب التحسين إذا كان المستخدم يريد المسح أو القراءة وحدهما. "
         "إذا طلب المستخدم تحليل سهم دون تحديد هويته ولم توجد إحالة سياقية واضحة، اطلب اسم السهم مرة واحدة ولا تُجبره على تحليل أسهم سابقة. تحقق أن الشركة المفهومة تطابق الاسم العربي والرمز في الدليل؛ عند الاختلاف اطلب search_stocks بالاسم الأصلي. إذا عرضت المسودة دخولاً ووقفاً ومستهدفاً أو نسبة كاش ومبلغاً لا يطابقان حساب الأداة، اطلب calculate_position للمدخلات الصريحة فقط. "
         "أعد JSON فقط: {\"requires_tools\": boolean, \"requires_rephrase\": boolean, \"tool_names\": [أسماء الأدوات المناسبة], "
-        "\"alternative_allowed\": boolean, \"reason\": نص قصير}. لا تطلب أداة للأسئلة العامة أو سؤال توضيحي لازم فعلاً.\n"
+        "\"alternative_allowed\": boolean, \"reason\": سبب في ١٢ كلمة كحد أقصى}. لا تطلب أداة للأسئلة العامة أو سؤال توضيحي لازم فعلاً.\n"
         f"الأدوات المتاحة: {', '.join(tool_names)}\n"
-        f"سياق المتابعة: {json.dumps([m for m in (recent_messages or []) if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)][ -8:], ensure_ascii=False)[:3500]}\n"
+        f"سياق المتابعة: {json.dumps([m for m in (recent_messages or []) if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)][ -8:], ensure_ascii=False)[-3500:]}\n"
         f"الدليل الذي جُلب: {evidence_summary[:6500]}\n"
         f"طلب المستخدم: {user_message[:1500]}\nالمسودة: {draft[:6500]}"
     )
@@ -179,7 +180,7 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
             "https://api.deepseek.com/chat/completions", headers=headers,
             json={"model": "deepseek-chat", "messages": [{"role": "system", "content": prompt}],
                   "response_format": {"type": "json_object"}, "temperature": 0,
-                  "max_tokens": 160}, timeout=8.0,
+                  "max_tokens": 320}, timeout=8.0,
         )
         if response.status_code != 200:
             raise ValueError(f"HTTP {response.status_code}")
@@ -1041,9 +1042,11 @@ def _collect_structured_outputs(
     if not isinstance(result, dict):
         return
     if result.get("screen_kind") == "moving_average_fundamental_screen" and isinstance(result.get("matches"), list):
-        tables_data.extend(result["matches"])
+        tables_data.extend(result.get("_ui_matches", result["matches"]))
         if visuals_data is not None:
-            visuals_data["market_sma_screen"] = result
+            visuals_data["market_sma_screen"] = (
+                {**result, "matches": result["_ui_matches"]} if "_ui_matches" in result else result
+            )
     elif "stocks" in result and isinstance(result["stocks"], list):
         tables_data.extend(result["stocks"])
     elif "accumulation_stocks" in result and isinstance(result["accumulation_stocks"], list):
@@ -1410,6 +1413,8 @@ def _compact_llm_value(val: Any, *, trim_diag: bool = False, compact_batch: bool
     if isinstance(val, dict):
         out: Dict[str, Any] = {}
         for k, v in val.items():
+            if k == "_ui_matches":
+                continue
             if k == "_ui_chart":
                 # The model needs the very same last point rendered in the UI,
                 # not the full chart series and not a provider snapshot.
@@ -1669,6 +1674,35 @@ def _dedupe_redundant_search_calls(
         active_calls.append((idx, fn_name, fn_args))
 
     return active_calls, short_circuits
+
+
+def _assessment_evidence(result):
+    """Keep risk facts, not hypothetical sale instructions, in a read-only analysis."""
+    if not isinstance(result, dict) or result.get("operation") != "view":
+        return result
+    view = dict(result)
+    matrix = view.pop("portfolio_rotation_matrix", None)
+    if isinstance(matrix, dict):
+        view["risk_summary"] = {k: matrix[k] for k in ("current_cash_pct", "concentration_warnings") if k in matrix}
+    totals = view.get("totals") or {}
+    if isinstance(totals, dict):
+        view["totals"] = {k: v for k, v in totals.items() if k != "illustrative_cash_targets"}
+    if isinstance(view.get("positions"), list):
+        view["positions"] = [
+            {k: v for k, v in row.items() if not k.startswith("rotation_")} if isinstance(row, dict) else row
+            for row in view["positions"]
+        ]
+        for row in view["positions"]:
+            if not isinstance(row, dict) or not isinstance(totals, dict) or "weight_pct" not in row:
+                continue
+            row["pct_of_equity_including_cash"] = row.pop("weight_pct")
+            value, stocks = row.get("market_value"), totals.get("market_value")
+            if (not totals.get("has_multi_currency") and isinstance(value, (int, float))
+                    and isinstance(stocks, (int, float)) and stocks > 0):
+                row["pct_of_stocks_excluding_cash"] = round(100 * value / stocks, 2)
+        view["weight_basis"] = "انقل النسب كما هي: الأولى من الإجمالي مع الكاش، والثانية من الأسهم فقط. لا تعد حسابها أو تخلط بينهما."
+
+    return view
 
 
 def _append_tool_results(
@@ -2771,7 +2805,12 @@ async def _run_agentic_chat_stream_impl(
         if is_cairo_weekend
         else f"تنبيه تقويمي: اليوم ({cairo_day_ar}) يوم عمل وتداول رسمي في البورصة المصرية وليس عطلة الجمعة/السبت — اعتمد تاريخ أحدث جلسة في الأدوات ولا تصف يوم {cairo_day_ar} بالعطلة."
     )
+    calendar_days = "، ".join(
+        f"{day.date().isoformat()} {_ARABIC_WEEKDAYS[day.weekday()]}"
+        for day in (now_cairo - timedelta(days=i) for i in range(8))
+    )
     date_context = (
+        f"تقويم موثوق للأيام الأخيرة: {calendar_days}. استخدم التاريخ فقط بلا اسم اليوم خارج القائمة. "
         f"📅 التوقيت الحالي: القاهرة {cairo_day_ar} {now_cairo.strftime('%Y-%m-%d %H:%M')} | "
         f"الرياض {riyadh_day_ar} {now_riyadh.strftime('%Y-%m-%d %H:%M')}. {session_day_note} "
         f"تبويب السوق النشط حالياً في الواجهة: {active_mkt_desc} "
@@ -2832,22 +2871,6 @@ async def _run_agentic_chat_stream_impl(
             logger.warning(f"[agentic_chat] Could not load custom_ai_rules: {e}")
 
     has_user_rules = bool(user_rules and str(user_rules).strip())
-    if user_id and not is_group_context and re.search(r"محفظ|هدف|خط[ةط]|portfolio|goal|plan", message, re.IGNORECASE):
-        try:
-            from api.agentic_chat.tools_execution import _get_sb
-            goal_rows = await anyio.to_thread.run_sync(
-                lambda: (_get_sb().from_("user_goals")
-                         .select("id,kind,title,target,deadline,status")
-                         .eq("user_id", user_id).eq("status", "active")
-                         .limit(5).execute()).data or []
-            )
-            if goal_rows:
-                formatted_messages.append({"role": "system", "content":
-                    "أهداف المستخدم المحفوظة: " + json.dumps(goal_rows, ensure_ascii=False, default=str)
-                    + "؛ اربط التحليل بالهدف عند صلته بالسؤال. هذه الأهداف لا تثبت تنفيذ أي صفقة. "
-                    "تحقق من المراكز الحالية بأداة المحفظة ولا تغيرها دون طلب صريح."})
-        except Exception as exc:
-            logger.warning("Could not load active user goals: %s", exc)
     if has_user_rules:
         from api.agentic_chat.user_preferences import build_user_rules_prompt
         user_rules_prompt = build_user_rules_prompt(user_rules)
@@ -3516,7 +3539,7 @@ async def _run_agentic_chat_stream_impl(
             if (has_conversation_history or session_state.get("task")) and not images:
                 prior_task = session_state.get("task")
                 task, context_usage, resolver_available = await resolve_ongoing_task(
-                    client, headers, history, message, session_state.get("task")
+                    client, headers, history, message, session_state.get("task"), symbol_hints=hints
                 )
                 if task and resolver_available:
                     session_state["task"] = task
@@ -3539,6 +3562,18 @@ async def _run_agentic_chat_stream_impl(
                                    + json.dumps(prior_context, ensure_ascii=False),
                     })
 
+            if task.get("scope") == "market":
+                formatted_messages.append({"role": "system", "content":
+                    "Keep this public market task separate from prior portfolio snapshots. "
+                    "For a screen correction rerun the scan with the corrected criteria, never filter saved holdings."})
+            assessment_only = (task.get("scope") == "portfolio"
+                               and task.get("portfolio_action") == "assess")
+            if assessment_only:
+                formatted_messages.append({"role": "system", "content":
+                    "Assess actual holdings only. Explain concentration as a share of equity including cash. "
+                    "Use get_stock for analysis of all holdings, get_price_history for historical ranges. "
+                    "Do not recommend orders, exits or rotation. Avoid claiming missing levels without checking them."})
+                active_tools_schema = [t for t in active_tools_schema if t["function"]["name"] != "optimize_portfolio"]
             if task.get("scope") in ("alternatives", "symbols"):
                 active_tools_schema = [t for t in active_tools_schema
                                        if t["function"]["name"] not in ("manage_portfolio", "optimize_portfolio")]
@@ -3702,7 +3737,7 @@ async def _run_agentic_chat_stream_impl(
                             if isinstance(payload, dict) and payload.get("screen_kind") == "moving_average_fundamental_screen":
                                 evidence_summary += "; SMA screen coverage: " + json.dumps({
                                     k: payload.get(k) for k in ("market", "as_of", "first_session", "sessions",
-                                    "financial_score_min", "profitability", "active_symbols", "eligible_financial_symbols",
+                                    "direction", "financial_score_min", "profitability", "active_symbols", "eligible_financial_symbols",
                                     "fundamental_observed_symbols", "fundamental_missing_symbols",
                                     "eligible_complete_history", "eligible_missing_history", "total_matches",
                                     "returned_matches", "truncated", "coverage_complete")
@@ -3996,6 +4031,11 @@ async def _run_agentic_chat_stream_impl(
                         if name == "get_technical_scan" and task.get("sharia_only") is False:
                             args["sharia_only"] = False
                     active_prepared_calls = [c for c in active_prepared_calls if c[1] not in ("manage_portfolio", "optimize_portfolio")]
+                if assessment_only:
+                    for idx, name, _ in active_prepared_calls:
+                        if name == "optimize_portfolio":
+                            results_by_idx[idx] = {"status": "skipped", "reason": "Assess current holdings only"}
+                    active_prepared_calls = [c for c in active_prepared_calls if c[1] != "optimize_portfolio"]
                 if attachment_only:
                     allowed = {t["function"]["name"] for t in active_tools_schema}
                     for idx, name, _ in active_prepared_calls:
@@ -4352,7 +4392,7 @@ async def _run_agentic_chat_stream_impl(
 
                 _append_tool_results(
                     tool_calls,
-                    list(tool_results),
+                    [_assessment_evidence(r) for r in tool_results] if assessment_only else list(tool_results),
                     formatted_messages,
                     tables_data,
                     recommendations_data,
@@ -4813,12 +4853,14 @@ async def _run_agentic_chat_stream_impl(
 
         screen = visuals_data.get("market_sma_screen")
         if isinstance(screen, dict):
+            relation = "فوق" if screen.get("direction") == "above" else "تحت"
+            financial = screen.get("financial_filters", True)
             excel_tables.append({
                 "id": f"market_sma_{int(time.time())}",
-                "title": f"فلتر الشركات تحت متوسط {screen.get('sessions')} جلسة",
-                "headers": ["الرمز", "الشركة", "الإغلاق", "العملة", "المتوسط الحسابي", "الفارق %", "القوة المالية"],
+                "title": f"فلتر الشركات {relation} متوسط {screen.get('sessions')} جلسة",
+                "headers": ["الرمز", "الشركة", "الإغلاق", "العملة", "المتوسط الحسابي", "الفارق %"] + (["القوة المالية"] if financial else []),
                 "rows": [[r.get("symbol"), r.get("name"), r.get("close"), r.get("currency"),
-                          r.get("sma"), r.get("gap_pct"), r.get("financial_score")]
+                          r.get("sma"), r.get("gap_pct")] + ([r.get("financial_score")] if financial else [])
                          for r in screen.get("matches", [])],
                 "source": (screen.get("index_membership") or {}).get("source_url") or "EGX BOTS",
                 "data_time": screen.get("as_of"),
@@ -4973,6 +5015,11 @@ async def _run_agentic_chat_stream_impl(
             except Exception as cache_err:
                 logger.warning(f"[agentic_chat] Cache set warning: {cache_err}")
 
+    if (accumulated_reply and answer_completed and not guard_block_cache and not has_degraded_scan_data
+            and not is_group_context and not images and session_state.get("task")):
+        from api.agentic_chat.task_planning import reconcile_completed_screen
+        session_state["task"] = reconcile_completed_screen(
+            session_state["task"], message, usage_acc.get("tools_used"))
     # Save the first user goal only after shared-cache decisions. It is used as
     # resolver input on follow-up turns and never rendered as system instructions.
     if (not session_state.get("task") and accumulated_reply and answer_completed
