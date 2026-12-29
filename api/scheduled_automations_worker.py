@@ -1152,11 +1152,11 @@ def _build_automation_snapshot_context(
     if user_id and _contains_personal_portfolio_intent(combined_text):
         pos_rows = _supabase_request(
             f"positions?user_id=eq.{user_id}&status=eq.open&select=symbol,quantity,entry_price&limit=30"
-        ) or []
-        if not pos_rows:
-            pos_rows = _supabase_request(
-                f"positions?user_id=eq.{user_id}&status=eq.open&select=symbol,quantity,entry_price&limit=30"
-            ) or []
+        )
+        if not isinstance(pos_rows, list):
+            return AutomationSnapshotContext("تعذر التحقق من المراكز المسجلة حالياً.", has_personal_data=True, market=eff_mkt)
+        if not pos_rows and not all_symbols:
+            return AutomationSnapshotContext("المحفظة المسجلة فارغة تماماً (0 مراكز مفتوحة). راجع https://egxbots.com/portfolio لإضافة المراكز.", has_personal_data=True, market=eff_mkt)
         if isinstance(pos_rows, list) and pos_rows:
             for p in pos_rows:
                 psym, pos_mkt = _resolve_pos_symbol_and_market(str(p.get("symbol") or ""))
@@ -1844,7 +1844,7 @@ def _build_automation_snapshot_context(
         disc_limit = min(max(len(all_symbols) * 2, 6), 24) if all_symbols else 12
         disclosure_projection = "symbol,disclosure_date,title,sentiment,source_url"
         if eff_mkt == "EGX":
-            disclosure_projection += ",ai_summary,metadata"
+            disclosure_projection += ",id,ai_summary,metadata"
         disc_rows = _market_supabase_request(
             f"egx_disclosures?{disc_filter}select={disclosure_projection}&order=disclosure_date.desc&limit={disc_limit}",
             exchange=eff_mkt,
@@ -1859,6 +1859,15 @@ def _build_automation_snapshot_context(
                 if not dtitle or not ddate:
                     continue
                 source_url = str(d.get("source_url") or "").strip()
+                if eff_mkt == "EGX":
+                    from api.agentic_chat.tools_execution import _grounded_disclosure_for_chat
+                    filing = _grounded_disclosure_for_chat(d)
+                    if filing and filing.get("mirror_source_url"):
+                        source_url = filing["mirror_source_url"]
+                    elif filing:
+                        source_url = filing["source_url"]
+                    elif source_url.startswith("https://beta.egx.com.eg/api/news-attachments/"):
+                        source_url = ""
                 if not source_url.startswith(("https://", "http://")):
                     source_url = ""
                 if per_sym_disc_count.get(dsym, 0) >= 2:
@@ -1866,7 +1875,7 @@ def _build_automation_snapshot_context(
                 per_sym_disc_count[dsym] = per_sym_disc_count.get(dsym, 0) + 1
                 line = f"• #{dsym} [{ddate}]: {dtitle}" + (f" | المصدر: {source_url}" if source_url else " | رابط المصدر غير متاح")
                 if eff_mkt == "EGX":
-                    line += _scheduled_verified_disclosure_detail(d)
+                    line += _scheduled_verified_disclosure_detail(d).removesuffix(" | أرشيف FoudaLens: " + source_url)
                 disc_lines.append(line)
                 if len(disc_lines) >= 13:
                     break
@@ -2318,6 +2327,8 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
         in_trading_hours=in_trading_hours,
         market=target_exchange,
     )
+    if indicators_brief.startswith(("المحفظة المسجلة فارغة", "تعذر التحقق من المراكز")):
+        return indicators_brief
     snap_payloads = getattr(_AUTO_METRICS_TLS, "last_snapshot_payloads", None) or []
 
     # Content-Addressed SHA-256 Snapshot Cache:
@@ -2720,6 +2731,31 @@ def _log_automation_to_chat_history(
         return None
 
 
+def _bounded_consultation(prompt, user_name, user_id, seconds=60):
+    # Only generation runs here. Delivery and accounting remain in the owner thread.
+    import queue
+    result = queue.Queue(maxsize=1)
+
+    def generate():
+        try:
+            answer = _generate_ai_consultation(prompt, user_name, user_id=user_id)
+            result.put((answer, vars(_AUTO_METRICS_TLS).copy()))
+        except Exception as exc:
+            result.put((exc, {}))
+
+    threading.Thread(target=generate, daemon=True).start()
+    try:
+        answer, metrics = result.get(timeout=seconds)
+    except queue.Empty:
+        for key in ("last_usage", "last_cache_key", "last_cached"):
+            setattr(_AUTO_METRICS_TLS, key, None)
+        return "انتهت مهلة تجهيز التقرير المجدول قبل اكتمال البيانات. يمكنك مراجعة آخر بياناتك من حسابك."
+    if isinstance(answer, Exception):
+        raise answer
+    vars(_AUTO_METRICS_TLS).update(metrics)
+    return answer
+
+
 def execute_single_automation(automation: Dict[str, Any], is_test: bool = False) -> Dict[str, Any]:
     """
     Executes a single scheduled automation:
@@ -2819,7 +2855,7 @@ def execute_single_automation(automation: Dict[str, Any], is_test: bool = False)
     # 4. Generate AI consultation (timed + track usage metrics)
     user_name = automation.get("name") or "المستثمر"
     _t_gen_start = time.time()
-    reply_text = _generate_ai_consultation(prompt, user_name, user_id=user_id)
+    reply_text = _bounded_consultation(prompt, user_name, user_id)
     auto_latency_ms = max(int((time.time() - _t_gen_start) * 1000), 1)
     auto_usage = getattr(_AUTO_METRICS_TLS, "last_usage", None)
     auto_cached = bool(getattr(_AUTO_METRICS_TLS, "last_cached", False))

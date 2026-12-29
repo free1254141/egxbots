@@ -616,6 +616,7 @@ AGENTIC_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                     "quantity": {"type": "number", "description": "عدد الأسهم الحالية (اختياري؛ يُستخدم 100 سهم كمرجع عند عدم الذكر)."},
                     "entry_price": {"type": "number", "description": "سعر الشراء / متوسط التكلفة الحالي."},
                     "total_cost": {"type": "number"},
+                    "received_net_dividends": {"type": "number", "minimum": 0, "description": "إجمالي صافي التوزيعات المستلمة للمركز مرة واحدة، لحساب العائد الكلي فقط. ليس قيمة السهم الواحد."},
                     "dca_budget": {"type": "number", "description": "السيولة الإضافية المخصصة للتبريد / تعديل المتوسط بعملة السوق (اختياري)."},
                     "cash": {"type": "number", "description": "المبلغ المتاح للشراء بعملة تداول السهم (لحساب حجم المركز الجديد من الكاش)."},
                     "price": {"type": "number", "description": "السعر المرجعي المحدد لحساب الكمية؛ لا تخمّنه. إذا أغفلته مع رمز السهم تُستخدم قراءة يومية مؤرخة لا سعر لحظي؛ اذكر price_source وprice_as_of إن توفر."},

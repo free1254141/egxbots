@@ -745,6 +745,7 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     user_created_dt = datetime.now(timezone.utc)
     start_time = time.time()
+    deadline = time.monotonic() + 65
     reply_text = ""
     tables: List[Dict[str, Any]] = []
     was_cached: bool = False
@@ -842,10 +843,14 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
             contended_user_lock = False
             if not acquired_user_lock:
                 contended_user_lock = True
-                acquired_user_lock = user_chat_lock.acquire(timeout=65)
+                acquired_user_lock = user_chat_lock.acquire(timeout=8)
+                if not acquired_user_lock:
+                    raise TimeoutError("Previous turn still running")
 
             if inflight_lock is not None:
-                acquired_inflight = inflight_lock.acquire(timeout=55)
+                acquired_inflight = inflight_lock.acquire(timeout=5)
+                if not acquired_inflight:
+                    raise TimeoutError("Analysis in progress")
                 # Double-check cache after acquiring single-flight lock (another concurrent worker may have just populated it!)
                 if early_cache_key:
                     from api.agentic_chat.analysis_cache import get_vip_analysis_cache
@@ -1011,10 +1016,14 @@ def handle_native_vip_chat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     loop = asyncio.get_running_loop()
                 except RuntimeError:
                     loop = None
+                async def bounded_turn():
+                    return await asyncio.wait_for(_run_agentic(), timeout=max(0.01, deadline - time.monotonic()))
+
                 if loop is not None:
-                    turn = _VIP_CHAT_EXECUTOR.submit(lambda: asyncio.run(_run_agentic())).result(timeout=65)
+                    turn = _VIP_CHAT_EXECUTOR.submit(lambda: asyncio.run(bounded_turn())).result(
+                        timeout=max(0.01, deadline - time.monotonic()))
                 else:
-                    turn = asyncio.run(_run_agentic())
+                    turn = asyncio.run(bounded_turn())
                 reply_text, tables, was_cached, used_cache_key, usage_stats, guard_warnings_list, stream_error, stream_error_code = turn
         except Exception as exc:
             logger.warning(f"[NATIVE_VIP_CHAT] Agentic pipeline error: {exc}")

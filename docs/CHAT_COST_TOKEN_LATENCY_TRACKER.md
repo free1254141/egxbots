@@ -124,6 +124,10 @@
 
 <!-- QUALITY_AUDIT_LOG_START -->
 
+### 2026-12-29 14:01 Cairo | incremental audit
+38 replies after 2026-12-28T22:29:46.65265Z excluding 13 controlled turns. 22 Telegram, 3 web, 13 scheduled. Median 19.724s, p95 901.354s. 33 usage records, 2491305 tokens, $0.169664, 87% prefix, zero VIP hits. P1 scheduled generation deadline and overlapping message pairing. P2 ARCC dividend attribution, order book evidence and verified disclosure links. Six replies with corrections or freshness notes.
+
+
 ### تدقيق 2026-12-23 (09:42 القاهرة) — بعد فحص مساء 22 ديسمبر
 
 - النافذة: 2026-12-22 18:45:29 UTC إلى 2026-12-23 07:42:43 UTC (استعلام Supabase محدود، قراءة فقط). 25 ردًا، 11 حسابًا؛ 7 اختبارات معروفة (6 اختبارات المالك و1 تجربة التسجيل)، 18 بعد استبعادها. القنوات: ويب 15، تليجرام خاص 4، موضوع تليجرام 1، أتمتة 5.

@@ -7530,7 +7530,11 @@ def _sync_calculate_position(
     stop_price: Optional[float] = None,
     equity: Optional[float] = None,
     cash_target_pct: Optional[float] = None,
+    received_net_dividends: Optional[float] = None,
 ) -> Dict[str, Any]:
+    if received_net_dividends is not None:
+        if type(received_net_dividends) not in (int, float) or not 0 <= received_net_dividends <= 1e15:
+            return {"status": "error", "message": "صافي التوزيعات يجب أن يكون رقماً غير سالب"}
     if target_price is not None or stop_price is not None:
         from api.agentic_chat.domain_facts import long_trade_math
         return long_trade_math(entry_price, target_price, stop_price)
@@ -7767,6 +7771,13 @@ def _sync_calculate_position(
     elif currency == "ج.م":
         out["profit_loss_egp"] = profit_loss
 
+    if received_net_dividends is not None and cost > 0:
+        adjusted = profit_loss + received_net_dividends
+        out["distribution_scenario"] = {
+            "net_received_once": received_net_dividends, "total_pnl": round(adjusted, 2),
+            "total_return_pct": round(adjusted * 100 / cost, 2),
+            "basis": "سيناريو حسابي مشروط بمبلغ المستخدم لنفس الكمية، دون تسجيل أو تغيير متوسط الشراء أو تكرار الكوبون.",
+        }
     eff_entry = float(entry_price or 0.0)
     if (eff_entry == 0.0 and qty > 0 and cost > 0):
         eff_entry = cost / qty
@@ -7830,9 +7841,10 @@ async def execute_calculate_position(
     stop_price: Optional[float] = None,
     equity: Optional[float] = None,
     cash_target_pct: Optional[float] = None,
+    received_net_dividends: Optional[float] = None,
 ) -> Dict[str, Any]:
     return await _run_sync_tool(
-        _sync_calculate_position, symbol, quantity, entry_price, total_cost, dca_budget, user_id, cash, price, target_price, stop_price, equity, cash_target_pct
+        _sync_calculate_position, symbol, quantity, entry_price, total_cost, dca_budget, user_id, cash, price, target_price, stop_price, equity, cash_target_pct, received_net_dividends
     )
 
 
@@ -8131,7 +8143,7 @@ def _sync_get_disclosures(
     grounded_only = os.getenv("EGX_GROUNDED_DISCLOSURES_CHAT", "off") == "verified"
     projection = (
         "symbol,company_name,disclosure_type,disclosure_date,title,ai_summary,"
-        "sentiment,action_type,shares_count,stake_before,stake_after,party_name,source_url"
+        "id,sentiment,action_type,shares_count,stake_before,stake_after,party_name,source_url"
     )
     if grounded_only:
         projection += ",party_role,metadata"
@@ -12313,6 +12325,7 @@ async def dispatch_tool(
                 quantity=arguments.get("quantity"),
                 entry_price=arguments.get("entry_price"),
                 total_cost=arguments.get("total_cost"),
+                received_net_dividends=arguments.get("received_net_dividends"),
                 dca_budget=arguments.get("dca_budget"),
                 user_id=user_id,
                 cash=arguments.get("cash"),
