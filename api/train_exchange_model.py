@@ -394,6 +394,20 @@ def add_market_context(stock_df, market_df):
     if not isinstance(market_df.index, pd.DatetimeIndex):
         market_df.index = pd.to_datetime(market_df.index)
 
+    # The stationary EGX/KING artifacts were fitted with the daily market
+    # index return, not a constant zero. Training precomputes it on the
+    # source index before aligning to a particular stock's session dates.
+    # Runtime often receives only the verified daily close series; derive
+    # exactly the same causal feature without mutating the shared index.
+    if "egx30_return" not in market_df.columns:
+        market_close = pd.to_numeric(market_df["close"], errors="coerce")
+        market_close = market_close.where(np.isfinite(market_close) & (market_close > 0))
+        market_returns = market_close.pct_change(fill_method=None)
+        # Match the training convention for the first index observation;
+        # do not manufacture a return across an invalid closing price.
+        if len(market_returns) and pd.notna(market_close.iloc[0]) and market_close.iloc[0] > 0:
+            market_returns.iloc[0] = 0.0
+        market_df = market_df.assign(egx30_return=market_returns)
     # Reindex market data to match stock data (forward fill)
     market_reindexed = market_df.reindex(stock_df.index, method="ffill")
     stock_df = stock_df.copy()
