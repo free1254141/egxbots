@@ -1930,7 +1930,15 @@ def _graceful_fallback_reply(tool_payloads: List[Dict[str, Any]]) -> str:
 
 
 def _get_deepseek_key() -> str:
-    key = os.getenv("DEEPSEEK_API_KEY") or os.getenv("DEEPSEEK_OFFICIAL_API_KEY") or ""
+    # Artoro chat (web + Telegram) runs only through this pipeline, so its
+    # dedicated key is preferred here; disclosures/news/jobs read the shared
+    # DEEPSEEK_API_KEY in their own modules and stay on the old key.
+    key = (
+        os.getenv("DEEPSEEK_ARTORO_API_KEY")
+        or os.getenv("DEEPSEEK_API_KEY")
+        or os.getenv("DEEPSEEK_OFFICIAL_API_KEY")
+        or ""
+    )
     return key.strip()
 
 
