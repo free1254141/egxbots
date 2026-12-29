@@ -247,6 +247,9 @@ def harness(where,bars,index,db_mode="success",prob=.75,real=False,blocked=False
         return {"ta_real":ta_real,"universe":len(universe),"asof":SESSION,"runs":results,"calls":dict(calls),
                 "db_calls":dict(db.counts),"attempted_symbols":[r["symbol"] for r in db.attempted],
                 "persisted_symbols":[r["symbol"] for r in db.persisted],"notified_symbols":[r["symbol"] for r in db.notified]}
+    run.score_scan = env["fast_scan"]
+    run.score_calls = calls
+    run.score_db = db
     return run,tmp
 
 def summarize(result):
@@ -296,3 +299,25 @@ def test_unresolved_daily_outlook_never_invokes_composer_or_delivery():
     functions(path,["_send_daily_market_outlook"],env)
     for code in ("publication_confirmation_unavailable","publication_confirmation_incomplete"):
         assert env["_send_daily_market_outlook"]("2026-12-24",{"no_buy_reason_code":code},0) is False
+
+@pytest.mark.parametrize("stale,stale_features,prob,complete,reason,count", [
+    (1,0,.75,True,None,4),
+    (2,0,.75,False,"price_coverage_incomplete",3),
+    (0,1,.75,True,None,4),
+    (0,2,.75,False,"decision_feature_coverage_incomplete",3),
+    (0,0,"malformed",False,"model_or_history_error",0),
+])
+def test_audited_raw_score_scan_is_causal_and_independent_of_buy_gate(stale,stale_features,prob,complete,reason,count):
+    with patch.dict(sys.modules,{}),patch.dict(os.environ,{"EGX_MEDIUM_SHADOW_CAPTURE":"0"},clear=True),patch.object(socket.socket,"connect",side_effect=AssertionError("network blocked")),patch.object(socket.socket,"connect_ex",side_effect=AssertionError("network blocked")),patch.object(socket,"getaddrinfo",side_effect=AssertionError("DNS blocked")):
+        bars,index=synthetic()
+        run,tmp=harness(ROOT,bars,index,prob=prob,blocked=True,stale_n=stale,stale_feature_n=stale_features)
+        try:
+            result=run.score_scan(country="Egypt",required_session=SESSION,return_raw_prob=True,buy_threshold=0.0,min_precision=0.0)
+            health=result["scan_health"]
+            assert (health["complete"],health["reason"],health["model_evaluated"])==(complete,reason,count)
+            assert len(result["results"])==count
+            assert all(r["date"]==SESSION and r["last_volume"]==50000.0 for r in result["results"])
+            assert run.score_calls["primary_inference"]==5-stale-stale_features
+            assert run.score_db.counts["rpc"]==0
+            assert run.score_calls["stock_news"]==0
+        finally:tmp.cleanup()

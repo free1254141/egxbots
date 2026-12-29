@@ -173,10 +173,14 @@ def test_update_all_scores_uses_thread_local_updates(monkeypatch):
     monkeypatch.setattr(stock_ai_mod, "_supabase_local", fresh_local)
     init_threads = []
 
+    from api import recommendation_freshness
+    session = "2026-12-29"
+    monkeypatch.setattr(recommendation_freshness, "expected_session", lambda: session)
     def fake_fast_scan(**kwargs):
-        if kwargs["model_name"] == "KING.bin":
-            return {"results": [{"symbol": "COMI", "precision": 0.71}, {"symbol": "TMGH", "precision": 0.65}]}
-        return {"results": [{"symbol": "COMI", "precision": 0.77}, {"symbol": "SWDY", "precision": 0.54}]}
+        values = [("COMI", 0.71), ("TMGH", 0.65)] if kwargs["model_name"] == "KING.bin" else [("COMI", 0.77), ("TMGH", 0.54)]
+        assert kwargs["required_session"] == session
+        return {"results": [{"symbol":sym,"precision":p,"date":session,"exchange":"EGX","last_close":10.0,"last_volume":1000} for sym,p in values],
+                "scanned_count":2,"scan_health":{"complete":True,"model_evaluated":2,"expected_active":2,"status_counts":{"evaluated":2}}}
 
     monkeypatch.setattr(ml_scores_mod, "fast_scan", fake_fast_scan)
 
@@ -201,7 +205,7 @@ def test_update_all_scores_uses_thread_local_updates(monkeypatch):
             with record_lock:
                 recorded_updates.append((self.sym, self.payload))
             res = MagicMock()
-            res.data = [{"symbol": self.sym}]
+            res.data = [{"symbol": self.sym, "exchange":"EGX","date":session,"close":10.0,"volume":1000,**self.payload}]
             return res
 
     class FakeSupabase:
@@ -218,14 +222,14 @@ def test_update_all_scores_uses_thread_local_updates(monkeypatch):
     monkeypatch.setattr(ml_scores_mod, "_get_thread_local_supabase", stock_ai_mod._get_thread_local_supabase)
     monkeypatch.setattr(ml_scores_mod, "_init_supabase", fake_init_supabase)
 
-    ml_scores_mod.update_all_scores(bulk_cache_ttl_seconds=120)
+    result = ml_scores_mod.update_all_scores(bulk_cache_ttl_seconds=120)
+    assert result["success"] and result["updated"] == 2
 
     assert len(init_threads) >= 2  # Main thread + at least one worker thread initialized independently
     by_sym = dict(recorded_updates)
     assert by_sym == {
         "COMI": {"king_ai_score": 0.71, "egx_ai_score": 0.77},
-        "TMGH": {"king_ai_score": 0.65},
-        "SWDY": {"egx_ai_score": 0.54},
+        "TMGH": {"king_ai_score": 0.65, "egx_ai_score": 0.54},
     }
 
 

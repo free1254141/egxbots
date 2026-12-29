@@ -11,6 +11,9 @@ from api.tests.test_daily_continuation import incident
 def test_real_runner_completes_missing_close_stages_without_replaying_prices(monkeypatch):
     from api import daily_bot_run as bot
     import api.stock_ai as stock
+    from api import recommendation_freshness
+    session = '2026-12-29'
+    monkeypatch.setattr(recommendation_freshness, 'expected_session', lambda: session)
     job={'id':'interrupted-test','job_type':'daily_bot','status':'failed',
          'started_at':datetime.now(timezone.utc).isoformat(),'total_symbols':0,
          'steps':json.dumps(incident()+[{'step':'sync_inventory','status':'skipped'},
@@ -34,7 +37,7 @@ def test_real_runner_completes_missing_close_stages_without_replaying_prices(mon
     monkeypatch.setattr(bot,'_should_run_weekly_inventory',lambda _:False)
     monkeypatch.setattr(bot,'_should_send_weekly_report',lambda _:False)
     monkeypatch.setattr(stock,'_get_exchange_bulk_data',lambda *args,**kwargs:{'COMI':None})
-    monkeypatch.setattr(bot,'calculate_indicators_for_symbol',lambda *args:[])
+    monkeypatch.setattr(bot,'calculate_indicators_for_symbol',lambda symbol, exchange, *_:[{'symbol':symbol,'exchange':exchange,'date':session}])
     monkeypatch.setattr(bot,'_batch_upsert_indicators',lambda *args,**kwargs:None)
     for name in ('update_market_heatmap','_refresh_market_status_cache'):
         monkeypatch.setattr(bot,name,lambda:(True,'updated'))
@@ -54,7 +57,7 @@ def test_real_runner_completes_missing_close_stages_without_replaying_prices(mon
     monkeypatch.setattr(bot,'_send_daily_market_outlook',lambda *args:True)
     prices=Mock(side_effect=AssertionError('Usable exchange prices must not be replayed'))
     monkeypatch.setattr(bot,'get_smart_sync',prices)
-    monkeypatch.setattr('api.update_ml_scores.update_all_scores',lambda **kwargs:{'success':True,'updated':1,'message':'synthetic update'})
+    monkeypatch.setattr('api.update_ml_scores.update_all_scores',lambda **kwargs:{'success':True,'updated':1,'message':'synthetic update','coverage':{'scope':'ml_scores','session':session,'success':1,'total':1}})
     monkeypatch.setattr('api.news_sentiment_engine.process_exchange_news',lambda *args,**kwargs:(True,1))
     monkeypatch.setattr('api.corporate_actions_engine.process_exchange_corporate_actions',lambda *args,**kwargs:(True,1))
     monkeypatch.setattr('api.short_swings_daily.run_daily_short_swings',lambda **kwargs:{'success':True,'message':'done','count':1})
@@ -66,8 +69,8 @@ def test_real_runner_completes_missing_close_stages_without_replaying_prices(mon
     monkeypatch.setattr('api.cache_invalidation.invalidate_daily_cache',lambda *args:{'invalidated':['daily-market-data']})
     reports=Mock(return_value={'reports':{name:{'status':'ready'} for name in ('stock','accumulation','market','follow_up')}})
     monkeypatch.setattr('api.daily_social_reports.generate_daily_social_reports',reports)
-    lane=SimpleNamespace(finish=lambda:{'COMI':{'verified':True,'fetched':True}},unverified_symbols=[])
-    monkeypatch.setattr('api.recommendation_freshness.CriticalPriceLane',lambda *args:lane)
+    lane=SimpleNamespace(finish=lambda:{'COMI':{'verified':True,'fetched':True}},unverified_symbols=[],verified_quotes={'COMI': session+'T13:30:00+00:00'})
+    monkeypatch.setattr('api.recommendation_freshness.CriticalPriceLane',lambda *args, **kwargs:lane)
     result=asyncio.run(bot.run_daily_job(trigger='scheduled',phase='close',resume_job_id=job['id']))
     assert result['status']=='completed' and job['status']=='completed'
     assert result['job_run_id']=='interrupted-test' and job['total_symbols']==284
@@ -78,6 +81,7 @@ def test_real_runner_completes_missing_close_stages_without_replaying_prices(mon
                  'historical_similarity','refresh_market_status','accumulation_scan',
                  'cache_revalidation','daily_market_outlook','daily_social_reports'):
         assert latest[name]['status']=='success', (name,latest[name])
+    assert latest['ml_scores_update']['coverage']=={'scope':'ml_scores','session':session,'success':1,'total':1}
     assert latest['generate_recommendations']['status']=='skipped'
     reports.assert_called_once(); prices.assert_not_called(); buy_hold_mock.assert_called_once()
     # A parallel repair that finished before evaluation must not evaluate the

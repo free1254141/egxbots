@@ -738,12 +738,11 @@ def _batch_upsert_indicators(all_records: List[Dict[str, Any]], batch_size: int 
                 symbols = list({r["symbol"] for r in batch if r.get("exchange") == ex})
                 try:
                     res = (supabase.table("stock_technical_indicators")
-                           .select("symbol,exchange,date,king_ai_score,egx_ai_score")
+                           .select("symbol,exchange,date,close,volume,king_ai_score,egx_ai_score")
                            .eq("exchange",ex).in_("symbol",symbols)
                            .order("date",desc=True).limit(1000).execute())
                     for row in res.data or []:
-                        existing_scores.setdefault((ex,row["symbol"]),
-                            (row.get("king_ai_score"),row.get("egx_ai_score")))
+                        existing_scores.setdefault((ex, row["symbol"], str(row.get("date"))[:10]), row)
                 except Exception as e_score:
                     unavailable_exchanges.add(ex)
                     print(f"[INDICATORS] Score preservation read failed for {ex}: {type(e_score).__name__}")
@@ -754,10 +753,16 @@ def _batch_upsert_indicators(all_records: List[Dict[str, Any]], batch_size: int 
             if not batch:
                 continue
             for rec in batch:
-                scores = existing_scores.get((rec.get("exchange"),rec.get("symbol")), (None,None))
-                for key, score in zip(("king_ai_score","egx_ai_score"),scores):
-                    if score is not None and rec.get(key) is None:
-                        rec[key] = score
+                previous = existing_scores.get((rec.get("exchange"), rec.get("symbol"), str(rec.get("date"))[:10]), {})
+                # A score belongs to the observed session and price/volume, not
+                # to the symbol forever. Do not carry yesterday's probability
+                # into a newly dated indicator record (or a changed quote).
+                same_quote = (previous.get("close") is not None and previous.get("volume") is not None
+                              and previous.get("close") == rec.get("close")
+                              and previous.get("volume") == rec.get("volume"))
+                for key in ("king_ai_score", "egx_ai_score"):
+                    if rec.get(key) is None:
+                        rec[key] = previous.get(key) if same_quote else None
             supabase.table("stock_technical_indicators").upsert(batch).execute()
         except Exception as e:
             print(f"[INDICATORS] Batch upsert failed for batch {i//batch_size}: {e}")
@@ -4519,7 +4524,8 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                 from api.update_ml_scores import update_all_scores
                 ml_result = update_all_scores(bulk_cache_ttl_seconds=daily_bulk_cache_ttl)
                 _record_step("ml_scores_update", bool(ml_result.get("success")),
-                             ml_result.get("message", "ML score update unavailable"), ml_result.get("updated", 0))
+                             ml_result.get("message", "ML score update unavailable"), ml_result.get("updated", 0),
+                             coverage=ml_result.get("coverage"))
             except Exception as e:
                 _record_step("ml_scores_update", False, str(e)[:200], 0)
                 print(f"[ML_SCORES] Error updating scores: {e}")

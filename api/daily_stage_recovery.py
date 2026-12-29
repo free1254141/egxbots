@@ -160,7 +160,7 @@ def execute_stage(name, phase, job_id, previous):
     if name == 'ml_scores_update':
         from api.update_ml_scores import update_all_scores
         result = update_all_scores(bulk_cache_ttl_seconds=7200)
-        return {'success': bool(result.get('success')), 'details': result.get('message', 'ML score update unavailable'), 'count': result.get('updated', 0)}
+        return {'success': bool(result.get('success')), 'details': result.get('message', 'ML score update unavailable'), 'count': result.get('updated', 0), 'coverage': result.get('coverage')}
     elif name == 'precompute_heatmap':
         ok, message = bot.update_market_heatmap()
         return {'success': ok, 'details': message, 'count': 0}

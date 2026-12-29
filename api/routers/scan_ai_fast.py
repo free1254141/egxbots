@@ -876,6 +876,7 @@ def _process_symbol(
                 "name": name,
                 "precision": float(precision),
                 "last_close": last_close,
+                **({"last_volume": float(candidate.iloc[-1]["Volume"])} if diagnostic is not None else {}),
                 "signal": "BUY" if pred == 1 else "HOLD",
             }
 
@@ -1214,12 +1215,15 @@ def fast_scan(
     required_session: Optional[str] = None,
 ):
     start = time.time()
-    strict_scan = bool(required_session and country == "Egypt" and not return_raw_prob)
-    shadow_tape = medium_shadow.active_tape() if strict_scan else None
+    # Score exports also need a verified session and full inventory, but never
+    # inherit the publication buy gate or create a recommendation.
+    strict_scan = bool(required_session and country == "Egypt")
+    publication_scan = strict_scan and not return_raw_prob
+    shadow_tape = medium_shadow.active_tape() if publication_scan else None
     if shadow_tape is not None:
         shadow_tape["scan_attempted"] = True
     if strict_scan:
-        # This path is for the complete, close-date daily publication universe.
+        # Use the complete, date-verified daily universe for either audited path.
         # Keep all prices/model context causal even when replaying a past date.
         to_date = required_session
     # Calculate default from_date as 300 days ago for performance optimization
@@ -1278,7 +1282,10 @@ def fast_scan(
     if not predictors:
         raise HTTPException(status_code=400, detail="Model predictors not found")
 
-    market_gate = should_reject_new_buys() if country == "Egypt" else {"blocked": False, "reason": "market gate not applicable"}
+    market_gate = ({"blocked": False, "reason": "score export is not a buy decision"}
+                   if strict_scan and return_raw_prob else
+                   should_reject_new_buys() if country == "Egypt" else
+                   {"blocked": False, "reason": "market gate not applicable"})
     if market_gate.get("blocked") and not return_raw_prob and not allow_blocked_gate:
         duration = time.time() - start
         print(f"[MARKET_GATE] Fast scan blocked: {market_gate.get('reason')}")
@@ -1298,7 +1305,7 @@ def fast_scan(
     market_df = None
     if strict_scan:
         from api.market_status_gate import publication_market_gate_problem
-        gate_problem = publication_market_gate_problem(market_gate, required_session)
+        gate_problem = publication_market_gate_problem(market_gate, required_session) if publication_scan else None
         if gate_problem:
             return {"results": [], "scanned_count": 0, "scan_health": {
                 "complete": False, "reason": gate_problem}, "market_gate": market_gate}
@@ -1605,16 +1612,22 @@ def fast_scan(
         # A fully evaluated liquidity-only day is a real hold, unlike missing
         # model output or missing/unusable features.
         liquidity_only = bool(scanned and rejects.get("liquidity", 0) == scanned)
+        # An audited raw export needs actual probabilities, not publication
+        # liquidity vetoes counted as completed decisions.
+        score_coverage = pred_count / expected_active if expected_active else 0.0
         complete = bool(scanned and (pred_count or liquidity_only) and not errors
-                        and coverage >= min_cov and decision_coverage >= min_cov)
+                        and coverage >= min_cov and decision_coverage >= min_cov
+                        and (not return_raw_prob or score_coverage >= min_cov))
         health = {
             "complete": complete,
             "reason": "model_or_history_error" if errors else (
                 "price_coverage_incomplete" if coverage < min_cov else (
                     "decision_feature_coverage_incomplete" if decision_coverage < min_cov else (
-                    "no_model_evaluation" if not (pred_count or liquidity_only) else None))),
+                    "no_model_evaluation" if not (pred_count or liquidity_only) else (
+                        "score_coverage_incomplete" if return_raw_prob and score_coverage < min_cov else None)))),
             "current_active_coverage": round(coverage, 4),
             "decision_input_coverage": round(decision_coverage,4),
+            **({"score_coverage": round(score_coverage, 4)} if return_raw_prob else {}),
             "invalid_quality_data_count":invalid_quality,
             "stale_feature_data_count":stale_feature,
             "recently_active_missing": recently_active_missing,
