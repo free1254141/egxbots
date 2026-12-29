@@ -7657,6 +7657,9 @@ def _sync_calculate_position(
             except Exception as pf_lookup_err:
                 logger.debug(f"[calculate_position] Portfolio lookup skipped for {clean_sym}: {pf_lookup_err}")
 
+    if received_net_dividends is not None and not (total_cost or (quantity and entry_price)):
+        return {"status": "needs_input", "symbol": clean_sym, "net_received_once": received_net_dividends,
+                "message": "اطلب إجمالي تكلفة المركز أو الكمية ومتوسط الشراء. خسارة السعر بالجنيه تقل بصافي الكوبون مرة واحدة، وتحسن النسبة بالنقاط = 100 × الصافي ÷ التكلفة. لا تسجل إيداعاً أو مركزاً جديداً."}
     found_close: Optional[float] = None
     ohlcv_rows: List[Dict[str, Any]] = []
     if sym_mkt != "EGX":
