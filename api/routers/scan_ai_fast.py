@@ -1320,9 +1320,18 @@ def fast_scan(
                 index["date"] = pd.to_datetime(index["date"], errors="coerce")
                 index["close"] = pd.to_numeric(index["close"], errors="coerce")
                 index = index.set_index("date").sort_index()
+                from api.egx_trading_calendar import is_egx_session
+                prior_session = datetime.date.fromisoformat(required_session) - datetime.timedelta(days=1)
+                for _ in range(14):
+                    if is_egx_session(prior_session):
+                        break
+                    prior_session -= datetime.timedelta(days=1)
+                else:
+                    raise ValueError("Previous EGX session unavailable")
                 if (index.index.is_unique and not index.index.hasnans and len(index) >= 200
                         and index["close"].notna().all() and (index["close"] > 0).all()
-                        and str(index.index[-1].date()) == required_session):
+                        and str(index.index[-1].date()) == required_session
+                        and index.index[-2].date() == prior_session):
                     market_df = index
         except Exception as exc:
             print(f"[PUBLICATION_SCAN] index unavailable: {type(exc).__name__}")
@@ -1351,7 +1360,9 @@ def fast_scan(
                 if supabase:
                     print("DEBUG SCAN: Loading EGX30 index from Supabase...")
                     offset = 0
-                    limit = 1000
+                    # This is the index query's page size, not the user's
+                    # symbol limit. Do not expand bounded inference requests.
+                    index_page_size = 1000
                     all_data = []
                     while True:
                         idx_res = (
@@ -1360,15 +1371,15 @@ def fast_scan(
                             .eq("symbol", "EGX30")
                             .eq("exchange", "INDX")
                             .order("date", desc=False)
-                            .range(offset, offset + limit - 1)
+                            .range(offset, offset + index_page_size - 1)
                             .execute()
                         )
                         if not idx_res.data:
                             break
                         all_data.extend(idx_res.data)
-                        if len(idx_res.data) < limit:
+                        if len(idx_res.data) < index_page_size:
                             break
-                        offset += limit
+                        offset += index_page_size
                     
                     if all_data:
                         market_df = pd.DataFrame(all_data)
