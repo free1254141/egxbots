@@ -2122,6 +2122,7 @@ def known_symbol_hints(message: str, active_market: Optional[str] = None) -> Lis
             seen_symbols.add(res)
             hints.append({"name": tok, "symbols": [res], "market": "EGX"})
 
+    from api.saudi_stock_aliases import SAUDI_STOCK_NAMES_AR
     # 3. Match 4-digit Tadawul tickers while filtering dates, years, and round cash/share amounts
     scrubbed_msg = re.sub(r"\b\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?)?\b", " ", message)
     for m in re.finditer(r"(?<!\d)(\d{4})(\.(?:SR|SA|TADAWUL))?(?!\d)", scrubbed_msg, re.IGNORECASE):
@@ -2130,6 +2131,8 @@ def known_symbol_hints(message: str, active_market: Optional[str] = None) -> Lis
         if num in seen_symbols:
             continue
         if not has_saudi_suffix:
+            if num not in SAUDI_STOCK_NAMES_AR:
+                continue
             val = int(num)
             # Tadawul stock codes are >= 1010 and never end in 000
             if val < 1010 or val % 500 == 0:
@@ -2224,6 +2227,9 @@ def _resolve_query_market(
         _STOCK_PREFIX_RE = re.compile(r"(?:سهم|كود|رمز|شركة|تداول)\s*$", re.IGNORECASE)
         for m_num in re.finditer(r"(?<!\d)([1-9]\d{3})(?!\d)", msg_str):
             num_tok = m_num.group(1)
+            from api.saudi_stock_aliases import SAUDI_STOCK_NAMES_AR
+            if num_tok not in SAUDI_STOCK_NAMES_AR:
+                continue
             num_val = int(num_tok)
             if 1990 <= num_val <= 2035:
                 continue
