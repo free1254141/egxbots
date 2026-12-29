@@ -2,6 +2,13 @@
 
 import * as Dialog from "@radix-ui/react-dialog";
 import { useEffect, useState } from "react";
+import { Calendar, X } from "lucide-react";
+import { useTheme } from "@/contexts/ThemeContext";
+import { getCanonicalStockName } from "@/lib/ai/stock-names";
+import ManualMediumFollowupChart from "./ManualMediumFollowupChart";
+import { RecommendationDetailHeader } from "./RecommendationDetailFrame";
+import RecommendationDetailLevels from "./RecommendationDetailLevels";
+import detailStyles from "./RecommendationDetail.module.css";
 import {
   cairoFollowupSession,
   MANUAL_MEDIUM_SECTION_ID,
@@ -21,10 +28,22 @@ function readSelectedFollowup(): string | null {
   return validFollowupId(id) ? id : null;
 }
 
-function Levels({ plan, isAr }: { plan: DisplayMediumFollowup; isAr: boolean }) {
-  const conditionalEntry = plan.entry_trigger === plan.entry_ceiling
+function entryRange(plan: DisplayMediumFollowup): string {
+  return plan.entry_trigger === plan.entry_ceiling
     ? priceFormat.format(plan.entry_trigger)
     : `${priceFormat.format(plan.entry_trigger)}–${priceFormat.format(plan.entry_ceiling)}`;
+}
+
+function followupStatus(plan: DisplayMediumFollowup, isAr: boolean): string {
+  return plan.kind === "manual_conditional_plan"
+    ? (isAr ? "في انتظار تحقق الدخول" : "Entry not confirmed")
+    : plan.status === "closed"
+      ? (isAr ? "متابعة مغلقة" : "Closed followup")
+      : (isAr ? "تم رصد تحقق الدخول" : "Observed entry confirmed");
+}
+
+function Levels({ plan, isAr }: { plan: DisplayMediumFollowup; isAr: boolean }) {
+  const conditionalEntry = entryRange(plan);
   const levels = [
     [plan.kind === "manual_observed_followup" ? (isAr ? "سعر مرصود" : "Observed price") : (isAr ? "شرط الدخول" : "Entry range"), plan.kind === "manual_observed_followup" ? priceFormat.format(plan.observed_price) : conditionalEntry, "text-amber-800 dark:text-amber-300"],
     [plan.kind === "manual_observed_followup" && plan.basis_adjusted ? (isAr ? "الهدف المعدل" : "Adjusted target") : (isAr ? "الهدف" : "Target"), priceFormat.format(plan.target_price), "text-emerald-800 dark:text-emerald-300"],
@@ -69,6 +88,9 @@ function ClosureDetails({closure,isAr}:{closure:FollowupClosure;isAr:boolean}) {
 }
 
 export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: string; isAr: boolean }) {
+  const { theme } = useTheme();
+  const isDark = theme === "dark";
+  const tone = (dark: string, light: string) => isDark ? dark : light;
   const [state, setState] = useState<LoadState>({ viewer: viewerId, kind: "loading" });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
@@ -164,17 +186,17 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
 
   function renderCard(plan:DisplayMediumFollowup) {
     return (
-          <article key={plan.id} className="min-w-0 rounded-2xl border border-zinc-300 bg-zinc-50 p-3 dark:border-zinc-700 dark:bg-zinc-900">
+          <article key={plan.id} className="relative min-w-0 rounded-2xl border border-zinc-300 bg-zinc-50 p-3 dark:border-zinc-700 dark:bg-zinc-900">
             <div className="mb-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
               <h3 dir="ltr" className="break-all text-base font-black text-zinc-950 dark:text-white">{plan.symbol}</h3>
-              <span className="text-xs font-bold text-zinc-700 dark:text-zinc-300">{plan.kind === "manual_observed_followup" ? (plan.status === "closed" ? (isAr ? "متابعة مغلقة" : "Closed followup") : (isAr ? "تم رصد تحقق الدخول" : "Observed entry confirmed")) : (isAr ? "في انتظار تحقق الدخول" : "Entry not confirmed")}</span>
+              <span className="text-xs font-bold text-zinc-700 dark:text-zinc-300">{followupStatus(plan, isAr)}</span>
             </div>
             <Levels plan={plan} isAr={isAr} />
             {plan.kind === "manual_observed_followup" && plan.basis_adjusted && <p className="mt-1 text-xs font-bold text-zinc-700 dark:text-zinc-300">{isAr ? "تم تعديل أساس الأسعار بعد إجراء رأسمالي؛ المرجع الحالي:" : "Price basis adjusted after corporate action; current reference:"} <bdi>{priceFormat.format(plan.current_entry_basis)}</bdi></p>}
             {plan.kind === "manual_observed_followup" && <p className="mt-1 text-xs font-bold text-zinc-700 dark:text-zinc-300">{isAr ? "بيانات متأخرة 15 دقيقة، ليست تنفيذًا فعليًا" : "15-minute delayed data, not a broker fill"}</p>}
             {plan.kind==="manual_observed_followup" && plan.closure && <ClosureDetails closure={plan.closure} isAr={isAr} />}
             <p className="mt-2 line-clamp-2 break-words text-sm leading-relaxed text-zinc-800 dark:text-zinc-200" dir="auto">{plan.reason_ar}</p>
-            <button type="button" onClick={() => setSelectedId(plan.id)} className="mt-2 min-h-11 w-full rounded-xl bg-zinc-900 px-3 font-black text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-600 dark:bg-zinc-100 dark:text-zinc-950" aria-label={`${isAr ? "تفاصيل متابعة" : "Followup details"} ${plan.symbol}`}>
+            <button type="button" onClick={() => setSelectedId(plan.id)} className="mt-2 min-h-11 w-full rounded-xl bg-zinc-900 after:absolute after:inset-0 after:rounded-2xl px-3 font-black text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-600 dark:bg-zinc-100 dark:text-zinc-950" aria-label={`${isAr ? "تفاصيل متابعة" : "Followup details"} ${plan.symbol}`}>
               {isAr ? "تفاصيل المتابعة" : "View followup"}
             </button>
           </article>
@@ -211,58 +233,110 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
       )}
 
       <Dialog.Root open={Boolean(selected)} onOpenChange={open => { if (!open) closeDetail(); }}>
-        {selected && (
-          <Dialog.Portal>
-            <Dialog.Overlay className="fixed inset-0 z-[2147483646] bg-black/65" />
-            <Dialog.Content dir={isAr ? "rtl" : "ltr"}
-              className="fixed inset-x-0 bottom-0 z-[2147483647] max-h-[92dvh] min-w-0 overflow-y-auto overscroll-contain rounded-t-3xl border border-zinc-300 bg-white p-3 pb-[max(.75rem,env(safe-area-inset-bottom))] text-zinc-950 shadow-2xl dark:border-zinc-700 dark:bg-zinc-950 dark:text-white sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:max-h-[86dvh] sm:w-[min(36rem,calc(100vw-2rem))] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl sm:p-5">
-              <div className="flex min-w-0 items-start justify-between gap-2 pb-3">
-                <div className="min-w-0">
-                  <Dialog.Title className="text-xl font-black">{isAr ? "متابعة" : "Followup"} <bdi>{selected.symbol}</bdi></Dialog.Title>
-                  <Dialog.Description className="text-sm font-bold text-zinc-700 dark:text-zinc-300">
-                    {selected.kind === "manual_observed_followup" ? (selected.status === "closed" ? (isAr ? "متابعة مغلقة؛ السعر مرصود وليس تنفيذًا" : "Closed followup; observed price, not a fill") : (isAr ? "تحقق الشرط بسعر مرصود، وليس تنفيذًا فعليًا" : "Condition met at observed price, not a broker fill")) : (isAr ? "الدخول مشروط ولم يتأكد بعد" : "Conditional plan; no entry confirmed")}
-                  </Dialog.Description>
-                </div>
-                <Dialog.Close className="grid h-11 min-w-11 shrink-0 place-items-center rounded-xl border border-zinc-400 px-2 font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-600" aria-label={isAr ? "إغلاق تفاصيل المتابعة" : "Close followup details"}>✕</Dialog.Close>
+        {selected && (() => {
+          const { name_ar, name_en } = getCanonicalStockName(selected.symbol);
+          const pending = selected.kind === "manual_conditional_plan";
+          const currency = isAr ? "ج.م" : "EGP";
+          const formatCairo = new Intl.DateTimeFormat(isAr ? "ar-EG" : "en-GB", {
+            timeZone: "Africa/Cairo", dateStyle: "medium", timeStyle: "short",
+          });
+          const closeLabel = isAr ? "إغلاق تفاصيل المتابعة" : "Close followup details";
+          const summary = pending
+            ? (isAr ? "الدخول مشروط ولم يتأكد بعد" : "Conditional plan; no entry confirmed")
+            : (isAr ? "بيانات مزود السوق متأخرة 15 دقيقة؛ السعر المرصود ليس تنفيذًا من وسيط." : "Provider data is 15 minutes delayed; the observed price is not a broker fill.");
+
+          return (
+            <Dialog.Portal>
+              <Dialog.Overlay className="fixed inset-0 z-[2147483646] bg-black/70" />
+              <div className={`pointer-events-none fixed inset-0 z-[2147483647] grid place-items-center ${detailStyles.overlay}`}>
+                <Dialog.Content dir={isAr ? "rtl" : "ltr"}
+                  className={`pointer-events-auto ${detailStyles.panel} flex h-full max-w-6xl flex-col overflow-hidden rounded-2xl border shadow-2xl ${tone("border-zinc-700 bg-zinc-950 text-white", "border-zinc-300 bg-white text-zinc-950")}`}>
+                  <RecommendationDetailHeader
+                    isDark={isDark}
+                    symbol={selected.symbol}
+                    name={isAr ? name_ar : name_en}
+                    eyebrow={isAr ? "تفاصيل المتابعة" : "Followup details"}
+                    title={<Dialog.Title asChild><bdi>{selected.symbol}</bdi></Dialog.Title>}
+                    closeAction={(
+                      <Dialog.Close className={`${detailStyles.action} grid place-items-center rounded-lg border transition-colors ${tone("border-zinc-700 bg-zinc-800 text-white hover:bg-zinc-700", "border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-100")}`} aria-label={closeLabel}>
+                        <X className="h-5 w-5" aria-hidden="true" />
+                      </Dialog.Close>
+                    )}
+                    badges={<>
+                      <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-bold ${tone("border-zinc-700 text-zinc-200", "border-zinc-300 text-zinc-700")}`}>
+                        <span aria-label={isAr ? "مصر" : "Egypt"} role="img">🇪🇬</span><bdi>{selected.exchange}</bdi>
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-xs font-black text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                        {followupStatus(selected, isAr)}
+                      </span>
+                    </>}
+                  />
+                  <div className={`relative z-10 flex-1 ${detailStyles.scroller}`} style={{ scrollbarWidth: "thin" }}>
+                    <div className="mx-auto max-w-6xl space-y-4 p-3 sm:space-y-6 sm:p-6">
+                      <RecommendationDetailLevels
+                        isAr={isAr}
+                        dark={isDark}
+                        currencyLabel={currency}
+                        ariaLabel={isAr ? "مستويات المتابعة" : "Followup levels"}
+                        levels={[
+                          { kind: "entry", label: pending ? (isAr ? "شرط الدخول" : "Entry range") : (isAr ? "سعر مرصود" : "Observed price"), value: pending ? entryRange(selected) : priceFormat.format(selected.observed_price) },
+                          { kind: "target", label: !pending && selected.basis_adjusted ? (isAr ? "الهدف المعدل" : "Adjusted target") : (isAr ? "الهدف" : "Target"), value: priceFormat.format(selected.target_price) },
+                          { kind: "stop", label: !pending && selected.basis_adjusted ? (isAr ? "الوقف المعدل" : "Adjusted stop") : (isAr ? "وقف الخسارة" : "Stop loss"), value: priceFormat.format(selected.stop_loss) },
+                        ]}
+                      />
+                      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3">
+                        <div className={`h-fit min-w-0 space-y-4 border p-3 sm:p-5 ${tone("border-white/5 bg-zinc-900/50", "border-zinc-200 bg-zinc-50")}`}>
+                          <h3 className={`flex items-center gap-2 text-xs font-black uppercase tracking-widest ${tone("text-zinc-300", "text-zinc-700")}`}>
+                            <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+                            {isAr ? "تفاصيل المتابعة" : "Followup details"}
+                          </h3>
+                          <Dialog.Description className="text-xs font-bold leading-relaxed">{summary}</Dialog.Description>
+                          {!pending && selected.closure && <ClosureDetails closure={selected.closure} isAr={isAr} />}
+                          <div className="space-y-2 break-words text-xs font-bold leading-relaxed text-zinc-700 dark:text-zinc-300">
+                            <p>{isAr ? "إغلاق مرجعي" : "Reference close"}: <bdi>{priceFormat.format(selected.reference_close)} {currency}</bdi> · <bdi>{selected.reference_session}</bdi></p>
+                            {pending ? (
+                              <p>{isAr ? "تنتهي المتابعة" : "Expires"}: <bdi>{formatCairo.format(new Date(selected.expires_at))}</bdi> {isAr ? "القاهرة" : "Cairo"}</p>
+                            ) : (
+                              <>
+                                <p>{isAr ? "توقيت السعر المرصود" : "Observed price time"}: <bdi>{formatCairo.format(new Date(selected.observed_as_of))}</bdi></p>
+                                <p>{isAr ? "وقت الرصد" : "Recorded at"}: <bdi>{formatCairo.format(new Date(selected.observed_recorded_at))}</bdi></p>
+                                {selected.basis_adjusted && <p>{isAr ? "أساس السعر الحالي بعد إجراء رأسمالي مؤكد (ليس تنفيذًا جديدًا):" : "Current basis after confirmed corporate action (not a new fill):"} <bdi>{priceFormat.format(selected.current_entry_basis)} {currency}</bdi></p>}
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <ManualMediumFollowupChart key={selected.id} plan={selected} isAr={isAr} isDark={isDark} />
+                      </div>
+                      <div className={`min-w-0 space-y-3 border p-3 sm:p-5 ${tone("border-white/5 bg-zinc-900/50", "border-zinc-200 bg-zinc-50")}`}>
+                        <h3 className="text-sm font-black">{isAr ? "سبب المتابعة" : "Why it’s on the watchlist"}</h3>
+                        <p dir="auto" className="break-words text-sm leading-relaxed text-zinc-800 dark:text-zinc-200">{selected.reason_ar}</p>
+                        {selected.conditions_ar.length > 0 && <>
+                          <h4 className="text-sm font-black">{isAr ? "شروط التأكيد" : "Confirmation conditions"}</h4>
+                          <ul className="list-disc space-y-1 ps-5 text-sm leading-relaxed">
+                            {selected.conditions_ar.map((condition, i) => <li key={i} dir="auto" className="break-words">{condition}</li>)}
+                          </ul>
+                        </>}
+                        {pending && selected.resistance_levels.length > 0 && <p className="break-words text-xs font-bold">
+                          {isAr ? "المقاومات" : "Resistance levels"}: <bdi>{selected.resistance_levels.map(n => priceFormat.format(n)).join(" · ")}</bdi>
+                        </p>}
+                        {pending && <p className="break-words text-xs font-bold text-zinc-700 dark:text-zinc-300">
+                          {isAr ? "المسافة النظرية من أعلى دخول للهدف (ليست عائدًا مضمونًا):" : "Theoretical distance from maximum entry to target (not a guaranteed return):"}{" "}
+                          <bdi>{selected.potential_pct_at_ceiling.toFixed(2)}%</bdi>
+                        </p>}
+                      </div>
+                      <div className="flex justify-center pt-4 pb-8">
+                        <Dialog.Close className={`${detailStyles.action} flex h-12 items-center gap-2 rounded-lg bg-rose-600 px-8 text-sm font-black text-white transition-colors hover:bg-rose-500 active:scale-95`}>
+                          <X className="h-5 w-5" aria-hidden="true" />
+                          {isAr ? "إغلاق التفاصيل" : "Close Details"}
+                        </Dialog.Close>
+                      </div>
+                    </div>
+                  </div>
+                </Dialog.Content>
               </div>
-              <Levels plan={selected} isAr={isAr} />
-              {selected.kind==="manual_observed_followup" && selected.closure && <ClosureDetails closure={selected.closure} isAr={isAr} />}
-              {selected.kind === "manual_observed_followup" && <div className="mt-3 rounded-xl border border-zinc-300 p-3 text-xs font-bold leading-relaxed dark:border-zinc-700">
-                <p>{isAr ? "بيانات مزود السوق متأخرة 15 دقيقة؛ السعر المرصود ليس تنفيذًا من وسيط." : "Provider data is 15 minutes delayed; the observed price is not a broker fill."}</p>
-                {selected.basis_adjusted && <p>{isAr ? "أساس السعر الحالي بعد إجراء رأسمالي مؤكد (ليس تنفيذًا جديدًا):" : "Current basis after confirmed corporate action (not a new fill):"} <bdi>{priceFormat.format(selected.current_entry_basis)}</bdi></p>}
-                <p>{isAr ? "توقيت السعر المرصود" : "Observed price time"}: <bdi>{new Intl.DateTimeFormat(isAr ? "ar-EG" : "en-GB", {timeZone:"Africa/Cairo",dateStyle:"medium",timeStyle:"short"}).format(new Date(selected.observed_as_of))}</bdi></p>
-                <p>{isAr ? "وقت الرصد" : "Recorded at"}: <bdi>{new Intl.DateTimeFormat(isAr ? "ar-EG" : "en-GB", {timeZone:"Africa/Cairo",dateStyle:"medium",timeStyle:"short"}).format(new Date(selected.observed_recorded_at))}</bdi></p>
-              </div>}
-              <div className="mt-3 rounded-xl border border-zinc-300 bg-zinc-50 p-3 dark:border-zinc-700 dark:bg-zinc-900">
-                <h4 className="text-sm font-black">{isAr ? "سبب المتابعة" : "Why it’s on the watchlist"}</h4>
-                <p dir="auto" className="mt-1 break-words text-sm leading-relaxed text-zinc-800 dark:text-zinc-200">{selected.reason_ar}</p>
-              </div>
-              {selected.conditions_ar?.length ? (
-                <div className="mt-3 rounded-xl border border-zinc-300 p-3 dark:border-zinc-700">
-                  <h4 className="text-sm font-black">{isAr ? "شروط التأكيد" : "Confirmation conditions"}</h4>
-                  <ul className="mt-1 list-disc space-y-1 ps-5 text-sm leading-relaxed">
-                    {selected.conditions_ar.map((condition, i) => <li key={i} dir="auto" className="break-words">{condition}</li>)}
-                  </ul>
-                </div>
-              ) : null}
-              {selected.kind === "manual_conditional_plan" && selected.resistance_levels?.length ? (
-                <p className="mt-3 break-words text-xs font-bold">{isAr ? "المقاومات" : "Resistance levels"}: <bdi>{selected.resistance_levels.map(n => priceFormat.format(n)).join(" · ")}</bdi></p>
-              ) : null}
-              {selected.kind === "manual_conditional_plan" && selected.potential_pct_at_ceiling != null ? (
-                <p className="mt-2 text-xs font-bold text-zinc-700 dark:text-zinc-300">
-                  {isAr ? "المسافة النظرية من أعلى دخول للهدف (ليست عائدًا مضمونًا):" : "Theoretical distance from maximum entry to target (not a guaranteed return):"}{" "}
-                  <bdi>{selected.potential_pct_at_ceiling.toFixed(2)}%</bdi>
-                </p>
-              ) : null}
-              <p className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs font-bold text-zinc-700 dark:text-zinc-300">
-                <span>{isAr ? "إغلاق مرجعي" : "Reference close"}: <bdi>{priceFormat.format(selected.reference_close)} EGP</bdi> · <bdi>{selected.reference_session}</bdi></span>
-                {selected.kind === "manual_conditional_plan" && <span>{isAr ? "تنتهي المتابعة" : "Expires"}: <bdi>{new Intl.DateTimeFormat(isAr ? "ar-EG" : "en-GB", {
-                  timeZone: "Africa/Cairo", hour: "2-digit", minute: "2-digit",
-                }).format(new Date(selected.expires_at))}</bdi> {isAr ? "القاهرة" : "Cairo"}</span>}
-              </p>
-            </Dialog.Content>
-          </Dialog.Portal>
-        )}
+            </Dialog.Portal>
+          );
+        })()}
       </Dialog.Root>
     </section>
   );

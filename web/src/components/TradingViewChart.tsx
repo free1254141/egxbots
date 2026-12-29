@@ -240,6 +240,7 @@ interface TradingViewChartProps {
   focusRequestId?: number;
   hideIndicators?: boolean;
   showApiMarkers?: boolean;
+  showRecommendationMarkers?: boolean;
   externalCandles?: Candle[];
   externalTimeframe?: "1d" | "1w" | "1m";
   onCandlesLoaded?: (candles: Candle[]) => void;
@@ -337,6 +338,7 @@ export default function TradingViewChart({
   focusRequestId,
   hideIndicators = false,
   showApiMarkers = true,
+  showRecommendationMarkers = true,
   externalCandles,
   externalTimeframe = "1d",
   onCandlesLoaded,
@@ -833,12 +835,12 @@ export default function TradingViewChart({
     if (authLoading) return;
     const controller = new AbortController();
     setRecommendationMarkers([]);
-    if (externalCandles !== undefined) return () => controller.abort();
+    if (!showRecommendationMarkers || externalCandles !== undefined) return () => controller.abort();
     getRecommendationChartMarkers(symbol, exchange || "EGX", controller.signal, user?.id ?? null)
-      .then(setRecommendationMarkers)
+      .then(markers => { if (!controller.signal.aborted) setRecommendationMarkers(markers); })
       .catch(() => { if (!controller.signal.aborted) setRecommendationMarkers([]); });
     return () => controller.abort();
-  }, [authLoading, symbol, exchange, user?.id, externalCandles !== undefined]);
+  }, [authLoading, symbol, exchange, user?.id, showRecommendationMarkers, externalCandles !== undefined]);
 
   useEffect(() => {
     let isMounted = true;
@@ -1884,6 +1886,7 @@ export default function TradingViewChart({
     lowerPaneIndicators,
     customMarkers,
     recommendationMarkers,
+    showApiMarkers,
     theme,
     compact,
   ]);
@@ -2708,7 +2711,7 @@ export default function TradingViewChart({
               </div>
             )}
 
-          {markersData.length > 0 && (
+          {showApiMarkers && markersData.length > 0 && (
             <div className="flex items-center gap-1 text-[10px] font-bold text-[#26a69a] uppercase tracking-wider font-mono shrink-0">
               <BarChart3 className="w-3.5 h-3.5 text-[#26a69a]" />
               <span>{markersData.length} Trades</span>
