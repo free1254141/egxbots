@@ -2489,7 +2489,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
             {/* ── Main View Switching ─────────────────────────────────────── */}
             {mainTab === "short_swings" ? (
-                <ShortSwingsTab key={user?.id || "anonymous"} viewerKey={user?.id || "anonymous"} viewerReady={!authLoading} isPro={isProView} onSelectStock={handleStockClick} initialView={tradeViewFromQuery(searchParams.get("view"))} />
+                <ShortSwingsTab key={`${user?.id ?? "anonymous"}:${market}`} viewerKey={user?.id || "anonymous"} viewerReady={!authLoading} isPro={isProView} onSelectStock={handleStockClick} initialView={tradeViewFromQuery(searchParams.get("view"))} />
             ) : mainTab === "fast_scanner" ? (
                 <FastScannerTab key={`${user?.id ?? "anonymous"}:${market}`} isAr={isAr} isPro={isProView} initialView={tradeViewFromQuery(searchParams.get("view"))} />
             ) : mainTab === "comparison" ? (
