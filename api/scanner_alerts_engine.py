@@ -640,6 +640,7 @@ def evaluate_scanner_candidates(
     blocked_symbols: Optional[Set[str]] = None,
     market_downtrend: bool = False,
     max_distance_from_open_pct: float = MAX_DISTANCE_FROM_OPEN_PCT,
+    audit: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Scanner classification, breadth-adaptive sniper gate, regime guard, and deduplication per exchange."""
     is_saudi = _is_saudi_exchange(exchange)
@@ -677,6 +678,17 @@ def evaluate_scanner_candidates(
     else:
         effective_limit = min(limit_per_category, 1) if (not is_market_healthy or market_downtrend) else limit_per_category
 
+    # Audit points to the same predicates as selection; no copy of filter policy.
+    audit_rows = audit.setdefault("rows", {}) if audit is not None and not is_saudi else None
+    if audit_rows is not None:
+        audit["market"] = {"is_market_healthy": is_market_healthy, "effective_limit": effective_limit, "valid_symbols": len(valid_rows), "ema_symbols": len(ema_rows)}
+    def record(sym, kind, checks):
+        if audit_rows is not None:
+            audit_rows.setdefault(sym, {})[kind] = {
+                "failed": [name for name, passed in checks if not passed],
+                "selection": "not_qualified" if not all(passed for _, passed in checks) else "qualified",
+            }
+
     for sym, row in latest_by_symbol.items():
         close = float(row.get("close") or 0.0)
         open_p = float(row.get("open") or close)
@@ -693,6 +705,8 @@ def evaluate_scanner_candidates(
         turnover = close * vol
 
         if close <= 0:
+            for kind in ("volume_surge", "breakout", "rsi_oversold"):
+                record(sym, kind, (("invalid_close", False),))
             continue
 
         if ch_pct > 0.1:
@@ -758,7 +772,11 @@ def evaluate_scanner_candidates(
             continue
 
         # Exclude penny stock traps (< 1.50) and red distribution candles (EGX)
-        if close < 1.5 or (open_p > 0 and close < open_p * 0.995):
+        common_checks = (("minimum_price", close >= 1.5),
+                         ("distribution_candle", not (open_p > 0 and close < open_p * 0.995)))
+        if not all(passed for _, passed in common_checks):
+            for kind in ("volume_surge", "breakout", "rsi_oversold"):
+                record(sym, kind, common_checks)
             continue
 
         candle_range = high_p - low_p
@@ -773,18 +791,19 @@ def evaluate_scanner_candidates(
         # 1. Volume Surge (disabled in confirmed market downtrend; requires uptrend & solid candle close)
         min_vol_rvol = 2.0 if is_market_healthy else 2.2
         min_vol_turnover = 400_000.0 if is_market_healthy else 500_000.0
-        if (
-            not market_downtrend
-            and r_vol >= min_vol_rvol
-            and vol >= 50_000
-            and turnover >= min_vol_turnover
-            and 1.5 <= ch_pct <= 7.5
-            and is_uptrend
-            and not_extended_vol
-            and dist_from_open_pct <= max_distance_from_open_pct
-            and (candle_range <= 0 or close_pos >= 0.55)
-            and 35.0 <= rsi <= 72.0
-        ):
+        volume_checks = (
+            ("momentum_regime", not market_downtrend),
+            ("relative_volume", r_vol >= min_vol_rvol),
+            ("absolute_volume", vol >= 50_000),
+            ("turnover", turnover >= min_vol_turnover),
+            ("change_range", 1.5 <= ch_pct <= 7.5),
+            ("ema_trend", is_uptrend), ("ema20_distance", not_extended_vol),
+            ("opening_distance", dist_from_open_pct <= max_distance_from_open_pct),
+            ("strong_close", candle_range <= 0 or close_pos >= 0.55),
+            ("rsi_range", 35.0 <= rsi <= 72.0),
+        )
+        record(sym, "volume_surge", volume_checks)
+        if all(passed for _, passed in volume_checks):
             volume_matches.append({
                 "symbol": sym,
                 "close": close,
@@ -796,20 +815,19 @@ def evaluate_scanner_candidates(
         # 2. Breakout (disabled in confirmed market downtrend; strict green strong-close above EMA20 & EMA50)
         min_bo_change = 2.2 if is_market_healthy else 2.5
         bb_ok = (bb_upper > 0 and close >= bb_upper * 0.998) if has_bb_upper else True
-        if (
-            not market_downtrend
-            and bb_ok
-            and r_vol >= 2.0
-            and vol >= 50_000
-            and turnover >= 500_000.0
-            and min_bo_change <= ch_pct <= 7.5
-            and is_uptrend
-            and not_extended_bo
-            and dist_from_open_pct <= max_distance_from_open_pct
-            and (open_p <= 0 or close > open_p)
-            and (candle_range <= 0 or close_pos >= 0.60)
-            and rsi <= 72.0
-        ):
+        breakout_checks = (
+            ("momentum_regime", not market_downtrend), ("bollinger", bb_ok),
+            ("relative_volume", r_vol >= 2.0), ("absolute_volume", vol >= 50_000),
+            ("turnover", turnover >= 500_000.0),
+            ("change_range", min_bo_change <= ch_pct <= 7.5),
+            ("ema_trend", is_uptrend), ("ema20_distance", not_extended_bo),
+            ("opening_distance", dist_from_open_pct <= max_distance_from_open_pct),
+            ("green_candle", open_p <= 0 or close > open_p),
+            ("strong_close", candle_range <= 0 or close_pos >= 0.60),
+            ("rsi_range", rsi <= 72.0),
+        )
+        record(sym, "breakout", breakout_checks)
+        if all(passed for _, passed in breakout_checks):
             breakout_matches.append({
                 "symbol": sym,
                 "close": close,
@@ -822,13 +840,15 @@ def evaluate_scanner_candidates(
         not_crashing = ema_20 <= 0 or close >= ema_20 * 0.85
         max_os_rsi = 26.0 if (not is_market_healthy or market_downtrend) else 28.0
         min_os_chg = 1.5 if market_downtrend else 1.0
-        if (
-            0.0 < rsi <= max_os_rsi
-            and ch_pct >= min_os_chg
-            and not_crashing
-            and vol >= 50_000
-            and turnover >= 250_000.0
-        ):
+        oversold_checks = (
+            ("rsi_range", 0.0 < rsi <= max_os_rsi),
+            ("minimum_reversal", ch_pct >= min_os_chg),
+            ("ema20_crash_guard", not_crashing),
+            ("absolute_volume", vol >= 50_000),
+            ("turnover", turnover >= 250_000.0),
+        )
+        record(sym, "rsi_oversold", oversold_checks)
+        if all(passed for _, passed in oversold_checks):
             oversold_matches.append({
                 "symbol": sym,
                 "close": close,
@@ -843,28 +863,40 @@ def evaluate_scanner_candidates(
 
     seen_fresh_symbols: Set[str] = set()
 
-    def _pick(cands: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _pick(cands: List[Dict[str, Any]], kind: str) -> List[Dict[str, Any]]:
         picked: List[Dict[str, Any]] = []
-        for s in cands:
+        def selection(sym, reason):
+            if audit_rows is not None:
+                audit_rows[sym][kind]["selection"] = reason
+        for idx, s in enumerate(cands):
             sym = s["symbol"]
-            if sym in seen_fresh_symbols or _norm_scanner_symbol(sym) in blocked_set:
+            if sym in seen_fresh_symbols:
+                selection(sym, "preceding_strategy")
+                continue
+            if _norm_scanner_symbol(sym) in blocked_set:
+                selection(sym, "blocked_symbol")
                 continue
             if not force and (
                 f"{sym}:volume_surge" in sent
                 or f"{sym}:breakout" in sent
                 or f"{sym}:rsi_oversold" in sent
             ):
+                selection(sym, "already_sent")
                 continue
             picked.append(s)
             seen_fresh_symbols.add(sym)
+            selection(sym, "selected_pre_lifecycle")
             if len(picked) >= effective_limit:
+                if audit_rows is not None:
+                    for remaining in cands[idx+1:]:
+                        selection(remaining["symbol"], "category_limit")
                 break
         return picked
 
     return {
-        "final_vol": _pick(volume_matches),
-        "final_bo": _pick(breakout_matches),
-        "final_os": _pick(oversold_matches),
+        "final_vol": _pick(volume_matches, "volume_surge"),
+        "final_bo": _pick(breakout_matches, "breakout"),
+        "final_os": _pick(oversold_matches, "rsi_oversold"),
         "positive_stocks": positive_stocks,
         "negative_stocks": negative_stocks,
         "neutral_stocks": neutral_stocks,
@@ -1890,6 +1922,123 @@ def run_scanner_alerts_simulation(
         },
     }
 
+# Optional observability, *not* a signal/fill archive. Default disabled.
+_EGX_SHADOW_MAX_BYTES = 16 * 1024 * 1024
+_EGX_SHADOW_MAX_RECORD = 1024 * 1024
+_EGX_SHADOW_MAX_SYMBOLS = 1000
+
+
+def _build_egx_shadow_audit(*, decision_at, validation_at, live_meta, live_snapshot, latest_by_symbol,
+                            eval_universe, baseline, baseline_current, benchmark_gate,
+                            allow_new_entries, entry_overlay_required, blocked_symbols,
+                            candidate_audit):
+    """Capture only already-consumed market evidence and actual filter decisions.
+
+    The upper bound on availability is the fetch completion, not an imputed
+    quote time. Baseline and regime retrieval are known by decision, but their
+    original historical publication timestamps are unavailable here. The record
+    cannot be mistaken for independent execution tape or verified market fills.
+    """
+    decision = decision_at.astimezone(timezone.utc)
+    fetched = _parse_observation_time(live_meta.get("fetched_at"))
+    symbols = sorted(set(live_snapshot) | set(latest_by_symbol))
+    if len(symbols) > _EGX_SHADOW_MAX_SYMBOLS:
+        raise ValueError("shadow symbol limit exceeded")
+    rows = []
+    fields = ("open", "high", "low", "close", "volume", "change_pct", "r_vol",
+              "raw_r_vol", "rsi_14", "ema_10", "ema_20", "ema_50", "bb_upper", "vol_sma20")
+    for sym in symbols:
+        quote = live_snapshot.get(sym) or {}
+        row = eval_universe.get(sym)
+        valid_at = _valid_egx_observation(quote, validation_at) if quote else None
+        reported = _parse_observation_time(quote.get("price_as_of"))
+        exclusion = None
+        if not quote:
+            exclusion = "no_provider_row"
+        elif valid_at is None:
+            exclusion = _egx_observation_rejection(quote, validation_at)
+        elif not latest_by_symbol.get(sym, {}).get("has_prior_indicators"):
+            exclusion = "no_verified_prior_indicators"
+        elif row is None:
+            exclusion = "not_in_verified_evaluation_universe"
+        # Keep both event time and true upper bound on receipt, or null if
+        # not available. Do not infer a historical provider event from clock.
+        known = fetched if fetched and valid_at and valid_at <= fetched <= decision else None
+        delay = _safe_finite_float(quote.get("data_delay_seconds"))
+        timestamp_usable = bool(known and delay == TV_DATA_DELAY_SECONDS
+                                and (known-valid_at).total_seconds() >= TV_DATA_DELAY_SECONDS)
+        item = {
+            "symbol": sym, "evaluated": row is not None, "exclusion": exclusion,
+            "event_at": valid_at.isoformat() if valid_at else None,
+            "reported_event_at": reported.isoformat() if reported else None,
+            "provider": quote.get("observation_provider") if quote.get("observation_provider") == TV_PROVIDER else None,
+            "known_at_upper_bound": known.isoformat() if known else None,
+            "delay_seconds": delay, "timestamp_replay_usable": timestamp_usable,
+            "quote_values": {k: _safe_finite_float(quote.get(k)) for k in
+                             ("open", "high", "low", "close", "volume", "change_pct")} if valid_at else None,
+            "evaluated_values": {k: _safe_finite_float(row.get(k)) for k in fields} if row is not None else None,
+            "feature_match_mode": quote.get("feature_match_mode") if quote.get("feature_match_mode") in ("bracket","exact") else None,
+            "filters": candidate_audit.get("rows", {}).get(sym) if row is not None else None,
+        }
+        rows.append(item)
+    return {
+        "schema": "egx_scanner_shadow_observation_v1", "basis": "market_observation_not_execution",
+        "decision_at": decision.isoformat(), "production_validation_at": validation_at.astimezone(timezone.utc).isoformat(),
+        "snapshot_fetch_complete_at": fetched.isoformat() if fetched and fetched <= decision else None,
+        "baseline_session": baseline.get("session"), "baseline_current": bool(baseline_current),
+        "baseline_count": len(baseline.get("indicators") or []), "expected_symbols": baseline.get("expected_symbols"),
+        "baseline_known_by": decision.isoformat() if baseline_current else None,
+        "regime": benchmark_gate.get("regime"), "benchmark_available": bool(benchmark_gate.get("available")),
+        "benchmark_date": benchmark_gate.get("date"), "market_downtrend": bool(benchmark_gate.get("downtrend")),
+        "regime_known_by": decision.isoformat() if benchmark_gate.get("available") else None,
+        "allow_new_entries": bool(allow_new_entries), "entry_overlay_required": entry_overlay_required,
+        "eligible_count": len(eval_universe), "captured_symbols": len(rows),
+        "timestamp_usable_count": sum(r["timestamp_replay_usable"] for r in rows),
+        "blocked_symbols": sorted(blocked_symbols), "blocked_known_by": decision.isoformat(),
+        "market_filter_context": candidate_audit.get("market"), "rows": rows,
+        "lifecycle_or_delivery_verified": False,
+        "independent_execution_tape": False,
+    }
+
+
+def _write_egx_shadow_audit(directory, record):
+    """Opt-in local ring: at most two 16MiB files, no DB or provider calls.
+
+    Directory must already be explicitly set by the operator; no default path,
+    no automatic directory creation, no public state changes. Existing scanner
+    CAS lease serializes writers. A missing/full/unwritable plant is audit-only.
+    """
+    from pathlib import Path
+    root = Path(directory)
+    if not root.is_absolute() or not root.is_dir():
+        raise ValueError("shadow directory must be existing absolute path")
+    line = (json.dumps(record, ensure_ascii=False, allow_nan=False,
+                       separators=(",", ":")) + "\n").encode("utf-8")
+    if len(line) > _EGX_SHADOW_MAX_RECORD or len(line) > _EGX_SHADOW_MAX_BYTES:
+        raise ValueError("shadow record too large")
+    active = root / "egx-scanner-shadow.jsonl"
+    old = root / "egx-scanner-shadow.previous.jsonl"
+    for path in (active, old):
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError("invalid audit output")
+    if active.exists() and active.stat().st_size + len(line) > _EGX_SHADOW_MAX_BYTES:
+        # A pre-existing oversize file is not retained and cannot grow the ring.
+        if active.stat().st_size > _EGX_SHADOW_MAX_BYTES:
+            raise ValueError("oversized pre-existing audit file")
+        os.replace(active, old)
+    if old.exists() and old.stat().st_size > _EGX_SHADOW_MAX_BYTES:
+        raise ValueError("oversized previous audit file")
+    fd = os.open(active, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "ab") as fp:
+            fd = None
+            fp.write(line)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+
 def _egx_market_benchmark_gate(session: str) -> Dict[str, Any]:
     """Distinguish genuine bearish context from unavailable benchmark evidence."""
     from api.egx_index_identity import normalize_egx_market_status
@@ -1919,7 +2068,10 @@ def _egx_market_benchmark_gate(session: str) -> Dict[str, Any]:
 
 def _allows_egx_scanner_entries(baseline_current, live_overlay_applied, cairo, benchmark_gate):
     return bool(baseline_current and live_overlay_applied and cairo["is_trading_hours"]
-                and cairo["time_str"] < "14:25" and benchmark_gate.get("available"))
+                and cairo["time_str"] < "14:25" and benchmark_gate.get("available")
+                # market_strategy defines panic separately (one-day or broad five-day selloff).
+                # Ordinary verified bear/stressed retains the existing stricter RSI path.
+                and benchmark_gate.get("regime") != "panic")
 
 
 # Separate bounded snapshot: daily indicators intentionally contain only the
@@ -3177,6 +3329,8 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         if x.get("entry_date") == cairo["date_str"]
     )
     allow_new_entries = _allows_egx_scanner_entries(baseline_current, live_overlay_applied, cairo, benchmark_gate)
+    shadow_dir = os.getenv("EGX_SCANNER_SHADOW_AUDIT_DIR")
+    candidate_audit = {} if shadow_dir else None
     eval_res = evaluate_scanner_candidates(
         eval_universe,
         sent_keys=sent_keys,
@@ -3185,7 +3339,21 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         exchange="EGX",
         blocked_symbols=blocked_fresh,
         market_downtrend=egx_downtrend,
+        **({"audit": candidate_audit} if candidate_audit is not None else {}),
     )
+    if candidate_audit is not None:
+        try:
+            _write_egx_shadow_audit(shadow_dir, _build_egx_shadow_audit(
+                decision_at=datetime.now(timezone.utc), validation_at=wall_now,
+                live_meta=live_meta, live_snapshot=live_snapshot,
+                latest_by_symbol=latest_by_symbol, eval_universe=eval_universe,
+                baseline=baseline, baseline_current=baseline_current, benchmark_gate=benchmark_gate,
+                allow_new_entries=allow_new_entries, entry_overlay_required=min_live_required,
+                blocked_symbols=blocked_fresh, candidate_audit=candidate_audit,
+            ))
+        except Exception as exc:
+            # Optional, bounded, local study only. Never block live state or alerts.
+            logger.warning("[SCANNER_PY] optional shadow audit unavailable: %s", type(exc).__name__)
     final_vol = eval_res["final_vol"] if allow_new_entries else []
     final_bo = eval_res["final_bo"] if allow_new_entries else []
     final_os = eval_res["final_os"] if allow_new_entries else []

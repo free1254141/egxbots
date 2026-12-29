@@ -3047,6 +3047,8 @@ async def generate_daily_recommendations(
     from typing import Optional
     from zoneinfo import ZoneInfo
 
+    from api import medium_shadow_audit as medium_shadow
+    shadow_tape = medium_shadow.make_tape(preview=preview_only)
     audit = {"date": dt.datetime.now(ZoneInfo("Africa/Cairo")).date().isoformat(), "candidates": [], "council_rejected": []}
     def no_buy(code, reason):
         audit.update(reason_code=code, reason=reason, technical_block=is_technical_no_buy(code))
@@ -3054,6 +3056,7 @@ async def generate_daily_recommendations(
             run_context["no_buy_reason"] = reason
             run_context["no_buy_reason_code"] = code
         if not preview_only:
+            medium_shadow.save(shadow_tape, audit, session, verified_quotes)
             _persist_recommendation_decision_audit(audit)
         print(f"[RECOMMENDATION_DECISION] {json.dumps(audit, ensure_ascii=False)}")
         return 0 if not preview_only else {"preview": True, "reason_code": code, "reason": reason, "candidates": []}
@@ -3211,27 +3214,42 @@ async def generate_daily_recommendations(
     scan_buy_threshold = round(calibrated_opt_th, 4) if is_stationary_calibrated else 0.60
 
     print(f"[RECOMMENDATIONS] Running ML fast scan for EGX stocks using model: {resolved_model} (council: {council_model}, validator: {validator_model}, stressed={is_market_stressed}, threshold={scan_buy_threshold})...")
-    scan_resp = fast_scan(
-        country="Egypt",
-        limit=500,
-        required_session=session,
-        min_precision=scan_min_precision,
-        model_name=resolved_model,
-        buy_threshold=scan_buy_threshold,
-        council_model=council_model,
-        validator_model=validator_model,
-        bulk_cache_ttl_seconds=bulk_cache_ttl_seconds,
-        allow_blocked_gate=bool(preview_only),
-    )
+    try:
+        with medium_shadow.capture_scan(shadow_tape):
+            scan_resp = fast_scan(
+                country="Egypt",
+                limit=500,
+                required_session=session,
+                min_precision=scan_min_precision,
+                model_name=resolved_model,
+                buy_threshold=scan_buy_threshold,
+                council_model=council_model,
+                validator_model=validator_model,
+                bulk_cache_ttl_seconds=bulk_cache_ttl_seconds,
+                allow_blocked_gate=bool(preview_only),
+            )
+    except Exception:
+        if shadow_tape is not None:
+            shadow_tape["scan_exception"] = True
+            medium_shadow.save(shadow_tape, {**audit,"reason_code":"scan_exception"},session,verified_quotes)
+        raise
     
     results = scan_resp.get("results", [])
     raw_candidate_count = len(results)
     audit["scan_health"] = scan_resp.get("scan_health") or {}
+    if shadow_tape is not None:
+        shadow_tape["observed_daily_source_sha256"] = medium_shadow.artifact_disk_fingerprint(__file__)
     if not audit["scan_health"].get("complete"):
         inventory_problem = audit["scan_health"].get("reason")
         if inventory_problem in {"publication_inventory_stale", "publication_inventory_invalid"}:
             return no_buy(inventory_problem, "تعذر تأكيد حداثة قائمة الأسهم المعتمدة من مزود البيانات؛ لم تصدر توصية بسبب نقص دليل الإدراج وليس إشارة رفض من النموذج.")
         return no_buy("model_scan_unavailable", "لم يكتمل فحص بيانات السوق والنماذج؛ لا يمكن اعتبار غياب النتائج قرار رفض حقيقي.")
+    # A successful scan cannot authorize publication using a missing or invalid
+    # primary confidence. Do not coerce malformed evidence to a zero-ranked BUY.
+    for item in results:
+        precision = item.get("precision")
+        if not medium_shadow.valid_primary_score(precision):
+            return no_buy("model_scan_unavailable", "تعذر تأكيد درجة النموذج لأحد المرشحين؛ لم يصدر قرار شراء.")
     from api.recommendation_freshness import eligible_candidates
     try:
         results, audit['data_rejected'] = eligible_candidates(supabase, results, session, verified_quotes=verified_quotes)
@@ -3250,6 +3268,9 @@ async def generate_daily_recommendations(
         if audit["scan_health"].get("liquidity_only"):
             return no_buy("liquidity_filter", "لم يستوف أي سهم شروط السيولة اللازمة لتقييم الدخول.")
         print("[RECOMMENDATIONS] ML scan returned no BUY recommendations.")
+        invalid_quality_count = int(audit["scan_health"].get("invalid_quality_data_count") or 0)
+        if invalid_quality_count:
+            return no_buy("no_ml_signals", f"لم تُرصد إشارة مستوفية في الأسهم ذات البيانات المؤكدة؛ استُبعد {invalid_quality_count} سهمًا بسبب نقص بيانات الجودة، وليس رفضًا من النموذج.")
         return no_buy("no_ml_signals", "لم يرصد المسح المكتمل إشارات شراء تستوفي حد الجودة المطلوب اليوم.")
         
     print(f"[RECOMMENDATIONS] ML scan found {len(results)} BUY signals.")
@@ -3351,11 +3372,14 @@ async def generate_daily_recommendations(
             if not sector_name or not sector_state:
                 print(f"[RECOMMENDATIONS] Filtered out {symbol}: sector context is unavailable.")
                 audit["sector_rejected"] += 1
+                medium_shadow.stage(shadow_tape,"sector",symbol,{"result":"context_missing"})
                 continue
             if sector_state.get("block_new_buys"):
                 print(f"[RECOMMENDATIONS] Filtered out {symbol}: sector distribution in {sector_name}.")
                 audit["sector_rejected"] += 1
+                medium_shadow.stage(shadow_tape,"sector",symbol,{"result":"blocked","context":sector_state})
                 continue
+            medium_shadow.stage(shadow_tape,"sector",symbol,{"result":"passed","context":sector_state})
             change = float(sector_state.get("sector_change_pct") or 0.0)
             declining_pct = float(sector_state.get("declining_pct") or 50.0)
             item["sector_name"] = sector_name or None
@@ -3426,6 +3450,7 @@ async def generate_daily_recommendations(
         checked = []
         for item, candidate_symbol in zip(results, candidate_symbols):
             reason = candidate_close_health(item, latest_quotes.get(candidate_symbol), session, verified_quotes)
+            medium_shadow.stage(shadow_tape,"final_quote",candidate_symbol,{"result":reason})
             if reason == "verified":
                 checked.append(item)
             else:
@@ -3536,6 +3561,7 @@ async def generate_daily_recommendations(
                 "p_cooldown_days": 7,
             }).execute()
             published = publication.data or {}
+            medium_shadow.stage(shadow_tape,"publication_rpc",symbol, {"status":published.get("status"),"reason":published.get("reason")})
             if published.get("status") == "inserted":
                 inserted_count += 1
             else:
@@ -3544,6 +3570,7 @@ async def generate_daily_recommendations(
                 if reason in {"daily_capacity", "rolling_capacity", "open_capacity"}:
                     break
         except Exception as ins_err:
+            medium_shadow.stage(shadow_tape,"publication_rpc",symbol,{"status":"error","reason":type(ins_err).__name__})
             # Missing RPC/network failure must never fall back to unbounded inserts.
             print(f"[RECOMMENDATIONS] Publication unavailable: {ins_err}")
             break
@@ -3572,6 +3599,10 @@ async def generate_daily_recommendations(
         f"[RECOMMENDATIONS] Batch result: {len(persisted_recommendations)} new rows ready for publication."
     )
     audit.update(published=len(persisted_recommendations), reason_code="published" if persisted_recommendations else "publication_not_accepted")
+    if shadow_tape is not None:
+        for confirmed in persisted_recommendations:
+            medium_shadow.stage(shadow_tape,"publication_confirmed",confirmed.get("symbol"),{"status":"persisted"})
+    medium_shadow.save(shadow_tape,audit,session,verified_quotes)
     _persist_recommendation_decision_audit(audit)
 
     # A manual publication does not pass through the daily job's cache step.
@@ -3894,6 +3925,12 @@ def update_market_heatmap():
             })
 
         if records_to_upsert:
+            # Preserve the old data and gate semantics. One bounded PostgREST
+            # insert avoids exposing a partly inserted cohort to readers.
+            if len(records_to_upsert) > 500:
+                return False, "Heatmap snapshot exceeds atomic 500-row bound"
+            supabase.table("market_heatmap").insert(records_to_upsert).execute()
+            # Prune only after the complete append succeeds.
             # Keep enough daily snapshots for the liquidity timeline and historical drill-down.
             try:
                 retention_cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=120)).isoformat()
@@ -3901,11 +3938,6 @@ def update_market_heatmap():
             except Exception as del_err:
                 print(f"[HEATMAP] Failed to prune old heatmap records: {del_err}")
 
-            # Batch insert
-            for i in range(0, len(records_to_upsert), 100):
-                chunk = records_to_upsert[i:i+100]
-                supabase.table("market_heatmap").insert(chunk).execute()
-            
             print(f"[HEATMAP] Successfully saved {len(records_to_upsert)} records to market_heatmap.")
             return True, f"Saved {len(records_to_upsert)} symbols"
         else:

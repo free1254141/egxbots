@@ -102,6 +102,7 @@ FILES_TO_SYNC = [
     "api/recommendation_events.py",
     "api/recommendation_freshness.py",
     "api/recommendation_policy.py",
+    "api/medium_shadow_audit.py",
     "api/rss_budget.py",
     "api/short_swing_published.py",
     "api/signal_performance.py",

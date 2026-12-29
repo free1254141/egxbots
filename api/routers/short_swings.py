@@ -130,6 +130,19 @@ def get_short_swings(
     cutoff_date = (dt.datetime.now(ZoneInfo("Africa/Cairo")).date() - dt.timedelta(days=15)).isoformat()
     metadata = {k: data.get(k) for k in ("display_freshness", "expected_session", "performance_basis",
                 "historical_simulation_kpis", "published_signal_kpis", "legacy_mixed_kpis")}
+    if mkt_norm != "tasi":
+        # Old saved snapshots remain readable but cannot be mislabeled as the
+        # corrected historical policy before the normal shared calculation.
+        metadata.update({
+            "historical_simulation_policy": data.get("historical_simulation_policy") or "legacy_or_unknown",
+            "historical_simulation_basis": data.get("historical_simulation_basis") or
+                                           "legacy_daily_bar_simulation_not_verified_fills",
+            "published_performance_basis": data.get("published_performance_basis") or
+                                           "published_signal_reference_outcomes_not_customer_fills",
+            "historical_simulation_unpriced_exit_count": data.get("historical_simulation_unpriced_exit_count"),
+        })
+        # Quarantined records themselves are not normal trade records and are
+        # never relayed through this public endpoint; only the count is safe.
     health = data.get("data_health")
     if isinstance(health, dict):
         metadata["data_health"] = {k: health.get(k) for k in ("policy","status","reason","tail_end",

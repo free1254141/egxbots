@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from api.symbols_local import load_symbols_for_country
 from api import stock_ai
+from api import medium_shadow_audit as medium_shadow
 from api.acceleration_score import (
     calculate_acceleration_score,
     calculate_dynamic_risk,
@@ -461,7 +462,7 @@ def _diagnostic_number(value: Any) -> Optional[float]:
     """Return a JSON-safe float for audit logging, or None if not finite."""
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if np.isfinite(number) else None
 
@@ -492,6 +493,18 @@ def _stock_quality_failures(
     quality gate has always applied, so a non-empty list rejects exactly
     the candidates the previous compound ``or`` expression rejected.
     """
+    raw_inputs = {
+        "ema50_ratio":ema50_ratio,"sma50_ratio":sma50_ratio,"rsi":rsi_val,
+        "adx_14":adx_val_gate,"position_52w":pos_52w,"cmf_20":cmf_val,
+        "mm_distribution":mm_dist,"r_vol":rvol_val,"relative_strength":rel_str,
+    }
+    invalid = [
+        {"condition":key,"value":None,"threshold":None,"reason":"missing_or_nonfinite"}
+        for key,value in raw_inputs.items()
+        if _diagnostic_number(value) is None or isinstance(value,(bool,np.bool_))
+    ]
+    if invalid:
+        return invalid
     checks = (
         ("ema50_ratio", ema50_ratio, 0.0, ema50_ratio <= 0.0),
         ("sma50_ratio", sma50_ratio, 0.0, sma50_ratio <= 0.0),
@@ -625,6 +638,22 @@ def _process_symbol(
         if market_df is not None:
             feat = add_market_context(feat, market_df)
         
+        # prepare_for_ai fills numeric NaNs with zero; validate critical observed
+        # EGX publication inputs *before* that imputation can erase missingness.
+        medium_shadow.features(diagnostic, feat, section="observed_features")
+        missing_critical = []
+        if diagnostic is not None and str(ex).upper() == "EGX" and buy_threshold > 0.0 and not return_raw_prob and not feat.empty:
+            observed = feat.iloc[-1]
+            keys = ("RSI","ADX_14","feat_52w_position","CMF_20","MM_Distribution","R_VOL","feat_rel_strength")
+            missing_critical = [key for key in keys
+                if _diagnostic_number(observed.get(key)) is None
+                or isinstance(observed.get(key),(bool,np.bool_))]
+            for ratio,raw_ma in (("EMA_50_Ratio","EMA_50"),("SMA_50_Ratio","SMA_50")):
+                value = observed.get(ratio) if ratio in feat.columns else observed.get(raw_ma)
+                number = _diagnostic_number(value)
+                if (number is None or isinstance(value,(bool,np.bool_))
+                        or (ratio not in feat.columns and number <= 0.0)):
+                    missing_critical.append(ratio)
         # 4. Labeling & Candidate Prep
         candidate = prepare_for_ai(feat, target_pct=target_pct, stop_loss_pct=stop_loss_pct, look_forward_days=look_forward_days, drop_labels=False)
         
@@ -645,6 +674,7 @@ def _process_symbol(
         if ratio_cols:
             candidate = candidate.assign(**ratio_cols)
 
+        medium_shadow.features(diagnostic, candidate)
         # Liquidity guard for Egypt: Reject illiquid stocks with low trading volume
         if str(ex).upper() == "EGX" and buy_threshold > 0.0 and not return_raw_prob:
             recent_close = candidate["Close"]
@@ -653,11 +683,24 @@ def _process_symbol(
             curr_turnover = float(recent_turnover.iloc[-1]) if len(recent_turnover) > 0 else 0.0
             avg_turnover_20 = float(recent_turnover.tail(20).mean()) if len(recent_turnover) >= 20 else float(recent_turnover.mean())
             active_sessions = int((recent_vol.tail(20) > 0).sum()) if len(recent_vol) >= 20 else int((recent_vol > 0).sum())
+            if diagnostic is not None and medium_shadow.SECTION in diagnostic:
+                medium_shadow.sample(diagnostic, "entry_liquidity", {
+                    "turnover": curr_turnover, "average_turnover_20": avg_turnover_20,
+                    "active_sessions_20": active_sessions,
+                })
             if curr_turnover < 250_000 or avg_turnover_20 < 500_000 or active_sessions < 10:
                 if diagnostic is not None:
                     diagnostic.update(status="filtered", rejection="liquidity")
                 return None
         
+        # Liquidity/inactive/history vetoes already made a decision where possible.
+        # Only now demand complete critical evidence for rows that need model evaluation.
+        if missing_critical:
+            diagnostic.update(status="invalid_quality_data",rejection="quality_data_invalid",
+                                  reason="missing_or_nonfinite_quality_features",
+                              rejection_detail={"missing_features":missing_critical})
+            return None
+
         # We only care about the last row for the real-time scan.
         # A preparation/feature cache dropping the closing row must not be
         # treated as a valid same-session HOLD (eligibility checks only BUYs).
@@ -667,6 +710,21 @@ def _process_symbol(
                 diagnostic.update(status="model_error", reason="stale_model_features")
                 return None
         candidate = candidate.iloc[[-1]].copy()
+
+        if diagnostic is not None and str(ex).upper() == "EGX" and buy_threshold > 0.0 and not return_raw_prob:
+            quality_keys = ("EMA_50_Ratio","SMA_50_Ratio","RSI","ADX_14",
+                            "feat_52w_position","CMF_20","MM_Distribution","R_VOL","feat_rel_strength")
+            row_for_quality = candidate.iloc[-1]
+            missing_quality = [
+                key for key in quality_keys
+                if _diagnostic_number(row_for_quality.get(key)) is None
+                or isinstance(row_for_quality.get(key),(bool,np.bool_))
+            ]
+            if missing_quality:
+                diagnostic.update(status="invalid_quality_data",rejection="quality_data_invalid",
+                                  reason="missing_or_nonfinite_quality_features",
+                                  rejection_detail={"missing_features":missing_quality})
+                return None
 
         _ensure_feature_columns(candidate, predictors)
         # Preserve raw categories/PCA inputs before the base member alignment;
@@ -750,6 +808,9 @@ def _process_symbol(
                         or not np.isfinite(approval) or not 0.0 <= approval <= 1.0):
                     raise ValueError("Configured validator score or threshold invalid")
         
+        if diagnostic is not None and medium_shadow.SECTION in diagnostic:
+            medium_shadow.sample(diagnostic, "validator", {"score":validator_score,
+                "threshold":getattr(validator,"approval_threshold",None)})
         # Phase 2: Council Filtering
         council_score = 0.0
         consensus_ratio = ""
@@ -787,6 +848,8 @@ def _process_symbol(
             total_voters = len(detailed_votes)
             consensus_ratio = f"{passing_votes}/{total_voters}"
 
+        if diagnostic is not None and medium_shadow.SECTION in diagnostic:
+            medium_shadow.sample(diagnostic, "council", {"score":council_score if council else None, "votes":detailed_votes})
         # Fast path for raw probability export (e.g. update_ml_scores):
         # skip heavy news DB calls, dynamic risk/explanation scoring, and per-stock stdout logs.
         if return_raw_prob:
@@ -850,6 +913,9 @@ def _process_symbol(
                     pass
             
             distribution_gate = get_distribution_gate(candidate.iloc[-1])
+            if diagnostic is not None and medium_shadow.SECTION in diagnostic:
+                medium_shadow.sample(diagnostic, "distribution", {k:distribution_gate.get(k) for k in
+                    ("blocked","reason","mm_distribution","cmf_20","cmf_threshold")})
             if distribution_gate["blocked"] and buy_threshold > 0.0:
                 if diagnostic is not None:
                     gate_reason = distribution_gate.get("reason") or "blocked"
@@ -875,6 +941,9 @@ def _process_symbol(
                 return None
 
             news_sentiment = stock_ai._get_latest_news_sentiment(sym)
+            if diagnostic is not None and medium_shadow.SECTION in diagnostic:
+                medium_shadow.sample(diagnostic, "news", {k:news_sentiment.get(k) for k in
+                    ("negative_flag","sentiment_score","news_count","date","updated_at")})
             if news_sentiment.get("negative_flag") == 1 and buy_threshold > 0.0:
                 if diagnostic is not None:
                     diagnostic.update(
@@ -893,7 +962,7 @@ def _process_symbol(
                 last_r = candidate.iloc[-1]
                 ema50_ratio = float(last_r.get("EMA_50_Ratio") or 0.0)
                 sma50_ratio = float(last_r.get("SMA_50_Ratio") or 0.0)
-                rsi_val = float(last_r.get("RSI") or 50.0)
+                rsi_val = float(last_r["RSI"]) if diagnostic is not None else float(last_r.get("RSI") or 50.0)
                 adx_val_gate = float(last_r.get("ADX_14") or 0.0)
                 cmf_val = float(last_r.get("CMF_20") or 0.0)
                 mm_dist = float(last_r.get("MM_Distribution") or 0.0)
@@ -911,6 +980,8 @@ def _process_symbol(
                     rvol_val=rvol_val,
                     rel_str=rel_str,
                 )
+                if diagnostic is not None and medium_shadow.SECTION in diagnostic:
+                    medium_shadow.sample(diagnostic, "quality_gate_failures", quality_failures)
                 if quality_failures:
                     if diagnostic is not None:
                         diagnostic.update(
@@ -960,6 +1031,9 @@ def _process_symbol(
             ai_score = _calculate_ai_score(float(precision), buy_threshold)
             
             price_dec = 3 if last_close < 2.0 else 2
+            if diagnostic is not None and medium_shadow.SECTION in diagnostic:
+                medium_shadow.sample(diagnostic, "risk", {"entry":last_close,
+                    "target":round(tp, price_dec), "stop":round(sl, price_dec)})
             if diagnostic is not None:
                 diagnostic.update(
                     rejection="none", reason_code="none", rejection_detail=None
@@ -1140,6 +1214,9 @@ def fast_scan(
 ):
     start = time.time()
     strict_scan = bool(required_session and country == "Egypt" and not return_raw_prob)
+    shadow_tape = medium_shadow.active_tape() if strict_scan else None
+    if shadow_tape is not None:
+        shadow_tape["scan_attempted"] = True
     if strict_scan:
         # This path is for the complete, close-date daily publication universe.
         # Keep all prices/model context causal even when replaying a past date.
@@ -1443,6 +1520,8 @@ def fast_scan(
                 diagnostics[sym] = {"status": "invalid_history", "reason": "invalid_closing_candle"}
                 continue
             diagnostics[sym] = {"status": "pending"}
+            if shadow_tape is not None:
+                diagnostics[sym][medium_shadow.SECTION] = {}
 
         symbols_to_process.append((sym, ex, name, df))
 
@@ -1513,20 +1592,28 @@ def fast_scan(
         # Missing listing history is unknown, not a proven inactive listing.
         expected_active = scanned + recently_active_missing + unknown_missing + counts.get("invalid_history", 0)
         coverage = scanned / expected_active if expected_active else 0.0
+        # A stock-local critical-feature defect is not an inference error.
+        # It consumes decision coverage, but must not veto other verified BUYs
+        # when the existing market coverage requirement remains satisfied.
+        invalid_quality = counts.get("invalid_quality_data", 0)
+        decision_coverage = ((scanned - invalid_quality) / expected_active if expected_active else 0.0)
         min_cov = bounded_setting("PRICE_SYNC_MIN_COVERAGE", 0.8, 0.05, 1.0)
         rejects = dict(Counter(row.get("rejection", "unknown") for row in diagnostics.values()
-                               if row["status"] in {"filtered", "evaluated"}))
+                               if row["status"] in {"filtered", "evaluated","invalid_quality_data"}))
         # A fully evaluated liquidity-only day is a real hold, unlike missing
         # model output or missing/unusable features.
         liquidity_only = bool(scanned and rejects.get("liquidity", 0) == scanned)
         complete = bool(scanned and (pred_count or liquidity_only) and not errors
-                        and coverage >= min_cov)
+                        and coverage >= min_cov and decision_coverage >= min_cov)
         health = {
             "complete": complete,
             "reason": "model_or_history_error" if errors else (
                 "price_coverage_incomplete" if coverage < min_cov else (
-                    "no_model_evaluation" if not (pred_count or liquidity_only) else None)),
+                    "decision_feature_coverage_incomplete" if decision_coverage < min_cov else (
+                    "no_model_evaluation" if not (pred_count or liquidity_only) else None))),
             "current_active_coverage": round(coverage, 4),
+            "decision_input_coverage": round(decision_coverage,4),
+            "invalid_quality_data_count":invalid_quality,
             "recently_active_missing": recently_active_missing,
             "unknown_missing_history": unknown_missing,
             "expected_active": expected_active,
@@ -1538,9 +1625,34 @@ def fast_scan(
             "model_evaluated": pred_count, "filtered_before_model": filtered_count,
             "status_counts": counts,
             "top_model_scores": _top_model_scores(diagnostics),
-            "error_sample": [{"symbol": sym, **row} for sym, row in diagnostics.items()
+            "invalid_quality_data_sample": [
+                {"symbol":sym,"reason":row.get("reason"),"rejection_detail":row.get("rejection_detail")}
+                for sym,row in diagnostics.items() if row["status"] == "invalid_quality_data"
+            ][:20],
+            "error_sample": [{"symbol": sym, **{k:v for k,v in row.items() if k != medium_shadow.SECTION}} for sym, row in diagnostics.items()
                              if row["status"] in {"model_error", "invalid_history", "pending"}][:20],
         }
+        if shadow_tape is not None:
+            # Hashes are observations of disk files, not proof of a cached artifact.
+            try:
+                identity = {}
+                models_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "models"))
+                for name in (model_name, council_model, validator_model):
+                    if name:
+                        try:
+                            identity[name] = medium_shadow.artifact_disk_fingerprint(safe_model_path(name, models_dir))
+                        except Exception:
+                            identity[name] = None
+                medium_shadow.collect_scan(shadow_tape, diagnostics, health, {
+                    "session":required_session, "effective_buy_threshold":buy_threshold,
+                    "min_precision":min_precision, "model_name":model_name,
+                    "council_model":council_model,"validator_model":validator_model,
+                    "observed_disk_artifact_sha256":identity,
+                    "observed_scan_source_sha256":medium_shadow.artifact_disk_fingerprint(__file__),
+                    "market_gate":market_gate.get("market_context"),
+                })
+            except Exception:
+                shadow_tape["capture_error"] = True
     return {
         "results": results,
         "scanned_count": scanned,

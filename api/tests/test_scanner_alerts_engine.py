@@ -712,184 +712,247 @@ def test_live_overlay_intraday_volume_pacing_early_and_late_session():
     assert merged_1425["LIQ1"]["r_vol_mode"] == "eod"
 
 
-def test_execute_scanner_uses_live_overlay_to_unblock_morning_and_filter_stale_unmatched(monkeypatch):
+def _install_verified_egx_snapshot_fixture(monkeypatch, *, ticker, quote, matched_count=50):
+    """Build real cache + quote evidence at today's production coverage boundary."""
     import api.scanner_alerts_engine as eng
+    from copy import deepcopy
+    from datetime import datetime, timezone
 
+    wall = datetime(2026, 12, 8, 8, 30, tzinfo=timezone.utc)
+    prior = "2026-12-07"
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return wall.astimezone(tz) if tz else wall.replace(tzinfo=None)
+
+    monkeypatch.setattr(eng, "datetime", FixedClock)
     monkeypatch.setattr(eng, "get_cairo_now", lambda: {
-        "day": 1, "hour": 10, "minute": 30, "is_trading_day": True, "is_trading_hours": True,
+        "day": 1, "hour": 10, "minute": 30, "second": 0,
+        "is_trading_day": True, "is_trading_hours": True, "is_observation_window": True,
         "time_str": "10:30", "date_str": "2026-12-08",
     })
-    sent_texts = []
-    saved_states = []
-    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt, **kwargs: sent_texts.append(txt) or 123)
-    monkeypatch.setattr(eng, "acquire_dispatch_slot", lambda **_kw: (True, "lock-live-1"))
-    monkeypatch.setattr(eng, "confirm_dispatch_slot", lambda *_a: None)
-    monkeypatch.setattr(
-        eng,
-        "supabase_upsert",
-        lambda table, payload, **_kw: saved_states.append((table, payload)) or True,
-    )
+    sent, saved, confirmed, fetches = [], [], [], []
+    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt, **kw: sent.append((cid, txt, kw)) or 123)
+    monkeypatch.setattr(eng, "acquire_dispatch_slot", lambda **kw: (True, "lock-fixture"))
+    monkeypatch.setattr(eng, "confirm_dispatch_slot", lambda lock, mid: confirmed.append((lock, mid)))
+    monkeypatch.setattr(eng, "supabase_upsert", lambda *_a, **_kw: True)
     monkeypatch.setattr(eng, "_egx_market_benchmark_gate", lambda _date: {"available": True, "downtrend": False})
-    monkeypatch.setattr(eng, "_cas_scanner_state", lambda _expected, state: (saved_states.append(("bot_states", {"state": state})) or {"state": state, "updated_at": "2026-12-08T08:00:00+00:00"}))
     monkeypatch.setattr(eng, "_load_egx_cross_system_open_symbols", lambda: set())
     monkeypatch.setattr(
-        eng,
-        "_fetch_live_egx_quotes_map",
-        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not make duplicate TV call")),
+        eng, "_cas_scanner_state",
+        lambda _expected, state: (saved.append(deepcopy(state)) or
+                                  {"state": deepcopy(state), "updated_at": wall.isoformat()}),
     )
     monkeypatch.setattr(
-        eng,
-        "_fetch_live_egx_market_snapshot",
-        lambda limit=350, meta=None: (meta.update({"update_mode": "delayed_streaming_900", "data_delay_seconds": 900, "price_as_of": "2026-12-08T08:30:00+00:00"}) or {
-            "LIVE1": {
-                "close": 10.35,
-                "open": 10.30,
-                "high": 10.40,
-                "low": 10.00,
-                "change_pct": 3.5,
-                "volume": 500_000.0,
-                "rsi_14": 60.0,
-                "ema_20": 10.0,
-                "ema_50": 9.4,
-                "bb_upper": 10.6,
-                "tv_r_vol_10d": 0.5,
-                "price_as_of": "2026-12-08T08:30:00+00:00",
-                "price_as_of_verified": True,
-                "ohlc_verified": True,
-            }
-        }),
+        eng, "_fetch_live_egx_quotes_map",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not make a second delayed quote request")),
     )
 
-    def _fake_get(endpoint, timeout=15):
-        if "order=date.desc" in endpoint:
-            return [{"date": "2026-12-07"}]
-        if "stock_technical_indicators" in endpoint:
-            return [
-                {
-                    "symbol": "LIVE1",
-                    "close": 10.00,
-                    "change_pct": 0.5,
-                    "volume": 900_000,
-                    "vol_sma20": 1_000_000,
-                    "r_vol": 0.9,
-                    "rsi_14": 54.0,
-                    "ema_20": 10.0,
-                    "ema_50": 9.4,
-                    "bb_upper": 10.6,
-                },
-                {
-                    "symbol": "STALE1",
-                    "close": 20.00,
-                    "change_pct": 3.5,
-                    "volume": 500_000,
-                    "vol_sma20": 100_000,
-                    "r_vol": 5.0,
-                    "rsi_14": 56.0,
-                    "ema_20": 19.0,
-                    "ema_50": 18.0,
-                    "bb_upper": 20.5,
-                },
-            ]
-        if "stock_prices" in endpoint:
-            return [
-                {"symbol": "LIVE1", "open": 9.95, "high": 10.05, "low": 9.90, "close": 10.00, "volume": 900_000},
-                {"symbol": "STALE1", "open": 19.50, "high": 20.10, "low": 19.40, "close": 20.00, "volume": 500_000},
-            ]
-        if "bot_states" in endpoint:
-            return [{"state": {"is_active": True, "market_hours_only": True, "active_signals": [], "closed_signals": []}}]
-        return []
+    symbols = [ticker, "STALE1"] + [f"FX{i:02d}" for i in range(78)]
+    indicators = [
+        {"symbol": sym, "exchange": "EGX", "date": prior, "close": 10.0,
+         "volume": 900_000, "vol_sma20": 1_000_000, "r_vol": .9, "rsi_14": 54,
+         "ema_20": 10.40 if sym == "SPIKE1" else 10., "ema_50": 9.4, "bb_upper": 10.8}
+        for sym in symbols
+    ]
+    prices = [
+        {"symbol": sym, "exchange": "EGX", "date": prior, "close": 10.0,
+         "open": 9.95, "high": 10.05, "low": 9.90, "volume": 900_000}
+        for sym in symbols
+    ]
+    baseline = {"version": 1, "session": prior, "expected_symbols": 80,
+                "indicators": indicators, "prices": prices, "reason": "verified_prior_close"}
 
-    monkeypatch.setattr(eng, "supabase_get", _fake_get)
+    def get(endpoint, timeout=15):
+        if endpoint.startswith("market_cache?cache_key=eq.scanner_egx_completed_baseline_v1"):
+            return [{"payload": deepcopy(baseline)}]
+        if endpoint.startswith("bot_states?"):
+            return [{"state": {"is_active":True,"market_hours_only":True,
+                               "active_signals":[],"closed_signals":[]}, "updated_at":wall.isoformat()}]
+        raise AssertionError(f"unexpected read {endpoint}")
+
+    monkeypatch.setattr(eng, "supabase_get", get)
+
+    row = {"open": 10.0, "high": 10.05, "low": 9.95, "close": 10.0,
+           "change_pct": .2, "volume": 1_000, "rsi_14": 53.0,
+           "price_as_of": "2026-12-08T08:15:00+00:00", "price_as_of_verified": True,
+           "ohlc_verified": True, "live_features_verified": True, "data_delay_seconds": 900,
+           "observation_provider": "tradingview_screener"}
+    snapshot = {sym: dict(row) for sym in symbols[2: 2+matched_count-1]}
+    snapshot[ticker] = {**row, **quote}
+    # Would qualify on volume but is older than the 25-minute evidence window.
+    snapshot["STALE1"] = {**row, "open": 10.3, "high": 10.4, "low": 10.,
+                          "close": 10.35, "change_pct": 3.5, "volume": 500_000,
+                          "price_as_of":"2026-12-08T08:00:00+00:00"}
+
+    def fetch(limit=350, meta=None, *, fallback_symbols=None):
+        fetches.append(fallback_symbols)
+        assert limit == 350 and fallback_symbols == []
+        assert isinstance(meta, dict)
+        meta.update({"update_mode":"delayed_streaming_900","data_delay_seconds":900,
+                     "price_as_of":row["price_as_of"],"fetched_at":wall.isoformat()})
+        return deepcopy(snapshot)
+
+    monkeypatch.setattr(eng, "_fetch_live_egx_market_snapshot", fetch)
+    return eng, sent, saved, confirmed, fetches
+
+
+def test_execute_scanner_uses_live_overlay_to_unblock_morning_and_filter_stale_unmatched(monkeypatch):
+    quote = {"close":10.35,"open":10.30,"high":10.40,"low":10.0,
+             "change_pct":3.5,"volume":500_000.0,"rsi_14":60.0}
+    # 49 matched is not scalable evidence; a stale 50th must not qualify.
+    eng, sent, saved, confirmed, fetches = _install_verified_egx_snapshot_fixture(
+        monkeypatch,ticker="LIVE1",quote=quote,matched_count=49)
+    blocked = eng.execute_scanner_alerts_native(force=False, force_dispatch=False)
+    assert blocked["ok"] is True and blocked["alerts_dispatched"] == 0
+    assert fetches == [[]] and not sent and not confirmed
+    assert saved[-1]["last_scan"]["entry_overlay_count"] == 49
+    assert saved[-1]["last_scan"]["entry_overlay_required"] == 50
+    assert saved[-1]["last_scan"]["new_entries_allowed"] is False
+
+    # Exactly 50 valid matched quotes now unblock the actual scanner gate.
+    eng, sent, saved, confirmed, fetches = _install_verified_egx_snapshot_fixture(
+        monkeypatch,ticker="LIVE1",quote=quote,matched_count=50)
     res = eng.execute_scanner_alerts_native(force=False, force_dispatch=False)
-    assert res["ok"] is True
-    assert res["data_source"] == "tradingview_delayed_900"
-    assert res["live_overlay_count"] == 1
-    assert res["alerts_dispatched"] == 1
-    assert len(sent_texts) == 1
-    assert "#LIVE1" in sent_texts[0]
-    assert "#STALE1" not in sent_texts[0]
-    # The channel must be told the price is delayed and where pursuing it stops.
-    assert "متأخر" in sent_texts[0]
-    assert "أقصى سعر دخول" in sent_texts[0]
-    assert "قاعدة تنفيذ" in sent_texts[0]
-
-    bot_payload = [p for tbl, p in saved_states if tbl == "bot_states"][-1]["state"]
-    assert bot_payload["last_scan"]["data_source"] == "tradingview_delayed_900"
-    assert bot_payload["last_scan"]["effective_as_of_date"] == "2026-12-08"
-    assert bot_payload["last_scan"]["data_delay_seconds"] == 900
-    assert len(bot_payload["active_signals"]) == 1
-    assert bot_payload["active_signals"][0]["symbol"] == "LIVE1"
-    assert bot_payload["active_signals"][0]["entry_price"] == pytest.approx(10.35)
-    assert bot_payload["active_signals"][0]["entry_date"] == "2026-12-08"
-    # The batch was delivered, so this signal is allowed to enter the KPIs.
-    assert bot_payload["active_signals"][0]["delivered"] is True
+    assert res["ok"] is True and res["data_source"] == "tradingview_delayed_900"
+    assert res["live_overlay_count"] == 50 and res["alerts_dispatched"] == 1
+    assert fetches == [[]] and confirmed == [("lock-fixture",123)] and len(sent) == 1
+    (_,text,options), = sent
+    assert "#LIVE1" in text and "#STALE1" not in text and options["single_attempt"] is True
+    assert "متأخر" in text and "أقصى سعر دخول" in text and "قاعدة تنفيذ" in text
+    bot = saved[-1]
+    scan = bot["last_scan"]
+    assert scan["new_entries_allowed"] is True and scan["indicator_baseline_current"] is True
+    assert scan["effective_as_of_date"] == "2026-12-08" and scan["data_delay_seconds"] == 900
+    (signal,) = bot["active_signals"]
+    assert signal["symbol"] == "LIVE1" and signal["entry_price"] == pytest.approx(10.35)
+    assert signal["entry_date"] == "2026-12-08" and signal["delivered"] is True
+    assert signal["entry_state"] == "pending_observation"  # delivery isn't an executed trade
 
 
 def test_live_overlay_still_blocks_runaway_open_spike(monkeypatch):
+    quote = {"close":10.65,"open":10.00,"high":10.70,"low":9.95,
+             "change_pct":6.5,"volume":600_000.0,"rsi_14":62.0}
+    eng, sent, saved, confirmed, fetches = _install_verified_egx_snapshot_fixture(
+        monkeypatch, ticker="SPIKE1", quote=quote)
+    res = eng.execute_scanner_alerts_native(force=False, force_dispatch=False)
+    assert res["ok"] is True and res["data_source"] == "tradingview_delayed_900"
+    assert saved[-1]["last_scan"]["new_entries_allowed"] is True
+    assert res["live_overlay_count"] == 50 and res["alerts_dispatched"] == 0
+    assert fetches == [[]] and not sent and not confirmed and not saved[-1]["active_signals"]
+
+    # Change only the open. The same instrument and timestamp now qualify,
+    # proving the prior no-send was specifically the opening extension cap.
+    eng, sent, saved, confirmed, fetches = _install_verified_egx_snapshot_fixture(
+        monkeypatch, ticker="SPIKE1", quote={**quote,"open":10.55})
+    res = eng.execute_scanner_alerts_native(force=False, force_dispatch=False)
+    assert res["ok"] is True and res["alerts_dispatched"] == 1
+    assert len(sent) == 1 and "#SPIKE1" in sent[0][1]
+
+
+
+def test_verified_panic_only_stops_new_entries_bear_stressed_keep_oversold(monkeypatch):
     import api.scanner_alerts_engine as eng
 
-    monkeypatch.setattr(eng, "get_cairo_now", lambda: {
-        "day": 1, "hour": 10, "minute": 30, "is_trading_day": True, "is_trading_hours": True,
-        "time_str": "10:30", "date_str": "2026-12-08",
-    })
-    saved_states = []
-    sent_texts = []
-    monkeypatch.setattr(eng, "send_telegram_alert", lambda cid, txt, **kwargs: sent_texts.append(txt) or 123)
-    monkeypatch.setattr(eng, "acquire_dispatch_slot", lambda **_kw: (True, "lock-spike-1"))
-    monkeypatch.setattr(eng, "confirm_dispatch_slot", lambda *_a: None)
-    monkeypatch.setattr(eng, "supabase_upsert", lambda *_a, **_kw: True)
-    monkeypatch.setattr(eng, "_egx_market_benchmark_gate", lambda _date: {"available": True, "downtrend": False})
-    monkeypatch.setattr(eng, "_cas_scanner_state", lambda _expected, state: (saved_states.append(("bot_states", {"state": state})) or {"state": state, "updated_at": "2026-12-08T08:00:00+00:00"}))
-    monkeypatch.setattr(eng, "_load_egx_cross_system_open_symbols", lambda: set())
-    monkeypatch.setattr(
-        eng,
-        "_fetch_live_egx_market_snapshot",
-        lambda limit=350, meta=None: (meta.update({"update_mode": "delayed_streaming_900", "data_delay_seconds": 900, "price_as_of": "2026-12-08T08:30:00+00:00"}) or {
-            "SPIKE1": {
-                "close": 10.65,
-                "open": 10.00,
-                "high": 10.70,
-                "low": 9.95,
-                "change_pct": 6.5,
-                "volume": 600_000.0,
-                "rsi_14": 62.0,
-                "ema_20": 9.8,
-                "ema_50": 9.4,
-                "bb_upper": 10.7,
-                "tv_r_vol_10d": 0.6,
-                "price_as_of": "2026-12-08T08:30:00+00:00",
-                "price_as_of_verified": True,
-                "ohlc_verified": True,
-            }
-        }),
-    )
+    quote = {"close":10.35,"open":10.30,"high":10.40,"low":10.0,
+             "change_pct":3.5,"volume":500_000.0,"rsi_14":22.0}
+    for regime, available, fired in (("panic",True,0),("bear",True,1),
+                                      ("stressed",True,1),("sideways",False,0)):
+        eng,sent,saved,confirmed,fetches = _install_verified_egx_snapshot_fixture(
+            monkeypatch,ticker="LIVE1",quote=quote)
+        monkeypatch.setattr(eng,"_egx_market_benchmark_gate",lambda _d:
+                            {"available":available,"downtrend":True,"regime":regime})
+        out=eng.execute_scanner_alerts_native(force=False,force_dispatch=False)
+        assert out["ok"] and out["alerts_dispatched"]==fired
+        assert saved[-1]["last_scan"]["entry_overlay_count"]==50
+        assert bool(saved[-1]["active_signals"])==bool(fired)
+        if fired:
+            assert saved[-1]["active_signals"][0]["scanner_type"]=="rsi_oversold"
 
-    def _fake_get(endpoint, timeout=15):
-        if "order=date.desc" in endpoint:
-            return [{"date": "2026-12-07"}]
-        if "stock_technical_indicators" in endpoint:
-            return [{
-                "symbol": "SPIKE1",
-                "close": 10.00,
-                "change_pct": 0.0,
-                "volume": 600_000,
-                "vol_sma20": 1_000_000,
-                "r_vol": 0.6,
-                "rsi_14": 54.0,
-                "ema_20": 9.8,
-                "ema_50": 9.4,
-                "bb_upper": 10.7,
-            }]
-        if "stock_prices" in endpoint:
-            return [{"symbol": "SPIKE1", "open": 10.00, "high": 10.10, "low": 9.95, "close": 10.00, "volume": 600_000}]
-        if "bot_states" in endpoint:
-            return [{"state": {"is_active": True, "market_hours_only": True, "active_signals": [], "closed_signals": []}}]
-        return []
 
-    monkeypatch.setattr(eng, "supabase_get", _fake_get)
-    res = eng.execute_scanner_alerts_native(force=False, force_dispatch=False)
-    assert res["ok"] is True
-    assert res["data_source"] == "tradingview_delayed_900"
-    assert res["alerts_dispatched"] == 0
-    assert sent_texts == []
+def test_panic_keeps_pending_and_runner_lifecycle_exits():
+    import api.scanner_alerts_engine as eng
+    known={"close":9.9,"open":10.,"high":10.1,"low":9.8,"volume":100,
+           "price_as_of":"2026-12-08T08:15:00+00:00","ohlc_verified":True,
+           "price_as_of_verified":True,"data_delay_seconds":900}
+    runner={"id":"old","symbol":"HOLD","entry_price":10.8,"current_price":10.8,
+            "entry_date":"2026-12-07","entry_observation_session":"2026-12-07",
+            "entry_state":"reference_eligible","exit_mode":"runner","delivered":True,
+            "stop_loss":10.5,"target_1":11.2,"max_sessions":15,
+            "last_observation_at":"2026-12-07T12:30:00+00:00"}
+    pending={"id":"pending","symbol":"PEND","entry_price":10.0,"current_price":10.0,
+             "entry_date":"2026-12-08","entry_state":"pending_observation","delivered":True,
+             "delivered_at":"2026-12-08T08:10:00+00:00","stop_loss":9.7,"target_1":10.45,
+             "max_entry_price":10.05,"max_sessions":4}
+    allow=eng._allows_egx_scanner_entries(True,True,{"is_trading_hours":True,"time_str":"10:30"},
+                                          {"available":True,"regime":"panic"})
+    active,closed,_,stops=eng.step_scanner_lifecycle(
+        [runner,pending],[],{"HOLD":known,"PEND":known},
+        final_vol=[_sample_cand("NEW",10.)],final_bo=[],final_os=[],
+        as_of_date="2026-12-08",action_date="2026-12-08",action_time="10:30",
+        now_iso="2026-12-08T08:30:00+00:00",allow_new_entries=allow,
+        intraday_live=True,strict_observations=True)
+    assert not allow and [x["symbol"] for x in active]==["PEND"]
+    assert active[0]["entry_state"]=="reference_eligible"
+    assert [x["symbol"] for x in closed]==["HOLD"] and len(stops)==1
+
+
+def test_shadow_audit_off_by_default_then_captures_actual_predicates_without_extra_fetch(monkeypatch):
+    import api.scanner_alerts_engine as eng
+    import json
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    from datetime import datetime, timezone
+
+    quote = {"close":10.35,"open":10.30,"high":10.40,"low":10.0,
+             "change_pct":3.5,"volume":500_000.0,"rsi_14":60.0}
+    with TemporaryDirectory() as tmp:
+        eng,sent,saved,confirmed,fetches = _install_verified_egx_snapshot_fixture(
+            monkeypatch,ticker="LIVE1",quote=quote)
+        real_get=eng.os.getenv
+        monkeypatch.setattr(eng.os,"getenv",lambda k,d=None: None if k=="EGX_SCANNER_SHADOW_AUDIT_DIR" else real_get(k,d))
+        assert eng.execute_scanner_alerts_native(force=False)["alerts_dispatched"]==1
+        assert not list(Path(tmp).iterdir())
+        monkeypatch.setattr(eng.os,"getenv",lambda k,d=None: tmp if k=="EGX_SCANNER_SHADOW_AUDIT_DIR" else real_get(k,d))
+        out=eng.execute_scanner_alerts_native(force=False)
+        assert out["alerts_dispatched"]==1 and fetches==[[],[]]
+        a=json.loads((Path(tmp)/"egx-scanner-shadow.jsonl").read_text())
+        assert a["eligible_count"]==50 and a["captured_symbols"]==80
+        assert not a["independent_execution_tape"] and not a["lifecycle_or_delivery_verified"]
+        by={r["symbol"]:r for r in a["rows"]}
+        live=by["LIVE1"]; stale=by["STALE1"]
+        assert live["timestamp_replay_usable"] and live["event_at"]=="2026-12-08T08:15:00+00:00"
+        assert live["known_at_upper_bound"]=="2026-12-08T08:30:00+00:00"
+        assert live["filters"]["volume_surge"]["selection"]=="selected_pre_lifecycle"
+        assert stale["exclusion"]=="stale_timestamp" and stale["event_at"] is None and stale["filters"] is None
+        assert by["FX77"]["exclusion"]=="no_provider_row"
+        assert "absolute_volume" in by["FX00"]["filters"]["volume_surge"]["failed"]
+        # Audit errors cannot alter pipeline/dispatch. 
+        monkeypatch.setattr(eng,"_write_egx_shadow_audit",lambda *_: (_ for _ in ()).throw(OSError("fixture")))
+        assert eng.execute_scanner_alerts_native(force=False)["alerts_dispatched"]==1
+
+
+def test_shadow_writer_bounded_and_temporal_unknown_is_not_verified(monkeypatch):
+    import api.scanner_alerts_engine as eng
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    from datetime import datetime, timezone
+    with TemporaryDirectory() as tmp:
+        monkeypatch.setattr(eng,"_EGX_SHADOW_MAX_BYTES",30)
+        for i in range(12):
+            eng._write_egx_shadow_audit(tmp,{"i":i,"v":"012345"})
+        paths=list(Path(tmp).iterdir())
+        assert len(paths)==2 and all(p.stat().st_size<=30 for p in paths)
+    decision=datetime.fromisoformat("2026-12-08T08:30:00+00:00")
+    q={"close":10.0,"open":10.0,"high":10.0,"low":10.0,"volume":100,
+        "price_as_of":"2026-12-08T08:25:00+00:00","price_as_of_verified":True,
+        "ohlc_verified":True,"data_delay_seconds":900}
+    r=eng._build_egx_shadow_audit(decision_at=decision,validation_at=decision,
+        live_meta={},live_snapshot={"X":q},latest_by_symbol={"X":{"has_prior_indicators":True}},
+        eval_universe={"X":q},baseline={},baseline_current=True,benchmark_gate={},
+        allow_new_entries=False,entry_overlay_required=50,blocked_symbols=set(),candidate_audit={})
+    assert r["rows"][0]["event_at"]=="2026-12-08T08:25:00+00:00"
+    assert r["rows"][0]["known_at_upper_bound"] is None
+    assert not r["rows"][0]["timestamp_replay_usable"]
 

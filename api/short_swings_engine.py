@@ -8,7 +8,7 @@ Features:
 - Causal two-tier profit lock (+5.0% -> +0.8% floor; +9.0% -> +4.0% floor, positive-close required).
 - Conservative gap-down stop loss & Day-0 close stop check.
 - +13.0% causal take-profit target & EMA10 Trailing Stop.
-- Dynamic performance KPIs computed directly from executed historical trades.
+- Separate modeled historical and published-reference performance; neither proves customer execution.
 """
 import os
 import sys
@@ -93,6 +93,28 @@ EGX_MIN_SESSION_COVERAGE_RATIO = 0.75
 # a stale print. 0.5% keeps the -4% initial risk / +13% target structure intact.
 PROVIDER_DATA_DELAY_SECONDS = 900
 MAX_INTRADAY_ENTRY_PCT = 0.5
+
+# Known index identifiers are not equities, even when an EGX archive includes
+# positive-volume index candles. Exact aliases only; never filter by prefix.
+EGX_NON_EQUITY_INDEX_SYMBOLS = frozenset({"EGX30", "EGX70", "EGX100", "EGX30CAP"})
+EGX_HISTORICAL_SIMULATION_POLICY = "prior_signal_liquidity_daily_price_proxy_v2"
+
+
+def _egx_equity_rows(frame):
+    symbols = frame["symbol"].astype(str).str.strip().str.upper().str.split(".").str[0]
+    return frame.loc[~symbols.isin(EGX_NON_EQUITY_INDEX_SYMBOLS)].copy()
+
+
+def _historical_next_session(signal_date, entry_date):
+    from api.egx_trading_calendar import EGX_SESSION_CLOSE, is_egx_session, next_egx_session
+    try:
+        signal_day = dt.date.fromisoformat(signal_date)
+        if not is_egx_session(signal_day):
+            return False
+        at_close = dt.datetime.combine(signal_day, EGX_SESSION_CLOSE)
+        return next_egx_session(at_close).isoformat() == entry_date
+    except (TypeError, ValueError):
+        return False
 
 _SNAPSHOT_BOOTSTRAP_LOCK = threading.Lock()
 _SNAPSHOT_BOOTSTRAPPED = False
@@ -897,6 +919,9 @@ def compute_short_swings(
     df = df[valid_mask].sort_values(["symbol", "date"]).reset_index(drop=True)
     df = df[df["date"] >= min_date].drop_duplicates(subset=["symbol", "date"], keep="last").reset_index(drop=True)
 
+    if not is_saudi:
+        df = _egx_equity_rows(df)
+
     # Operational EGX scans require a verified, bounded live tail. Offline
     # fixtures explicitly supply preloaded_df; Saudi remains unchanged.
     data_health = None
@@ -920,6 +945,9 @@ def compute_short_swings(
                 for symbol in archive_current - verified_current:
                     data_health["close_unresolved_symbols"].setdefault(symbol, "archive_current_without_verified_close")
                 df = df[df["date"] != session_date]
+            # Verify the whole supplied readback before deriving the equity-only universe.
+            # This keeps the original close certificate/fingerprint contract intact.
+            live = _egx_equity_rows(live)
             df = pd.concat([df, live], ignore_index=True)
             df = df.drop_duplicates(subset=["symbol", "date"], keep="last")
             df = df.sort_values(["symbol", "date"]).reset_index(drop=True)
@@ -1236,7 +1264,18 @@ def compute_short_swings(
             "reason": reason_code,
             "exit_reason": EXIT_REASON_LABELS.get(reason_code, "إغلاق حسب الخطة"),
             "trigger_type": pos["sig_type"],
-            "entry_mode": pos.get('entry_mode'), "observed_at": pos.get('observed_at')
+            "entry_mode": pos.get('entry_mode'), "observed_at": pos.get('observed_at'),
+            **({"entry_price_basis": pos["entry_price_basis"],
+                "customer_execution_verified": False,
+                # A historical halted/missing bar can only leave a modeled
+                # estimate, not a closed-out executable price.
+                "historical_kpi_eligible": pos.get("missing_sessions", 0) == 0,
+                "exit_price_basis": ("historical_missing_bar_last_price_estimate" if pos.get("missing_sessions", 0) > 0
+                                     else "historical_daily_bar_exit_proxy")}
+               if pos.get("historical_simulation") else
+               ({"entry_price_basis": "published_signal_reference" if pos.get("published") else
+                  "intraday_observation_reference", "customer_execution_verified": False}
+                if not is_saudi else {}))
         })
 
     # Run execution simulation
@@ -1429,7 +1468,18 @@ def compute_short_swings(
             preserved_observed = s.get('published') and s.get('entry_kind') == 'intraday_observed'
             if not preserved_observed and (not b or b.volume <= 0 or (b.high == b.low and s.get('entry_kind') != 'intraday_observed')):
                 continue
-            if not preserved_observed and str(day)[:10] >= EFFECTIVE_DATE and not b.entry_liquid:
+            historical_simulation = (not is_saudi and not s.get("published")
+                                     and s.get("entry_kind") != "intraday_observed")
+            if historical_simulation:
+                # The next session's completed turnover/close cannot approve
+                # an opening fill retrospectively. The bar above establishes
+                # only ex-post that trading was observed, not executable size.
+                # Do not carry a signal across an unobserved expected session.
+                prior = market.get((s["symbol"], s["signal_date"]))
+                if (not prior or not _historical_next_session(s["signal_date"], day)
+                        or (str(day)[:10] >= EFFECTIVE_DATE and not prior.entry_liquid)):
+                    continue
+            elif not preserved_observed and str(day)[:10] >= EFFECTIVE_DATE and not b.entry_liquid:
                 continue
 
             limit_price = s["close"]
@@ -1437,17 +1487,23 @@ def compute_short_swings(
             s_sym_clean = str(s["symbol"]).upper().split(".")[0]
             entry_action_records = confirmed_action_dates_map.get(s_sym_clean, ())
             entry_verified_factor = corporate_action_verified_factor(day, entry_action_records)
+            # At a historical opening/standing limit, the only opening-price
+            # proxy is the archive open. Never veto it with its later close.
+            entry_guard_price = (b.open if historical_simulation else b.close) if b else None
             if entry_verified_factor is not None and not corporate_action_factor_matches_gap(
-                entry_verified_factor, limit_price, b.open if b else None, b.close if b else None
+                entry_verified_factor, limit_price, b.open if b else None, entry_guard_price
             ):
                 entry_verified_factor = None
             is_confirmed_entry = entry_verified_factor is not None
-            if s.get("entry_kind") != "intraday_observed" and b and (is_confirmed_entry or is_corporate_action_gap(limit_price, b.open, b.close, confirmed=is_confirmed_entry)):
-                if entry_verified_factor is None:
+            if s.get("entry_kind") != "intraday_observed" and b and (is_confirmed_entry or is_corporate_action_gap(limit_price, b.open, entry_guard_price, confirmed=is_confirmed_entry)):
+                # An old modeled opening cannot query today's live source to
+                # invent historical knowledge. Existing documented rebase
+                # evidence is still a retrospective simulation, not a fill.
+                if entry_verified_factor is None and not historical_simulation:
                     verified_record = _confirm_ca_live_if_needed(s_sym_clean, day)
                     entry_verified_factor = corporate_action_verified_factor(day, [verified_record]) if verified_record else None
                     if entry_verified_factor is not None and not corporate_action_factor_matches_gap(
-                        entry_verified_factor, limit_price, b.open if b else None, b.close if b else None
+                        entry_verified_factor, limit_price, b.open if b else None, entry_guard_price
                     ):
                         entry_verified_factor = None
                 if entry_verified_factor is not None:
@@ -1481,7 +1537,9 @@ def compute_short_swings(
             elif b.open <= limit_price * 1.02:
                 exec_price = b.open
                 opened_at_open = True
-            elif b.low <= limit_price:
+            elif (b.low < limit_price if historical_simulation else b.low <= limit_price):
+                # A strict low cross is a conservative daily-bar proxy for a
+                # standing modeled limit; a touch alone is not execution.
                 exec_price = limit_price
             else:
                 continue
@@ -1510,7 +1568,11 @@ def compute_short_swings(
                 "data_delay_seconds": s.get('data_delay_seconds'),
                 "price_as_of": s.get('price_as_of'),
                 "max_entry_price": s.get('max_entry_price'),
-                "is_new_entry": s.get('entry_kind') == 'intraday_observed' and not s.get('published')
+                "is_new_entry": s.get('entry_kind') == 'intraday_observed' and not s.get('published'),
+                **({"historical_simulation": True,
+                    "entry_price_basis": "historical_daily_open_proxy" if opened_at_open else
+                                         "historical_daily_limit_cross_proxy"}
+                   if historical_simulation else {}),
             }
 
         # 4. Intraday defensive stop checks & state updates (Strictly Causal Sequence)
@@ -1736,6 +1798,11 @@ def compute_short_swings(
                 "basis_review_date": p.get("basis_review_date"),
                 "basis_review_reason": p.get("basis_review_reason")} if waiting_quote else {}),
             "is_pending_entry": False,
+            **({"entry_price_basis": p["entry_price_basis"], "customer_execution_verified": False}
+               if p.get("historical_simulation") else
+               ({"entry_price_basis": "published_signal_reference" if p.get("published") else
+                  "intraday_observation_reference", "customer_execution_verified": False}
+                if not is_saudi else {})),
             "as_of": last_date
         })
 
@@ -1752,7 +1819,14 @@ def compute_short_swings(
     # Sort closed trades descending by exit date
     closed_trades.sort(key=lambda t: t["exit_date"], reverse=True)
 
-    # Calculate dynamic performance metrics directly from all closed trades
+    # Keep legacy position-state exit logic. Historical modeled estimates from
+    # missing/halted bars, however, are not priced exits; do not count them as
+    # P/L or mix them into the visible closed-outcome list. Published records
+    # never enter this quarantine.
+    historical_unpriced_exits = [t for t in closed_trades if t.get("historical_kpi_eligible") is False]
+    closed_trades = [t for t in closed_trades if t.get("historical_kpi_eligible") is not False]
+
+    # Calculate dynamic performance metrics directly from eligible closed trades
     kpis = compute_kpis_from_trades(closed_trades)
     modeled = [t for t in closed_trades if t.get("published") is not True]
     published = [t for t in closed_trades if t.get("published") is True]
@@ -1796,6 +1870,14 @@ def compute_short_swings(
         "rebased_corporate_actions": rebased_trades[-50:],
         "unconfirmed_discontinuities": unconfirmed_discontinuities[-50:],
     }
+    if not is_saudi:
+        result.update({
+            "historical_simulation_policy": EGX_HISTORICAL_SIMULATION_POLICY,
+            "historical_simulation_basis": "daily_bar_price_proxies_not_verified_fills",
+            "published_performance_basis": "published_signal_reference_outcomes_not_customer_fills",
+            "historical_simulation_unpriced_exit_count": len(historical_unpriced_exits),
+            "historical_simulation_unpriced_exit_records": historical_unpriced_exits[:50],
+        })
     if not is_saudi and data_health is not None:
         latest_rows = df[df["date"] == last_date]
         data_health["liquid_symbols"] = int(latest_rows["liquid"].sum())
