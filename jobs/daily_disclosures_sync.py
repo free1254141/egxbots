@@ -12,6 +12,8 @@ import os
 import sys
 import io
 import re
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from supabase import create_client
 
@@ -168,7 +170,7 @@ def run_daily_sync():
     raise ValueError("Unsupported EGX_GROUNDED_DISCLOSURES_MODE; use live or shadow (legacy RSS sync removed)")
 
 
-def disclosure_step_result(result):
+def disclosure_step_result(result, *, utc_now=None):
     """Translate sync outcomes into truthful daily-job status and compact metrics."""
     if not isinstance(result, dict):
         return False, "Invalid disclosure sync result", 0, {}
@@ -203,8 +205,21 @@ def disclosure_step_result(result):
     if status == "shadow":
         return True, "Skipped: " + detail, added, evidence
     if status in {"live_daily_run_already_claimed", "live_no_new_documents"}:
-        checked = bool(result.get("feed_checked_at") and result.get("feed_cairo_day"))
-        return checked and isinstance(queue, dict) and not unresolved, "Skipped: " + detail, added, evidence
+        checked = False
+        try:
+            stamp = datetime.fromisoformat(result["feed_checked_at"])
+            now = utc_now or datetime.now(timezone.utc)
+            cairo = ZoneInfo("Africa/Cairo")
+            checked = (stamp.tzinfo is not None and now.tzinfo is not None and stamp <= now
+                       and stamp.astimezone(cairo).date().isoformat() == result.get("feed_cairo_day")
+                       == now.astimezone(cairo).date().isoformat())
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+        known_states = {"queued", "reserved", "source_unavailable", "publish_retry",
+                        "needs_review", "multiple_attachments", "no_attachment", "verified", "published"}
+        valid_queue = isinstance(queue, dict) and all(
+            key in known_states and type(value) is int and value >= 0 for key, value in queue.items())
+        return checked and valid_queue and not unresolved, "Skipped: " + detail, added, evidence
     if status != "live":
         return False, detail, added, evidence
     # A completed invocation is not necessarily a successful ingestion.

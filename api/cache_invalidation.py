@@ -24,6 +24,18 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 _COOLDOWN_LOCK = threading.Lock()
 _LAST_INVALIDATED_AT: Dict[Tuple[str, str], float] = {}
+_UNCONFIRMED_RECEIPT = "Unconfirmed revalidation receipt"
+_MAX_RECEIPT_BYTES = 16 * 1024
+
+
+class _NoRevalidationRedirect(urllib.request.HTTPRedirectHandler):
+    """Do not forward the secret headers from a configured endpoint to a redirect."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_revalidation_request(request, *, timeout):
+    return urllib.request.build_opener(_NoRevalidationRedirect()).open(request, timeout=timeout)
 
 
 def reset_revalidation_cooldown() -> None:
@@ -152,19 +164,32 @@ def _post_revalidate(endpoint: str, secret: str, tags: List[str], event_id: str,
     last_error = None
     for attempt in range(2):
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                body = response.read().decode("utf-8", errors="ignore")
-            print(f"[CACHE] Invalidated {tags}: HTTP {response.status} {body[:200]}")
-            return response.status, None
+            with _open_revalidation_request(request, timeout=timeout) as response:
+                body = response.read(_MAX_RECEIPT_BYTES + 1)
+                status = response.status
+            try:
+                receipt = json.loads(body) if len(body) <= _MAX_RECEIPT_BYTES else None
+            except (TypeError, ValueError):
+                receipt = None
+            confirmed = receipt.get("cdn_invalidated") if isinstance(receipt, dict) else None
+            if (status != 200 or not isinstance(receipt, dict) or receipt.get("ok") is not True
+                    or not isinstance(confirmed, list)
+                    or not all(tag in confirmed for tag in tags)):
+                # Edge HTML, generic 200s and partial receipts must not start the
+                # cooldown or be replayed per-tag as if a batch proved failure.
+                print(f"[CACHE] {_UNCONFIRMED_RECEIPT} for {tags}: HTTP {status}")
+                return None, _UNCONFIRMED_RECEIPT
+            print(f"[CACHE] Invalidated {tags}: HTTP {status}")
+            return status, None
         except urllib.error.HTTPError as error:
-            detail = error.read().decode("utf-8", errors="ignore")[:200]
-            print(f"[CACHE] Revalidation HTTP {error.code} for {tags}: {detail}")
+            error.close()
+            print(f"[CACHE] Revalidation HTTP {error.code} for {tags}")
             last_error = f"HTTP {error.code}"
             if error.code < 500 or attempt == 1:
                 return None, last_error
         except Exception as error:  # network, DNS, timeout — never break the job
-            print(f"[CACHE] Revalidation failed for {tags}: {error}")
-            last_error = str(error)
+            last_error = f"Revalidation transport error: {type(error).__name__}"
+            print(f"[CACHE] {last_error} for {tags}")
             if attempt == 1:
                 return None, last_error
         time.sleep(1.5)
@@ -252,8 +277,13 @@ def invalidate_cache_tags(tags: List[str], timeout: float = 310.0, force: bool =
     # If a multi-tag batch hit a single-tag upstream glitch (e.g. HTTP 500 on one dataset),
     # fall back to invalidating each tag individually so healthy tags are never blocked.
     # Authentication and rate limits apply to the endpoint, not a dataset.
-    blocked = {"HTTP 401", "HTTP 403", "HTTP 429"}
-    if len(active_tags) > 1 and error not in blocked:
+    def endpoint_failure(message: str) -> bool:
+        # Only an actual upstream 5xx can justify splitting a batch. An
+        # invalid proof, redirect, authorization or rate limit applies to the
+        # endpoint, not to individual datasets.
+        return not message.startswith("HTTP 5")
+
+    if len(active_tags) > 1 and not endpoint_failure(error):
         invalidated: List[str] = []
         tag_errors: List[str] = []
         for single_tag in active_tags:
@@ -262,7 +292,7 @@ def invalidate_cache_tags(tags: List[str], timeout: float = 310.0, force: bool =
                 invalidated.append(single_tag)
             else:
                 tag_errors.append(f"{single_tag}:{s_err}")
-                if s_err in blocked:
+                if endpoint_failure(s_err):
                     break
         if invalidated:
             _record_success(invalidated)

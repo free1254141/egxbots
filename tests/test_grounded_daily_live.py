@@ -300,7 +300,7 @@ def test_direct_insert_race_read_failure_never_succeeds():
 
 @pytest.mark.parametrize("winner,expected_state", [
     ("matching", "published"), ("conflict", "needs_review"),
-    ("missing", "queued"), ("read_error", "queued"),
+    ("missing", "publish_retry"), ("read_error", "publish_retry"),
 ])
 def test_live_race_persists_verified_winner_or_review_or_retry(tmp_path, monkeypatch, winner, expected_state):
     import json
@@ -330,9 +330,14 @@ def test_live_race_persists_verified_winner_or_review_or_retry(tmp_path, monkeyp
     assert saved["record"]["metadata"]["grounded_disclosure"]["facts"] == verified_outcome()["facts"]
     assert saved["pages"] == verified_outcome()["pages"]
     if winner in {"missing", "read_error"}:
-        retry = run_grounded_live(FakeClient(), ledger_path=str(ledger), read_feed=feed_records,
+        assert result["publish_failed"] == 1
+        assert saved["reason"] == "publish_failed"
+        assert result["queue_states"] == {"publish_retry": 1}
+        good = FakeClient()
+        retry = run_grounded_live(good, ledger_path=str(ledger), read_feed=feed_records,
                                   utc_now=NOW + timedelta(days=1))
-        assert retry["published"] == 1
+        assert retry["published"] == 1 and len(good.calls) == 1
+        assert good.calls[0][1]["p_operation_id"] == grounded_identifiers("egx:298276", SOURCE_HASH)[1]
         with sqlite3.connect(ledger) as db:
             assert db.execute("select state from disclosure_shadow_items").fetchone()[0] == "published"
     else:

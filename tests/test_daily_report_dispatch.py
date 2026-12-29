@@ -13,9 +13,10 @@ def test_multipart_telegram_send_uses_relay_first_for_all_parts():
 
     calls = []
 
-    def fake_post(url, json=None, timeout=None):
+    def fake_post(url, json=None, timeout=None, allow_redirects=None):
         calls.append((url, json))
         resp = MagicMock()
+        resp.status_code = 200
         resp.json.return_value = {"ok": True, "result": {"message_id": 100 + len(calls)}}
         return resp
 
@@ -49,9 +50,10 @@ def test_multipart_telegram_send_aborts_part2_if_part1_fails():
     html = f"{long_head}\n{split_marker}</b>\n• <b>HRHO</b>"
     called_texts = []
 
-    def always_fail(url, json=None, timeout=None):
+    def always_fail(url, json=None, timeout=None, allow_redirects=None):
         called_texts.append(json["text"][:30])
         resp = MagicMock()
+        resp.status_code = 403
         resp.json.return_value = {"ok": False, "description": "relay blocked"}
         return resp
 
@@ -127,7 +129,7 @@ def test_run_daily_report_dispatch_reports_partial_failure():
     ), patch.object(
         daily_report_dispatch, "build_free_telegram_html", return_value="FREE"
     ), patch.object(
-        daily_report_dispatch, "_already_done", return_value=False
+        daily_report_dispatch, "_delivery_marker", return_value=None
     ), patch.object(
         daily_report_dispatch, "_mark_done"
     ) as mock_mark, patch.object(
@@ -169,6 +171,7 @@ def _consensus_fixture(disclosure, *, corroborated=False):
 
 def _grounded_swdy(*, action="sell", verified=True, transaction_status="executed", sentiment="bullish"):
     return {
+        "id": "11111111-1111-4111-8111-111111111111",
         "symbol": "SWDY",
         "title": "إفصاح السويدي إليكتريك",
         "action_type": action,
@@ -194,7 +197,8 @@ def test_swdy_verified_sell_does_not_promote_candidate_and_is_displayed_as_conte
     assert "✅ رادار الإفصاحات" not in html
     daily = daily_report_dispatch._disclosures_lines({"disclosures": [sale]})
     assert "بيع منفّذ (53,483,893 سهم)" in daily
-    assert 'href="https://apigateway.adx.ae/adx/cdn/1.0/content/download/6334704"' in daily
+    assert f'href="https://egxbots.com/api/disclosures/pdf/{sale["id"]}"' in daily
+    assert sale["source_url"] not in daily
 
 
 def test_only_verified_non_neutral_executed_buy_adds_positive_disclosure_vote():
@@ -246,7 +250,8 @@ def test_grounded_report_accepts_only_official_source_not_just_https():
     official = _grounded_swdy()["source_url"]
     item["source_url"], item["metadata"]["grounded_disclosure"]["source_url"] = "https://news.example/story", official
     report = daily_report_dispatch.disclosure_report_lines([item])
-    assert f'href="{official}"' in report
+    assert f'href="https://egxbots.com/api/disclosures/pdf/{item["id"]}"' in report
+    assert official not in report
     assert "news.example" not in report
 
 
@@ -333,7 +338,7 @@ def test_split_marker_inside_open_blockquote_stays_balanced():
 def test_telegram_parse_error_falls_back_once_to_plain_text_without_retry():
     calls = []
 
-    def fake_post(url, json=None, timeout=None):
+    def fake_post(url, json=None, timeout=None, allow_redirects=None):
         calls.append((url, dict(json)))
         resp = MagicMock()
         if len(calls) == 1:
@@ -383,7 +388,7 @@ def test_telegram_parse_error_and_plain_failure_surface_telegram_error_text():
     ]
     calls = []
 
-    def fake_post(url, json=None, timeout=None):
+    def fake_post(url, json=None, timeout=None, allow_redirects=None):
         calls.append(dict(json))
         resp = MagicMock()
         resp.status_code = 400
@@ -415,7 +420,7 @@ def test_telegram_parse_error_and_plain_failure_surface_telegram_error_text():
 def test_telegram_non_parse_400_is_not_retried_and_error_is_surfaced():
     calls = []
 
-    def fake_post(url, json=None, timeout=None):
+    def fake_post(url, json=None, timeout=None, allow_redirects=None):
         calls.append(dict(json))
         resp = MagicMock()
         resp.status_code = 400
@@ -441,3 +446,120 @@ def test_telegram_non_parse_400_is_not_retried_and_error_is_surfaced():
     assert ok is False
     assert len(calls) == 1
     assert info["error"] == "Bad Request: chat not found"
+
+
+def _response(status, data):
+    response = MagicMock(status_code=status)
+    response.json.return_value = data
+    return response
+
+
+def test_rate_limit_is_not_replayed_on_another_base():
+    reply = _response(429, {"ok": False, "error_code": 429, "parameters": {"retry_after": 32}})
+    with patch.object(daily_report_dispatch.requests, "post", return_value=reply) as post:
+        accepted, _, error = daily_report_dispatch._post_telegram_payload(
+            "fake", ["https://relay.example.test", "https://telegram.example.test"], {}, "rate-limited"
+        )
+    assert accepted is False
+    assert error["retry_after"] == 32
+    assert not error["delivery_uncertain"]
+    assert post.call_count == 1
+
+
+def test_non_authoritative_success_receipts_remain_unconfirmed_and_stop():
+    fixtures = [
+        _response(200, {"ok": True, "relay": "telegram"}),
+        _response(200, {"ok": True, "result": {"message_id": True}}),
+        _response(502, {"ok": False, "error": "upstream timeout"}),
+        daily_report_dispatch.requests.exceptions.ReadTimeout(),
+    ]
+    for fixture in fixtures:
+        with patch.object(daily_report_dispatch.requests, "post", side_effect=[fixture]) as post:
+            accepted, msg_id, error = daily_report_dispatch._post_telegram_payload(
+                "fake", ["https://relay.example.test", "https://telegram.example.test"], {}, "ambiguous"
+            )
+        assert accepted is False and msg_id is None and error["delivery_uncertain"]
+        assert post.call_count == 1
+
+
+def test_connect_timeout_can_fallback_because_no_delivery_was_attempted():
+    reply = _response(200, {"ok": True, "result": {"message_id": 123}})
+    with patch.object(daily_report_dispatch.requests, "post", side_effect=[
+        daily_report_dispatch.requests.exceptions.ConnectTimeout(), reply,
+    ]) as post:
+        result = daily_report_dispatch._post_telegram_payload(
+            "fake", ["https://relay.example.test", "https://telegram.example.test"], {}, "connect-timeout"
+        )
+    assert result == (True, 123, None)
+    assert len(post.call_args_list) == 2
+    assert all(call.kwargs["allow_redirects"] is False for call in post.call_args_list)
+
+
+def test_partial_vip_delivery_holds_same_day_replay_without_blocking_free():
+    from datetime import date, timedelta
+    from types import SimpleNamespace
+
+    today = daily_report_dispatch._cairo_today()
+    following_day = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
+    perf = {"asOf": today, "review": {"unusual": []}}
+    traps = {"asOf": today, "bearTraps": [{"symbol": "HRHO"}], "bullTraps": []}
+    reports = {"VIP": "<b>" + "تقرير طويل " * 900 + "</b>", "FREE": "<b>ملخص</b>"}
+    # Marker persistence uses the real query/upsert code against an in-memory DB.
+    markers = {}
+
+    class FakeDB:
+        def table(self, name):
+            assert name == "bot_states"
+            return self
+
+        def select(self, *args):
+            return self
+
+        def eq(self, _column, value):
+            self.marker = value
+            return self
+
+        def limit(self, _n):
+            return self
+
+        def upsert(self, row, **kwargs):
+            self.marker = row["bot_id"]
+            markers[self.marker] = row["state"]
+            return self
+
+        def execute(self):
+            state = markers.get(self.marker)
+            return SimpleNamespace(data=[{"state": state}] if state else [])
+
+    responses = [
+        _response(200, {"ok": True, "result": {"message_id": 101}}),
+        _response(502, {"ok": False, "error": "uncertain relay state"}),
+        _response(200, {"ok": True, "result": {"message_id": 102}}),
+        _response(200, {"ok": True, "result": {"message_id": 201}}),
+        _response(200, {"ok": True, "result": {"message_id": 202}}),
+        _response(200, {"ok": True, "result": {"message_id": 203}}),
+        _response(200, {"ok": True, "result": {"message_id": 204}}),
+    ]
+    with patch.object(daily_report_dispatch, "_load_snapshots", return_value=(perf, traps)), patch.object(
+        daily_report_dispatch, "_load_disclosures", return_value=[]
+    ), patch.object(daily_report_dispatch, "_load_upcoming_dividends_with_financials", return_value=[]), patch.object(
+        daily_report_dispatch, "build_vip_html", return_value=reports["VIP"]
+    ), patch.object(daily_report_dispatch, "build_free_telegram_html", return_value=reports["FREE"]), patch.dict(
+        os.environ, {"ARTORO_AI_BOT": "fake", "DAILY_PROMO_EMAILS_ENABLED": "0"},
+    ), patch.dict(
+        "sys.modules", {"api.artoro_native_push": SimpleNamespace(notify_daily_report=lambda *a, **k: {"status": "disabled"})}
+    ), patch.object(daily_report_dispatch.requests, "post", side_effect=responses) as post:
+        first = daily_report_dispatch.run_daily_report_dispatch(FakeDB())
+        again = daily_report_dispatch.run_daily_report_dispatch(FakeDB())
+        assert post.call_count == 3
+        perf["asOf"] = traps["asOf"] = following_day
+        with patch.object(daily_report_dispatch, "_cairo_today", return_value=following_day):
+            tomorrow = daily_report_dispatch.run_daily_report_dispatch(FakeDB())
+    vip_info = first["channels"]["vip_telegram"]["info"]
+    assert first["status"] == again["status"] == "partial_failure"
+    assert vip_info["accepted_message_ids"] == [101] and vip_info["delivery_uncertain"]
+    assert first["channels"]["free_telegram"]["info"] == 102
+    assert again["channels"]["vip_telegram"]["status"] == "delivery_review_required"
+    assert again["channels"]["free_telegram"] == "already_sent"
+    assert tomorrow["status"] == "completed" and tomorrow["channels"]["vip_telegram"]["ok"]
+    assert post.call_count == 7

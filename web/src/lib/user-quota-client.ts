@@ -72,6 +72,7 @@ function bindInvalidationListeners(): void {
 
   const clearAll = () => invalidateUserQuotaCache();
   window.addEventListener("egx:entitlements-updated", clearAll);
+  window.addEventListener("artoro-local-signout", clearAll);
   window.addEventListener(TRIAL_AUTOSTART_EVENT, clearAll);
   window.addEventListener("storage", (e: StorageEvent) => {
     if (e.key === "egx_entitlements_timestamp" || e.key === "egx_pro_active" || e.key === "egx_chat_pro_active") {
@@ -102,8 +103,8 @@ function readCachedQuotaEntry(userId: string, now: number): CachedQuotaEntry | n
 /**
  * Shared, deduplicated `/api/user/quota` client fetcher.
  * Combines in-flight Promise deduplication across simultaneously mounted
- * components with a 30-minute `sessionStorage` + `localStorage` cache so each session
- * and browser tab makes at most 1 quota+trial call instead of redundant round trips.
+ * components with a short `sessionStorage` + `localStorage` cache so repeated mounts do not
+ * make redundant round trips.
  */
 export async function fetchUserQuotaCached(
   userId?: string | null,
@@ -135,13 +136,18 @@ export async function fetchUserQuotaCached(
     invalidateUserQuotaCache(userId);
   }
 
-  const requestPromise = (async () => {
+  // Register this flight before invoking the fetcher. Invalidation can retire it
+  // even while the HTTP response or its JSON body is pending. Obsolete flights
+  // must not return stale data, repopulate caches, or untrack a newer flight.
+  const requestPromise: Promise<any | null> = Promise.resolve().then(async () => {
+    const stillCurrent = () => inFlightRequests.get(userId) === requestPromise;
     try {
-      // Bypass browser HTTP cache so force refreshes & post-upgrade mutations never read stale Free responses;
-      // client-side deduplication and 30m TTL are handled here in memory + sessionStorage/localStorage.
+      if (!stillCurrent()) return null;
+      // Bypass browser HTTP cache; use the scoped short-lived cache above.
       const res = await hfAuthFetch("/api/user/quota", { cache: "no-store" }, { requireToken: true });
-      if (!res.ok) return null;
+      if (!res.ok || !stillCurrent()) return null;
       const data = await res.json();
+      if (!stillCurrent()) return null;
       if (isValidQuotaPayload(data)) {
         const entry: CachedQuotaEntry = { ts: Date.now(), data };
         memoryCache.set(userId, entry);
@@ -165,9 +171,9 @@ export async function fetchUserQuotaCached(
     } catch {
       return null;
     } finally {
-      inFlightRequests.delete(userId);
+      if (stillCurrent()) inFlightRequests.delete(userId);
     }
-  })();
+  });
 
   inFlightRequests.set(userId, requestPromise);
   return requestPromise;

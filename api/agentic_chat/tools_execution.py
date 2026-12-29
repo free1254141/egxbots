@@ -7475,6 +7475,46 @@ async def execute_get_sharia_cleanser(
 # ---------------------------------------------------------------------------
 # Tool: calculate_position
 # ---------------------------------------------------------------------------
+def _stored_daily_position_price(symbol: str, exchange: str) -> Tuple[Optional[float], Optional[str]]:
+    """One market-scoped dated reference, never presented as a live quote."""
+    from api.trap_detector import last_completed_session
+
+    try:
+        sb = _get_sb_for_market(exchange)
+        if sb is None:
+            return None, None
+        query = (sb.from_("stock_prices").select("symbol,date,close")
+                 .eq("exchange", exchange).eq("symbol", symbol))
+        expected_day = last_completed_session(exchange)
+        if expected_day:
+            # Calendar-supported market: don't size against an older frozen price.
+            query = query.eq("date", expected_day)
+        else:
+            # No verified trading calendar here; offer only a dated reference.
+            session = get_exchange_session_state(exchange)
+            today = session.get("today_str")
+            include_today = session.get("progress_u") == 1.0
+            if not today:
+                return None, None
+            query = query.lte("date", today) if include_today else query.lt("date", today)
+        rows = query.order("date", desc=True).limit(1).execute().data or []
+        row = rows[0] if rows else None
+        if not isinstance(row, dict) or str(row.get("symbol") or "").upper() != symbol:
+            return None, None
+        day = _session_day(row)
+        if not day or isinstance(row.get("close"), bool):
+            return None, None
+        if expected_day:
+            if day != expected_day:
+                return None, None
+        elif day > today or (day == today and not include_today):
+            return None, None
+        price = _safe_price(row.get("close"))
+        return (price, day) if price is not None and price > 0 else (None, None)
+    except Exception:
+        return None, None
+
+
 def _sync_calculate_position(
     symbol: str,
     quantity: Optional[float] = None,
@@ -7504,34 +7544,24 @@ def _sync_calculate_position(
         from api.portfolio_or_optimizer import market_fee_rate
         from api.agentic_chat.deterministic_calc import calculate_position_size
 
-        fx_rate = _safe_price(price) if price is not None else None
-        if fx_rate is None and clean_sym:
-            try:
-                sb_px = _get_sb()
-                res_px = (
-                    sb_px.from_("stock_technical_indicators")
-                    .select("close")
-                    .eq("exchange", sym_mkt)
-                    .eq("symbol", clean_sym)
-                    .order("date", desc=True)
-                    .limit(1)
-                    .execute()
-                )
-                if res_px.data:
-                    fx_rate = _safe_price(res_px.data[0].get("close"))
-            except Exception:
-                fx_rate = None
+        price_source = "provided_input" if price is not None else "stored_daily_price"
+        price_as_of = None
+        fx_rate = _safe_price(price) if price is not None and not isinstance(price, bool) else None
+        if price is None and clean_sym:
+            fx_rate, price_as_of = _stored_daily_position_price(clean_sym, sym_mkt)
         if fx_rate is None or fx_rate <= 0:
+            message = (
+                "السعر المحدد للحساب غير صالح. أدخل سعرًا موجبًا."
+                if price is not None else
+                f"لا يوجد سعر يومي مؤرخ مناسب للسهم {clean_sym} في قاعدة البيانات. أدخل سعرًا مرجعيًا للحساب."
+                if clean_sym else "حدد السعر أو رمز السهم لحساب حجم المركز."
+            )
             return {
                 "status": "error",
                 "symbol": clean_sym,
                 "market": ui_mkt,
                 "currency": currency,
-                "message": (
-                    f"لم يتم العثور على سعر سوق حالي موثق للسهم {clean_sym} في قاعدة البيانات لحساب المركز."
-                    if clean_sym
-                    else "حدد السعر أو رمز السهم لحساب حجم المركز."
-                ),
+                "message": message,
             }
 
         fee_rate = market_fee_rate(sym_mkt)
@@ -7557,7 +7587,9 @@ def _sync_calculate_position(
             "exchange": sym_mkt,
             "currency": currency,
             "cash_available": sizing.details["cash_available"],
-            "price": round(fx_rate, 4),
+            "price": sizing.details["price_per_share"],
+            "price_source": price_source,
+            "price_as_of": price_as_of,
             "fee_rate_pct": round(fee_rate * 100, 3),
             "quantity": shares,
             "gross_value": gross,
@@ -7565,7 +7597,8 @@ def _sync_calculate_position(
             "total_cost": total,
             "remaining_cash": remaining,
             "message": (
-                f"لشراء {shares} سهم بسعر {fx_rate} {currency}: القيمة {gross} {currency} + عمولة "
+                (f"تقدير بسعر يومي مسجل بتاريخ {price_as_of} (ليس سعرًا لحظيًا): " if price_as_of else "تقدير على أساس السعر المحدد: ")
+                + f"لشراء {shares} سهم بسعر {fx_rate} {currency}: القيمة {gross} {currency} + عمولة "
                 f"{fees} {currency} = {total} {currency}، ويتبقى {remaining} {currency}."
             ),
             "source": "deterministic_engine",
@@ -12001,6 +12034,7 @@ def _sync_last_sessions_history(arguments: Dict[str, Any], symbols: list[str]) -
 
 
 def _sync_market_sma_screen(arguments: Dict[str, Any]) -> Dict[str, Any]:
+    import httpx
     from api.agentic_chat.session_screen import ScreenArgumentError, screen_market_stocks, bounded_count
     market = _normalize_market_code(arguments.get("market") or get_active_market_context())
     sb = _get_sb() if market == "EGX" else _get_sb_for_market(market)

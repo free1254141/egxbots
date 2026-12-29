@@ -244,7 +244,8 @@ def _open_ledger(path):
     return db
 
 
-def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, prioritize_recent=False):
+def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, prioritize_recent=False,
+                         reuse_publish_retry=False):
     """Claim one automated paid preview per Cairo day on a shared persistent path."""
     from contextlib import closing
     checked_at = (utc_now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -271,13 +272,14 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
                 insert into disclosure_shadow_items values (?, ?, ?, null, null)
                 on conflict(announcement_id) do update set
                     payload = excluded.payload,
-                    state = case when excluded.state = 'queued' and disclosure_shadow_items.state = 'source_unavailable'
-                                 then 'source_unavailable' else excluded.state end,
+                    state = case when excluded.state = 'queued'
+                                      and disclosure_shadow_items.state in ('source_unavailable','publish_retry')
+                                 then disclosure_shadow_items.state else excluded.state end,
                     attempt_day = case when disclosure_shadow_items.state = 'needs_review' then null
                                        else disclosure_shadow_items.attempt_day end,
                     outcome = case when disclosure_shadow_items.state = 'needs_review' then null
                                    else disclosure_shadow_items.outcome end
-                where disclosure_shadow_items.state in ('queued','source_unavailable','no_attachment','multiple_attachments')
+                where disclosure_shadow_items.state in ('queued','source_unavailable','no_attachment','multiple_attachments','publish_retry')
                    or (disclosure_shadow_items.state = 'needs_review'
                        and coalesce(disclosure_shadow_items.attempt_day, '') < ?
                        and (json_extract(disclosure_shadow_items.payload, '$.source_url') is not json_extract(excluded.payload, '$.source_url')
@@ -305,12 +307,24 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
                 prior_rows = db.execute(f"""
                     select announcement_id, payload from disclosure_shadow_items
                     where ({eligible}) and json_extract(payload, '$.published_date') < ?
+                      and json_extract(payload, '$.published_date') >= date(?, '-6 days')
                     order by json_extract(payload, '$.published_date') desc,
                              coalesce(attempt_day, ''), announcement_id desc
-                    limit ?
-                """, (day, day, 10 - len(today_rows))).fetchall()
-                # New session documents receive the recent allocation first.
-                recent = list(today_rows) + list(prior_rows)
+                    limit 10
+                """, (day, day, day)).fetchall()
+                # A seven-date recent window (today + six prior Cairo calendar
+                # dates) covers the normal weekend; older notices remain eligible
+                # through the oldest half. Share recent slots when both buckets
+                # have work, so a busy new session cannot starve yesterday.
+                today_take = min(len(today_rows), max(5, 10 - len(prior_rows)))
+                prior_take = min(len(prior_rows), 10 - today_take)
+                today_rows = today_rows[:today_take]
+                prior_rows = prior_rows[:prior_take]
+                for i in range(max(len(today_rows), len(prior_rows))):
+                    if i < len(today_rows):
+                        recent.append(today_rows[i])
+                    if i < len(prior_rows):
+                        recent.append(prior_rows[i])
             exclude = " and announcement_id not in (" + ",".join("?" for _ in recent) + ")" if recent else ""
             older = db.execute(f"""
                 select announcement_id, payload from disclosure_shadow_items
@@ -337,10 +351,24 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
             if prioritize_recent:
                 db.execute("""insert into disclosure_shadow_free_passes values (?, 1)
                     on conflict(cairo_day) do update set attempts=attempts+1""", (day,))
+            retries = {}
+            if reuse_publish_retry:
+                ids = [identity for identity, _ in candidates]
+                placeholders = ",".join("?" for _ in ids)
+                for identity, stored in db.execute(f"""
+                    select announcement_id, outcome from disclosure_shadow_items
+                    where state='publish_retry' and announcement_id in ({placeholders})
+                """, ids):
+                    try:
+                        value = json.loads(stored)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(value, dict) and value.get("reason") == "publish_failed":
+                        retries[identity] = value
             db.executemany("update disclosure_shadow_items set state='reserved', attempt_day=? where announcement_id=?",
                            [(day, identity) for identity, _ in candidates])
         entries = [json.loads(blob) for _, blob in candidates]
-        outcomes, usage = process(entries)
+        outcomes, usage = process(entries, retries) if reuse_publish_retry else process(entries)
         # A crashed/unknown request stays reserved and must not be blindly sent again.
         with db:
             for (identity, _), value in zip(candidates, outcomes):
@@ -352,6 +380,12 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
                 elif value.get("reason") in {"budget_not_started", "related_context_unavailable"}:
                     state = "queued"  # A later day can claim only known untouched work.
                 stored = {k: v for k, v in value.items() if k != "_ledger_state"}
+                if identity in retries and value.get("reason") in {
+                    "source_read_failed", "budget_not_started", "related_context_unavailable",
+                }:
+                    # A transient pre-model failure must not discard earlier verified
+                    # work. A later attempt still has to re-read and match the source.
+                    state, stored = "publish_retry", retries[identity]
                 db.execute("update disclosure_shadow_items set state=?,outcome=? where announcement_id=?",
                            (state, json.dumps(stored, ensure_ascii=False), identity))
             # Only a completed, demonstrably pre-model pass may release the

@@ -12,7 +12,7 @@ Verifies model-synthesized replies against actual tool payloads before streaming
 from __future__ import annotations
 
 import re
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, DecimalException, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from api.agentic_chat.level_evidence import guard_unsupported_level_claims
@@ -46,23 +46,25 @@ def _fix_quantity_price_table_subtotals(reply: str) -> Tuple[str, bool]:
         if qty_index is None or price_index is None:
             continue
         subtotal = Decimal("0")
-        row_count = 0
-        for row in table[2:]:
-            cells = [cell.strip().replace("**", "") for cell in row.strip().strip("|").split("|")]
-            if max(qty_index, price_index) >= len(cells):
-                continue
-            try:
+        valid_table = True
+        try:
+            for row in table[2:]:
+                cells = [cell.strip().replace("**", "") for cell in row.strip().strip("|").split("|")]
+                if len(cells) != len(headers):
+                    valid_table = False
+                    break
                 qty = Decimal(cells[qty_index].replace(",", ""))
                 price = Decimal(cells[price_index].replace(",", ""))
-            except InvalidOperation:
+                if not qty.is_finite() or not price.is_finite() or qty < 0 or price < 0:
+                    valid_table = False
+                    break
+                subtotal += qty * price
+            if not valid_table:
                 continue
-            if qty < 0 or price < 0:
-                continue
-            subtotal += qty * price
-            row_count += 1
-        if not row_count:
+            actual = subtotal.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        except DecimalException:
+            # Never rewrite a subtotal from an incomplete or non-numeric table.
             continue
-        actual = subtotal.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         stated = Decimal(amount_match.group("amount").replace(",", ""))
         if abs(actual - stated) > Decimal("0.01"):
             corrected = f"{actual:,.2f}"

@@ -1,3 +1,5 @@
+import io
+import json
 import os
 import unittest
 import urllib.error
@@ -27,7 +29,7 @@ class SelectCacheTagsTests(unittest.TestCase):
         self.assertTrue(result["skipped"])
 
     def test_unknown_explicit_tag_never_calls_origin(self):
-        with mock.patch("urllib.request.urlopen") as origin:
+        with mock.patch("api.cache_invalidation._open_revalidation_request") as origin:
             result = ci.invalidate_cache_tags(["private-data"])
         origin.assert_not_called()
         self.assertTrue(result["skipped"])
@@ -95,7 +97,7 @@ class SelectCacheTagsTests(unittest.TestCase):
     def test_invalidation_skips_without_secret(self):
         steps = [step("sync_prices", "success"), step("calculate_indicators", "success")]
         with mock.patch.dict(os.environ, {key: "" for key in _ENV_KEYS}):
-            with mock.patch("urllib.request.urlopen") as urlopen:
+            with mock.patch("api.cache_invalidation._open_revalidation_request") as urlopen:
                 result = ci.invalidate_daily_cache(steps)
         urlopen.assert_not_called()
         self.assertTrue(result["skipped"])
@@ -112,8 +114,8 @@ class SelectCacheTagsTests(unittest.TestCase):
         class FakeResponse:
             status = 200
 
-            def read(self):
-                return b'{"ok":true}'
+            def read(self, limit=-1):
+                return json.dumps({"ok": True, "cdn_invalidated": [ci.TAG_MARKET, ci.TAG_NEWS]}).encode()
 
             def __enter__(self):
                 return self
@@ -132,7 +134,7 @@ class SelectCacheTagsTests(unittest.TestCase):
             os.environ,
             {"REVALIDATE_URL": "https://example.test/api/revalidate", "REVALIDATE_SECRET": "s3cret"},
         ):
-            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with mock.patch("api.cache_invalidation._open_revalidation_request", side_effect=fake_urlopen):
                 result = ci.invalidate_daily_cache(steps)
 
         self.assertFalse(result["skipped"])
@@ -157,6 +159,58 @@ class SelectCacheTagsTests(unittest.TestCase):
                 self.assertEqual(result["invalidated"], [])
                 self.assertEqual(result["error"], f"HTTP {code}")
 
+    def test_unconfirmed_200_never_fans_out_or_starts_cooldown(self):
+        for raw in (
+            b"<html>edge challenge</html>",
+            b'{"ok":true}',
+            json.dumps({"ok": True, "cdn_invalidated": [ci.TAG_NEWS]}).encode(),
+        ):
+            with self.subTest(raw=raw):
+                response = mock.MagicMock(status=200)
+                response.__enter__.return_value = response
+                response.read.return_value = raw
+                with mock.patch.dict(os.environ, {
+                    "REVALIDATE_URL": "https://example.test/api/revalidate",
+                    "REVALIDATE_SECRET": "test",
+                    "REVALIDATE_COOLDOWN_SECONDS": "900",
+                }), mock.patch.object(ci, "invalidate_local_hf_caches", return_value=[]), mock.patch.object(
+                    ci, "_open_revalidation_request", return_value=response,
+                ) as open_request:
+                    tags = [ci.TAG_MARKET, ci.TAG_NEWS]
+                    for attempt in range(2):
+                        result = ci.invalidate_cache_tags(tags)
+                        self.assertEqual(result["invalidated"], [])
+                        self.assertFalse(result["skipped"])
+                        self.assertEqual(result["error"], ci._UNCONFIRMED_RECEIPT)
+                        self.assertEqual(open_request.call_count, attempt + 1)
+
+    def test_redirect_does_not_forward_admin_credential(self):
+        # Inject a synthetic redirect into the actual urllib opener. No server/socket.
+        import urllib.request
+        from email.message import Message
+
+        class FixtureHandler(urllib.request.BaseHandler):
+            handler_order = 100
+
+            def __init__(self):
+                self.urls = []
+
+            def https_open(self, req):
+                self.urls.append(req.full_url)
+                headers = Message()
+                headers["Location"] = "https://other.example.test/revalidate"
+                response = urllib.response.addinfourl(io.BytesIO(b""), headers, req.full_url, 303)
+                response.msg = "See Other"
+                return response
+
+        handler = FixtureHandler()
+        opener = urllib.request.build_opener(handler, ci._NoRevalidationRedirect())
+        with mock.patch.object(urllib.request, "build_opener", return_value=opener):
+            status, error = ci._post_revalidate("https://example.test/api/revalidate", "fake", [ci.TAG_NEWS], "id", 1)
+        self.assertIsNone(status)
+        self.assertEqual(error, "HTTP 303")
+        self.assertEqual(handler.urls, ["https://example.test/api/revalidate"])
+
     def test_invalidation_falls_back_per_tag_after_batch_500(self):
         steps = [
             step("sync_prices", "success"),
@@ -167,7 +221,8 @@ class SelectCacheTagsTests(unittest.TestCase):
 
         class OkResp:
             status = 200
-            def read(self): return b'{"ok":true}'
+            def read(self, limit=-1):
+                return json.dumps({"ok": True, "cdn_invalidated": [ci.TAG_MARKET, ci.TAG_NEWS]}).encode()
             def __enter__(self): return self
             def __exit__(self, *args): return False
 
@@ -183,7 +238,7 @@ class SelectCacheTagsTests(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {"REVALIDATE_URL": "https://example.test/api/revalidate", "REVALIDATE_SECRET": "s3cret"}):
             with mock.patch("time.sleep", return_value=None):
-                with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                with mock.patch("api.cache_invalidation._open_revalidation_request", side_effect=fake_urlopen):
                     result = ci.invalidate_daily_cache(steps)
 
         self.assertIn(ci.TAG_NEWS, result["invalidated"])
@@ -197,7 +252,8 @@ class SelectCacheTagsTests(unittest.TestCase):
 
         class OkResp:
             status = 200
-            def read(self): return b'{"ok":true}'
+            def read(self, limit=-1):
+                return json.dumps({"ok": True, "cdn_invalidated": [ci.TAG_MARKET, ci.TAG_NEWS]}).encode()
             def __enter__(self): return self
             def __exit__(self, *args): return False
 
@@ -213,7 +269,7 @@ class SelectCacheTagsTests(unittest.TestCase):
                 "REVALIDATE_COOLDOWN_SECONDS": "120",
             },
         ):
-            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with mock.patch("api.cache_invalidation._open_revalidation_request", side_effect=fake_urlopen):
                 first = ci.invalidate_daily_cache(steps)
                 second = ci.invalidate_daily_cache(steps)
                 forced = ci.invalidate_daily_cache(steps, force=True)

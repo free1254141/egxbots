@@ -356,20 +356,25 @@ class TestPositionSizingDeterministic:
         from types import SimpleNamespace
         from unittest.mock import Mock
 
+        from api import trap_detector
         from api.agentic_chat import tools_execution as te
 
         sb = Mock()
         table = sb.from_.return_value
-        query = table.select.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value
-        query.execute.return_value = SimpleNamespace(data=[{"close": 10.0}])
-        monkeypatch.setattr(te, "_get_sb", lambda: sb)
+        query = table.select.return_value.eq.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value
+        query.execute.return_value = SimpleNamespace(data=[{"symbol": "CRST", "date": "2026-12-28", "close": 10.0}])
+        monkeypatch.setattr(te, "_get_sb_for_market", lambda market: sb)
+        monkeypatch.setattr(trap_detector, "last_completed_session", lambda market: "2026-12-28")
 
         r = te._sync_calculate_position("CRST", cash=1000)
-        sb.from_.assert_called_once_with("stock_technical_indicators")
+        sb.from_.assert_called_once_with("stock_prices")
         table.select.return_value.eq.return_value.eq.assert_called_once_with("symbol", "CRST")
+        table.select.return_value.eq.return_value.eq.return_value.eq.assert_called_once_with("date", "2026-12-28")
         assert r["status"] == "success"
         assert r["quantity"] == 99
         assert r["price"] == 10.0
+        assert r["price_source"] == "stored_daily_price"
+        assert r["price_as_of"] == "2026-12-28"
         assert r["remaining_cash"] == 8.22
 
     def test_missing_price_and_symbol_returns_clear_error(self):
@@ -535,3 +540,19 @@ class TestChatArchiveVisibility:
                "web/src/app/api/admin/ai-chatbot/delete-user-chats/route.ts").read_text(encoding="utf-8")
         assert "requireAdmin" in src
         assert 'from("ai_chat_messages").delete()' in src
+
+
+def test_market_sma_screen_index_source_failure_is_safe():
+    """An unavailable official index must not become an exception or an inferred list."""
+    import httpx
+    from unittest.mock import patch
+    from api.agentic_chat import tools_execution as tools, session_screen, index_constituents
+    for error in (ValueError("unverified official membership"), httpx.ConnectError("fixture disconnect")):
+        with patch.object(tools, "_get_sb", return_value=object()), \
+             patch.object(session_screen, "screen_market_stocks", return_value={
+                 "status": "success", "matches": [], "total_matches": 0,
+             }), \
+             patch.object(index_constituents, "restrict_screen", side_effect=error):
+            result = tools._sync_market_sma_screen({"market": "EGX", "direction": "above", "index": "EGX30", "limit": 20})
+        assert result["status"] == "error" and result["matches"] == []
+        assert "do not infer" in result["message"]

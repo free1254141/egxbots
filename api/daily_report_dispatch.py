@@ -844,54 +844,65 @@ def _post_telegram_payload(
     payload: Dict[str, Any],
     label: str,
 ) -> Tuple[bool, Optional[int], Optional[Dict[str, Any]]]:
-    """POST one sendMessage payload through relay-first bases with bounded retries.
+    """Send once unless we know the request did not connect.
 
-    A Telegram 400 (e.g. HTML parse failure) is deterministic for the same
-    payload, so it is returned immediately without retrying the same text on
-    another base/attempt. The Telegram error text is logged and returned to
-    the caller instead of being swallowed.
+    Telegram sendMessage is not idempotent. A read timeout, relay 5xx or
+    malformed acknowledgement may follow delivery; never replay that chunk.
     """
     chat_id = payload.get("chat_id")
     last_error: Optional[Dict[str, Any]] = None
     for attempt in range(3):
         for base in bases:
             try:
-                resp = requests.post(f"{base}/bot{token}/sendMessage", json=payload, timeout=55)
-                try:
-                    data = resp.json()
-                except Exception:
-                    data = {}
-                if not isinstance(data, dict):
-                    data = {}
-                if data.get("ok"):
-                    msg_id = (data.get("result") or {}).get("message_id")
-                    print(f"[REPORT_DISPATCH] Sent {label} to {chat_id} via {base} (msg_id: {msg_id})")
-                    return True, msg_id, None
-                status = getattr(resp, "status_code", None)
-                raw_code = data.get("error_code")
-                if not isinstance(raw_code, int):
-                    raw_code = status if isinstance(status, int) else None
-                error_code = raw_code
-                description = str(data.get("description") or data or f"HTTP {status}")[:300]
-                last_error = {
-                    "error_code": error_code,
-                    "description": description,
-                    "is_parse_error": _is_telegram_parse_error(error_code, description),
-                }
-                print(
-                    f"[REPORT_DISPATCH] Telegram API error ({label}) via {base} "
-                    f"on attempt {attempt + 1}: error_code={error_code} description={description}"
-                )
-                if error_code == 400:
-                    return False, None, last_error
+                resp = requests.post(f"{base}/bot{token}/sendMessage", json=payload, timeout=55, allow_redirects=False)
+            except requests.exceptions.ConnectTimeout:
+                # Requests defines ConnectTimeout as safe to retry.
+                last_error = {"error_code": None, "description": "Telegram connection timed out"}
+                continue
             except Exception as exc:
-                safe = str(exc).replace(token, "***") if token else str(exc)
-                last_error = {
+                error = {
                     "error_code": None,
-                    "description": f"{type(exc).__name__}: {safe}"[:300],
-                    "is_parse_error": False,
+                    "description": f"Unconfirmed Telegram delivery: {type(exc).__name__}",
+                    "delivery_uncertain": True,
                 }
-                print(f"[REPORT_DISPATCH] Exception ({label}) via {base} on attempt {attempt + 1}: {last_error['description']}")
+                print(f"[REPORT_DISPATCH] {label}: {error['description']}")
+                return False, None, error
+
+            try:
+                data = resp.json()
+            except (TypeError, ValueError):
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+            status = resp.status_code
+            result = data.get("result")
+            msg_id = result.get("message_id") if isinstance(result, dict) else None
+            if status == 200 and data.get("ok") is True and type(msg_id) is int and msg_id > 0:
+                print(f"[REPORT_DISPATCH] Sent {label} to {chat_id} (msg_id: {msg_id})")
+                return True, msg_id, None
+
+            rejected = data.get("ok") is False and type(status) is int and 400 <= status < 500
+            raw_code = data.get("error_code")
+            error_code = raw_code if type(raw_code) is int else status if type(status) is int else None
+            detail = data.get("description")
+            description = detail if isinstance(detail, str) and detail else (
+                f"Telegram rejected request: HTTP {status}" if rejected else f"Unconfirmed Telegram delivery: HTTP {status}"
+            )
+            description = description.replace(token, "***")[:300] if token else description[:300]
+            last_error = {
+                "error_code": error_code,
+                "description": description,
+                "is_parse_error": rejected and status == 400 and _is_telegram_parse_error(error_code, description),
+                "delivery_uncertain": not rejected,
+            }
+            parameters = data.get("parameters")
+            retry_after = parameters.get("retry_after") if isinstance(parameters, dict) else None
+            if error_code == 429 and type(retry_after) is int and retry_after > 0:
+                last_error["retry_after"] = retry_after
+            print(f"[REPORT_DISPATCH] {label}: error_code={error_code} description={description}")
+            # Deterministic errors and rate limits do not justify replaying on
+            # another base. An unknown outcome requires reconciliation.
+            return False, None, last_error
         if attempt < 2:
             time.sleep(2)
     return False, None, last_error
@@ -941,63 +952,60 @@ def _telegram_send(chat_raw: str, html: str, buttons: List[List[Dict[str, str]]]
             payload["message_thread_id"] = int(thread)
         return payload
 
-    last_msg_id: Optional[int] = None
+    accepted_message_ids: List[int] = []
     total = len(chunks)
+
+    def _failed(error: Dict[str, Any], idx: int, **details: Any) -> Tuple[bool, Dict[str, Any]]:
+        return False, {
+            "error": error.get("description") or "unknown telegram error",
+            "error_code": error.get("error_code"),
+            "part": idx + 1,
+            "parts": total,
+            "accepted_message_ids": accepted_message_ids,
+            "delivery_uncertain": bool(error.get("delivery_uncertain")),
+            **({"retry_after": error["retry_after"]} if error.get("retry_after") else {}),
+            **details,
+        }
+
     for idx, chunk in enumerate(chunks):
         label = "single message" if total == 1 else f"part {idx + 1}/{total}"
         ok, msg_id, error = _post_telegram_payload(
             token, bases, _payload(chunk, idx == total - 1, parse_html=True), label
         )
         if ok:
-            last_msg_id = msg_id
+            accepted_message_ids.append(msg_id)
             continue
-        error = error or {"error_code": None, "description": "unknown telegram error", "is_parse_error": False}
+        error = error or {}
         if not error.get("is_parse_error"):
-            return False, {
-                "error": error.get("description"),
-                "error_code": error.get("error_code"),
-                "part": idx + 1,
-                "parts": total,
-            }
+            return _failed(error, idx)
         print(
             f"[REPORT_DISPATCH] HTML parse failed ({label}): {error.get('description')} "
             "— re-sending this part once as plain text"
         )
         plain_pieces = _split_plain_text(_strip_telegram_html(chunk), max_len=4000)
         if not plain_pieces:
-            return False, {
-                "error": error.get("description"),
-                "error_code": error.get("error_code"),
-                "part": idx + 1,
-                "parts": total,
-                "fallback": "plain_empty",
-            }
+            return _failed(error, idx, fallback="plain_empty")
         for piece_idx, piece in enumerate(plain_pieces):
             with_buttons = idx == total - 1 and piece_idx == len(plain_pieces) - 1
             ok, msg_id, plain_error = _post_telegram_payload(
                 token, bases, _payload(piece, with_buttons, parse_html=False), f"{label} plain fallback"
             )
             if not ok:
-                plain_error = plain_error or {}
-                return False, {
-                    "error": plain_error.get("description") or "plain fallback failed",
-                    "error_code": plain_error.get("error_code"),
-                    "parse_error": error.get("description"),
-                    "part": idx + 1,
-                    "parts": total,
-                    "fallback": "plain_failed",
-                }
-            last_msg_id = msg_id
-    return True, last_msg_id
+                return _failed(plain_error or {}, idx, parse_error=error.get("description"), fallback="plain_failed")
+            accepted_message_ids.append(msg_id)
+    return True, accepted_message_ids[-1]
 
 
 def _marker_id(channel: str, day: str) -> str:
     return f"daily_report_dispatch:{channel}:{day}"
 
 
-def _already_done(client, channel: str, day: str) -> bool:
-    rows = client.table("bot_states").select("bot_id").eq("bot_id", _marker_id(channel, day)).limit(1).execute().data
-    return bool(rows)
+def _delivery_marker(client, channel: str, day: str) -> Optional[Dict[str, Any]]:
+    rows = client.table("bot_states").select("state").eq("bot_id", _marker_id(channel, day)).limit(1).execute().data
+    if not rows:
+        return None
+    info = rows[0].get("state")
+    return info if isinstance(info, dict) else {}
 
 
 def _mark_done(client, channel: str, day: str, info: Dict[str, Any]) -> None:
@@ -1099,8 +1107,12 @@ def run_daily_report_dispatch(client, dry_run: bool = False) -> Dict[str, Any]:
         result["channels"]["active_free_email"] = "disabled"
     for channel, action in plan:
         try:
-            if _already_done(client, channel, today):
-                result["channels"][channel] = "already_sent"
+            marker = _delivery_marker(client, channel, today)
+            if marker is not None:
+                result["channels"][channel] = (
+                    {"ok": False, "status": "delivery_review_required", "info": marker.get("info")}
+                    if marker.get("status") == "delivery_review_required" else "already_sent"
+                )
                 continue
             if dry_run:
                 result["channels"][channel] = "dry_run"
@@ -1109,6 +1121,10 @@ def run_daily_report_dispatch(client, dry_run: bool = False) -> Dict[str, Any]:
             result["channels"][channel] = {"ok": ok, "info": info}
             if ok:
                 _mark_done(client, channel, today, {"info": info if isinstance(info, (dict, int)) else None})
+            elif isinstance(info, dict) and (info.get("accepted_message_ids") or info.get("delivery_uncertain")):
+                # Preserve the partial receipt without claiming full delivery.
+                # A repeated run of the same date must not repost accepted parts.
+                _mark_done(client, channel, today, {"status": "delivery_review_required", "info": info})
         except Exception as exc:  # isolate per channel
             result["channels"][channel] = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
     try:
