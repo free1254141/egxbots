@@ -8250,6 +8250,23 @@ def _sync_calculate_corporate_action(
     eff_avg = avg_buy_price
     used_pf = False
 
+    if action_type == "rights_issue" and not all(_safe_price(x) for x in (ratio_new, ratio_for, subscription_price)):
+        # Missing terms are a recoverable evidence gap, never a failed transaction.
+        headlines = []
+        if clean_sym and eff_mkt == "EGX":
+            try:
+                rows = (_get_sb().from_("corporate_actions").select("title,created_at")
+                        .eq("exchange", eff_mkt).eq("symbol", clean_sym)
+                        .in_("action_type", ["rights_issue", "capital_increase"])
+                        .order("created_at", desc=True).limit(4).execute().data or [])
+                headlines = [{"headline": str(row.get("title") or "")[:190],
+                              "indexed_at": row.get("created_at")} for row in rows]
+            except Exception as exc:
+                logger.warning("Rights context unavailable: %s", type(exc).__name__)
+        return {"status": "needs_input", "symbol": clean_sym, "shares": shares,
+                "avg_buy_price": avg_buy_price, "unverified_headlines": headlines,
+                "message": "راجع إفصاحات الشركة أولاً. العناوين ليست شروطاً موثقة. استخدم فقط نسبة وسعر الإصدار نفسه من إعلان موثق أو المستخدم ثم أعد الحساب. عند غيابها اذكر الكمية والتكلفة الإجمالية المشروطة باستحقاق الكمية، واطلب صورة إعلان النسبة والسعر والمصاريف. لا تستنتج سعر الاكتتاب من سعر تداول الحق أو السهم ولا تفترض نسبة أو تاريخ استحقاق."}
+
     if clean_sym:
         # 1. Auto-fetch latest close if pre_ex_price omitted
         if eff_price is None or float(eff_price or 0) <= 0:
