@@ -10,6 +10,12 @@ export const TRIAL_SUCCESS_EVENT = "trial-success-modal";
 export const OPEN_TRIAL_SETUP_EVENT = "egxbots:open-trial-setup";
 export const ONBOARDING_CHAT_DRAFT_EVENT = "egxbots:onboarding-chat-draft";
 export const TRIAL_CHAT_OFFER_SLOT = "trial-chat-offer";
+export const TRIAL_CHAT_SLOT_CHANGED = "egxbots:trial-chat-slot-changed";
+
+// React callback ref: the chat viewport may mount after the global offer.
+export function notifyTrialChatSlot(node: HTMLDivElement | null): void {
+  window.dispatchEvent(new CustomEvent(TRIAL_CHAT_SLOT_CHANGED, { detail: node }));
+}
 
 export type OnboardingChatDraft = { prompt: string; returnToPortfolio?: boolean };
 

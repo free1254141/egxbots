@@ -205,7 +205,7 @@ describe("pricing entitlement refresh", () => {
     { id: "vip_only", amount_egp: 100, days: 30 },
   ];
 
-  function mockTrialPricing(config: object, initial: { plan: object; quota?: object }) {
+  function mockTrialPricing(config: object, initial: { plan: object; quota?: object }, rpcUnavailable = false) {
     let quotaData = initial;
     const request = jest.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -227,6 +227,7 @@ describe("pricing entitlement refresh", () => {
       if (url === "/api/subscription/trial") {
         const expiresAt = new Date(Date.now() + 3 * 86_400_000).toISOString();
         quotaData = { plan: { is_trial: true, is_pro: true, trial_expires_at: expiresAt } };
+        if (rpcUnavailable) return { ok: false, json: async () => ({ error: "RPC_UNAVAILABLE" }) } as Response;
         return { ok: true, json: async () => ({ success: true, expires_at: expiresAt }) } as Response;
       }
       throw new Error(`Unexpected request: ${url}`);
@@ -285,8 +286,8 @@ describe("pricing entitlement refresh", () => {
     await screen.findByText("Full Bundle · 6 Months · 270 EGP");
   });
 
-  it("offers an eligible signup visitor explicit trial activation before pricing comparison", async () => {
-    window.history.replaceState(null, "", "/pricing?plan=pro&months=1&from=signup_tg_trial_nudge");
+  it.each(["signup_tg_trial_nudge", "trial_offer", "chat_free_offer"])("offers explicit trial activation before pricing comparison from %s", async (source) => {
+    window.history.replaceState(null, "", `/pricing?plan=pro&months=1&from=${source}`);
     const request = mockTrialPricing({}, { plan: { trial_eligible: true, is_pro: false } });
     render(<PricingClient />);
     const start = await screen.findByRole("button", { name: "Start 3-Day Free Trial" });
@@ -297,6 +298,16 @@ describe("pricing entitlement refresh", () => {
     fireEvent.click(start);
     await screen.findByText("Your Pro trial is active");
     expect(trialRequests()).toHaveLength(1);
+    expect(request.mock.calls.some(([url]) => url === "/api/payment/easykash/create")).toBe(false);
+  });
+
+  it("recovers activation from verified quota even when the trial RPC returned an error", async () => {
+    window.history.replaceState(null, "", "/pricing?from=trial_offer");
+    const request = mockTrialPricing({}, { plan: { trial_eligible: true, is_pro: false } }, true);
+    render(<PricingClient />);
+    fireEvent.click(await screen.findByRole("button", { name: "Start 3-Day Free Trial" }));
+    await screen.findByText("Your Pro trial is active");
+    expect(request.mock.calls.filter(([url]) => url === "/api/subscription/trial")).toHaveLength(1);
     expect(request.mock.calls.some(([url]) => url === "/api/payment/easykash/create")).toBe(false);
   });
 

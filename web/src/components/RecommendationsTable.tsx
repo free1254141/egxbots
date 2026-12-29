@@ -318,6 +318,10 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
     // Use AIScannerContext for caching data and strictly isolate rows to the active market
     const { recommendations: contextRecommendations, recsLoading, recsError, loadRecommendations } = useAIScanner();
+    const recsScope = `${user?.id ?? "anonymous"}:${market}:${isLandingPage}:${limit}`;
+    const [settledRecsScope, setSettledRecsScope] = useState<string | null>(null);
+    const recsPending = authLoading || recsLoading || settledRecsScope !== recsScope;
+    const recsVerified = !recsPending && !recsError;
     const recommendations = useMemo(
         () => contextRecommendations.filter((row: any) => !isManualMediumRow(row) && (row?.locked === true || (isSaudi ? isRowSaudi(row) : !isRowSaudi(row)))),
         [contextRecommendations, isSaudi, isRowSaudi],
@@ -582,8 +586,12 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
     // 5-minute window plus visibility refresh, so opening a tab does not fire a
     // request on every switch.
     useEffect(() => {
-        loadRecommendations(isLandingPage, false, limit !== Infinity ? limit : undefined, isSaudi ? "tasi" : "egx");
-    }, [loadRecommendations, isLandingPage, limit, market]);
+        let active = true;
+        if (authLoading) return;
+        void Promise.resolve(loadRecommendations(isLandingPage, false, limit !== Infinity ? limit : undefined, isSaudi ? "tasi" : "egx"))
+            .then(() => { if (active) setSettledRecsScope(recsScope); }, () => { if (active) setSettledRecsScope(null); });
+        return () => { active = false; };
+    }, [loadRecommendations, isLandingPage, limit, market, isSaudi, authLoading, recsScope]);
 
     const refreshRecommendationData = useCallback(async () => {
         await loadRecommendations(isLandingPage, true, limit !== Infinity ? limit : undefined, isSaudi ? "tasi" : "egx");
@@ -797,13 +805,13 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         return () => { active = false; };
     }, [limit, isLandingPage, user?.id, authLoading, isSaudi]);
     useEffect(() => {
-        if (autoPickedStrategyRef.current || tabParam || recsLoading) return;
+        if (autoPickedStrategyRef.current || tabParam || !recsVerified) return;
         if (tabCounts.activeCount > 0) { autoPickedStrategyRef.current = true; return; }
         if (strategyCounts.short_swings === null || strategyCounts.fast_scanner === null) return;
         autoPickedStrategyRef.current = true;
         if (strategyCounts.short_swings > 0) setMainTab("short_swings");
         else if (strategyCounts.fast_scanner > 0) setMainTab("fast_scanner");
-    }, [tabParam, recsLoading, tabCounts.activeCount, strategyCounts]);
+    }, [tabParam, recsVerified, tabCounts.activeCount, strategyCounts]);
 
     const isProView = Boolean(user && hasProAccess);
     const isAnonymousView = !user;
@@ -2369,7 +2377,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
             {limit === Infinity && (!isLandingPage || user) && (
                 <div className="mobile-strategy-bar sticky top-[var(--header-offset,68px)] z-40 min-w-0 md:hidden">
-                    <TradeStrategyTabs selected={mainTab} isAr={isAr} onSelect={selectStrategy} counts={{ medium_swings: recsLoading ? null : tabCounts.activeCount, short_swings: strategyCounts.short_swings, fast_scanner: strategyCounts.fast_scanner }} />
+            <TradeStrategyTabs selected={mainTab} isAr={isAr} onSelect={selectStrategy} counts={{ medium_swings: recsVerified ? tabCounts.activeCount : null, short_swings: strategyCounts.short_swings, fast_scanner: strategyCounts.fast_scanner }} />
                 </div>
             )}
 
@@ -2476,7 +2484,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
             {mainTab === "short_swings" ? (
                 <ShortSwingsTab key={user?.id || "anonymous"} viewerKey={user?.id || "anonymous"} viewerReady={!authLoading} isPro={isProView} onSelectStock={handleStockClick} initialView={tradeViewFromQuery(searchParams.get("view"))} />
             ) : mainTab === "fast_scanner" ? (
-                <FastScannerTab isAr={isAr} isPro={isProView} initialView={tradeViewFromQuery(searchParams.get("view"))} />
+                <FastScannerTab key={`${user?.id ?? "anonymous"}:${market}`} isAr={isAr} isPro={isProView} initialView={tradeViewFromQuery(searchParams.get("view"))} />
             ) : mainTab === "comparison" ? (
                 <SystemsComparisonTab isAr={isAr} isPro={isProView} recommendations={recommendations} />
             ) : (
@@ -2489,7 +2497,9 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                         scrolling past banners and big KPI cards. */}
                     {limit === Infinity && (!isLandingPage || user) && (
                         <section aria-label={isAr ? "خلاصة النظام المتوسط" : "Medium system summary"} className="rounded-2xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950 md:hidden">
-                            {tabCounts.activeCount === 0 ? (
+                            {!recsVerified ? (
+                                <p role="status" className="text-sm font-black text-black dark:text-white">{recsPending ? (isAr ? "جارٍ تحميل إشارات المدى المتوسط…" : "Loading medium signals…") : (isAr ? "تعذر تأكيد إشارات المدى المتوسط." : "Medium signals could not be verified.")}</p>
+                            ) : tabCounts.activeCount === 0 ? (
                                 <p className="text-sm font-black text-black dark:text-white">
                                     {isAr ? "لا توجد توصية نشطة حاليًا في النظام المتوسط" : "No active recommendation in the medium system right now"}
                                 </p>
@@ -2500,7 +2510,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                             )}
                             <div className="mt-2 grid grid-cols-4 gap-2 text-center">
                                 {[
-                                    { label: isAr ? "نشطة" : "Active", value: String(tabCounts.activeCount) },
+                                    { label: isAr ? "نشطة" : "Active", value: recsVerified ? String(tabCounts.activeCount) : "—" },
                                     { label: isAr ? "متوسط المدة" : "Avg holding", value: systemKpis.avgHoldingDays == null ? "—" : `${systemKpis.avgHoldingDays.toFixed(1)}${isAr ? " يوم" : "d"}` },
                                     { label: isAr ? "النجاح" : "Win rate", value: systemKpis.winRate == null ? "—" : `${systemKpis.winRate.toFixed(1)}%` },
                                     { label: isAr ? "عامل الربح" : "Profit factor", value: systemKpis.profitFactor == null ? "—" : systemKpis.profitFactor.toFixed(2) },
@@ -2703,9 +2713,9 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                     {limit === Infinity && (!isLandingPage || user) && (
                         <div className="strategy-subtabs no-scrollbar flex overflow-x-auto sm:grid sm:grid-cols-4 border-4 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] p-1.5 gap-2 select-none">
                             {[
-                                { id: "active", label: isAr ? "الإشارات النشطة (المفتوحة)" : "Active Signals", count: tabCounts.activeCount, icon: Activity },
-                                { id: "closed", label: isAr ? "أرشيف الإشارات (المغلقة)" : "Closed Signals", count: tabCounts.closedCount, icon: History },
-                                { id: "all", label: isAr ? "جميع الإشارات" : "All Signals", count: tabCounts.totalCount, icon: Layers },
+                                { id: "active", label: isAr ? "الإشارات النشطة (المفتوحة)" : "Active Signals", count: recsVerified ? tabCounts.activeCount : null, icon: Activity },
+                                { id: "closed", label: isAr ? "أرشيف الإشارات (المغلقة)" : "Closed Signals", count: recsVerified ? tabCounts.closedCount : null, icon: History },
+                                { id: "all", label: isAr ? "جميع الإشارات" : "All Signals", count: recsVerified ? tabCounts.totalCount : null, icon: Layers },
                                 { id: "analytics", label: isAr ? "تقويم الأداء والإحصائيات" : "Performance Calendar", count: null, icon: Calendar, isSpecial: true },
                             ].map(tab => {
                                 const isSelected = activeTab === tab.id;
@@ -2958,7 +2968,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
             {/* Table wrapper */}
             <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 text-black dark:text-white shadow-[6px_6px_0px_rgba(0,0,0,1)] dark:shadow-[6px_6px_0px_rgba(255,255,255,1)] overflow-hidden">
-                {recsLoading ? (
+                {recsPending ? (
                     <div className="p-6 space-y-3">
                         {Array.from({ length: 8 }).map((_, i) => (
                             <div key={i} className="flex items-center gap-4 p-3 animate-pulse">
@@ -2978,6 +2988,8 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                             </div>
                         ))}
                     </div>
+                ) : recsError && displayRows.length === 0 ? (
+                    <p role="status" className="p-8 text-center text-sm font-bold">{isAr ? "تعذر تحميل الإشارات. حاول التحديث." : "Signals could not be loaded. Try refreshing."}</p>
                 ) : displayRows.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-16 gap-4 text-zinc-400">
                         <div className="w-16 h-16 rounded-full bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center">

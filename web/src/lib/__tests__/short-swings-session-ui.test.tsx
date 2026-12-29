@@ -79,8 +79,20 @@ test("a failed request shows an error instead of an empty portfolio", async () =
   global.fetch = jest.fn(async () => ({ok:false} as Response));
   const view = render(<ShortSwingsTab />);
   expect(await view.findByRole("alert")).toBeTruthy();
+  expect(view.getByText(/تعذر تأكيد إشارات المدى القصير/)).toBeTruthy();
+  expect(view.queryByRole("button", { name: "أرشيف الإشارات (المغلقة) 0" })).toBeNull();
   expect(view.queryByText("لا توجد صفقات تطابق البحث في الجلسة المعروضة.")).toBeNull();
   log.mockRestore();
+});
+
+test("short-swing archive remains unknown while waiting for its response", async () => {
+  let resolve!: (response: Response) => void;
+  global.fetch = jest.fn(() => new Promise<Response>(done => { resolve = done; }));
+  const view = render(<ShortSwingsTab viewerKey="short-loading-test" />);
+  expect(view.getByText(/جارٍ تحميل إشارات المدى القصير/)).toBeTruthy();
+  expect(view.queryByRole("button", { name: "أرشيف الإشارات (المغلقة) 0" })).toBeNull();
+  resolve({ ok: true, json: async () => ({ active_trades: [], closed_trades: [] }) } as Response);
+  await waitFor(() => expect(view.getByRole("button", { name: "أرشيف الإشارات (المغلقة) 0" })).toBeTruthy());
 });
 
 test("closed archive opens the same chart details with exit data", async () => {

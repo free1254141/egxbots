@@ -1446,15 +1446,16 @@ def process_signup_telegram_nudge() -> int:
                     continue
                 display_name = profile.get("display_name") or profile.get("username") or "صديقنا العزيز"
                 campaign = "signup_tg_trial_nudge"
-                subject = "ابدأ تجربة EGX BOTS لمدة 3 أيام من الموقع"
+                subject = "حلّل سهمك مع ARTORO — تجربة Pro مجانًا 3 أيام"
                 paragraphs = [
                     "لو عندك سهم بتتابعه، جرّب تسأل ARTORO عن أحدث قراءة فنية، وتاريخ البيانات، وأقرب دعم ومقاومة.",
-                    "افتح صفحة الباقات وسجّل الدخول بحسابك. لو حسابك مؤهل، اختار <strong>جرّب Pro مجانًا 3 أيام</strong>.",
+                    "جرّب مثلًا: اكتب اسم سهم بتتابعه، واطلب شرح الدعم والمقاومة وتاريخ البيانات. مع Pro تقدر كمان تحلّل صور الشارت وتتابع محفظتك.",
+                    "سجّل الدخول واختر <strong>جرّب Pro مجانًا 3 أيام</strong> لو حسابك مؤهل.",
                     "ربط تليجرام اختياري. التجربة من غير بطاقة ومن غير تجديد مدفوع تلقائي.",
                 ]
                 if _dispatch_trial_journey_email(
                     uid, campaign, "signup", user_email, subject, f"أهلاً {display_name}", paragraphs,
-                    "افتح صفحة تفعيل التجربة", _trial_monthly_url(campaign),
+                    "ابدأ تجربة Pro المجانية لمدة 3 أيام", _trial_monthly_url(campaign),
                     {"created_at": profile.get("created_at")},
                 ):
                     sent_count += 1

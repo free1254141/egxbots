@@ -689,7 +689,9 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
       {!loading && (
         <section aria-label={isAr ? "خلاصة النظام القصير" : "short system summary"} className="rounded-2xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950 md:hidden" dir={isAr ? "rtl" : "ltr"}>
           <p className="text-sm font-black text-black dark:text-white">
-            {activeTrades.length === 0
+            {!data || loadError
+              ? (isAr ? "تعذر تأكيد إشارات النظام القصير." : "Short-system signals could not be verified.")
+              : activeTrades.length === 0
               ? (isAr ? "لا توجد توصية نشطة حاليًا في النظام القصير" : "No active recommendation in the short system right now")
               : (isAr ? `${activeTrades.length} توصية نشطة في النظام القصير` : `${activeTrades.length} active short-system recommendations`)}
           </p>
@@ -924,9 +926,9 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
       {/* ── 4. SUB-TABS NAVIGATION BAR (Identical to Medium Swings) ── */}
       <div className="strategy-subtabs grid grid-cols-2 sm:grid-cols-4 border-4 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)] p-1.5 gap-2 select-none">
         {[
-          { id: "active", label: isAr ? "الإشارات النشطة (المفتوحة)" : "Active Swings", count: activeTrades.length, icon: Zap },
-          { id: "closed", label: isAr ? "أرشيف الإشارات (المغلقة)" : "Closed Trades", count: closedTrades.length, icon: History },
-          { id: "all", label: isAr ? "جميع الإشارات" : "All Trades", count: activeTrades.length + closedTrades.length, icon: Layers },
+          { id: "active", label: isAr ? "الإشارات النشطة (المفتوحة)" : "Active Swings", count: !loading && data && !loadError ? activeTrades.length : null, icon: Zap },
+          { id: "closed", label: isAr ? "أرشيف الإشارات (المغلقة)" : "Closed Trades", count: !loading && data && !loadError ? closedTrades.length : null, icon: History },
+          { id: "all", label: isAr ? "جميع الإشارات" : "All Trades", count: !loading && data && !loadError ? activeTrades.length + closedTrades.length : null, icon: Layers },
           { id: "calendar", label: isAr ? "تقويم الأداء والإحصائيات" : "Profit Calendar", count: null, icon: CalendarIcon, isSpecial: true },
         ].map(tab => {
           const isSelected = viewMode === tab.id;
@@ -1644,7 +1646,12 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
     )}
 
       {/* ── 7. VIEW 2: ACTIVE TRADES (الصفقات النشطة المفتوحة) ── */}
-      {viewMode === "active" && (
+      {(loading || !data || loadError) && (
+        <p role="status" className="border-4 border-black dark:border-white p-8 text-center text-sm font-bold">
+          {loading ? (isAr ? "جارٍ تحميل إشارات المدى القصير…" : "Loading short signals…") : (isAr ? "تعذر تأكيد إشارات المدى القصير. حاول التحديث." : "Short signals could not be verified. Try refreshing.")}
+        </p>
+      )}
+      {viewMode === "active" && !loading && data && !loadError && (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
             <h3 className="text-lg font-black text-black dark:text-white flex items-center gap-2">
@@ -2111,7 +2118,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
       )}
 
       {/* ── 8. VIEW 3: CLOSED TRADES LIST & TABLE (قائمة الصفقات المغلقة) ── */}
-      {viewMode === "closed" && (
+      {viewMode === "closed" && !loading && data && !loadError && (
         <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-4 sm:p-6 shadow-[4px_4px_0px_#000] dark:shadow-[4px_4px_0px_#fff] space-y-4">
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 border-b-2 border-black dark:border-white pb-4">
             <h3 className="text-lg font-black text-black dark:text-white flex items-center gap-2">
@@ -2411,7 +2418,7 @@ export default function ShortSwingsTab({ isPro = false, viewerKey = "anonymous",
       )}
 
       {/* ── 9. VIEW 4: ALL TRADES (جميع الإشارات) ── */}
-      {viewMode === "all" && (
+      {viewMode === "all" && !loading && data && !loadError && (
         <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-4 sm:p-6 shadow-[4px_4px_0px_#000] dark:shadow-[4px_4px_0px_#fff] space-y-4">
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 border-b-2 border-black dark:border-white pb-4">
             <h3 className="text-lg font-black text-black dark:text-white flex items-center gap-2">

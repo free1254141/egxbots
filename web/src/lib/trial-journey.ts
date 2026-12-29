@@ -78,3 +78,20 @@ export function trackTrialJourney(
     body: JSON.stringify({ event_name: "feature_use", path, metadata: { feature: "trial_journey", action, ...details } }),
   }, { requireToken: true }).catch(() => {});
 }
+
+/** Client-reported offer interactions, at most once per action/placement per tab/account. */
+export function trackTrialOffer(
+  owner: string,
+  action: "offer_rendered" | "offer_activate" | "offer_dismiss" | "offer_error" | "offer_pricing" | "offer_reopen",
+  placement: "page" | "chat" | "dialog",
+): void {
+  const key = `egxbots_trial_offer_event:${owner}:${action}:${placement}`;
+  try {
+    if (sessionStorage.getItem(key)) return;
+    sessionStorage.setItem(key, "1");
+  } catch { /* Private browsing: interaction still works. */ }
+  void hfAuthFetch("/api/analytics/events", {
+    method: "POST", headers: { "content-type": "application/json" }, keepalive: true,
+    body: JSON.stringify({ event_name: "feature_use", path: placement === "chat" ? "/chat" : "/", metadata: { feature: "trial_journey", action, placement } }),
+  }, { requireToken: true }).catch(() => {});
+}

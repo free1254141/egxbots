@@ -1,4 +1,7 @@
-import { trialJourney, trialPlanSuggestion, trialUsageNote } from '../trial-journey';
+/** @jest-environment jsdom */
+import { trialJourney, trialPlanSuggestion, trialUsageNote, trackTrialOffer } from '../trial-journey';
+const mockHfAuthFetch = jest.fn().mockResolvedValue({ ok: true });
+jest.mock('../hf-browser-client', () => ({ hfAuthFetch: (...args: unknown[]) => mockHfAuthFetch(...args) }));
 const now=Date.parse('2026-12-15T10:00:00Z');
 describe('trial journey',()=>{
  it.each([[72,'active'],[24,'expiring'],[1,'expiring'],[0,'expired'],[-1,'expired']])('classifies %s hours', (hours,stage)=>{expect(trialJourney({is_trial:true,trial_expires_at:new Date(now+Number(hours)*3600000).toISOString()},now)?.stage).toBe(stage);});
@@ -27,4 +30,18 @@ describe("trial guidance from existing quota data", () => {
     expect(trialUsageNote(snapshot, false)).toBe("Your Telegram account is linked.");
     expect(trialUsageNote({ ...snapshot, plan: {} }, false)).toBeNull();
   });
+});
+
+it("deduplicates offer telemetry within a tab and never sends owner identifiers in the event body", () => {
+  sessionStorage.clear();
+  mockHfAuthFetch.mockClear();
+  trackTrialOffer("account-a", "offer_rendered", "chat");
+  trackTrialOffer("account-a", "offer_rendered", "chat");
+  trackTrialOffer("account-a", "offer_activate", "chat");
+  trackTrialOffer("account-b", "offer_rendered", "chat");
+  expect(mockHfAuthFetch).toHaveBeenCalledTimes(3);
+  const [endpoint, init, options] = mockHfAuthFetch.mock.calls[0];
+  expect(endpoint).toBe("/api/analytics/events");
+  expect(JSON.parse(init.body)).toEqual({ event_name: "feature_use", path: "/chat", metadata: { feature: "trial_journey", action: "offer_rendered", placement: "chat" } });
+  expect(options).toEqual({ requireToken: true });
 });

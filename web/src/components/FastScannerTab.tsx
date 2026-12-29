@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Link from "next/link";
 import {
   Zap,
@@ -62,6 +62,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
   const [loading, setLoading] = useState(true);
   const [dataAvailable, setDataAvailable] = useState<boolean | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const requestVersion = useRef(0);
   const [userHasPro, setUserHasPro] = useState(isPro);
 
   const [activeSignals, setActiveSignals] = useState<TrackedScannerSignal[]>([]);
@@ -153,6 +154,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
   }, [isPro]);
 
   const loadData = useCallback(async (isRefresh = false) => {
+    const version = ++requestVersion.current;
     if (isRefresh) {
       setRefreshing(true);
     } else {
@@ -163,10 +165,12 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
       const res = await fetch(`/api/user/scanner-alerts?market=${market}`, {
         cache: "no-store",
       });
+      if (version !== requestVersion.current) return;
       if (res.ok) {
         const data = await res.json();
-        if (data.ok) {
-          setDataAvailable(data.status !== "unavailable");
+        if (version !== requestVersion.current) return;
+        if (data.ok && data.status !== "unavailable" && Array.isArray(data.active_signals) && Array.isArray(data.closed_signals)) {
+          setDataAvailable(true);
           if (typeof data.is_pro === "boolean") setUserHasPro(data.is_pro);
           if (Array.isArray(data.active_signals)) setActiveSignals(data.active_signals);
           if (Array.isArray(data.closed_signals)) setClosedSignals(data.closed_signals);
@@ -174,11 +178,14 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
         } else setDataAvailable(false);
       } else setDataAvailable(false);
     } catch (err) {
+      if (version !== requestVersion.current) return;
       setDataAvailable(false);
       console.error("Failed to fetch fast scanner signals:", err);
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (version === requestVersion.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [market, legacyCacheKey]);
 
@@ -189,6 +196,7 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
     setSignalsKpis(null);
     setLoading(true);
     void loadData(false);
+    return () => { ++requestVersion.current; };
   }, [loadData]);
 
   const getSignalReturn = useCallback((s: TrackedScannerSignal) => {
@@ -717,19 +725,19 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
           {
             id: "active",
             label: isAr ? "الإشارات النشطة (المفتوحة)" : "Active Signals",
-            count: activeSignals.length,
+            count: dataAvailable === true ? activeSignals.length : null,
             icon: Activity,
           },
           {
             id: "closed",
             label: isAr ? "أرشيف الإشارات (المغلقة)" : "Closed Signals",
-            count: closedSignals.length,
+            count: dataAvailable === true ? closedSignals.length : null,
             icon: History,
           },
           {
             id: "all",
             label: isAr ? "جميع الإشارات" : "All Signals",
-            count: activeSignals.length + closedSignals.length,
+            count: dataAvailable === true ? activeSignals.length + closedSignals.length : null,
             icon: Layers,
           },
           {
@@ -1029,6 +1037,15 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
             const currentList =
               viewMode === "active" ? filteredActive : viewMode === "closed" ? filteredClosed : filteredAll;
 
+            if (loading || dataAvailable !== true) {
+              return (
+                <p role="status" className="border-4 border-black dark:border-white p-8 text-center text-sm font-bold">
+                  {loading
+                    ? (isAr ? "جارٍ تحميل إشارات الرصد اللحظي…" : "Loading intraday signals…")
+                    : (isAr ? "تعذر تأكيد إشارات الرصد اللحظي. حاول التحديث." : "Intraday signals could not be verified. Try refreshing.")}
+                </p>
+              );
+            }
             if (currentList.length === 0) {
               return (
                 <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-8 text-center shadow-[4px_4px_0px_#000]">

@@ -1,12 +1,14 @@
 /** @jest-environment jsdom */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import TelegramOnboardingDialog, { OPEN_TELEGRAM_SETUP_EVENT } from "../TelegramOnboardingDialog";
-import { OPEN_TRIAL_SETUP_EVENT, TRIAL_CHAT_OFFER_SLOT } from "@/lib/trial-onboarding";
+import { OPEN_TRIAL_SETUP_EVENT, TRIAL_CHAT_OFFER_SLOT, notifyTrialChatSlot } from "@/lib/trial-onboarding";
 import { broadcastEntitlements } from "@/lib/entitlements";
 import { toast } from "sonner";
 
 const mockQuota = jest.fn();
 const mockTriggerSuccess = jest.fn();
+const mockTrackOffer = jest.fn();
+jest.mock("@/lib/trial-journey", () => ({ trackTrialOffer: (...args: unknown[]) => mockTrackOffer(...args) }));
 let mockUserId: string | null = "first-user";
 let mockPathname = "/profile";
 let mockChatOpen = false;
@@ -87,6 +89,47 @@ test("an opened chat receives the same offer in its own viewport exactly once", 
   await offer();
   expect(within(screen.getByTestId("chat-slot")).getByRole("button", { name: "Activate 3-day trial" })).toBeTruthy();
   expect(screen.getAllByRole("button", { name: "Activate 3-day trial" })).toHaveLength(1);
+});
+
+test("late chat viewport mount relocates the eligible offer without losing it", async () => {
+  mockChatOpen = true;
+  const view = render(<><TelegramOnboardingDialog /></>);
+  await offer();
+  view.rerender(<><TelegramOnboardingDialog /><div id={TRIAL_CHAT_OFFER_SLOT} ref={notifyTrialChatSlot} data-testid="late-slot" /></>);
+  await waitFor(() => expect(within(screen.getByTestId("late-slot")).getByRole("button", { name: "Activate 3-day trial" })).toBeTruthy());
+  expect(screen.getAllByRole("button", { name: "Activate 3-day trial" })).toHaveLength(1);
+  expect(mockTrackOffer).toHaveBeenCalledWith("first-user", "offer_rendered", "chat");
+});
+
+test("inline eligibility failure offers a retry rather than silently hiding the entry", async () => {
+  mockQuota.mockResolvedValueOnce(null).mockResolvedValueOnce(quota({ trial_eligible: true }));
+  render(<TelegramOnboardingDialog />);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry trial check" }));
+  await offer();
+  expect(mockTrackOffer).toHaveBeenCalledWith("first-user", "offer_error", "page");
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
+test("dismissed chat offer keeps optional re-entry and pricing without automatic activation", async () => {
+  mockPathname = "/chat";
+  render(<><div id={TRIAL_CHAT_OFFER_SLOT} /><TelegramOnboardingDialog /></>);
+  await offer();
+  fireEvent.click(screen.getByRole("button", { name: "Continue for free" }));
+  expect(screen.queryByRole("button", { name: "Activate 3-day trial" })).toBeNull();
+  expect(screen.getByRole("link", { name: "Compare plans" }).getAttribute("href")).toBe("/pricing?from=chat_free_offer");
+  fireEvent.click(screen.getByRole("button", { name: "Explore the free Pro trial" }));
+  await offer();
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
+test("RPC_UNAVAILABLE reconciles a committed trial with authenticated quota", async () => {
+  const expiry = new Date(Date.now() + 86400000).toISOString();
+  mockQuota.mockResolvedValueOnce(quota({ trial_eligible: true })).mockResolvedValueOnce(quota({ is_trial: true, trial_expires_at: expiry }));
+  (global.fetch as jest.Mock).mockResolvedValue(respond(false, { error: "RPC_UNAVAILABLE" }));
+  render(<TelegramOnboardingDialog />);
+  fireEvent.click(await offer());
+  await waitFor(() => expect(mockTriggerSuccess).toHaveBeenCalledWith({ expires_at: expiry }));
+  expect(global.fetch).toHaveBeenCalledTimes(1);
 });
 
 test("only an explicit click posts activation and uses the verified result", async () => {

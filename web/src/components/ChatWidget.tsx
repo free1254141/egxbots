@@ -24,7 +24,7 @@ import { isChatAdminEmail } from "@/lib/chat-sharing";
 import { toast } from "sonner";
 import TrialJourneyCard from "@/components/TrialJourneyCard";
 import { usePricingUtilitySlot } from "@/lib/use-pricing-utility-slot";
-import { consumeTrialAutostart, ONBOARDING_CHAT_DRAFT_EVENT, OPEN_TRIAL_SETUP_EVENT, TRIAL_AUTOSTART_EVENT, TRIAL_CHAT_OFFER_SLOT, type OnboardingChatDraft } from "@/lib/trial-onboarding";
+import { consumeTrialAutostart, ONBOARDING_CHAT_DRAFT_EVENT, OPEN_TRIAL_SETUP_EVENT, TRIAL_AUTOSTART_EVENT, TRIAL_CHAT_OFFER_SLOT, notifyTrialChatSlot, type OnboardingChatDraft } from "@/lib/trial-onboarding";
 import { fetchUserQuotaCached } from "@/lib/user-quota-client";
 import { hfPublicFetch } from "@/lib/hf-browser-client";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
@@ -1198,7 +1198,7 @@ export default function ChatWidget() {
                     </div>
                 </div>
 
-                <div id={TRIAL_CHAT_OFFER_SLOT} />
+                <div id={TRIAL_CHAT_OFFER_SLOT} ref={notifyTrialChatSlot} />
                 {user && !isInitializing && !accessError && <TrialJourneyCard placement="chat" />}
                 {!onboardingOwnerChanged && onboardingDraft?.returnToPortfolio && (
                     <Link href="/profile#portfolio" prefetch={false} onClick={() => {

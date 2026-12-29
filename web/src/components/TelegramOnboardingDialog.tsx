@@ -15,9 +15,11 @@ import { getTrialDeviceFingerprint } from "@/lib/device-fingerprint";
 import { useDialogFocus } from "@/lib/use-dialog-focus";
 import { fetchUserQuotaCached, invalidateUserQuotaCache } from "@/lib/user-quota-client";
 import { activeTrialExpiry } from "@/lib/trial-visible-reply";
+import { trackTrialOffer } from "@/lib/trial-journey";
 import {
   OPEN_TRIAL_SETUP_EVENT,
   TRIAL_CHAT_OFFER_SLOT,
+  TRIAL_CHAT_SLOT_CHANGED,
   TRIAL_SUCCESS_EVENT,
   pickTrialVariant,
   triggerTrialSuccessModal,
@@ -64,9 +66,11 @@ function AccountOnboarding({ userId }: { userId: string }) {
   const telegramReturnPending = useRef(false);
   const telegramCheckPending = useRef(false);
   const currentAccount = useRef(false);
+  const lastCheckedRetry = useRef(0);
   const showOnRoute = Boolean(pathname && !SKIP_OFFER_ROUTE.test(pathname));
   const inChat = Boolean(pathname && (pathname === "/chat" || pathname.startsWith("/chat/"))) || chatOpen;
-  const shouldCheck = (showOnRoute && !dismissed) || mode !== null;
+  const shouldCheck = (showOnRoute && (!dismissed || inChat)) || mode !== null;
+  const placement = mode === "trial" ? "dialog" : inChat ? "chat" : "page";
 
   const dismissOffer = () => {
     setDismissed(true);
@@ -76,7 +80,10 @@ function AccountOnboarding({ userId }: { userId: string }) {
     if (activation.current && mode !== "telegram") dismissedWhileActivating.current = true;
     if (mode) setMode(null);
     if (mode === "telegram") telegramReturnPending.current = false;
-    if (mode !== "telegram") dismissOffer();
+    if (mode !== "telegram") {
+      trackTrialOffer(userId, "offer_dismiss", placement);
+      dismissOffer();
+    }
   };
   useDialogFocus(dialog, mode !== null, dismiss);
 
@@ -106,13 +113,20 @@ function AccountOnboarding({ userId }: { userId: string }) {
 
   useEffect(() => {
     setChatSlot(inChat ? document.getElementById(TRIAL_CHAT_OFFER_SLOT) : null);
+    if (!inChat) return;
+    const onSlot = (event: Event) => setChatSlot((event as CustomEvent<HTMLElement | null>).detail);
+    window.addEventListener(TRIAL_CHAT_SLOT_CHANGED, onSlot);
+    return () => window.removeEventListener(TRIAL_CHAT_SLOT_CHANGED, onSlot);
   }, [inChat, pathname]);
 
   useEffect(() => {
     if (!shouldCheck) return;
     let current = true;
     setAvailability("checking");
-    void fetchUserQuotaCached(userId).then((quota) => {
+    const force = retry !== lastCheckedRetry.current;
+    lastCheckedRetry.current = retry;
+    const quotaRequest = force ? fetchUserQuotaCached(userId, { force: true }) : fetchUserQuotaCached(userId);
+    void quotaRequest.then((quota) => {
       if (!current) return;
       if (!quota?.ok || !quota.plan) {
         setAvailability("error");
@@ -181,6 +195,7 @@ function AccountOnboarding({ userId }: { userId: string }) {
 
   const activate = async () => {
     if (availability !== "eligible" || activation.current) return;
+    trackTrialOffer(userId, "offer_activate", placement);
     const controller = new AbortController();
     activation.current = controller;
     dismissedWhileActivating.current = false;
@@ -205,7 +220,7 @@ function AccountOnboarding({ userId }: { userId: string }) {
         });
         return;
       }
-      if (data?.error === "ALREADY_PRO" || data?.error === "TRIAL_ALREADY_USED") {
+      if (data?.error === "ALREADY_PRO" || data?.error === "TRIAL_ALREADY_USED" || data?.error === "RPC_UNAVAILABLE") {
         const quota = await fetchUserQuotaCached(userId, { force: true });
         if (controller.signal.aborted) return;
         const expiry = quota?.ok ? activeTrialExpiry(quota.plan, Date.now()) : null;
@@ -222,19 +237,29 @@ function AccountOnboarding({ userId }: { userId: string }) {
         }
       }
       if (["ALREADY_PRO", "TRIAL_ALREADY_USED", "PREVIOUS_SUBSCRIBER", "TRIAL_ABUSE_IP"].includes(data?.error)) {
+        trackTrialOffer(userId, "offer_error", placement);
         setMessage(isAr
           ? "التجربة غير متاحة لهذا الحساب. تقدر تكمّل مجانًا."
           : "The trial is unavailable for this account. You can continue for free.");
         setAvailability("unavailable");
       } else {
+        trackTrialOffer(userId, "offer_error", placement);
         setMessage(isAr
           ? "تعذر تفعيل التجربة. حاول مرة أخرى أو كمّل مجانًا."
           : "We couldn't activate the trial. Try again or continue for free.");
       }
     } catch {
-      if (!controller.signal.aborted) setMessage(isAr
+      if (!controller.signal.aborted) {
+        // Recover a committed activation when the response was lost.
+        const quota = await fetchUserQuotaCached(userId, { force: true }).catch(() => null);
+        if (controller.signal.aborted) return;
+        const expiry = quota?.ok ? activeTrialExpiry(quota.plan, Date.now()) : null;
+        if (expiry !== null) { openSuccess({ expires_at: new Date(expiry).toISOString() }); return; }
+        trackTrialOffer(userId, "offer_error", placement);
+        setMessage(isAr
         ? "تعذر الاتصال. حاول مرة أخرى أو كمّل مجانًا."
         : "We couldn't connect. Try again or continue for free.");
+      }
     } finally {
       if (!controller.signal.aborted) {
         activation.current = null;
@@ -247,13 +272,34 @@ function AccountOnboarding({ userId }: { userId: string }) {
     <TrialWelcomePrompt
       isAr={isAr} activating={activating} eligible={availability === "eligible"} message={message}
       onActivate={() => void activate()} onDismiss={dismiss} placement={placement}
+      onPricing={() => trackTrialOffer(userId, "offer_pricing", placement)}
     />
   );
   const showOffer = showOnRoute && !dismissed && !mode && !showUpgradeModal &&
-    (availability === "eligible" || (availability === "unavailable" && Boolean(message)));
-  const offer = showOffer && (inChat
-    ? chatSlot && createPortal(prompt("chat"), chatSlot)
-    : prompt("page"));
+    (availability === "eligible" || availability === "error" || (availability === "unavailable" && Boolean(message)));
+  const showReentry = showOnRoute && dismissed && inChat && !mode && !showUpgradeModal && availability === "eligible";
+  const renderPlacement = inChat && chatSlot ? "chat" : "page";
+  useEffect(() => {
+    if ((showOffer || mode === "trial") && availability === "eligible") {
+      trackTrialOffer(userId, "offer_rendered", mode === "trial" ? "dialog" : renderPlacement);
+    }
+    if ((showOffer || mode === "trial") && availability === "error") {
+      trackTrialOffer(userId, "offer_error", mode === "trial" ? "dialog" : renderPlacement);
+    }
+  }, [userId, showOffer, mode, availability, renderPlacement]);
+  const inlineOffer = showOffer && (availability === "error" ? (
+    <div className="neobrutal-layout onboarding-choice flex flex-wrap items-center gap-2 p-3 text-xs">
+      <span role="status">{isAr ? "تعذر التحقق من التجربة المجانية." : "Couldn't check free trial availability."}</span>
+      <button type="button" className="min-h-11 font-bold underline" onClick={() => setRetry(count => count + 1)}>{isAr ? "حاول مرة أخرى" : "Retry trial check"}</button>
+      <button type="button" className="min-h-11 underline" onClick={dismiss}>{isAr ? "تابع مجانًا" : "Continue for free"}</button>
+    </div>
+  ) : prompt(renderPlacement));
+  const reentry = showReentry && <div className="flex items-center gap-3 px-3 py-1 text-xs">
+    <button type="button" className="min-h-11 font-bold underline" onClick={() => { trackTrialOffer(userId, "offer_reopen", "chat"); setMode("trial"); }}>{isAr ? "جرب مزايا Pro مجانًا" : "Explore the free Pro trial"}</button>
+    <Link href="/pricing?from=chat_free_offer" prefetch={false} onClick={() => trackTrialOffer(userId, "offer_pricing", "chat")} className="inline-flex min-h-11 items-center underline">{isAr ? "قارن الباقات" : "Compare plans"}</Link>
+  </div>;
+  const content = inlineOffer || reentry;
+  const offer = content && (inChat && chatSlot ? createPortal(content, chatSlot) : content);
   const availabilityMessage = {
     checking: isAr ? "جاري التحقق من إتاحة التجربة…" : "Checking trial availability…",
     error: isAr ? "تعذر التحقق من إتاحة التجربة. حاول مرة أخرى." : "We couldn't check trial availability. Try again.",

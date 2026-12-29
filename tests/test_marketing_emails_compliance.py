@@ -220,7 +220,8 @@ def test_trial_lifecycle_emails_use_verified_actions_for_each_stage():
             (ml.process_trial_expiring, 60, True),
         ):
             start = now - timedelta(hours=elapsed_hours)
-            fake_db.trials = [{"user_id": "u-trial", "started_at": start.isoformat(),
+            # Production subscription_trials.user_id is a UUID; keyset scans validate it.
+            fake_db.trials = [{"user_id": "11111111-1111-4111-8111-111111111111", "started_at": start.isoformat(),
                                "expires_at": (start + timedelta(days=3)).isoformat()}]
             used_chat.return_value = chatted
             assert process() == 1

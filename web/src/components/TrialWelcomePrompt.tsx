@@ -1,6 +1,7 @@
 "use client";
 
 import { Loader2, Sparkles } from "lucide-react";
+import Link from "next/link";
 
 type Props = {
   isAr: boolean;
@@ -9,11 +10,12 @@ type Props = {
   message: string | null;
   onActivate: () => void;
   onDismiss: () => void;
+  onPricing?: () => void;
   placement?: "page" | "chat" | "dialog";
 };
 
 export default function TrialWelcomePrompt({
-  isAr, activating, eligible, message, onActivate, onDismiss, placement = "page",
+  isAr, activating, eligible, message, onActivate, onDismiss, onPricing, placement = "page",
 }: Props) {
   const inDialog = placement === "dialog";
   return (
@@ -32,8 +34,8 @@ export default function TrialWelcomePrompt({
           )}
           <p className="mt-0.5 text-xs leading-5 text-zinc-600 dark:text-zinc-300">
             {isAr
-              ? "جرّب تحليل الأسهم والمحفظة مع ARTORO. بدون بطاقة أو رسوم تلقائية، وربط تليجرام اختياري."
-              : "Try ARTORO stock and portfolio analysis. No card or automatic charge. Telegram is optional."}
+              ? "جرّب مزايا ARTORO Pro: تحليل صور الشارت وأدوات المحفظة المتقدمة. بدون بطاقة أو رسوم تلقائية، وربط تليجرام اختياري."
+              : "Try ARTORO Pro: chart image analysis and expanded portfolio tools. No card or automatic charge. Telegram is optional."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -49,6 +51,7 @@ export default function TrialWelcomePrompt({
               ? isAr ? "جاري التفعيل…" : "Activating…"
               : isAr ? "فعّل تجربة الـ3 أيام" : "Activate 3-day trial"}
           </button>}
+          {eligible && onPricing && !activating && <Link href="/pricing?from=trial_offer" prefetch={false} onClick={onPricing} className="inline-flex min-h-11 items-center text-xs font-bold underline underline-offset-4">{isAr ? "قارن الباقات" : "Compare plans"}</Link>}
           <button
             type="button"
             onClick={onDismiss}

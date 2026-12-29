@@ -59,6 +59,7 @@ import { trackPartnerStep } from "@/lib/partner-funnel";
 
 import { broadcastEntitlements } from "@/lib/entitlements";
 import { fetchUserQuotaCached, invalidateUserQuotaCache } from "@/lib/user-quota-client";
+import { activeTrialExpiry } from "@/lib/trial-visible-reply";
 import {
   computeCheckoutPricing,
   lifetimeBreakevenMonths,
@@ -233,6 +234,23 @@ export default function PricingClient() {
     const isCurrent = () => trialRequestRef.current === request && !signal.aborted;
     trialRequestRef.current = request;
     setTrialLoading(true);
+    const complete = (detail: { invite_link?: string | null; expires_at?: string | null; telegram_sent?: boolean }) => {
+      invalidateUserQuotaCache(request.owner);
+      toast.success(isAr ? "تم تفعيل تجربة Pro المجانية لمدة 3 أيام بنجاح!" : "Pro 3-day trial activated successfully!");
+      setIsPro(true);
+      broadcastEntitlements(true);
+      setTrialClock(Date.now());
+      setTrialSnapshot({ owner: request.owner, plan: { is_trial: true, trial_expires_at: detail.expires_at } });
+      triggerTrialSuccessModal(detail);
+    };
+    const recover = async () => {
+      const result = await fetchUserQuotaCached(request.owner, { force: true }).catch(() => null);
+      if (!isCurrent()) return false;
+      const expiry = result?.ok ? activeTrialExpiry(result.plan, Date.now()) : null;
+      if (expiry === null) return false;
+      complete({ expires_at: new Date(expiry).toISOString() });
+      return true;
+    };
     try {
       const device_fp = await getTrialDeviceFingerprint();
       if (!isCurrent()) return;
@@ -248,24 +266,21 @@ export default function PricingClient() {
       const data = await res.json();
       if (!isCurrent()) return;
       if (res.ok && data?.success) {
-        invalidateUserQuotaCache(request.owner);
-        toast.success(isAr ? "تم تفعيل تجربة Pro المجانية لمدة 3 أيام بنجاح!" : "Pro 3-day trial activated successfully!");
-        setIsPro(true);
-        broadcastEntitlements(true);
-        setTrialClock(Date.now());
-        setTrialSnapshot({ owner: request.owner, plan: { is_trial: true, trial_expires_at: data.expires_at } });
-        // Show celebratory success modal with VIP Telegram channel join link
-        triggerTrialSuccessModal({
+        complete({
           invite_link: data.invite_link,
           expires_at: data.expires_at,
           telegram_sent: data.telegram_sent,
         });
       } else {
+        if (["RPC_UNAVAILABLE", "TRIAL_ALREADY_USED", "ALREADY_PRO"].includes(data?.error) && await recover()) return;
+        if (!isCurrent()) return;
         clearTrialAutostart();
         notifyTrialActivationError(data, isAr, request.owner);
       }
     } catch {
       if (isCurrent()) {
+        if (request.prepared && await recover()) return;
+        if (!isCurrent()) return;
         if (request.prepared) clearTrialAutostart();
         toast.error(isAr ? "حدث خطأ في الاتصال" : "Network error");
       }
@@ -280,7 +295,7 @@ export default function PricingClient() {
   useEffect(() => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
-      setShowTrialStartFirst(params.get("from") === "signup_tg_trial_nudge");
+      setShowTrialStartFirst(["signup_tg_trial_nudge", "trial_offer", "chat_free_offer"].includes(params.get("from") ?? ""));
       const modeParam = params.get("mode");
       if (modeParam === "b2b" || modeParam === "channels" || modeParam === "business") {
         setPricingCategory("b2b");
