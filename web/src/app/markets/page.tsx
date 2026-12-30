@@ -7,7 +7,7 @@ import {
 } from "@/lib/seo/stock-directory";
 
 export const preferredRegion = "fra1";
-export const revalidate = 604800;
+export const revalidate = 86400;
 
 export const metadata: Metadata = {
   title: { absolute: "الأسواق العربية والخليجية والذهب (السعودية، الإمارات، قطر، مصر) | تحليلات الذكاء الاصطناعي" },

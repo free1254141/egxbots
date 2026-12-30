@@ -394,6 +394,7 @@ export default async function StockDetailPage({ params }: PageProps) {
         "url": `https://egxbots.com/stocks/${canonicalSlug}`,
         ...(priceDate ? { "temporalCoverage": String(priceDate).slice(0, 10) } : {}),
         "creator": { "@type": "Organization", "name": "EGX BOTS", "url": "https://egxbots.com" },
+        "license": "https://egxbots.com/legal",
         "variableMeasured": [
           ...(Number.isFinite(lastPriceVal) && lastPriceVal > 0 ? [{ "@type": "PropertyValue", "name": "آخر سعر إغلاق", "value": lastPriceVal, "unitText": currencyNameAr }] : []),
           ...(hasPivot ? [

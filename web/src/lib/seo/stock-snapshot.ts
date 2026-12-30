@@ -62,7 +62,7 @@ async function fetchSnapshotBundleFromHf(
     const payload = await fetchHfPublicJson<{
         snapshot?: PublicStockSnapshotData;
         related?: { basis?: 'sector' | 'directory'; stocks?: Array<{ symbol: string; name: string }> };
-    }>(`/api/public/stock-page-data?symbol=${encodeURIComponent(symbol)}&market=${market}${exParam}`, 604800);
+    }>(`/api/public/stock-page-data?symbol=${encodeURIComponent(symbol)}&market=${market}${exParam}`, 86400);
     if (!payload?.snapshot || (!payload.snapshot.fundamentals && !payload.snapshot.latestPrice)) return null;
     return {
         snapshot: payload.snapshot,
@@ -106,7 +106,7 @@ const getPublicEgxStockSnapshot = cache(unstable_cache(async (symbol: string): P
         latestTech: tech.data?.[0] || null, latestScan: scan.data?.[0] || null,
         historicalPrices: [...(history.data || [])].reverse(),
         recentDisclosures };
-}, ['public-egx-stock-snapshot-v3'], { revalidate: 604800 }));
+}, ['public-egx-stock-snapshot-v4'], { revalidate: 86400 }));
 
 const GCC_METALS_EXCHANGES = ['DFM', 'ADX', 'QSE', 'COMMODITIES'] as const;
 
@@ -254,7 +254,7 @@ const getPublicTasiStockSnapshot = cache(unstable_cache(async (symbol: string): 
         historicalPrices: history.error ? [] : [...(history.data || [])].reverse(),
         recentDisclosures,
     };
-}, ['public-tasi-stock-snapshot-v2'], { revalidate: 604800 }));
+}, ['public-tasi-stock-snapshot-v3'], { revalidate: 86400 }));
 
 const EMPTY_SNAPSHOT: PublicStockSnapshotData = {
     fundamentals: null,
@@ -277,7 +277,7 @@ const getCachedStockPageBundle = cache(unstable_cache(async (symbol: string, mar
         ? await getPublicTasiStockSnapshot(symbol)
         : await getPublicEgxStockSnapshot(symbol);
     return { snapshot, related: null };
-}, ['public-stock-page-bundle-v4'], { revalidate: 604800 }));
+}, ['public-stock-page-bundle-v5'], { revalidate: 86400 }));
 
 export async function getPublicStockSnapshot(symbol: string, market: MarketMode = 'egx', preferredExchange?: string) {
     if (preferredExchange || market === 'uae' || market === 'qatar') {
