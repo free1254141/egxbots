@@ -279,6 +279,148 @@ class TestScheduledAutomationsWorker(unittest.TestCase):
             self.assertFalse(cacheable)
             self.assertNotIn("ARTORO_COVERAGE", cleaned)
 
+    def test_active_strategy_snapshot_resolves_name_from_catalog(self):
+        from api.agentic_chat import tools_execution as tools
+        with patch.object(worker, "_extract_symbols_from_text", return_value=([], {"CIRA": "سيرا للتعليم"})), \
+             patch.object(worker, "_supabase_request", return_value=[]), \
+             patch.object(tools, "_egx_strategy_context", return_value={"strategy_signals": [
+                {"symbol": "CIRA", "entry_price": 38.36, "name_ar": "القلعة"},
+             ]}):
+            context = worker._build_automation_snapshot_context([], prompt="أرسل التوصيات")
+        self.assertIn('"name_ar": "سيرا للتعليم"', context.brief_text)
+        self.assertNotIn("القلعة", context.brief_text)
+        self.assertIn({"scheduled_stock_names": {"CIRA": "سيرا للتعليم"}}, context.grounded_payloads)
+
+    def test_identity_guard_corrects_only_conflicting_company_heading(self):
+        payloads = [{"scheduled_stock_names": {"CIRA": "سيرا للتعليم", "CCAP": "القلعة للاستشارات المالية"}}]
+        text = (
+            "• **#CIRA — القلعة للاستشارات المالية**: دخول 38.36 وهدف 42.1\n"
+            "1. #CIRA (القلعة) | وقف 37.44\n"
+            "#CCAP — القلعة للاستشارات المالية\n"
+            "#CIRA — دخول نشط\n"
+            "### **#CIRA**: القلعة للاستشارات المالية\n"
+            "| #CIRA | القلعة | دخول 38.36 |\n"
+            "في المقارنة مع القلعة تغيّرت السيولة."
+        )
+        expected = (
+            "• **#CIRA — سيرا للتعليم**: دخول 38.36 وهدف 42.1\n"
+            "1. #CIRA (سيرا للتعليم) | وقف 37.44\n"
+            "#CCAP — القلعة للاستشارات المالية\n"
+            "#CIRA — دخول نشط\n"
+            "### **#CIRA**: سيرا للتعليم\n"
+            "| #CIRA | سيرا للتعليم | دخول 38.36 |\n"
+            "في المقارنة مع القلعة تغيّرت السيولة."
+        )
+        self.assertEqual(worker._guard_scheduled_stock_names(text, payloads, "EGX"), expected)
+        self.assertEqual(worker._guard_scheduled_stock_names(text, [], "EGX"), text)
+
+    def test_recommendation_stop_uses_only_public_same_market_unambiguous_open_rows(self):
+        open_row = {"symbol": "SWDY", "exchange": "EGX", "is_public": True, "status": "open", "stop_loss": 104.37}
+        rows = [
+            open_row, dict(open_row),
+            {**open_row, "stop_loss": 120, "is_public": False},
+            {**open_row, "stop_loss": 380, "exchange": "ADX"},
+            {**open_row, "stop_loss": 99, "status": "closed"},
+            {**open_row, "symbol": "CCAP", "stop_loss": 4},
+        ]
+        resolve = worker._scheduled_public_open_stops
+        self.assertEqual(resolve(rows, "EGX", {"SWDY"}, 30), {"SWDY": 104.37})
+        self.assertEqual(resolve(rows + [{**open_row, "stop_loss": 100.0}], "EGX", {"SWDY"}, 30), {})
+        self.assertEqual(resolve(rows, "EGX", {"SWDY"}, len(rows)), {})
+
+    def test_portfolio_levels_holdings_only_explicit_unavailable_and_stop_provenance(self):
+        swdy = {
+            "symbol": "SWDY", "currency": "ج.م", "levels_date": "2026-12-30",
+            "levels_method": "ohlcv_structural_20", "support_1": 105,
+            "resistance_1": 118.43, "stop_loss": 102.9, "recommendation_stop": 104.37,
+            "portfolio_levels_evidence": ["support_1", "resistance_1", "stop_loss"],
+        }
+        payloads = [
+            {"stocks": [swdy, {**swdy, "symbol": "WATCH"}, {**swdy, "symbol": "OTHER"}]},
+            {"scheduled_portfolio": {
+                "positions": [
+                    {"symbol": "SWDY", "quantity": 867, "levels_in_market": True},
+                    {"symbol": "OTHER", "quantity": 31, "levels_in_market": False},
+                    {"symbol": "MISSING", "quantity": 15, "levels_in_market": True},
+                ],
+                "watchlist_symbols": ["WATCH"],
+            }},
+        ]
+        rendered, complete = worker._render_scheduled_portfolio_levels(payloads)
+        self.assertFalse(complete)
+        self.assertIn("#SWDY (2026-12-30، مستويات هيكلية من 20 جلسة)", rendered)
+        self.assertIn("الدعم: 105 ج.م | المقاومة: 118.43 ج.م | وقف التحليل: 102.9 ج.م | وقف التوصية المفتوحة: 104.37 ج.م", rendered)
+        self.assertIn("#MISSING — الدعم: غير متاح | المقاومة: غير متاح", rendered)
+        self.assertIn("#OTHER — الدعم: غير متاح | المقاومة: غير متاح", rendered)
+        self.assertNotIn("WATCH", rendered)
+        self.assertNotIn("867", rendered)
+        payloads[1]["scheduled_portfolio"]["positions"] = payloads[1]["scheduled_portfolio"]["positions"][:1]
+        self.assertTrue(worker._render_scheduled_portfolio_levels(payloads)[1])
+        payloads[1]["scheduled_portfolio"]["read_limit_reached"] = True
+        self.assertIn("حدّ القراءة", worker._render_scheduled_portfolio_levels(payloads)[0])
+        self.assertFalse(worker._render_scheduled_portfolio_levels(payloads)[1])
+
+    def test_portfolio_levels_do_not_use_placeholder_prices_or_unverified_basis(self):
+        row = {
+            "symbol": "SWDY", "currency": "ج.م", "levels_date": "2026-12-30",
+            "levels_method": "scheduled_band_atr_estimate", "support_1": 95,
+            "resistance_1": 105, "stop_loss": 93.1, "portfolio_levels_evidence": ["support_1", "stop_loss"],
+        }
+        payloads = [{"stocks": [row]}, {"scheduled_portfolio": {"positions": [
+            {"symbol": "SWDY", "levels_in_market": True}
+        ]}}]
+        rendered, complete = worker._render_scheduled_portfolio_levels(payloads)
+        self.assertFalse(complete)
+        self.assertIn("الدعم: 95 ج.م | المقاومة: غير متاح", rendered)
+        row["indicator_price_basis_verified"] = False
+        rendered, complete = worker._render_scheduled_portfolio_levels(payloads)
+        self.assertFalse(complete)
+        self.assertNotIn("95 ج.م", rendered)
+        self.assertIn("الدعم: غير متاح | المقاومة: غير متاح | وقف التحليل: غير متاح", rendered)
+
+    def test_consultation_appends_missing_resistance_and_does_not_cache_partial(self):
+        worker._clear_automation_snapshot_cache()
+        self.addCleanup(worker._clear_automation_snapshot_cache)
+        row = {
+            "symbol": "SWDY", "currency": "ج.م", "levels_date": "2026-12-30",
+            "levels_method": "ohlcv_structural_20", "support_1": 105,
+            "resistance_1": 118.43, "stop_loss": 102.9, "recommendation_stop": 104.37,
+            "portfolio_levels_evidence": ["support_1", "resistance_1", "stop_loss"],
+        }
+        telegram_ready = "#SWDY السهم يتماسك\n" + worker._AUTOMATION_COVERAGE_COMPLETE
+        fake_requests = MagicMock()
+        fake_requests.post.return_value.status_code = 200
+        fake_requests.post.return_value.json.return_value = {
+            "choices": [{"message": {"content": telegram_ready}, "finish_reason": "stop"}],
+        }
+
+        def snapshot(*_args, **_kwargs):
+            worker._AUTO_METRICS_TLS.last_snapshot_payloads = [
+                {"stocks": [dict(row)]},
+                {"scheduled_portfolio": {"positions": [{"symbol": "SWDY", "levels_in_market": True}]}},
+            ]
+            return "💼 محفظة المشترك: SWDY"
+
+        with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "test-key"}), \
+             patch.object(worker, "_detect_automation_market", return_value="EGX"), \
+             patch.object(worker, "_fetch_market_indicators_brief", side_effect=snapshot), \
+             patch.object(worker, "_guard_automation_reply", side_effect=lambda text, **_: text), \
+             patch.object(worker, "requests", fake_requests), \
+             patch.object(worker, "_is_test_runtime", return_value=True):
+            first = worker._generate_ai_consultation("مقاومة ووقف كل سهم في محفظتي", "QA", "synthetic-1")
+            self.assertIn("المقاومة: 118.43 ج.م", first)
+            self.assertIn("وقف التحليل: 102.9 ج.م", first)
+            self.assertIn("وقف التوصية المفتوحة: 104.37 ج.م", first)
+            self.assertEqual(worker._AUTO_METRICS_TLS.last_content_status, "complete")
+            self.assertIn("auto_snap_u_", worker._AUTO_METRICS_TLS.last_cache_key)
+
+            row["resistance_1"] = None
+            partial = worker._generate_ai_consultation("مقاومة ووقف كل سهم في محفظتي", "QA", "synthetic-1")
+            self.assertIn("المقاومة: غير متاح", partial)
+            self.assertEqual(worker._AUTO_METRICS_TLS.last_content_status, "partial")
+            self.assertIsNone(worker._AUTO_METRICS_TLS.last_cache_key)
+            self.assertNotIn("ARTORO_COVERAGE", partial)
+
     def test_split_telegram_message_no_cutoff(self):
         short_msg = "تقرير مختصر للسوق"
         chunks = worker._split_telegram_message(short_msg, max_length=100)

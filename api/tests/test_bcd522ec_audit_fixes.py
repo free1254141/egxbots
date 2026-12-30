@@ -425,7 +425,8 @@ def test_fetch_market_indicators_brief_uses_valid_columns_and_deterministic_tags
         if path.startswith("stock_fundamentals?"):
             return [{"symbol": "INEG", "fund_score": 35, "data": {"eps": -0.04}}]
         if path.startswith("scan_results?"):
-            return [{"symbol": "INEG", "stop_loss": 0.331}]
+            assert "exchange=eq.EGX" in path and "is_public=eq.true" in path
+            return [{"symbol": "INEG", "exchange": "EGX", "is_public": True, "status": "open", "stop_loss": 0.331}]
         return []
 
     with patch("api.scheduled_automations_worker._supabase_request", side_effect=_fake_req):
