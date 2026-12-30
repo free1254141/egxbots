@@ -47,6 +47,11 @@ class Query:
     def lte(self,k,v):self.filters.append(("lte",k,v));return self
     def lt(self,k,v):self.filters.append(("lt",k,v));return self
     def filter(self,*args):return self # all fixture recommendations are governed v2
+    def or_(self, predicate):
+        assert predicate == ("rich_details->recommendation_source->>activation_mode.is.null,"
+                             "rich_details->recommendation_source->>activation_mode.neq.approved_range_only_v1")
+        self.filters.append(("model_capacity", "rich_details", "approved_range_only_v1"))
+        return self
     def limit(self,n):self.max=n;return self
     def order(self,k,desc=False):self.sort=(k,desc);return self
     def maybe_single(self):self.single=True;return self
@@ -73,6 +78,8 @@ class Query:
             elif op=="gte":rows=[r for r in rows if r.get(k,"")>=v]
             elif op=="lte":rows=[r for r in rows if r.get(k,"")<=v]
             elif op=="lt":rows=[r for r in rows if r.get(k,"")<v]
+            elif op=="model_capacity":
+                rows=[r for r in rows if (r.get(k) or {}).get("recommendation_source",{}).get("activation_mode") != v]
         if self.sort:rows=sorted(rows,key=lambda r:r.get(self.sort[0],""),reverse=self.sort[1])
         n=len(rows)
         if self.max is not None:rows=rows[:self.max]
@@ -102,7 +109,7 @@ class DB:
             if mode=="all_rejected":return types.SimpleNamespace(data={"status":"rejected","reason":"duplicate_or_cooldown"})
             if any(x["symbol"]==row["symbol"] for x in self.persisted):
                 return types.SimpleNamespace(data={"status":"rejected","reason":"duplicate_or_cooldown"})
-            if len(self.persisted)>=params["p_daily_limit"]:
+            if sum((x.get("rich_details") or {}).get("recommendation_source",{}).get("activation_mode") != "approved_range_only_v1" for x in self.persisted)>=params["p_daily_limit"]:
                 return types.SimpleNamespace(data={"status":"rejected","reason":"daily_capacity"})
             self.persisted.append({**row,"id":f"fixture-{len(self.persisted)+1}"})
             if mode=="malformed_ack":return types.SimpleNamespace(data={})

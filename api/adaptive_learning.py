@@ -237,7 +237,7 @@ class ManualRetrainer:
 
 def update_actuals(exchange="EGX", look_forward_days=20, target_pct=2.0, stop_loss_pct=1.0, log_cb=None):
     """
-    Verifies past predictions with Stop-Loss awareness.
+    Verify historical training predictions, not the public EGX Medium ledger.
     A prediction is a 'win' only if target is hit BEFORE stop-loss is hit.
     """
     if not supabase: return
@@ -245,15 +245,22 @@ def update_actuals(exchange="EGX", look_forward_days=20, target_pct=2.0, stop_lo
     try:
         # 1. Get open predictions that have enough history
         cutoff = (datetime.now() - timedelta(days=look_forward_days + 2)).strftime("%Y-%m-%d")
-        res = supabase.table("scan_results")\
+        query = supabase.table("scan_results")\
             .select("*")\
             .eq("exchange", exchange)\
             .eq("status", "open")\
             .or_("model_name.is.null,model_name.neq.manual_reviewed")\
-            .lte("created_at", cutoff)\
-            .execute()
+            .lte("created_at", cutoff)
+        egx = str(exchange).upper() == "EGX"
+        if egx:
+            # NOT IS TRUE includes legacy NULL training rows, but no public
+            # Medium trade may be relabeled or closed by this administrative job.
+            query = query.not_.is_("is_public", "true")
+        res = query.execute()
             
-        pending = [r for r in (res.data or []) if r.get("model_name") != "manual_reviewed"]
+        pending = [r for r in (res.data or [])
+                   if r.get("model_name") != "manual_reviewed"
+                   and not (egx and r.get("is_public") is True)]
         if not pending:
             _log("No pending predictions to verify.", log_cb)
             return
@@ -347,7 +354,7 @@ def update_actuals(exchange="EGX", look_forward_days=20, target_pct=2.0, stop_lo
                 pl_pct = ((exit_price / entry_price) - 1) * 100.0 if entry_price else 0.0
 
                 # Update DB
-                update_result = supabase.table("scan_results")\
+                update_query = supabase.table("scan_results")\
                     .update({
                         "status": status_val,
                         "exit_price": exit_price,
@@ -356,14 +363,21 @@ def update_actuals(exchange="EGX", look_forward_days=20, target_pct=2.0, stop_lo
                         "updated_at": datetime.now(timezone.utc).isoformat(),
                     })\
                     .eq("id", pred['id'])\
+                    .eq("exchange", exchange)\
                     .eq("status", "open")\
-                    .or_("model_name.is.null,model_name.neq.manual_reviewed")\
-                    .execute()
+                    .or_("model_name.is.null,model_name.neq.manual_reviewed")
+                if egx:
+                    # Publication between SELECT and UPDATE must not bypass
+                    # the production lifecycle or queue a stale close notice.
+                    update_query = update_query.not_.is_("is_public", "true")
+                update_result = update_query.execute()
+                if not getattr(update_result, "data", None):
+                    continue
                 processed_count += 1
 
                 # Keep Telegram consistent with adaptive-verification closes so a
                 # trade shown as closed on the website is also announced there.
-                if getattr(update_result, "data", None) and not telegram_recommendations_read_only():
+                if not telegram_recommendations_read_only():
                     try:
                         from api.recommendation_events import record_event, update_telegram_delivery, claim_event_delivery, event_values
                         from api.daily_bot_run import _send_telegram_exit

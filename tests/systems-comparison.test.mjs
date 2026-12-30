@@ -1,6 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculateComparisonMetric as calculate, formatComparisonPercent, formatComparisonProfitFactor, readComparisonResponse, comparisonPeriodOptions, comparisonCloseDate } from "../web/src/lib/systems-comparison.ts";
+import { registerHooks } from "node:module";
+// Next's bundler resolves extensionless TypeScript imports; Node's native test
+// runner needs the extension explicitly. Keep this adapter scoped to the one
+// production dependency so the tests still execute its actual implementation.
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === "./saudi-signal-provenance" && context.parentURL?.endsWith("/web/src/lib/systems-comparison.ts"))
+      return next("./saudi-signal-provenance.ts", context);
+    return next(specifier, context);
+  },
+});
+const { calculateComparisonMetric: calculate, formatComparisonPercent, formatComparisonProfitFactor, readComparisonResponse, comparisonPeriodOptions, comparisonCloseDate } = await import("../web/src/lib/systems-comparison.ts");
+hooks.deregister();
 
 // All fixtures supply the actual evidence contract for their own source. An
 // old generic {status:closed,return_pct} row is not an eligible outcome.
@@ -61,3 +73,17 @@ test("response propagates declared return basis, not a fabricated value", async(
 test("actual medium closed_on is authoritative; update timestamp is not event date",()=>{const rec=row("medium",-15,null,{rich_details:{evaluation:{closed_on:"2026-09-30",exit_reason:"stop_hit"}},updated_at:"2026-10-04"});assert.equal(comparisonCloseDate(rec,"medium"),"2026-09-30");assert.equal(calculate([rec],"medium","month:2026-09","ready",false).totalReturn,-15);assert.equal(calculate([rec],"medium","month:2026-10","ready",false).tradeCount,0);const undated=row("medium",-15,null,{updated_at:"2026-10-04"});assert.equal(comparisonCloseDate(undated,"medium"),null);assert.equal(calculate([undated],"medium","year:2026","ready",false).status,"unavailable");});
 test("malformed authoritative dates never turn update time into closure",()=>{const rec=row("medium",8,"2026-09-12",{rich_details:{evaluation:{closed_on:"2026-02-30"}}});assert.equal(comparisonCloseDate(rec,"medium"),null);});
 test("available year/month options roll forward without hiding archived year",()=>{const opts=comparisonPeriodOptions({medium:[row("medium",1,"2026-09-30"),row("medium",1,"2027-01-03")],short:[row("short",1,"2026-12-31")],fast:[row("fast",1,"2039-01-02")]},2027);assert.deepEqual(opts.years,[2027,2026]);assert.deepEqual(opts.monthsByYear[2026],["2026-12","2026-09"]);assert.deepEqual(opts.monthsByYear[2027],["2027-01"]);assert.deepEqual(comparisonPeriodOptions({medium:[],short:[],fast:[]},2027),{years:[2027],monthsByYear:{}});});
+
+
+test("Saudi comparison refuses unverified fast publication provenance", async () => {
+  const response = (body) => ({ ok: true, json: async () => body });
+  await assert.rejects(readComparisonResponse(response({closed_signals: [{symbol:"1111"}]}), "closed_signals", "tasi"));
+  const rows = await readComparisonResponse(response({closed_signals: [{symbol:"1111"}], live_publication_basis:"telegram_provider_acceptance_not_customer_fills"}), "closed_signals", "tasi");
+  assert.equal(rows.length, 1);
+});
+test("Saudi medium comparison refuses simulation or missing publication kind", async () => {
+  const response = (body) => ({ ok: true, json: async () => body });
+  await assert.rejects(readComparisonResponse(response([{symbol:"1111",publication_kind:"simulation"}]), null, "tasi"));
+  await assert.rejects(readComparisonResponse(response([{symbol:"1111"}]), null, "tasi"));
+  assert.equal((await readComparisonResponse(response([{symbol:"1111",publication_kind:"saudi_live_published"}]), null, "tasi")).length, 1);
+});

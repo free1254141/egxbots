@@ -23,15 +23,15 @@ test.each([360, 1348])("displays expired plan and exact details after midnight (
   jest.spyOn(Date,"now").mockReturnValue(next);
   fakeResponse();
   render(<ManualMediumFollowups viewerId="qa-pro" isAr/>);
-  const summary=await screen.findByText(/متابعات سابقة انتهت صلاحيتها/);
+  const summary=await screen.findByText(/متابعات سابقة انتهت دون دخول/);
   expect(summary.closest("details")?.open).toBe(true);
-  expect(screen.getByText(/جلسة المتابعة السابقة/)).toBeTruthy();
+  expect(screen.getByText(/جلسة بدء المتابعة/)).toBeTruthy();
   const button=screen.getByRole("button",{name:"تفاصيل متابعة MHOT"});
   fireEvent.click(button);
   const dialog=await screen.findByRole("dialog");
-  expect(within(dialog).getByText(/لا توجد نتيجة دخول مؤكدة/)).toBeTruthy();
+  expect(within(dialog).getByText(/دون دخول مؤكد، وهذه مستويات تاريخية فقط/)).toBeTruthy();
   expect(within(dialog).getByTestId("fixture-chart").textContent).toBe("expired");
-  expect(within(dialog).getByText(/انتهت المتابعة/)).toBeTruthy();
+  expect(within(dialog).getByText(/^انتهت المتابعة:/)).toBeTruthy();
   expect(within(dialog).queryByText("سعر مرصود")).toBeNull();
 });
 
@@ -56,7 +56,7 @@ test("a pending response crossing expiry never presents its prices as current",a
   jest.spyOn(Date,"now").mockReturnValue(next);
   fakeResponse({session:day,expired:[],plans:[{...expired,status:"pending",needs_confirmation:true}]});
   render(<ManualMediumFollowups viewerId="qa-pro" isAr/>);
-  expect(await screen.findByText(/متابعات سابقة انتهت صلاحيتها/)).toBeTruthy();
+  expect(await screen.findByText(/متابعات سابقة انتهت دون دخول/)).toBeTruthy();
   expect(screen.queryByText("في انتظار تحقق الدخول")).toBeNull();
 });
 
@@ -67,7 +67,7 @@ test("keeps new current plans separate from expired history",async()=>{
   fakeResponse({plans:[pending]});
   render(<ManualMediumFollowups viewerId="qa-pro" isAr/>);
   expect(await screen.findByText("في انتظار تحقق الدخول")).toBeTruthy();
-  const history=screen.getByText(/متابعات سابقة انتهت صلاحيتها/).closest("details");
+  const history=screen.getByText(/متابعات سابقة انتهت دون دخول/).closest("details");
   expect(history?.open).toBe(false);
   expect(screen.getByRole("button",{name:"تفاصيل متابعة QNBE"})).toBeTruthy();
 });
@@ -76,5 +76,19 @@ test("empty paid response does not invent a historical card",async()=>{
   jest.spyOn(Date,"now").mockReturnValue(next);fakeResponse({expired:[]});
   render(<ManualMediumFollowups viewerId="qa-pro" isAr/>);
   expect(await screen.findByText("لا توجد متابعات معتمدة للجلسة.")).toBeTruthy();
-  expect(screen.queryByText(/متابعات سابقة انتهت صلاحيتها/)).toBeNull();
+  expect(screen.queryByText(/متابعات سابقة انتهت دون دخول/)).toBeNull();
+});
+
+test.each([360,1348])("approved continuing watch remains pending after midnight (viewport hint %s)", async(width)=>{
+  Object.defineProperty(window,"innerWidth",{configurable:true,value:width});
+  jest.spyOn(Date,"now").mockReturnValue(Date.parse("2027-01-03T11:30:00+02:00"));
+  fakeResponse({expired:[],plans:[{...expired,status:"pending",needs_confirmation:true,monitoring:true}]});
+  render(<ManualMediumFollowups viewerId="qa-pro" isAr/>);
+  expect(await screen.findByText("في انتظار تحقق الدخول")).toBeTruthy();
+  expect(screen.getByText(/متابعة مستمرة من/)).toBeTruthy();
+  expect(screen.queryByText(/متابعات سابقة انتهت دون دخول/)).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"تفاصيل متابعة MHOT"}));
+  const dialog=await screen.findByRole("dialog");
+  expect(within(dialog).getByText(/دون موعد انتهاء/)).toBeTruthy();
+  expect(within(dialog).getByTestId("fixture-chart").textContent).toBe("pending");
 });

@@ -165,3 +165,30 @@ test("expires without changing the pending approval and remains for exactly 30 C
   assert.equal(expireFollowup(current,after).status,"expired");
   assert.equal(projectExpiredFollowups(checkpoint({plans:[plan({exchange:"TADAWUL"})]}),session,after),null);
 });
+
+test("ongoing monitoring survives the original admission expiry, weekend and next sessions", async () => {
+  const {projectMonitoringFollowups,parseMonitoringFollowup,followupDisplayEnd}=await import("../web/src/lib/manual-medium-followup.ts");
+  const next=Date.parse("2026-12-30T18:30:00+02:00");
+  const watched=projectMonitoringFollowups(checkpoint(),session,next);
+  assert.equal(watched.length,1);
+  assert.equal(watched[0].id,id);
+  assert.equal(watched[0].expires_at,end); // do not renew approval
+  assert.equal(watched[0].monitoring,true);
+  assert.equal(parseMonitoringFollowup(watched[0],next).status,"pending");
+  assert.equal(projectMonitoringFollowups(checkpoint(),session,Date.parse("2027-01-02T12:00:00+02:00")).length,1);
+  assert.equal(followupDisplayEnd(watched[0]),Infinity);
+  assert.equal(projectMonitoringFollowups(checkpoint(),session,Date.parse("2027-08-01T12:00:00+02:00")).length,1);
+  assert.equal(parseMonitoringFollowup({...watched[0],monitoring:false},next),null);
+  assert.equal(projectApprovedFollowups(checkpoint(),session,next).length,0);
+});
+test("verified pre-entry end has no observed trade or P&L",async()=>{
+  const {projectMonitoringFollowups,endedMonitoringFollowup,parseExpiredFollowup}=await import("../web/src/lib/manual-medium-followup.ts");
+  const next=Date.parse("2026-12-30T18:30:00+02:00");
+  const [p]=projectMonitoringFollowups(checkpoint(),session,next);
+  const state={status:"ended",plan_id:id,symbol:p.symbol,reason:"stop_before_entry",session:"2026-12-30",checked_at:"2026-12-30T17:00:00+02:00",quote:{symbol:p.symbol,exchange:"EGX",session:"2026-12-30",price:"97"}};
+  const ended=endedMonitoringFollowup(p,state,next);
+  assert.equal(ended.status,"expired");assert.equal(ended.watch_end_reason,"stop_before_entry");
+  assert.equal(ended.observed_price,undefined);assert.equal(ended.return_pct,undefined);
+  assert.equal(parseExpiredFollowup(ended,next).watch_end_reason,"stop_before_entry");
+  assert.equal(endedMonitoringFollowup(p,{...state,quote:{...state.quote,price:"110"}},next),null);
+});

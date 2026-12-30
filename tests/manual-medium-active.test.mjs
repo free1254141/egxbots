@@ -80,7 +80,7 @@ test("private API preserves PRO gate and excludes manual rows before scoring",()
  const model=readFileSync(new URL("../web/src/app/api/ai_bot/recommendations/route.ts",import.meta.url),"utf8");
  const ui=readFileSync(new URL("../web/src/components/ManualMediumFollowups.tsx",import.meta.url),"utf8");
  assert(route.indexOf("if (!canReadMediumFollowups")<route.indexOf('.from("scan_results")'));
- assert(route.includes('plans.filter(p=>!seen.has(p.id))'));
+ assert(route.includes('knownRows.has(p.id)||seen.has(p.id)'));
  assert(route.includes('projectConfirmedMediumFollowup(row,checkpointByKey'));
  assert(model.indexOf(".filter((row: any) => !isManualMediumRow(row))")<model.indexOf("const locked ="));
  assert(ui.includes("بيانات متأخرة 15 دقيقة، ليست تنفيذًا فعليًا"));
@@ -281,14 +281,28 @@ test("actual private Next route contract: later closed records capped, exact old
    const res=await GET(req(true));assert.equal(res.status,200);
    const body=await res.json();
    assert.equal(body.active.length,1);assert.equal(body.history.length,30);assert.equal(body.history_truncated,true);
-   assert.equal(body.expired.length,30);assert.equal(body.expired_truncated,true);
-   assert.equal(body.plans.length,0);
+   assert.equal(body.expired.length,30);assert.equal(body.expired_truncated,false);
+   assert.equal(body.plans.length,4);
+   assert(body.plans.every(p=>p.status==="pending"&&p.monitoring===true&&p.session==="2027-01-02"));
    assert(body.expired.every(p=>p.status==="expired"&&!p.needs_confirmation&&p.observed_price===undefined));
    assert(!body.expired.some(p=>p.id===expiredIds[1]));
    const oldestExpired=expiredIds.at(-1);
    const historical=await (await GET(req(true,oldestExpired))).json();
-   assert.equal(historical.expired.length,31);
+   assert.equal(historical.expired.length,30);
    assert.equal(historical.expired.find(p=>p.id===oldestExpired).session,"2026-12-27");
+   // A durable review on an original session remains visible, while a
+   // pre-entry terminal receipt moves just that plan to historical records.
+   checkpoints.push({checkpoint_key:"manual_medium_watch_lifecycle_v1:"+expiredIds[0],
+     payload:{status:"watching",plan_id:expiredIds[0],symbol:"QA0",session:"2027-01-03",checked_at:"2027-01-03T09:50:00+02:00",
+       quote:{symbol:"QA0",exchange:"EGX",session:"2027-01-03",price:"102"}}});
+   checkpoints.push({checkpoint_key:"manual_medium_watch_lifecycle_v1:"+expiredIds[2],
+     payload:{status:"ended",plan_id:expiredIds[2],symbol:"QA2",session:"2027-01-03",reason:"stop_before_entry",checked_at:"2027-01-03T09:50:00+02:00",
+       quote:{symbol:"QA2",exchange:"EGX",session:"2027-01-03",price:"95"}}});
+   const transitioned=await (await GET(req(true))).json();
+   assert.equal(transitioned.plans.length,3);
+   assert.equal(transitioned.plans.find(p=>p.id===expiredIds[0]).monitoring_review.inside_range,true);
+   assert.equal(transitioned.expired.find(p=>p.id===expiredIds[2]).watch_end_reason,"stop_before_entry");
+   assert(!transitioned.plans.some(p=>p.id===expiredIds[2]));
    const n=readCount;
    const otherMarket=await GET(new Request("https://fixture.invalid/api/ai_bot/manual-medium-plans?market=tasi",{headers:{"x-pro":"1"}}));
    assert.equal(readCount,n);assert.deepEqual((await otherMarket.json()).expired,[]);
@@ -301,6 +315,16 @@ test("actual private Next route contract: later closed records capped, exact old
    assert.equal(selected.history.find(p=>p.id===oldest).closure.exit_price,117);
    assert.equal(selected.active.length,1);
    assert.equal(res.headers.get("cache-control"),"private, no-store, max-age=0");
+   // Original watch approved over seven months ago survives because the
+   // durable index references the immutable approval, not a recent-date scan.
+   checkpoints.push({checkpoint_key:"manual_medium_watch_index_v1",payload:{
+      schema_version:"manual_medium_watch_index_v1",sessions:["2027-01-02"]}});
+   Date.now=()=>Date.parse("2027-08-05T10:00:00+03:00");
+   const long=await (await GET(req(true))).json();
+   assert.equal(long.plans.length,3);
+   assert(long.plans.every(p=>p.monitoring===true&&p.session==="2027-01-02"));
+   assert.equal(long.expired.length,0);
+
  } finally {Date.now=oldDateNow;delete globalThis.followupHistoryDB;historyHooks.deregister();}
 });
 
@@ -317,4 +341,54 @@ test("actual sibling daily evaluator persisted later-day synthetic close is acce
  const {isRetainedClosedFollowup}=await import("../web/src/lib/manual-medium-active.ts");
  assert(isRetainedClosedFollowup(p,now));
  assert.equal(followupHref(p.id),"/?market=egx&followup_id="+p.id+"#medium-followups");
+});
+
+test("a later-session actual stop quote preserves exact reference, never a broker fill",()=>{
+ const {row,cp}=fixture();
+ row.created_at="2026-12-29T08:19:30";
+ row.updated_at="2026-12-30T08:21:30";
+ row.stop_loss=101; row.exit_price=100; row.status="loss";
+ row.profit_loss_pct=-1.9608;
+ const exitDay="2026-12-30";
+ const laterNow=Date.parse("2026-12-30T10:23:00+02:00");
+ row.rich_details.evaluation={
+  closed_on:exitDay,exit_reason:"observed_stop_hit",execution:"observed_exit_price_not_broker_fill",
+  live_management_policy:"egx_public_medium_stop_only_v1",last_evaluated_date:"2026-12-29",
+  prior_stop_basis:{session:"2026-12-29",stop_loss:101,version_at:"2026-12-29T13:00:00+00:00"},
+  exit_evidence:{...structuredClone(cp.quote_receipt),price:"100",as_of:"2026-12-30T10:06:00+02:00",
+    recorded_at:"2026-12-30T10:21:00+02:00"},
+ };
+ const result=projectConfirmedMediumFollowup(row,cp,laterNow);
+ assert.equal(result.closure.basis,"provider_delayed_point");
+ assert.equal(result.closure.exit_price,100);
+ assert.equal(result.closure.reason,"observed_stop_hit");
+ assert.equal(parseObservedFollowup(result,laterNow).closure.exit_price,100);
+ for(const bad of [
+  ev=>{ev.prior_stop_basis.stop_loss=99},
+  ev=>{ev.prior_stop_basis.version_at="2026-12-30T10:07:00+02:00"},
+  ev=>{ev.exit_evidence.as_of="2026-12-29T10:06:00+02:00"},
+  ev=>{ev.exit_evidence.symbol="NOTQA"},
+  ev=>{ev.exit_evidence.price="101"},
+ ]){
+  const clone=structuredClone(row);
+  bad(clone.rich_details.evaluation);
+  assert.equal(projectConfirmedMediumFollowup(clone,cp,laterNow).closure.basis,"unverified");
+ }
+});
+
+test("standing approved range has exact immutable receipt, not fabricated technical success",()=>{
+  const {row,cp}=fixture();
+  const range={activation_mode:"approved_range_only_v1",technical_conditions_confirmed:false,
+                range_confirmed:true,original_watch_session:"2026-12-28"};
+  Object.assign(row.rich_details.recommendation_source,range);
+  Object.assign(cp.proposed.rich_details.recommendation_source,range);
+  const verified=projectConfirmedMediumFollowup(row,cp,now);
+  assert.equal(verified?.status,"confirmed");
+  assert.equal(verified?.observed_price,102);
+  assert.equal(verified?.execution,"observed_price_not_broker_fill");
+  for(const bad of [{range_confirmed:false},{technical_conditions_confirmed:true},{original_watch_session:"wrong"}]){
+    Object.assign(row.rich_details.recommendation_source,range,bad);
+    Object.assign(cp.proposed.rich_details.recommendation_source,range,bad);
+    assert.equal(projectConfirmedMediumFollowup(row,cp,now),null);
+  }
 });

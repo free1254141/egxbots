@@ -1,5 +1,7 @@
 "use client";
 
+import { SAUDI_MEDIUM_PUBLISHED_KIND } from "@/lib/saudi-signal-provenance";
+
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -931,7 +933,7 @@ export const AIScannerProvider = ({ children }: { children: ReactNode }) => {
             return;
         }
         const isPublicScope = !userId || isLandingPage;
-        const recsSessionKey = `egxbots_ai_recs_v5:${currentMarket}:${isPublicScope ? "pub" : userId}:${isLandingPage ? "landing" : "full"}:${requestedLimit ?? "default"}`;
+        const recsSessionKey = `egxbots_ai_recs_${currentMarket === "tasi" ? "v6" : "v5"}:${currentMarket}:${isPublicScope ? "pub" : userId}:${isLandingPage ? "landing" : "full"}:${requestedLimit ?? "default"}`;
         if (!force && typeof window !== "undefined") {
             try {
                 const rawCached = window.sessionStorage.getItem(recsSessionKey);
@@ -982,6 +984,9 @@ export const AIScannerProvider = ({ children }: { children: ReactNode }) => {
 
             if (reqVersion !== recommendationsReqVersionRef.current || activeMarketRef.current !== currentMarket) return;
             if (scanErr) throw new Error(scanErr.message);
+            if (currentMarket === "tasi" && scanData?.some(row => row?.publication_kind !== SAUDI_MEDIUM_PUBLISHED_KIND)) {
+                throw new Error("Saudi published signal provenance unavailable");
+            }
             if (!scanData || scanData.length === 0) {
                 setRecommendations([]);
                 recommendationsUserRef.current = userId;

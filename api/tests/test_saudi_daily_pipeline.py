@@ -79,13 +79,20 @@ class _FakeQuery:
         self._op = "delete"
         return self
 
+    @staticmethod
+    def _value(row, field):
+        parts = field.replace("->>", "->").split("->")
+        for part in parts:
+            row = row.get(part) if isinstance(row, dict) else None
+        return row
+
     def execute(self):
         rows = self.tables.setdefault(self.table_name, [])
         if self._op == "delete":
             kept = [
                 r for r in rows
                 if not (
-                    all(r.get(c) == v for c, v in self._filters)
+                    all(self._value(r, c) == v for c, v in self._filters)
                     and all(r.get(c) in vs for c, vs in self._in_filters)
                 )
             ]
@@ -143,7 +150,7 @@ class _FakeQuery:
 
         matched = [
             r for r in rows
-            if all(r.get(c) == v for c, v in self._filters)
+            if all(self._value(r, c) == v for c, v in self._filters)
             and all(r.get(c) in vs for c, vs in self._in_filters)
             and all(str(r.get(c) or "") >= str(v) for c, v in self._gte_filters)
         ]
@@ -254,6 +261,8 @@ def test_saudi_telegram_dispatch_is_vip_only_and_deduped(monkeypatch):
                 {
                     "symbol": "2222",
                     "name": "أرامكو السعودية",
+                    "exchange": "TADAWUL",
+                    "rich_details": {"recommendation_source": {"kind":"saudi_live_published"}},
                     "status": "open",
                     "is_public": True,
                     "entry_price": 27.5,
@@ -549,8 +558,10 @@ def test_saudi_short_swings_ignores_egx_published_signals(monkeypatch):
     dates = pd.bdate_range(end="2026-10-16", periods=70)
     rows = []
     for i, d in enumerate(dates):
-        base = 50.0 + i * 0.25
-        close = base + (2.5 if i == 68 else 0.1)
+        # A real qualifying breakout includes pullbacks; the old monotone
+        # fixture had RSI=100 and was correctly vetoed by the Saudi guard.
+        close = 50.0 + i * 0.25 + (0.8 if i == 68 else (0.5 if i % 2 == 0 else -0.5))
+        base = close - 0.25
         vol = 1_500_000.0 if i == 68 else 600_000.0
         rows.append({
             "symbol": "1120",
@@ -914,7 +925,8 @@ def test_saudi_short_swings_rs_leader_fires_between_022_and_045_breadth(monkeypa
     for sym in ["1120", "2010", "4001"]:
         for i, d in enumerate(dates):
             if sym == "1120":
-                c = 80.0 + i * 0.6
+                # Pullbacks keep RSI inside the existing quality boundary.
+                c = 80.0 + i * 0.6 + (1.0 if i == len(dates) - 2 else (0.9 if i % 2 == 0 else -0.9))
                 rows.append({
                     "symbol": sym, "exchange": "TADAWUL", "date": d,
                     "open": c - 0.5, "high": c + 0.1, "low": c - 0.7, "close": c,
@@ -1482,6 +1494,8 @@ def test_saudi_scanner_blocks_panic_and_dedups_cross_system_symbols(monkeypatch)
         "is_trading_hours": True,
     })
 
+    monkeypatch.setattr(ssae, "_fetch_live_saudi_market_snapshot", lambda **_kw: {})
+
     base_tables = {
         "stock_technical_indicators": [
             {"symbol": "1120", "exchange": "TADAWUL", "date": "2026-11-25", "close": 95.0, "change_pct": 4.0, "volume": 200_000, "vol_sma20": 70_000, "r_vol": 2.9, "rsi_14": 60.0, "ema_20": 90.0, "ema_50": 86.0, "bb_upper": 94.0},
@@ -1492,11 +1506,12 @@ def test_saudi_scanner_blocks_panic_and_dedups_cross_system_symbols(monkeypatch)
             {"symbol": "2222", "exchange": "TADAWUL", "date": "2026-11-25", "open": 27.1, "high": 28.1, "low": 27.0, "close": 28.0, "volume": 500_000},
         ],
         "scan_results": [
-            {"symbol": "1120", "exchange": "TADAWUL", "is_public": True, "status": "open"},
+            {"symbol": "1120", "exchange": "TADAWUL", "is_public": True, "status": "open",
+             "rich_details": {"recommendation_source": {"kind": "saudi_live_published"}}},
         ],
         "market_cache": [
             {"cache_key": "market_status_Saudi Arabia", "country": "Saudi Arabia", "payload": {"regime": "panic", "reject_buys": True}},
-            {"cache_key": "saudi_short_swings_v1", "country": "Saudi Arabia", "payload": {"active_trades": [{"symbol": "2222"}]}},
+            {"cache_key": "saudi_short_swings_v1", "country": "Saudi Arabia", "payload": {"active_trades": [{"symbol": "2222", "published": True}]}},
         ],
     }
 
@@ -1516,7 +1531,7 @@ def test_saudi_scanner_blocks_panic_and_dedups_cross_system_symbols(monkeypatch)
         reg_tables = dict(base_tables)
         reg_tables["market_cache"] = [
             {"cache_key": "market_status_Saudi Arabia", "country": "Saudi Arabia", "payload": {"regime": reg, "reject_buys": reg == "bear"}},
-            {"cache_key": "saudi_short_swings_v1", "country": "Saudi Arabia", "payload": {"active_trades": [{"symbol": "2222"}]}},
+            {"cache_key": "saudi_short_swings_v1", "country": "Saudi Arabia", "payload": {"active_trades": [{"symbol": "2222", "published": True}]}},
         ]
         fake_sb_reg = _FakeSaudiSupabase(reg_tables)
         res_reg = ssae.execute_saudi_scanner_alerts_native(
@@ -1592,7 +1607,7 @@ def test_gcc_metals_sync_preserves_storage_for_untraded_symbol(monkeypatch):
 
 
 def test_saudi_scan_results_uses_4_both_pos40_consensus_and_5m_liquidity(monkeypatch):
-    """_build_scan_results_and_backtest enforces 4/4 dual-model consensus (k_pass & t_pass),
+    """_build_scan_results_and_backtest enforces dual-model consensus (k_pass & t_pass),
     5M SAR 20d turnover, and 4_BOTH_POS40 thresholds without blocking on feat_sector_rel_strength."""
     import numpy as np
     import pandas as pd
@@ -1678,4 +1693,6 @@ def test_saudi_scan_results_uses_4_both_pos40_consensus_and_5m_liquidity(monkeyp
         now_iso="2026-11-26T15:00:00+00:00",
     )
     assert [r["symbol"] for r in out] == ["1120"]
-    assert out[0]["consensus_ratio"] == "4/4"
+    assert out[0]["model_votes"] == {"passed": 2, "total": 2}
+    assert not fake_sb.tables["scan_results"]
+    assert fake_sb.tables["market_cache"][0]["cache_key"] == "saudi_medium_simulation_v1"

@@ -3,12 +3,12 @@ Saudi Backtests & 3 Trading Systems Engine (TASI / Tadawul).
 
 Uses the EXACT Egyptian (EGX) production engines and causal StrategyEngine rules
 against real SAUDI_SUPABASE historical OHLCV data (`stock_prices` & `market_index`):
-  1. `saudi_backtests_v1`      — Walk-forward ML backtests using `StrategyEngine`
+  1. `saudi_backtests_v1`      — Historical fixed-artifact ML simulations using `StrategyEngine`
                                  market/stock regime filters, technical filters,
                                  ATR barriers, and trailing profit protection
                                  (supports both `meta_labeling_system` and Booster .pkl).
   2. `saudi_short_swings_v1`   — System 2 via `api.short_swings_engine.compute_short_swings(exchange="TADAWUL")`
-  3. `saudi_scanner_alerts_v1` — System 3 via `api.scanner_alerts_engine.run_scanner_alerts_simulation(exchange="TADAWUL")`
+  3. `saudi_scanner_simulation_v1` — System 3 via `api.scanner_alerts_engine.run_scanner_alerts_simulation(exchange="TADAWUL")`
 """
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from api.saudi_signal_provenance import FAST_SIMULATION_KEY, MEDIUM_SIMULATION_KEY, SIMULATION_BASIS, historical_kpi_summary
 from api.model_utils import align_pandas_categories_to_booster, get_primary_booster, reset_nested_boosters  # noqa: E402
 from api.scanner_alerts_engine import run_scanner_alerts_simulation  # noqa: E402
 from api.short_swings_engine import compute_short_swings  # noqa: E402
@@ -849,7 +850,7 @@ def simulate_radar_strategy_backtest(
         "start_date": start_date,
         "end_date": actual_end,
         "status": "completed",
-        "status_msg": f"StrategyEngine Walk-Forward ({total_trades} trades)",
+        "status_msg": f"StrategyEngine historical simulation, fixed weights ({total_trades} trades)",
         "target_pct": atr_tp_mult,
         "stop_loss_pct": atr_sl_mult,
         "look_forward_days": max_sessions,
@@ -1179,56 +1180,6 @@ def _build_saudi_scanner_alerts_dataset(
     )
 
 
-def _sync_saudi_scanner_state_after_close(sb, ds_scanner: Dict[str, Any], now_iso: str) -> Dict[str, Any]:
-    """Preserve intraday scan history/config while aligning active/closed signals with EOD close."""
-    existing_public: Dict[str, Any] = {}
-    existing_state: Dict[str, Any] = {}
-    try:
-        pub_res = (
-            sb.table("market_cache")
-            .select("payload")
-            .eq("cache_key", "saudi_scanner_alerts_v1")
-            .eq("country", COUNTRY_NAME)
-            .maybe_single()
-            .execute()
-        )
-        existing_public = (getattr(pub_res, "data", None) or {}).get("payload") or {}
-    except Exception:
-        existing_public = {}
-    try:
-        st_res = (
-            sb.table("market_cache")
-            .select("payload")
-            .eq("cache_key", "saudi_scanner_state")
-            .eq("country", COUNTRY_NAME)
-            .maybe_single()
-            .execute()
-        )
-        existing_state = (getattr(st_res, "data", None) or {}).get("payload") or {}
-    except Exception:
-        existing_state = {}
-
-    history = list(ds_scanner.get("history") or existing_public.get("history") or existing_state.get("history") or [])[:60]
-    last_scan = ds_scanner.get("last_scan") or existing_public.get("last_scan") or existing_state.get("last_scan")
-    merged_public = dict(ds_scanner)
-    merged_public["history"] = history
-    if last_scan is not None:
-        merged_public["last_scan"] = last_scan
-
-    merged_state = {
-        "is_active": existing_state.get("is_active", True),
-        "market_hours_only": existing_state.get("market_hours_only", True),
-        "sent_today": existing_state.get("sent_today") or {},
-        "active_signals": list(ds_scanner.get("active_signals") or []),
-        "closed_signals": list(ds_scanner.get("closed_signals") or [])[:1000],
-        "history": history,
-        "last_scan": last_scan or {"timestamp": now_iso, "runner": "saudi-close-sync"},
-        "synced_at": now_iso,
-    }
-    _upsert_market_cache(sb, "saudi_scanner_state", merged_state, now_iso)
-    return merged_public
-
-
 def _upsert_market_cache(sb, cache_key: str, payload: Dict[str, Any], now_iso: str) -> None:
     sb.table("market_cache").upsert(
         {
@@ -1283,6 +1234,20 @@ def main(argv: Optional[Iterable[str]] = None) -> Dict[str, Any]:
         ds_backtests = _build_saudi_backtests_dataset(
             bars_by_symbol, market_df, meta, stocks_by_sym, fund_meta, now_iso
         )
+        # The medium replay is computed once by bootstrap; copy only its
+        # summary into the backtest view. No per-visitor market_cache lookup.
+        try:
+            cached_medium = (sb.table("market_cache")
+                             .select("as_of:payload->>as_of,historical_simulation_kpis:payload->historical_simulation_kpis")
+                             .eq("cache_key", MEDIUM_SIMULATION_KEY).eq("country", COUNTRY_NAME)
+                             .limit(1).execute())
+            medium_rows = getattr(cached_medium, "data", None) or []
+            if isinstance(medium_rows, list) and medium_rows and isinstance(medium_rows[0], dict):
+                ds_backtests["medium_simulation_kpis"] = historical_kpi_summary({
+                    **medium_rows[0], "performance_basis": SIMULATION_BASIS,
+                })
+        except Exception as exc:
+            print(f"[SAUDI-BACKTEST] Medium research summary unavailable: {type(exc).__name__}")
         _upsert_market_cache(sb, "saudi_backtests_v1", ds_backtests, now_iso)
         out["backtests"] = ds_backtests
         for bt in ds_backtests["backtests"]:
@@ -1301,9 +1266,8 @@ def main(argv: Optional[Iterable[str]] = None) -> Dict[str, Any]:
     if run_systems:
         ds_swings = _build_saudi_short_swings_dataset(bars_by_symbol, meta, now_iso)
         ds_scanner = _build_saudi_scanner_alerts_dataset(bars_by_symbol, meta, now_iso)
-        ds_scanner = _sync_saudi_scanner_state_after_close(sb, ds_scanner, now_iso)
         _upsert_market_cache(sb, "saudi_short_swings_v1", ds_swings, now_iso)
-        _upsert_market_cache(sb, "saudi_scanner_alerts_v1", ds_scanner, now_iso)
+        _upsert_market_cache(sb, FAST_SIMULATION_KEY, ds_scanner, now_iso)
         out["short_swings"] = ds_swings
         out["scanner_alerts"] = ds_scanner
         print(
@@ -1311,8 +1275,8 @@ def main(argv: Optional[Iterable[str]] = None) -> Dict[str, Any]:
             f"kpis={ds_swings['kpis']}"
         )
         print(
-            f"[FAST_SCANNER] active={len(ds_scanner['active_signals'])} | closed={len(ds_scanner['closed_signals'])} | "
-            f"kpis={ds_scanner['signals_kpis']}"
+            f"[FAST_SCANNER_SIMULATION] active={len(ds_scanner['active_signals'])} | closed={len(ds_scanner['closed_signals'])} | "
+            f"kpis={ds_scanner['historical_simulation_kpis']}"
         )
 
     print(f"[DONE] Updated SAUDI_SUPABASE.market_cache in {time.time() - t0:.1f}s")

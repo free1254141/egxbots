@@ -4,7 +4,7 @@ Mirrors EGX scanner_alerts_engine (System 3 — Fast Scanner) with:
 - Tadawul hours (Sun-Thu 10:00-15:00 Asia/Riyadh) via is_saudi_session
 - SAUDI_SCANNER_PROFILES (volume_surge, breakout, rsi_oversold) & breadth-adaptive gate
 - Active/Closed signal lifecycle (T1, T2, Breakeven lock, Stop-Loss, Max Sessions)
-- Durable storage in SAUDI_SUPABASE.market_cache (saudi_scanner_alerts_v1 + saudi_scanner_state)
+- Durable storage in SAUDI_SUPABASE.market_cache (saudi_scanner_alerts_live_v2 + saudi_scanner_state_live_v2)
 - VIP-ONLY Telegram alerts in SAR (ر.س) to SAUDI_TELEGRAM_PRO_CHAT_ID (NO Free channel).
 """
 from __future__ import annotations
@@ -16,6 +16,12 @@ from zoneinfo import ZoneInfo
 
 from api.agentic_chat.intraday_volume import resolve_intraday_r_vol
 from api.saudi_trading_calendar import is_saudi_session
+from api.saudi_signal_provenance import (
+    FAST_LEGACY_PUBLIC_KEY, FAST_LEGACY_STATE_KEY, FAST_LIVE_ORIGIN,
+    FAST_PUBLIC_KEY as PUBLIC_CACHE_KEY, FAST_STATE_KEY as STATE_CACHE_KEY,
+    MEDIUM_PROVENANCE_COLUMN, MEDIUM_PUBLISHED_KIND, filter_fast_live_payload,
+    fast_signal_published, parsed_aware_timestamp, telegram_message_id,
+)
 from api.scanner_alerts_engine import (
     SAUDI_SCANNER_PROFILES,
     TV_DATA_DELAY_SECONDS,
@@ -34,8 +40,6 @@ from api.web_origin import get_web_origin
 
 RIYADH_TZ = ZoneInfo("Asia/Riyadh")
 SAUDI_COUNTRY = "Saudi Arabia"
-STATE_CACHE_KEY = "saudi_scanner_state"
-PUBLIC_CACHE_KEY = "saudi_scanner_alerts_v1"
 
 
 def get_riyadh_now() -> Dict[str, Any]:
@@ -53,21 +57,25 @@ def get_riyadh_now() -> Dict[str, Any]:
     }
 
 
-def _read_cache(sb, cache_key: str) -> Dict[str, Any]:
+def _read_cache(sb, cache_key: str, *, strict=False) -> Dict[str, Any]:
     try:
         res = (
             sb.table("market_cache")
             .select("payload")
             .eq("cache_key", cache_key)
             .eq("country", SAUDI_COUNTRY)
-            .maybe_single()
+            .limit(1)
             .execute()
         )
-        row = getattr(res, "data", None)
+        data = getattr(res, "data", None)
+        row = data[0] if isinstance(data, list) and data else data
         if isinstance(row, dict) and isinstance(row.get("payload"), dict):
             return dict(row["payload"])
+        if strict and row:
+            raise ValueError("invalid Saudi scanner state payload")
     except Exception:
-        pass
+        if strict:
+            raise
     return {}
 
 
@@ -95,6 +103,7 @@ def _load_saudi_cross_system_open_symbols(sb) -> Set[str]:
             .eq("exchange", "TADAWUL")
             .eq("is_public", True)
             .eq("status", "open")
+            .eq(MEDIUM_PROVENANCE_COLUMN, MEDIUM_PUBLISHED_KIND)
             .limit(50)
             .execute()
         )
@@ -108,6 +117,8 @@ def _load_saudi_cross_system_open_symbols(sb) -> Set[str]:
     try:
         swings_payload = _read_cache(sb, "saudi_short_swings_v1")
         for t in swings_payload.get("active_trades") or []:
+            if not isinstance(t, dict) or t.get("published") is not True:
+                continue
             sym = str(t.get("symbol") or "").strip().split(".")[0].upper()
             if sym:
                 blocked.add(sym)
@@ -264,7 +275,26 @@ def execute_saudi_scanner_alerts_native(
         from api.saudi_telegram_dispatch import get_saudi_supabase
         sb = get_saudi_supabase()
 
-    state = _read_cache(sb, STATE_CACHE_KEY)
+    # v2 state is authoritative, including deliberately empty lists. Read old keys
+    # only on first access; never overwrite them or use synthetic rows as live.
+    try:
+        state = _read_cache(sb, STATE_CACHE_KEY, strict=True)
+        if not state:
+            old_state = _read_cache(sb, FAST_LEGACY_STATE_KEY, strict=True)
+            old_public = _read_cache(sb, FAST_LEGACY_PUBLIC_KEY, strict=True)
+            state_live = filter_fast_live_payload(old_state, published_only=False)
+            public_live = filter_fast_live_payload(old_public, published_only=False)
+            old_state_at = parsed_aware_timestamp((state_live["last_scan"] or {}).get("timestamp"))
+            old_public_at = parsed_aware_timestamp((public_live["last_scan"] or {}).get("timestamp"))
+            use_public = old_public_at is not None and (old_state_at is None or old_public_at > old_state_at)
+            recovered = public_live if use_public else state_live
+            state = {
+                **recovered,
+                **{k: old_state[k] for k in ("is_active", "market_hours_only", "sent_today") if k in old_state},
+            }
+        state = filter_fast_live_payload(state, published_only=False)
+    except Exception:
+        return {"ok": False, "error": "Saudi scanner state unavailable; no edits or dispatch attempted"}
     if not state.get("is_active", True) and not force:
         return {"ok": False, "skipped": True, "reason": "saudi scanner disabled"}
     if state.get("market_hours_only", True) and not riyadh["is_trading_hours"] and not force:
@@ -308,7 +338,7 @@ def execute_saudi_scanner_alerts_native(
     live_overlay_applied = bool(live_snapshot and live_overlay_count >= min_live_required)
 
     # Fallback intraday Yahoo/TV sync only when live batch overlay did not cover the market
-    if refresh_prices and riyadh["is_trading_hours"] and not live_overlay_applied:
+    if refresh_prices and not dry_run and riyadh["is_trading_hours"] and not live_overlay_applied:
         try:
             from api.saudi_price_sync import sync_saudi_daily_prices
             sync_saudi_daily_prices(phase="intraday", lookback_days=3, sb=sb)
@@ -378,16 +408,8 @@ def execute_saudi_scanner_alerts_native(
         final_os = _filter_runaway_live_gap_candidates(final_os, live_quotes, latest_by_symbol)
 
     # Unified causal lifecycle shared with EGX & Saudi Systems Parity (no entry-day OHLC leakage)
-    existing_public = _read_cache(sb, PUBLIC_CACHE_KEY)
-    public_ts = str(existing_public.get("computed_at") or "")
-    state_ts = str(state.get("synced_at") or (state.get("last_scan") or {}).get("timestamp") or "")
-    prefer_public = bool(public_ts and (not state_ts or public_ts > state_ts))
-    if prefer_public:
-        current_active = list(existing_public.get("active_signals") or state.get("active_signals") or [])
-        current_closed = list(existing_public.get("closed_signals") or state.get("closed_signals") or [])
-    else:
-        current_active = list(state.get("active_signals") or existing_public.get("active_signals") or [])
-        current_closed = list(state.get("closed_signals") or existing_public.get("closed_signals") or [])
+    current_active = state["active_signals"]
+    current_closed = state["closed_signals"]
     prev_active_ids = {str(s.get("id") or f"{s.get('symbol')}_{s.get('entry_date')}_{s.get('scanner_type')}") for s in current_active}
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
     confirmed_action_dates = resolve_confirmed_action_dates_for_active(
@@ -429,12 +451,13 @@ def execute_saudi_scanner_alerts_native(
         late_signal_cutoff="14:00",
     )
 
-    newly_hit_targets = [s for s in hit_target_signals if s.get("exit_date") == riyadh["date_str"]]
-    newly_hit_stops = [s for s in stopped_out_signals if s.get("exit_date") == riyadh["date_str"]]
+    newly_hit_targets = [s for s in hit_target_signals if s.get("exit_date") == riyadh["date_str"] and fast_signal_published(s)]
+    newly_hit_stops = [s for s in stopped_out_signals if s.get("exit_date") == riyadh["date_str"] and fast_signal_published(s)]
     new_signals: List[Dict[str, Any]] = []
     for sig in still_active:
         sig_id = str(sig.get("id") or f"{sig.get('symbol')}_{sig.get('entry_date')}_{sig.get('scanner_type')}")
         if sig_id not in prev_active_ids and sig.get("entry_date") == riyadh["date_str"]:
+            sig["signal_origin"] = FAST_LIVE_ORIGIN
             prof = SAUDI_SCANNER_PROFILES.get(sig.get("scanner_type") or "volume_surge", SAUDI_SCANNER_PROFILES["volume_surge"])
             plan = calculate_trade_plan(float(sig.get("entry_price") or 0.0), sig.get("scanner_type") or "volume_surge", exchange="TADAWUL")
             live_sym = latest_by_symbol.get(str(sig.get("symbol") or ""), {})
@@ -461,7 +484,7 @@ def execute_saudi_scanner_alerts_native(
                 f"{badge} <b>{s['symbol']}</b>{label} | الدخول: {s['entry_price']:.2f} ر.س → الخروج: {s['exit_price']:.2f} ر.س (<b>{s['return_pct']:+.2f}%</b>)"
             )
         lines.append(f"\n📲 <a href=\"{origin}/scanner/backtests?market=sa&tab=fast_scanner\">لوحة الرادار اللحظي تداول</a>")
-        if _send_saudi_vip_html("\n".join(lines), chat_id=chat_id, dry_run=dry_run).get("ok"):
+        if not dry_run and telegram_message_id(_send_saudi_vip_html("\n".join(lines), chat_id=chat_id)):
             alerts_dispatched += 1
 
     if newly_hit_stops:
@@ -471,7 +494,7 @@ def execute_saudi_scanner_alerts_native(
                 f"🔴 <b>{s['symbol']}</b> | الدخول: {s['entry_price']:.2f} ر.س → الوقف: {s['exit_price']:.2f} ر.س (<b>{s['return_pct']:+.2f}%</b>)"
             )
         lines.append(f"\n📲 <a href=\"{origin}/scanner/backtests?market=sa&tab=fast_scanner\">مراجعة السجل اللحظي تداول</a>")
-        if _send_saudi_vip_html("\n".join(lines), chat_id=chat_id, dry_run=dry_run).get("ok"):
+        if not dry_run and telegram_message_id(_send_saudi_vip_html("\n".join(lines), chat_id=chat_id)):
             alerts_dispatched += 1
 
     if new_signals:
@@ -504,17 +527,15 @@ def execute_saudi_scanner_alerts_native(
                 f"📲 <a href=\"{origin}/scanner/backtests?market=sa&tab=fast_scanner\">فتح رادار السوق السعودي</a>",
             ]
         )
-        if _send_saudi_vip_html("\n".join(lines), chat_id=chat_id, dry_run=dry_run).get("ok"):
+        message_id = None if dry_run else telegram_message_id(_send_saudi_vip_html("\n".join(lines), chat_id=chat_id))
+        if message_id is not None:
             alerts_dispatched += 1
-            delivered_syms = {str(s.get("symbol") or "").upper() for s in new_signals if s.get("symbol")}
-            # Only signals that actually reached the channel may enter KPIs.
+            delivered_ids = {str(s.get("id") or f"{s.get('symbol')}_{s.get('entry_date')}_{s.get('scanner_type')}") for s in new_signals}
+            accepted_at = dt.datetime.now(dt.timezone.utc).isoformat()
             for active_sig in still_active:
-                if (
-                    active_sig.get("entry_date") == riyadh["date_str"]
-                    and str(active_sig.get("symbol") or "").upper() in delivered_syms
-                ):
-                    active_sig["delivered"] = True
-                    active_sig["delivered_at"] = now_iso
+                active_id = str(active_sig.get("id") or f"{active_sig.get('symbol')}_{active_sig.get('entry_date')}_{active_sig.get('scanner_type')}")
+                if active_id in delivered_ids:
+                    active_sig.update(delivered=True, delivered_at=accepted_at, delivered_message_id=message_id)
             for s in new_signals:
                 sym = s.get("symbol")
                 if sym:
@@ -523,7 +544,9 @@ def execute_saudi_scanner_alerts_native(
                     sent_keys.add(f"{sym}:rsi_oversold")
 
     final_closed = current_closed[:1000]
-    kpis = compute_scanner_signals_kpis(final_closed, still_active)
+    published_closed = [s for s in final_closed if fast_signal_published(s)]
+    published_active = [s for s in still_active if fast_signal_published(s)]
+    kpis = compute_scanner_signals_kpis(published_closed, published_active)
     duration_ms = int((time.time() - start_ts) * 1000)
     stage_results = {
         "volume_surge": [
@@ -575,39 +598,41 @@ def execute_saudi_scanner_alerts_native(
         "triggered_by": "Saudi 5m Scheduler",
         "stage_results": stage_results,
     }
-    past_history = list(existing_public.get("history") or state.get("history") or [])
+    past_history = state["history"]
     new_history = [history_entry] + past_history[:59]
 
-    _write_cache(
-        sb,
-        STATE_CACHE_KEY,
-        {
-            "is_active": state.get("is_active", True),
-            "market_hours_only": state.get("market_hours_only", True),
-            "sent_today": {"date": riyadh["date_str"], "sent_keys": list(sent_keys)[-200:]},
-            "active_signals": still_active,
-            "closed_signals": final_closed,
-            "history": new_history,
-            "last_scan": last_scan,
-        },
-    )
-    _write_cache(
-        sb,
-        PUBLIC_CACHE_KEY,
-        {
-            "ok": True,
-            "as_of": effective_as_of_date,
-            "is_pro": True,
-            "market": "TASI",
-            "currency": "SAR",
-            "active_signals": still_active,
-            "closed_signals": final_closed[:200],
-            "history": new_history,
-            "signals_kpis": kpis,
-            "last_scan": last_scan,
-            "computed_at": now_iso,
-        },
-    )
+    if not dry_run:
+        _write_cache(
+            sb,
+            STATE_CACHE_KEY,
+            {
+                "is_active": state.get("is_active", True),
+                "market_hours_only": state.get("market_hours_only", True),
+                "sent_today": {"date": riyadh["date_str"], "sent_keys": list(sent_keys)[-200:]},
+                "active_signals": still_active,
+                "closed_signals": final_closed,
+                "history": new_history,
+                "last_scan": last_scan,
+            },
+        )
+        _write_cache(
+            sb,
+            PUBLIC_CACHE_KEY,
+            {
+                "ok": True,
+                "as_of": effective_as_of_date,
+                "live_publication_basis": "telegram_provider_acceptance_not_customer_fills",
+                "is_pro": True,
+                "market": "TASI",
+                "currency": "SAR",
+                "active_signals": published_active,
+                "closed_signals": published_closed[:200],
+                "history": new_history,
+                "signals_kpis": kpis,
+                "last_scan": last_scan,
+                "computed_at": now_iso,
+            },
+        )
 
     return {
         "ok": True,

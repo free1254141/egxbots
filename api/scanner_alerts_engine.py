@@ -1608,6 +1608,7 @@ def step_scanner_lifecycle(
 def compute_scanner_signals_kpis(
     final_closed: List[Dict[str, Any]],
     final_active: List[Dict[str, Any]],
+    *, historical_simulation: bool = False,
 ) -> Dict[str, Any]:
     """Compute exact Fast Scanner portfolio KPIs matching EGX UI contract.
 
@@ -1619,6 +1620,10 @@ def compute_scanner_signals_kpis(
     Legacy unverified observations are reported separately; no historical
     customer brokerage fills are inferred.
     """
+    if historical_simulation:
+        final_closed = [row for row in final_closed if row.get("price_source") == "simulation"]
+        final_active = [row for row in final_active if row.get("price_source") == "simulation"]
+
     def identity(s):
         if s.get("id"):
             return ("id", str(s["id"]))
@@ -1665,13 +1670,13 @@ def compute_scanner_signals_kpis(
                 return False  # two-decimal return rounding only; no arbitrary upper cap
         return True
 
-    eligible = [s for s in unique if s.get("delivered") is True
+    eligible = [s for s in unique if (s.get("price_source") == "simulation" if historical_simulation else s.get("delivered") is True)
                 and s.get("kpi_counted") is not False and s.get("is_unverified") is not True
                 and s.get("outcome_evidence") in (None, "", "provider_observed_model_exit_not_actual_fill")
                 and s.get("status") in (None, "target_hit", "stopped_out", "expired", "breakeven", "win", "loss")]
     counted = [s for s in eligible if valid_gross(s)]
-    excluded_undelivered = sum(1 for s in final_closed if s.get("delivered") is False)
-    legacy_unknown = sum(1 for s in final_closed if s.get("delivered") is None)
+    excluded_undelivered = 0 if historical_simulation else sum(1 for s in final_closed if s.get("delivered") is False)
+    legacy_unknown = 0 if historical_simulation else sum(1 for s in final_closed if s.get("delivered") is None)
     excluded_without_outcome = len(final_closed) - len(counted) - excluded_undelivered - legacy_unknown
     def claims_observed(s):
         return s.get("outcome_evidence") == "provider_observed_model_exit_not_actual_fill" and s.get("entry_evidence") == "post_publication_provider_quote_not_actual_fill"
@@ -1789,10 +1794,10 @@ def compute_scanner_signals_kpis(
         "invalid_return_evidence": len(eligible)-len(counted),
         "incomplete_observation_provenance": sum(1 for x in counted if claims_observed(x) and not verified_provenance(x)),
         "verified_observed_model_closed": len(verified),
-        "legacy_recorded_unverified_closed": len(counted) - len(verified),
+        "legacy_recorded_unverified_closed": 0 if historical_simulation else len(counted) - len(verified),
         "verified_observed_model_net_avg_return_pct": verified_net["avg_return_pct"] if verified else None,
         "verified_observed_model_net_profit_factor": verified_net["profit_factor"] if verified else None,
-        "performance_basis": "explicit_delivery_recorded_reference_returns_not_customer_fills",
+        "performance_basis": "historical_simulation_not_published" if historical_simulation else "explicit_delivery_recorded_reference_returns_not_customer_fills",
         "net_win_rate_pct": net["win_rate_pct"],
         "net_strict_win_rate_pct": net["strict_win_rate_pct"],
         "net_avg_return_pct": net["avg_return_pct"],
@@ -1878,7 +1883,7 @@ def run_scanner_alerts_simulation(
             daily_rows.append(part)
 
     if not daily_rows:
-        empty_kpis = compute_scanner_signals_kpis([], [])
+        empty_kpis = compute_scanner_signals_kpis([], [], historical_simulation=is_saudi)
         return {
             "ok": True,
             "is_pro": True,
@@ -1888,7 +1893,7 @@ def run_scanner_alerts_simulation(
             "computed_at": now_str,
             "active_signals": [],
             "closed_signals": [],
-            "signals_kpis": empty_kpis,
+            **({"historical_simulation_kpis": empty_kpis, "performance_basis": "historical_simulation_not_published"} if is_saudi else {"signals_kpis": empty_kpis}),
             "history": [],
             "last_scan": None,
         }
@@ -1949,7 +1954,7 @@ def run_scanner_alerts_simulation(
             exchange=ex_norm,
             confirmed_action_dates=confirmed_action_dates,
             price_source="simulation",
-            assume_delivered=True,
+            assume_delivered=not is_saudi,
         )
 
         last_stage_results = {
@@ -1966,7 +1971,7 @@ def run_scanner_alerts_simulation(
                 "breakout_count": len(final_bo),
                 "oversold_count": len(final_os),
                 "disclosures_count": 0,
-                "recipients_count": 1,
+                "recipients_count": 0 if is_saudi else 1,
                 "triggered_by": "Saudi Native Simulation" if is_saudi else "Python Native Scheduler",
                 "stage_results": last_stage_results,
             })
@@ -1993,7 +1998,7 @@ def run_scanner_alerts_simulation(
             closed_dedup[key] = c
     final_closed = list(closed_dedup.values())
 
-    signals_kpis = compute_scanner_signals_kpis(final_closed, final_active)
+    signals_kpis = compute_scanner_signals_kpis(final_closed, final_active, historical_simulation=is_saudi)
     duration_ms = int((time.time() - t0) * 1000)
 
     return {
@@ -2005,7 +2010,7 @@ def run_scanner_alerts_simulation(
         "computed_at": now_str,
         "active_signals": final_active,
         "closed_signals": final_closed[:1000],
-        "signals_kpis": signals_kpis,
+        **({"historical_simulation_kpis": signals_kpis, "performance_basis": "historical_simulation_not_published"} if is_saudi else {"signals_kpis": signals_kpis}),
         "history": list(reversed(history_entries))[:60],
         "last_scan": {
             "timestamp": now_str,
@@ -2611,9 +2616,6 @@ def _quote_feature_match(before, after, q):
         if not failing:
             failing.append("ohlc_unverified")
         return False, False, None, failing
-    # Prefer the pre-quote snapshot's features (causal w.r.t. the quote fetch).
-    source = candidates[0]
-
     def exact_vs(row):
         return bool(all(math.isclose(float(row[k]), float(q[k]), rel_tol=0,
                                      abs_tol=_FEATURE_MATCH_TOL)
@@ -2622,7 +2624,13 @@ def _quote_feature_match(before, after, q):
                     and math.isclose(float(row["change_pct"]), float(q["change_pct"]),
                                      rel_tol=0, abs_tol=_FEATURE_MATCH_CHANGE_TOL))
 
-    exact = exact_vs(source)
+    # Carry features only from the row that actually matched. In particular,
+    # when the session rolls over, a quote matching the later Screener row
+    # must never inherit RSI/EMA from the previous bar merely because it was
+    # fetched first.
+    exact_source = next((row for row in candidates if exact_vs(row)), None)
+    if exact_source is not None:
+        return True, True, exact_source, []
     if len(bounds) == 2:
         first, second = bounds
         monotonic = bool(
@@ -2632,8 +2640,6 @@ def _quote_feature_match(before, after, q):
             and math.isclose(float(second["open"]), float(first["open"]),
                              rel_tol=0, abs_tol=_FEATURE_MATCH_TOL))
         if not monotonic:
-            if any(exact_vs(row) for row in bounds):
-                return True, True, source, []
             failing = [k for k in _FEATURE_MATCH_FIELDS
                        if not any(math.isclose(float(row[k]), float(q[k]), rel_tol=0,
                                                abs_tol=_FEATURE_MATCH_TOL)
@@ -2643,7 +2649,7 @@ def _quote_feature_match(before, after, q):
                                                       abs_tol=_FEATURE_MATCH_CHANGE_TOL)
                        for c in changes):
                 failing.append("change_pct")
-            return False, False, None, failing
+            return False, False, None, failing or ["incoherent_screener_bracket"]
 
     failing = []
     for k in ("close", "high", "low", "volume"):
@@ -2662,7 +2668,11 @@ def _quote_feature_match(before, after, q):
         failing.append("change_pct")
     if failing:
         return False, False, None, failing
-    return True, exact, source, []
+    # For an inexact bracket, only the pre-quote features are causal; the
+    # later row supplies bounds but cannot supply a future feature.
+    if before is None or not any(row is before for row in candidates):
+        return False, False, None, ["pre_quote_features_unverified"]
+    return True, False, before, []
 
 
 def _combine_egx_quote_and_features(screener, quotes, now_utc, screener_after=None,
@@ -2714,7 +2724,9 @@ def _combine_egx_quote_and_features(screener, quotes, now_utc, screener_after=No
 
 
 def _fetch_egx_bracketed_snapshot(before, targets, diagnostics, *, fetch_quotes,
-                                  fetch_after, now_fn):
+                                  fetch_after, now_fn, entry_symbols=(),
+                                  required_entry_overlay=0, fetch_recovery_quotes=None,
+                                  fetch_recovery_after=None):
     """Bracket the quote fetch between two screener snapshots.
 
     ``fetch_quotes(symbols)`` and ``fetch_after()`` are injected so the fetch
@@ -2744,9 +2756,92 @@ def _fetch_egx_bracketed_snapshot(before, targets, diagnostics, *, fetch_quotes,
         diagnostics["screener_after_recovered"] = recovered
     else:
         diagnostics.setdefault("screener_after_rows", 0)
-    return _combine_egx_quote_and_features(out, quotes, now_utc,
-                                           screener_after=after,
-                                           diagnostics=diagnostics)
+    combined = _combine_egx_quote_and_features(out, quotes, now_utc,
+                                               screener_after=after,
+                                               diagnostics=diagnostics)
+    if fetch_recovery_quotes is not None and fetch_recovery_after is not None:
+        combined = _recover_egx_entry_overlay(
+            combined, after, entry_symbols, required_entry_overlay, diagnostics,
+            fetch_quotes=fetch_recovery_quotes, fetch_after=fetch_recovery_after,
+            now_fn=now_fn)
+    return combined
+
+
+def _recover_egx_entry_overlay(snapshot, before, entry_symbols, required, diagnostics,
+                               *, fetch_quotes, fetch_after, now_fn):
+    """One short re-bracket when verified prices are plentiful but features lag.
+
+    Reuse the first pass's post-quote Screener map and fetch new timestamped
+    quotes before the final Screener map. An old or mismatched quote cannot
+    become an entry, and this path does not alter the quorum or make it a
+    guarantee: both upstream views may still disagree.
+    """
+    if not required or not before:
+        return snapshot
+    now_utc = now_fn()
+    local = now_utc.astimezone(CAIRO_TZ)
+    minute = local.hour * 60 + local.minute
+    first_delayed = EGX_SESSION_OPEN_MIN + TV_DATA_DELAY_SECONDS // 60
+    # No recovery on the post-close/exit-only drain, before delayed session
+    # evidence can exist, or in the final minute before close.
+    if not first_delayed <= minute < EGX_SESSION_CLOSE_MIN - 1:
+        return snapshot
+    if diagnostics.get("quote_error") or diagnostics.get("screener_after_error"):
+        return snapshot
+
+    eligible = sorted(set(entry_symbols))
+    fresh = [sym for sym in eligible
+             if not _egx_observation_rejection(snapshot.get(sym) or {}, now_utc)]
+    verified = sum(snapshot[sym].get("live_features_verified") is True for sym in fresh)
+    diagnostics["entry_overlay_initial"] = verified
+    if verified >= required or len(fresh) < required:
+        return snapshot
+
+    targets = [sym for sym in fresh if sym in before
+               and snapshot[sym].get("live_features_verified") is not True]
+    deficit = required - verified
+    # Favor rows where the session-open prices already agree. At the session
+    # rollover the market-wide Screener can still be on yesterday's bar, so
+    # do not exclude rows with different opens: the final map may catch up.
+    def priority(sym):
+        opening = _safe_finite_float(before[sym].get("open"))
+        return (opening is None or not math.isclose(opening, snapshot[sym]["open"],
+                                                     rel_tol=0, abs_tol=_FEATURE_MATCH_TOL), sym)
+
+    # At most three extra 50-symbol quote batches just after open and two
+    # once the session has settled; later small deficits use one batch.
+    cap = 150 if minute <= first_delayed + 10 else 100
+    targets = sorted(targets, key=priority)[:min(cap, max(50, deficit * 2))]
+    if len(targets) < deficit:
+        return snapshot
+
+    attempt: Dict[str, Any] = {"requested": len(targets), "recovered": 0}
+    diagnostics["entry_overlay_recovery"] = attempt
+    quotes = fetch_quotes(targets, attempt) or {}
+    if not quotes or attempt.get("quote_error"):
+        return snapshot
+    after = fetch_after(attempt)
+    if not after:
+        return snapshot
+
+    quotes = {sym: quotes[sym] for sym in targets if sym in quotes}
+    now_utc = now_fn()
+    # Only merge the requested symbols, preserve the original observations for
+    # all other symbols, and never downgrade trusted EMA/RSI to quote-only.
+    retried = _combine_egx_quote_and_features(
+        {sym: before[sym] for sym in quotes}, quotes, now_utc,
+        screener_after=after, diagnostics=attempt)
+    recovered = dict(snapshot)
+    for sym, quote in quotes.items():
+        old = _valid_egx_observation(snapshot[sym], now_utc)
+        new = _valid_egx_observation(quote, now_utc)
+        row = retried.get(sym) or {}
+        if (row.get("live_features_verified") is True and new is not None
+                and row.get("price_as_of") == quote.get("price_as_of")
+                and (old is None or new >= old)):
+            recovered[sym] = row
+            attempt["recovered"] += 1
+    return recovered
 
 
 def _egx_delay_window_diagnostics(now_utc, validated_count, diagnostics):
@@ -2820,9 +2915,17 @@ def _fetch_tv_screener_snapshot(market, limit, diagnostics, *, error_key="screen
             used_meta_columns = columns is not base_columns
             break
         except Exception as exc:
-            diagnostics[metadata_error_key if columns is not base_columns else error_key] = type(exc).__name__
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", None)
+            error = f"HTTP_{status}" if isinstance(status, int) else type(exc).__name__
+            diagnostics[metadata_error_key if columns is not base_columns else error_key] = error
             logger.warning(f"[SCANNER_PY] Live batch market snapshot ({market}) columns {len(columns)} skipped: {exc}")
             df = None
+            # Missing optional columns can justify the legacy request shape,
+            # but access denial/rate limiting is not a schema problem.
+            if market == "egypt" and status in (401, 403, 429):
+                diagnostics[error_key] = error
+                break
     if df is None or df.empty:
         diagnostics[error_key] = diagnostics.get(error_key) or "empty_response"
         info["failure"] = "empty"
@@ -2915,7 +3018,7 @@ def _fetch_live_tv_market_snapshot(
     market: str,
     limit: int = 350,
     meta: Optional[Dict[str, Any]] = None,
-    *, quote_symbols=None, fallback_symbols=None,
+    *, quote_symbols=None, fallback_symbols=None, entry_symbols=(), required_entry_overlay=0,
 ) -> Dict[str, Dict[str, float]]:
     """Fetch a single batch live snapshot (price, OHLC, volume, RSI, MAs) from TradingView Screener.
 
@@ -2971,12 +3074,20 @@ def _fetch_live_tv_market_snapshot(
                 metadata_error_key="screener_after_metadata_error")
             return after
 
+        def fetch_recovery_after(attempt):
+            after, _info = _fetch_tv_screener_snapshot(market, limit, attempt)
+            return after
+
         out = _fetch_egx_bracketed_snapshot(
             out, targets, diagnostics,
             fetch_quotes=lambda missing: _fetch_egx_timestamped_quotes(
                 missing, datetime.now(timezone.utc), diagnostics),
             fetch_after=fetch_after,
-            now_fn=lambda: datetime.now(timezone.utc))
+            now_fn=lambda: datetime.now(timezone.utc),
+            entry_symbols=entry_symbols, required_entry_overlay=required_entry_overlay,
+            fetch_recovery_quotes=lambda missing, attempt: _fetch_egx_timestamped_quotes(
+                missing, datetime.now(timezone.utc), attempt),
+            fetch_recovery_after=fetch_recovery_after)
         now_utc = datetime.now(timezone.utc)
         rejections = {}
         for row in out.values():
@@ -2995,14 +3106,16 @@ def _fetch_live_tv_market_snapshot(
 def _fetch_live_egx_market_snapshot(
     limit: int = 350,
     meta: Optional[Dict[str, Any]] = None,
-    *, fallback_symbols=None,
+    *, fallback_symbols=None, entry_symbols=(), required_entry_overlay=0,
 ) -> Dict[str, Dict[str, float]]:
     """Fetch a single batch live EGX snapshot (price, OHLC, volume, RSI, MAs) from TradingView Screener.
 
     The EGX feed is delayed (`update_mode=delayed_streaming_900`), so the snapshot
     also reports how old the price really is. Callers must disclose that delay.
     """
-    return _fetch_live_tv_market_snapshot("egypt", limit=limit, meta=meta, fallback_symbols=fallback_symbols)
+    return _fetch_live_tv_market_snapshot(
+        "egypt", limit=limit, meta=meta, fallback_symbols=fallback_symbols,
+        entry_symbols=entry_symbols, required_entry_overlay=required_entry_overlay)
 
 
 def _merge_live_tv_snapshot_into_latest(
@@ -3334,9 +3447,13 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
     live_snapshot: Dict[str, Dict[str, float]] = {}
     live_meta: Dict[str, Any] = {}
     live_overlay_count = 0
+    min_live_required = max(50, math.ceil(len(ind_rows) * 0.5))
     if cairo.get("is_observation_window", cairo["is_trading_hours"]) or force:
         held_symbols = [_norm_scanner_symbol(h.get("symbol")) for h in config.get("active_signals") or []]
-        live_snapshot = _fetch_live_egx_market_snapshot(meta=live_meta, fallback_symbols=held_symbols)
+        live_snapshot = _fetch_live_egx_market_snapshot(
+            meta=live_meta, fallback_symbols=held_symbols,
+            entry_symbols=[sym for sym, row in latest_by_symbol.items() if row.get("has_prior_indicators")],
+            required_entry_overlay=min_live_required if cairo["is_trading_hours"] else 0)
         fetched = _parse_observation_time(live_meta.get("fetched_at"))
         if fetched is not None and fetched.astimezone(CAIRO_TZ) >= wall_now:
             wall_now = fetched.astimezone(CAIRO_TZ)
@@ -3358,7 +3475,6 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
                 require_observation=True,
             )
 
-    min_live_required = max(50, math.ceil(len(ind_rows) * 0.5))
     entry_overlay_count = sum(bool(row.get("has_prior_indicators") and row.get("is_live_overlay")
                              and row.get("live_features_verified", True))
                               for row in latest_by_symbol.values())

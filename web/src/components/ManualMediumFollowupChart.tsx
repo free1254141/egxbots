@@ -29,7 +29,10 @@ function chartLevels(plan: DisplayMediumFollowup, candles: Candle[], isAr: boole
         return { markers, overlays, focusTimestamp: undefined };
     }
     // The reference levels belong to the followup, never to older candles.
-    const end = plan.status === "expired" ? candleTimeOnDay(candles,plan.session) : Math.max(anchor + 86_400, last);
+    const end = plan.status === "expired"
+        ? candleTimeOnDay(candles, plan.watch_ended_at ? cairoFollowupSession(Date.parse(plan.watch_ended_at)) :
+            plan.session)
+        : Math.max(anchor + 86_400, last);
     // Historical levels must never extend into a new session or masquerade as a live signal.
     if (end === undefined || end < anchor) return {markers,overlays,focusTimestamp:anchor};
     const addLine = (id: string, label: string, value: number, color: string) => {

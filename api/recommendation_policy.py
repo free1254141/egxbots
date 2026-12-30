@@ -7,6 +7,7 @@ from datetime import date
 from math import isfinite
 
 POLICY_VERSION = "fixed_barriers_v2"
+LIVE_MEDIUM_TREND_VERSION = "egx_public_medium_stop_only_v1"
 MAX_ENTRY_CLOSE_MISMATCH = 0.02
 MAX_STOP_LOSS_DISTANCE = 0.10
 MAX_CORPORATE_ACTION_DROP = 0.25
@@ -262,18 +263,60 @@ def price_basis_matches(entry, signal_close, tolerance=MAX_ENTRY_CLOSE_MISMATCH)
             abs(signal_close / entry - 1) <= tolerance)
 
 
+def medium_trend_adjustment(entry, target, stop, mark, *, effective_after, timestamp,
+                            high=None, atr_adjustment=None):
+    """Ratchet a live long position on a verified *new* point, never exit it.
+
+    A session high can verify target progress, but only the latest observed
+    price or final close can anchor a tighter stop. Keep a 3% minimum buffer
+    and lock at most half of the observed gain in the price-only fallback
+    (the existing ATR protection can supersede it). Advance a reached target
+    to 5% above the verified peak, without using the target as a sell order.
+    """
+    entry, target, stop, mark = (positive(value) for value in (entry, target, stop, mark))
+    if None in (entry, target, stop, mark) or mark < stop:
+        return None
+    peak = max(mark, positive(high) or mark)
+    target_reached = peak >= target
+    new_target = round(peak * 1.05, 6) if target_reached else target
+    gain = (mark / entry - 1) * 100
+    candidates = [stop]
+    if mark > entry and (target_reached or mark >= entry * 1.05):
+        candidates.append(round(min(entry + (mark - entry) / 2, mark * .97), 6))
+    if atr_adjustment:
+        candidates.append(positive(atr_adjustment.get("new_stop")) or stop)
+    new_stop = max((level for level in candidates if level < mark), default=stop)
+    raises_target = new_target > max(peak, target)
+    raises_stop = new_stop > stop
+    if not (raises_target or raises_stop):
+        return None
+    return {
+        "type": "target_raised" if raises_target else "stop_raised",
+        **({"old_target": target, "new_target": new_target} if raises_target else {}),
+        **({"old_stop": stop, "new_stop": new_stop} if raises_stop else {}),
+        "current_price": mark, "verified_peak": peak, "pl_pct": gain,
+        "effective_after": effective_after, "timestamp": timestamp,
+        "policy_version": LIVE_MEDIUM_TREND_VERSION,
+        "reason_ar": "استمرار الاتجاه؛ المستويات الجديدة تسري بعد هذا الرصد فقط",
+        "reason_en": "Trend continues; new levels apply only after this observation",
+    }
+
+
 def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions=None,
                   trail_pct=None, trail_trigger_pct=5.0, sector_risk_by_date=None,
                   recommendation_sector=None, recommendation_symbol=None,
                   weak_symbols_by_date=None, profit_protection=None,
                   max_corporate_action_drop=MAX_CORPORATE_ACTION_DROP,
                   corporate_action_dates=None,
-                  rebase_corporate_actions=True, verified_observed_entry=None):
+                  rebase_corporate_actions=True, verified_observed_entry=None,
+                  live_medium_trend_session=None):
     """Process new bars in order; adjustments take effect on the NEXT bar.
 
     A cursor is a market-data date, never a row's last modification timestamp.
     Legacy positions can have stop > entry after locking a profit. Missing or
     invalid OHLC makes evaluation fail closed, rather than inventing prices.
+    An explicit live medium session enables a stop-only policy and permits
+    ratcheting solely on that verified session, not on backfilled bars.
     """
     entry, target, stop = positive(entry), positive(target), positive(stop)
     if entry is None or target is None or stop is None:
@@ -293,8 +336,10 @@ def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions
         raise ValueError("Invalid verified observed entry reference")
     processed_factor = 1.0
     prior_basis_checked = False
+    live_medium = live_medium_trend_session is not None
     session_dates = sorted(day for day in by_date if day > entry_date and
-                           (by_date[day].get("volume") is None or float(by_date[day]["volume"]) > 0))
+                           (positive(by_date[day].get("volume")) is not None if live_medium
+                            else by_date[day].get("volume") is None or float(by_date[day]["volume"]) > 0))
     result = dict(status="open", exit_price=None, exit_reason=None, closed_on=None,
                   entry_price=entry, target_price=target, stop_loss=stop,
                   cursor=cursor, last_close=None, sessions_held=0,
@@ -374,13 +419,24 @@ def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions
                             reason_en=f"Automatic price rebase after corporate action / split (factor {factor:.4f})",
                     ))
         prior_close = close
-        if day <= cursor:
+        # Older bars establish price basis, corporate-action continuity and
+        # ATR history, but do not have the runner's exact close certificate.
+        # They cannot reconstruct an exit or apply a new barrier retroactively.
+        if day <= cursor or (live_medium and day != live_medium_trend_session):
             continue
         result.update(cursor=day, last_close=close, sessions_held=session)
         exit_price, reason = None, None
         # A gap through a target was already executable at the open. Evaluate it
         # before the daily low so a later intraday reversal cannot erase the fill.
-        if opening is not None and opening >= target:
+        if live_medium:
+            # Never apply this session's raised levels to its earlier low.
+            # A gap uses the known opening reference, not an assumed fill at
+            # the stop. Later breaches use the modeled stop reference.
+            if opening is not None and opening < stop:
+                exit_price, reason = opening, "stop_hit"
+            elif low < stop:
+                exit_price, reason = stop, "stop_hit"
+        elif opening is not None and opening >= target:
             exit_price, reason = target, "target_hit"
         elif opening is not None and opening <= stop:
             exit_price, reason = opening, "stop_hit"
@@ -397,7 +453,7 @@ def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions
         risk = (sector_risk_by_date or {}).get(day, {})
         weak_symbols = (weak_symbols_by_date or {}).get(day, set())
         weak_stock = recommendation_symbol and recommendation_symbol in weak_symbols
-        if exit_price is None and recommendation_sector and recommendation_sector in risk and weak_stock:
+        if not live_medium and exit_price is None and recommendation_sector and recommendation_sector in risk and weak_stock:
             exit_price, reason = close, "sector_distribution_exit"
         if exit_price is not None:
             pnl = (exit_price / entry - 1) * 100
@@ -407,6 +463,18 @@ def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions
                 result["sector_risk"] = risk[recommendation_sector]
             return result
         result["profit_loss_pct"] = (close / entry - 1) * 100
+        if live_medium:
+            adjustment = medium_trend_adjustment(
+                entry, target, stop, close, high=high, effective_after=day,
+                timestamp=f"{day}T23:59:59",
+                atr_adjustment=profit_protection_stop(entry, stop, scaled_bars, day, profit_protection),
+            )
+            if adjustment:
+                target = adjustment.get("new_target", target)
+                stop = adjustment.get("new_stop", stop)
+                result.update(target_price=target, stop_loss=stop)
+                result["adjustments"].append(adjustment)
+            continue
         if trail_pct is not None and result["profit_loss_pct"] >= trail_trigger_pct:
             candidate = close * (1 - trail_pct)
             if stop < candidate < close:
@@ -426,7 +494,7 @@ def evaluate_bars(*, entry, target, stop, bars, entry_date, cursor, max_sessions
         raise ValueError("Persisted recommendation does not match verified corporate-action basis")
     # Policy activation may happen after this session was already evaluated.
     # Raise tomorrow's stop without re-evaluating today's intraday barriers.
-    if (result["last_close"] is None and by_date and cursor in by_date
+    if (not live_medium and result["last_close"] is None and by_date and cursor in by_date
             and (verified_observed_entry is None or cursor > entry_date)):
         adjustment = profit_protection_stop(entry, stop, scaled_bars, cursor, profit_protection)
         if adjustment:

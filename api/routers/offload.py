@@ -38,6 +38,7 @@ from api.perf_utils import (
     resolve_verified_viewer,
 )
 from api.plan_limits import effective_limits
+from api.saudi_signal_provenance import MEDIUM_PROVENANCE_COLUMN, MEDIUM_PUBLISHED_KIND
 from api.saudi_stock_aliases import SAUDI_STOCK_NAMES_AR, is_saudi_symbol
 from api.stock_aliases import ARABIC_STOCK_MAPPINGS
 from api.symbols_local import list_countries, search_symbols
@@ -704,17 +705,17 @@ def _load_chart_markers_raw(market: str, effective_exchange: str, symbol: str) -
         sb = get_market_supabase(market)
         if sb is None:
             raise RuntimeError("market supabase unavailable")
-        scan_res = (
+        query = (
             sb.table("scan_results")
             .select("id,created_at,updated_at,status,signal,entry_price,exit_price,profit_loss_pct,last_close,target_price,stop_loss")
             .eq("symbol", symbol)
             .eq("exchange", effective_exchange)
             .eq("is_public", True)
             .or_("model_name.is.null,model_name.neq.manual_reviewed")
-            .order("created_at", desc=True)
-            .limit(500)
-            .execute()
         )
+        if market == "tasi":
+            query = query.eq(MEDIUM_PROVENANCE_COLUMN, MEDIUM_PUBLISHED_KIND)
+        scan_res = query.order("created_at", desc=True).limit(500).execute()
         rows = [
             r for r in (getattr(scan_res, "data", None) or [])
             if str(r.get("status") or "").lower() != "cancelled"
@@ -889,6 +890,8 @@ def _load_recommendations_bundle(market: str, exchange: str, limit: int, closed_
             "exit_price,profit_loss_pct,top_reasons,rich_details,adjustments"
         )
         qb = sb.table("scan_results").select(rec_fields).eq("is_public", True).eq("exchange", exchange).or_("model_name.is.null,model_name.neq.manual_reviewed")
+        if market == "tasi":
+            qb = qb.eq(MEDIUM_PROVENANCE_COLUMN, MEDIUM_PUBLISHED_KIND)
         if closed_id is not None:
             statuses = ["open", "win", "loss"] if include_open else ["win", "loss"]
             qb = qb.eq("id", closed_id).in_("status", statuses)
@@ -1184,6 +1187,9 @@ async def api_ai_bot_recommendations(
         **(_daily_cdn_headers("daily-recommendations") if can_cdn_cache else _private_no_store_headers("daily-recommendations")),
         "Vary": "X-Egxbots-Market, Cookie, Authorization",
     }
+    if market == "tasi":
+        for row in results:
+            row["publication_kind"] = MEDIUM_PUBLISHED_KIND
     return JSONResponse(results, headers=headers)
 
 

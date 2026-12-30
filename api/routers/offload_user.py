@@ -44,6 +44,10 @@ from api.perf_utils import (
     resolve_verified_viewer,
 )
 from api.plan_limits import effective_limits, plan_limits
+from api.saudi_signal_provenance import (
+    COUNTRY as SAUDI_COUNTRY, FAST_PUBLIC_KEY, FAST_SIMULATION_KEY,
+    MEDIUM_PROVENANCE_COLUMN, MEDIUM_PUBLISHED_KIND, filter_fast_live_payload, historical_kpi_summary,
+)
 
 router = APIRouter(tags=["offload-user"])
 
@@ -75,6 +79,7 @@ _DAILY_HISTORY_SF = SingleFlight()
 
 _SCANNER_ALERTS_STATE_CACHE = BoundedTTLCache(max_entries=8, default_ttl=60.0)
 _SCANNER_ALERTS_STATE_SF = SingleFlight()
+_SAUDI_FAST_RESEARCH_CACHE = BoundedTTLCache(max_entries=1, default_ttl=900.0)
 
 _PUBLIC_PAYMENT_CFG_CACHE = BoundedTTLCache(max_entries=4, default_ttl=60.0)
 _PUBLIC_PAYMENT_CFG_SF = SingleFlight()
@@ -97,6 +102,7 @@ def invalidate_user_router_public_caches(tags: Iterable[str]) -> List[str]:
         _SYMBOLS_LIST_CACHE.clear()
         _DAILY_HISTORY_CACHE.clear()
         _SCANNER_ALERTS_STATE_CACHE.clear()
+        _SAUDI_FAST_RESEARCH_CACHE.clear()
         cleared.append("offload_user_public")
     return cleared
 
@@ -307,17 +313,17 @@ def get_market_ai_signals(request: Request):
         return JSONResponse({"error": "Failed to fetch AI signals"}, status_code=500, headers=headers)
 
     try:
-        rec_res = (
+        query = (
             sb.table("scan_results")
             .select("symbol,name,signal,entry_price,target_price,stop_loss,precision,top_reasons,model_name,created_at")
             .eq("country", country)
             .eq("status", "open")
             .or_("model_name.is.null,model_name.neq.manual_reviewed")
             .eq("is_public", True)
-            .order("created_at", desc=True)
-            .limit(50)
-            .execute()
         )
+        if market == "tasi":
+            query = query.eq(MEDIUM_PROVENANCE_COLUMN, MEDIUM_PUBLISHED_KIND)
+        rec_res = query.order("created_at", desc=True).limit(50).execute()
         recommendations = getattr(rec_res, "data", None) or []
     except Exception:
         return JSONResponse({"error": "Failed to fetch AI signals"}, status_code=500, headers=headers)
@@ -2801,10 +2807,39 @@ def _load_scanner_alerts_state(market: str) -> Optional[Dict[str, Any]]:
                 sc = get_market_supabase("tasi")
                 if sc is None:
                     return False, None
-                raw_row = _select_one(sc.table("market_cache").select("payload").eq("cache_key", "saudi_scanner_alerts_v1")) or {}
+                from api.scanner_alerts_engine import compute_scanner_signals_kpis
+                raw_row = _select_one(sc.table("market_cache").select("payload")
+                                      .eq("cache_key", FAST_PUBLIC_KEY).eq("country", SAUDI_COUNTRY)) or {}
                 raw = raw_row.get("payload")
                 parsed = json.loads(raw) if isinstance(raw, str) else raw
-                return True, parsed if isinstance(parsed, dict) else None
+                raw_live = parsed if isinstance(parsed, dict) else {}
+                basis = "telegram_provider_acceptance_not_customer_fills"
+                live = filter_fast_live_payload(raw_live, published_only=True)
+                kpis = (raw_live.get("signals_kpis") if raw_live.get("live_publication_basis") == basis
+                        else compute_scanner_signals_kpis(live["closed_signals"], live["active_signals"]))
+                # Read only a compact summary, at most once every 15 minutes
+                # (or at daily invalidation). Never download the replay here.
+                found_research, research = _SAUDI_FAST_RESEARCH_CACHE.get("tasi")
+                if not found_research:
+                    try:
+                        research_row = _select_one(
+                            sc.table("market_cache")
+                            .select("as_of:payload->>as_of,performance_basis:payload->>performance_basis,"
+                                    "historical_simulation_kpis:payload->historical_simulation_kpis")
+                            .eq("cache_key", FAST_SIMULATION_KEY).eq("country", SAUDI_COUNTRY)
+                        )
+                        research = historical_kpi_summary(research_row)
+                        _SAUDI_FAST_RESEARCH_CACHE.set("tasi", research)
+                    except Exception:
+                        # Research storage failure must not hide live signals.
+                        research = None
+                return True, {
+                    **live,
+                    "signals_kpis": kpis,
+                    "live_publication_basis": basis,
+                    "live_state_available": bool(raw_live),
+                    "historical_simulation_kpis": research,
+                }
             sb = get_primary_supabase()
             if sb is None:
                 return False, None
@@ -2989,6 +3024,11 @@ def get_user_scanner_alerts(request: Request):
             "active_signals": san_active,
             "closed_signals": san_closed,
             "signals_kpis": signals_kpis,
+            **({
+                "live_publication_basis": state_data.get("live_publication_basis"),
+                "live_state_available": state_data.get("live_state_available"),
+                "historical_simulation_kpis": state_data.get("historical_simulation_kpis"),
+            } if market == "tasi" else {}),
         },
         headers=_PRIVATE_NO_STORE,
     )

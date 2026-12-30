@@ -233,7 +233,7 @@ def test_saudi_execute_uses_live_overlay_to_unblock_morning_and_filter_stale_unm
     assert "1120" in sent_html[0]
     assert "STALE" not in sent_html[0]
 
-    pub_rows = [r for r in fake_sb.tables["market_cache"] if r.get("cache_key") == "saudi_scanner_alerts_v1"]
+    pub_rows = [r for r in fake_sb.tables["market_cache"] if r.get("cache_key") == ssae.PUBLIC_CACHE_KEY]
     assert pub_rows
     pub = pub_rows[0]["payload"]
     assert pub["last_scan"]["data_source"] == "tradingview_delayed_900"

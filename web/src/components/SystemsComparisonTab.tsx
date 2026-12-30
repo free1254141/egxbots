@@ -61,7 +61,7 @@ export default function SystemsComparisonTab({
     ) {
       try {
         const response = await request;
-        const rows = await readComparisonResponse(response, field);
+        const rows = await readComparisonResponse(response, field, isSaudi ? "tasi" : undefined);
         if (cancelled) return;
         setter(rows);
         setSourceStatus((previous) => ({ ...previous, [source]: "ready" }));

@@ -37,7 +37,6 @@ import math
 import pickle
 import threading
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -53,6 +52,7 @@ from supabase import Client, create_client
 from api.acceleration_score import calculate_acceleration_score
 from api.market_strategy import index_metrics
 from api.saudi_stock_aliases import SAUDI_STOCK_NAMES_AR
+from api.saudi_signal_provenance import MEDIUM_SIMULATION_KEY, SIMULATION_BASIS
 from api.stock_ai import (
     FEATURE_EXPLANATIONS,
     add_technical_indicators,
@@ -883,7 +883,7 @@ def _saudi_arabic_rationale(
     close: float,
     target: float,
     stop_loss: float,
-    precision: float,
+    model_score: float,
     rsi: float,
     adx: float,
     ema_50: float,
@@ -926,20 +926,15 @@ def _saudi_arabic_rationale(
     if r_vol >= 1.2:
         tech_bullets.append(f"نسبة حجم التداول النسبي مرتفعة ({r_vol:.2f}x من متوسط 20 يوماً).")
 
-    win_pct = max(55, min(92, int(round(precision * 100))))
-    target_2 = round(target * 1.06, 2)
     brief = (
-        f"يُظهر سهم {name_ar} ({sym}) إشارة دخول إيجابية وفق نموذج KING TASI بثقة {win_pct}%. "
-        f"سعر الدخول المرجعي {close:.2f} ريال، الهدف الأول {target:.2f} ريال والهدف الثاني {target_2:.2f} ريال، "
-        f"مع وقف خسارة منضبط عند {stop_loss:.2f} ريال."
+        f"ظهر سهم {name_ar} ({sym}) في المحاكاة التاريخية لنظام KING TASI + TADAWUL. "
+        f"درجة النموذج الخام {model_score:.1%}، وليست نسبة نجاح أو ثقة معايرة. "
+        f"الدخول الافتراضي {close:.2f} ريال، الهدف {target:.2f} ريال والوقف {stop_loss:.2f} ريال."
     )
     return {
-        "win_rate": f"{win_pct}%",
-        "target_2": target_2,
         "brief_rationale": brief,
         "technical_rationale": " ".join(tech_bullets),
         "fundamental_rationale": f"ينتمي السهم لقطاع {sector_ar} في السوق المالية السعودية (تداول).",
-        "expected_win_pct": win_pct,
         "news_source": f"تحليل السيولة والمؤشرات الفنية لسهم {name_ar} بتاريخ {date_str}",
     }
 
@@ -1088,22 +1083,8 @@ def _build_scan_results_and_backtest(
     latest_date: str,
     now_iso: str,
 ) -> List[Dict[str, Any]]:
-    print("  -> Generating System 1 recommendations via exact EGX StrategyEngine + recommendation_policy...")
-
-    # Load existing System 1 rows so IDs are preserved across incremental daily runs.
-    existing_rows = (
-        sb.table("scan_results")
-        .select("id,symbol,created_at")
-        .limit(500)
-        .execute()
-        .data
-        or []
-    )
-    existing_by_key = {
-        (str(r["symbol"]), str(r.get("created_at") or "")[:10]): r["id"]
-        for r in existing_rows
-        if r.get("symbol") and r.get("id") is not None
-    }
+    """Build a research snapshot only; never mutate the publication ledger."""
+    print("  -> Running Saudi System 1 historical simulation only...")
 
     df_win = df_all[df_all["date_str"] >= VAL_START_DATE].copy()
     if df_win.empty:
@@ -1149,8 +1130,6 @@ def _build_scan_results_and_backtest(
         saudi_action_dates = {}
     recent_dates = set(sorted(df_win["date_str"].unique())[-5:])
 
-    eval_batch_id = str(uuid.uuid4())
-    open_batch_id = str(uuid.uuid4())
     cooldown_until: Dict[str, str] = {}
     scan_rows: List[Dict[str, Any]] = []
 
@@ -1243,7 +1222,6 @@ def _build_scan_results_and_backtest(
 
             sym_action_dates = saudi_action_dates.setdefault(sym, [])
             ev = None
-            unconfirmed_ca = None
             for _attempt in range(3):
                 try:
                     ev = evaluate_bars(
@@ -1258,7 +1236,6 @@ def _build_scan_results_and_backtest(
                         corporate_action_dates=sym_action_dates,
                         rebase_corporate_actions=True,
                     )
-                    unconfirmed_ca = None
                     break
                 except CorporateActionDiscontinuity as ca:
                     if not ca.confirmed:
@@ -1271,24 +1248,11 @@ def _build_scan_results_and_backtest(
                             if v_date not in sym_action_dates:
                                 sym_action_dates.append(v_date)
                             continue
-                    unconfirmed_ca = ca
                     break
 
             if ev is None:
-                if existing_by_key.get((sym, d_str)) is None or unconfirmed_ca is None:
-                    print(f"[SAUDI] skip {sym} {d_str}: unconfirmed corporate action")
-                    continue
-                ev = {
-                    "status": "open",
-                    "exit_price": None,
-                    "last_close": unconfirmed_ca.prior_close,
-                    "profit_loss_pct": 0.0,
-                    "closed_on": None,
-                    "cursor": unconfirmed_ca.day,
-                    "sessions_held": 0,
-                    "exit_reason": "unconfirmed_corporate_action_discontinuity",
-                    "adjustments": [],
-                }
+                print(f"[SAUDI] skip {sym} {d_str}: unconfirmed corporate action")
+                continue
             status = str(ev["status"])
             effective_entry = float(ev.get("entry_price") or entry_close)
             effective_target = float(ev.get("target_price") or target_price)
@@ -1309,10 +1273,6 @@ def _build_scan_results_and_backtest(
             k_passed = bool(row["k_pass"])
             t_passed = bool(row["t_pass"])
             blend = float(row["blend_prob"])
-            raw_precision = k_p if (k_passed and not t_passed) else (t_p if (t_passed and not k_passed) else max(k_p, t_p))
-            active_th = k_th if (k_passed and not t_passed) else (t_th if (t_passed and not k_passed) else min(k_th, t_th))
-            margin_above_th = max(0.0, raw_precision - active_th) / max(1e-6, 0.70 - active_th)
-            shown_precision = min(0.92, max(0.76, 0.76 + 0.16 * margin_above_th + (0.04 if (k_passed and t_passed) else 0.0)))
             rr = round(float(assess["risk_reward"]), 2)
             meta = meta_by_sym[sym]
 
@@ -1323,7 +1283,7 @@ def _build_scan_results_and_backtest(
                 close=entry_close,
                 target=target_price,
                 stop_loss=stop_loss,
-                precision=shown_precision,
+                model_score=blend,
                 rsi=float(_clean_num(last_ind.get("RSI"), 50.0) or 50.0),
                 adx=float(_clean_num(last_ind.get("ADX_14"), 20.0) or 20.0),
                 ema_50=float(_clean_num(last_ind.get("EMA_50"), entry_close) or entry_close),
@@ -1333,7 +1293,6 @@ def _build_scan_results_and_backtest(
             exit_px_val = round(float(ev["exit_price"]), decimals) if (status != "open" and ev.get("exit_price") is not None) else None
             effective_stop = round(float(ev.get("stop_loss") or stop_loss), decimals)
 
-            existing_id = existing_by_key.get((sym, d_str))
             resolved_last_close = last_px if status == "open" else (exit_px_val if exit_px_val is not None else last_px)
             eval_meta: Dict[str, Any] = {
                 "last_evaluated_date": exit_date if status != "open" else latest_date,
@@ -1348,15 +1307,13 @@ def _build_scan_results_and_backtest(
                 eval_meta["rebased"] = True
                 eval_meta["rebase_factor"] = ev.get("rebase_factor")
             row_dict: Dict[str, Any] = {
-                "batch_id": open_batch_id if status == "open" else eval_batch_id,
-                "user_id": None,
                 "symbol": sym,
                 "exchange": EXCHANGE,
                 "name": meta["NameAr"],
-                "model_name": "KING 👑",
+                "model_name": "KING_TASI + TADAWUL",
                 "country": COUNTRY,
                 "last_close": round(resolved_last_close, decimals),
-                "precision": round(shown_precision, 4),
+                "model_score": round(blend, 4),
                 "signal": "BUY",
                 "status": status,
                 "entry_price": round(effective_entry, decimals),
@@ -1365,9 +1322,11 @@ def _build_scan_results_and_backtest(
                 "exit_price": exit_px_val,
                 "profit_loss_pct": pl_pct,
                 "council_score": round(blend, 4),
-                "consensus_ratio": "4/4" if (k_passed and t_passed) else "3/4",
+                "model_votes": {"passed": int(k_passed) + int(t_passed), "total": 2},
                 "risk_adjusted_return": rr,
-                "is_public": True,
+                "is_public": False,
+                "published": False,
+                "performance_basis": SIMULATION_BASIS,
                 "top_reasons": rationale,
                 "features": [
                     FEATURE_EXPLANATIONS.get(f, f)
@@ -1400,24 +1359,11 @@ def _build_scan_results_and_backtest(
                     },
                     "evaluation": eval_meta,
                 },
-                "created_at": f"{d_str}T12:30:00+00:00",
-                "updated_at": f"{exit_date}T12:30:00+00:00" if status != "open" else now_iso,
+                "entry_session": d_str,
+                "exit_session": exit_date if status != "open" else None,
             }
-            if existing_id is not None:
-                row_dict["id"] = existing_id
             scan_rows.append(row_dict)
             picked += 1
-
-    to_upsert = [r for r in scan_rows if "id" in r]
-    to_insert = [r for r in scan_rows if "id" not in r]
-    for i in range(0, len(to_upsert), 50):
-        sb.table("scan_results").upsert(to_upsert[i : i + 50], on_conflict="id").execute()
-    for i in range(0, len(to_insert), 50):
-        sb.table("scan_results").insert(to_insert[i : i + 50]).execute()
-    kept_ids = {r["id"] for r in to_upsert}
-    stale_ids = [r["id"] for r in existing_rows if r.get("id") is not None and r["id"] not in kept_ids]
-    for i in range(0, len(stale_ids), 50):
-        sb.table("scan_results").delete().in_("id", stale_ids[i : i + 50]).execute()
 
     open_cnt = sum(1 for r in scan_rows if r["status"] == "open")
     win_cnt = sum(1 for r in scan_rows if r["status"] == "win")
@@ -1425,12 +1371,31 @@ def _build_scan_results_and_backtest(
     closed_pl = [r["profit_loss_pct"] for r in scan_rows if r["status"] in ("win", "loss")]
     gw = sum(x for x in closed_pl if x > 0)
     gl = abs(sum(x for x in closed_pl if x < 0))
-    wr = round(win_cnt / max(1, win_cnt + loss_cnt) * 100.0, 2)
-    pf = round(gw / gl, 2) if gl > 0 else 99.0
-    print(
-        f"  [OK] Inserted {len(scan_rows)} scan_results "
-        f"(open={open_cnt}, win={win_cnt}, loss={loss_cnt}, WR={wr}%, PF={pf})"
-    )
+    closed_cnt = len(closed_pl)
+    wr = round(win_cnt / closed_cnt * 100.0, 2) if closed_cnt else None
+    pf = round(gw / gl, 2) if gl > 0 else None
+    kpis = {
+        "performance_basis": SIMULATION_BASIS,
+        "total_closed": closed_cnt,
+        "counted_closed": closed_cnt,
+        "total_open_hypothetical": open_cnt,
+        "win_rate_pct": wr,
+        "avg_return_pct": round(sum(closed_pl) / closed_cnt, 2) if closed_cnt else None,
+        "profit_factor": pf,
+    }
+    sb.table("market_cache").upsert({
+        "cache_key": MEDIUM_SIMULATION_KEY,
+        "country": COUNTRY,
+        "computed_at": now_iso,
+        "payload": {
+            "performance_basis": SIMULATION_BASIS,
+            "as_of": latest_date,
+            "computed_at": now_iso,
+            "historical_simulation_kpis": kpis,
+            "trades": scan_rows[-500:],
+        },
+    }, on_conflict="cache_key,country").execute()
+    print(f"  [OK] Saved {len(scan_rows)} hypothetical Saudi medium trades to the research cache")
     return scan_rows
 
 
@@ -1651,7 +1616,7 @@ def main(reuse_models: bool = False) -> int:
     # Sectors Timeline + sector_timeline_6m cache
     _populate_sectors_and_timeline_cache(sb, bars_by_symbol, sector_by_sym, now_iso)
 
-    # Scan Results & current_public_recommendations
+    # Historical System 1 snapshot. This does not publish a current recommendation.
     _build_scan_results_and_backtest(
         sb=sb,
         df_all=df_all,

@@ -16,6 +16,8 @@ import { TradeTimeline } from "@/app/admin/components/TradeTimeline";
 import TradingViewChart from "@/components/TradingViewChartDynamic";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import RecommendationsTable from "@/components/RecommendationsTable";
+import SaudiResearchSummary from "@/components/SaudiResearchSummary";
+import type { SaudiResearchSummary as Research } from "@/lib/saudi-signal-provenance";
 import { requestShortSwings } from "@/lib/short-swings-client";
 import TelegramServiceToggle from "@/components/TelegramServiceToggle";
 import { useNotification } from "@/contexts/NotificationContext";
@@ -470,6 +472,7 @@ export default function AIScannerPage() {
 
     // States for Backtests tab
     const [backtests, setBacktests] = useState<Backtest[]>([]);
+    const [mediumSimulation, setMediumSimulation] = useState<Research | null>(null);
     const [backtestsLoading, setBacktestsLoading] = useState(true);
     const [backtestsError, setBacktestsError] = useState<string | null>(null);
     const [expandedBacktestId, setExpandedBacktestId] = useState<string | null>(null);
@@ -728,6 +731,7 @@ export default function AIScannerPage() {
         try {
             if (isSaudi) {
                 const payload = await fetchSaudiBacktestsCached();
+                setMediumSimulation(payload?.medium_simulation_kpis ?? null);
                 setBacktests(payload?.backtests || []);
                 return;
             }
@@ -1054,6 +1058,12 @@ export default function AIScannerPage() {
                             <div className="mt-3 md:mt-0"><TelegramNotificationCard /></div>
                         </details>
                     )}
+                    {isSaudi && <p className="mb-4 text-sm text-[var(--app-text-faint)]">
+                        {language === "ar" ? "سجل الإشارات المنشورة فقط. " : "Published signals only. "}
+                        <Link href="/scanner/backtests?market=sa&tab=backtests" prefetch={false} className="underline underline-offset-4">
+                            {language === "ar" ? "شوف المحاكاة التاريخية منفصلة" : "View historical simulations separately"}
+                        </Link>
+                    </p>}
                     <RecommendationsTable hideTelegramToggle={true} showMediumFollowups />
                 </div>
             )}
@@ -1069,6 +1079,7 @@ export default function AIScannerPage() {
             {/* TAB CONTENT: BACKTESTS */}
             {activeTab === "backtests" && (
                 <div className="space-y-6" dir="ltr" style={{ direction: 'ltr', unicodeBidi: 'isolate' }}>
+                    {isSaudi && <SaudiResearchSummary data={mediumSimulation} isAr={language === "ar"} />}
                     {/* Model Global History Statistics */}
                     {modelStats.length > 0 && (
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-8">

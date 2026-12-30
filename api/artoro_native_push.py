@@ -460,9 +460,11 @@ def dispatch_event(db: Any, kind: str, event_key: str, *,
             return {"status": "disabled"}
         package, owner = settings
         strict_receipt = source == MANUAL_MEDIUM_SOURCE
+        if subkind == "medium_followup_entry" and not strict_receipt:
+            return {"status": "followup_entitlement_unavailable"}
         if strict_receipt:
-            if subkind == "medium_followup" and package != "com.egxbots.artoro":
-                # Pending customer followups may only go to the original app.
+            if subkind in {"medium_followup", "medium_followup_entry"} and package != "com.egxbots.artoro":
+                # Customer followups may only go to the original app.
                 # This also fails closed if _settings changes or misreports later.
                 return {"status": "wrong_followup_package"}
             if owner is not None:

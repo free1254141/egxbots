@@ -1,3 +1,5 @@
+import { SAUDI_FAST_PUBLICATION_BASIS, SAUDI_MEDIUM_PUBLISHED_KIND } from "./saudi-signal-provenance";
+
 export type ComparisonPeriod = "august" | "september" | "full_year" | `year:${number}` | `month:${number}-${string}`;
 export type ComparisonSource = "medium" | "short" | "fast";
 export type SourceStatus = "loading" | "ready" | "error" | "empty" | "unavailable";
@@ -210,11 +212,16 @@ export function formatComparisonProfitFactor(metric: ComparisonMetric, isAr: boo
 export async function readComparisonResponse(
   response: Pick<Response, "ok" | "json">,
   field: "closed_trades" | "closed_signals" | null,
+  market?: string,
 ): Promise<Row[]> {
   if (!response.ok) throw new Error("Request failed");
   const data = await response.json();
   const rows = field ? data?.[field] : data;
   if (!Array.isArray(rows)) throw new Error("Invalid response");
+  if (market === "tasi" && ((field === "closed_signals" && data.live_publication_basis !== SAUDI_FAST_PUBLICATION_BASIS) ||
+      (field === null && rows.some(row => row?.publication_kind !== SAUDI_MEDIUM_PUBLISHED_KIND)))) {
+    throw new Error("Saudi published provenance unavailable");
+  }
   const basis = data?.performance_basis ?? data?.signals_kpis?.performance_basis ?? data?.published_signal_kpis?.performance_basis;
   return rows.map((row: Row) => ({ ...row, performance_basis: row?.performance_basis ?? basis }));
 }

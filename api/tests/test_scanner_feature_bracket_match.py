@@ -11,6 +11,8 @@ inside the bracket. The 116 gate, strategy thresholds and the lp_time
 freshness gate are untouched.
 """
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import api.scanner_alerts_engine as eng
@@ -158,6 +160,153 @@ def test_non_monotonic_snapshots_fall_back_to_exact_either():
         {"COMI": _screener_row(volume=160_000.0)}, {"COMI": exact_quote},
         NOW, screener_after={"COMI": _after_row(volume=100_000.0)})
     assert out["COMI"]["live_features_verified"] is True
+
+
+def test_exact_post_rollover_uses_only_the_matched_row_features():
+    quote = _quote()
+    old_bar = _screener_row(open=9.20, low=9.10, volume=850_000, rsi_14=80., ema_10=8.00)
+    fields = {key: quote[key] for key in ("open", "high", "low", "close", "volume", "change_pct")}
+    current_bar = _screener_row(**fields, rsi_14=42., ema_10=9.85)
+    out = eng._combine_egx_quote_and_features(
+        {"COMI": old_bar}, {"COMI": quote}, NOW, screener_after={"COMI": current_bar})
+    assert out["COMI"]["live_features_verified"] is True
+    assert out["COMI"]["rsi_14"] == 42.
+    assert out["COMI"]["ema_10"] == 9.85
+    out = eng._combine_egx_quote_and_features(
+        {"COMI": old_bar}, {"COMI": quote}, NOW,
+        screener_after={"COMI": dict(current_bar, ema_10=0.)})
+    assert out["COMI"]["live_features_verified"] is False
+
+
+def test_inexact_post_quote_features_cannot_supply_causal_pre_quote_features():
+    out = eng._combine_egx_quote_and_features(
+        {"COMI": _screener_row(ema_10=0.)}, {"COMI": _quote()}, NOW,
+        screener_after={"COMI": _after_row()})
+    assert out["COMI"]["live_features_verified"] is False
+
+
+def test_opening_recovery_crosses_unchanged_quorum_with_exact_session_rollover():
+    now = datetime(2026, 12, 30, 10, 15, 30, tzinfo=CAIRO).astimezone(timezone.utc)
+    symbols = [f"S{i:03d}" for i in range(178)]
+    initial_quote = _quote(price_as_of=(now - timedelta(minutes=15)).isoformat())
+    renewed_quote = dict(initial_quote, volume=145_000.,
+                         price_as_of=(now - timedelta(minutes=15) + timedelta(seconds=5)).isoformat())
+    old = {s: _screener_row(open=9.10, low=9.00, volume=800_000.) for s in symbols}
+    current = {s: _screener_row(**{k: renewed_quote[k] for k in
+                                  ("open", "high", "low", "close", "volume", "change_pct")},
+                                rsi_14=41.) for s in symbols}
+    steps = []
+    diag = {}
+
+    def quotes(targets, *args):
+        steps.append(len(targets))
+        selected = renewed_quote if args else initial_quote
+        return {sym: selected for sym in targets}
+
+    def screener(*args):
+        steps.append("screener")
+        return current if args else old
+
+    out = eng._fetch_egx_bracketed_snapshot(
+        old, symbols, diag, fetch_quotes=quotes, fetch_after=screener,
+        now_fn=lambda: now, entry_symbols=symbols, required_entry_overlay=115,
+        fetch_recovery_quotes=quotes, fetch_recovery_after=screener)
+    assert steps == [178, "screener", 150, "screener"]
+    assert diag["entry_overlay_initial"] == 0
+    assert diag["entry_overlay_recovery"]["recovered"] == 150
+    assert sum(row["live_features_verified"] is True for row in out.values()) == 150
+    assert out["S000"]["rsi_14"] == 41.
+    assert out["S000"]["price_as_of"] == renewed_quote["price_as_of"]
+    assert out["S150"]["live_features_verified"] is False
+
+
+def test_recovery_only_uses_fresh_unmatched_entry_universe_and_keeps_verified_rows():
+    symbols = [f"S{i:03d}" for i in range(180)]
+    generic = _quote()
+    known = dict(generic, live_features_verified=True, rsi_14=43.)
+    snapshot = {s: known if i < 109 else generic for i, s in enumerate(symbols)}
+    snapshot["NOT_IN_INDICATORS"] = known
+    before = {s: _screener_row() for s in symbols}
+    after = {s: _after_row() for s in symbols}
+    requested = []
+    diag = {}
+
+    def fetch(targets, _diag):
+        requested.extend(targets)
+        # Two failures remain risk-only: a stale quote and a backwards timestamp.
+        return {s: (generic if s not in {"S109", "S110"} else
+                    dict(generic, price_as_of=(OBSERVED - timedelta(
+                        minutes=13 if s == "S109" else 1)).isoformat())) for s in targets}
+
+    result = eng._recover_egx_entry_overlay(
+        snapshot, before, symbols, 115, diag, fetch_quotes=fetch,
+        fetch_after=lambda _: after, now_fn=lambda: NOW)
+    assert len(requested) == 50
+    assert set(requested).isdisjoint(symbols[:109])
+    assert diag["entry_overlay_initial"] == 109
+    assert diag["entry_overlay_recovery"]["recovered"] == 48
+    assert result["S000"] is known
+    assert result["S109"] is generic and result["S110"] is generic
+    assert sum(result[s]["live_features_verified"] is True for s in symbols) == 157
+
+
+def test_no_recovery_after_close_without_quorum_potential_or_on_provider_failure():
+    symbols = [f"S{i:03d}" for i in range(125)]
+    before = {s: _screener_row() for s in symbols}
+    options = [
+        (NOW, {s: _quote(live_features_verified=True) for s in symbols}, {}),
+        (NOW, {s: _quote() for s in symbols[:110]}, {}),
+        (NOW, {s: _quote() for s in symbols}, {"quote_error": "HTTP_429"}),
+        (NOW, {s: _quote() for s in symbols}, {"screener_after_error": "HTTP_403"}),
+        (datetime(2026, 12, 28, 14, 33, tzinfo=CAIRO), {s: _quote() for s in symbols}, {}),
+    ]
+
+    def blocked(*_):
+        raise AssertionError("provider must not be queried")
+
+    for now, quotes, diag in options:
+        assert eng._recover_egx_entry_overlay(
+            quotes, before, symbols, 115, diag, fetch_quotes=blocked,
+            fetch_after=blocked, now_fn=lambda: now) is quotes
+
+
+def test_recovery_does_not_treat_unresolved_provider_disagreement_as_entry():
+    now = NOW - timedelta(minutes=5)
+    symbols = [f"S{i:03d}" for i in range(130)]
+    quotes = {s: _quote(price_as_of=(now - timedelta(minutes=15)).isoformat()) for s in symbols}
+    before = {s: _screener_row(open=9.10, low=9.00, volume=800_000.) for s in symbols}
+    diag = {}
+    result = eng._recover_egx_entry_overlay(
+        quotes, before, symbols, 115, diag, fetch_quotes=lambda *_: quotes,
+        fetch_after=lambda _: before, now_fn=lambda: now)
+    assert result == quotes
+    assert diag["entry_overlay_recovery"]["recovered"] == 0
+
+
+def test_rate_limit_does_not_trigger_legacy_screener_request():
+    class FakeQuery:
+        calls = 0
+
+        def set_markets(self, _):
+            return self
+
+        def select(self, *_):
+            return self
+
+        def limit(self, _):
+            return self
+
+        def get_scanner_data(self):
+            self.__class__.calls += 1
+            failure = RuntimeError("synthetic upstream rate limit")
+            failure.response = SimpleNamespace(status_code=429)
+            raise failure
+
+    diag = {}
+    with patch.dict("sys.modules", {"tradingview_screener": SimpleNamespace(Query=FakeQuery)}):
+        rows, _ = eng._fetch_tv_screener_snapshot("egypt", 350, diag)
+    assert rows is None and FakeQuery.calls == 1
+    assert diag["screener_error"] == "HTTP_429"
 
 
 def test_bracket_restores_eligibility_count_at_scale():

@@ -13,6 +13,8 @@ import {
   cairoFollowupSession,
   MANUAL_MEDIUM_SECTION_ID,
   parseCurrentFollowup,
+  parseMonitoringFollowup,
+  followupDisplayEnd,
   parseExpiredFollowup,
   expireFollowup,
   isRetainedExpiredFollowup,
@@ -40,7 +42,7 @@ function entryRange(plan: DisplayMediumFollowup): string {
 
 function followupStatus(plan: DisplayMediumFollowup, isAr: boolean): string {
   return plan.kind === "manual_conditional_plan"
-    ? (plan.status === "expired" ? (isAr ? "انتهت صلاحية المتابعة" : "Followup expired") : (isAr ? "في انتظار تحقق الدخول" : "Entry not confirmed"))
+    ? (plan.status === "expired" ? (isAr ? "انتهت المتابعة دون دخول" : "Watch ended without entry") : (isAr ? "في انتظار تحقق الدخول" : "Entry not confirmed"))
     : plan.status === "closed"
       ? (isAr ? "متابعة مغلقة" : "Closed followup")
       : (isAr ? "تم رصد تحقق الدخول" : "Observed entry confirmed");
@@ -91,7 +93,7 @@ function ClosureDetails({closure,isAr}:{closure:FollowupClosure;isAr:boolean}) {
   </div>;
 }
 
-export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: string; isAr: boolean }) {
+export default function ManualMediumFollowups({ viewerId, isAr, onConfirmedCount }: { viewerId: string; isAr: boolean; onConfirmedCount?: (count: number) => void }) {
   const { theme } = useTheme();
   const isDark = theme === "dark";
   const tone = (dark: string, light: string) => isDark ? dark : light;
@@ -99,17 +101,24 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [expiryTick, setExpiryTick] = useState(0);
-  const refreshable = state.viewer === viewerId && state.kind === "ready" && state.plans.some(p=>p.status==="confirmed" || (p.status==="pending" && Date.parse(p.expires_at)>Date.now()));
+  useEffect(() => {
+    if (!onConfirmedCount || state.viewer!==viewerId || state.kind==="loading") return;
+    onConfirmedCount(state.kind==="ready"
+      ? new Set(state.plans.filter(p=>p.kind==="manual_observed_followup"&&p.status==="confirmed").map(p=>p.id)).size
+      : 0);
+  },[state,viewerId,onConfirmedCount]);
+  const refreshable = state.viewer === viewerId && state.kind === "ready" && state.plans.some(p=>p.status==="confirmed" || (p.status==="pending" && followupDisplayEnd(p)>Date.now()));
+  const pollMs=state.viewer===viewerId && state.kind==="ready" && state.plans.some(p=>p.status==="confirmed") ? 300_000 : 900_000;
   useEffect(() => {
     if (!refreshable) return;
     // The delayed provider does not warrant frequent polling. Read fresh
-    // private state every five minutes only when the user is viewing Home;
-    // this route was a top Function-invocation driver in quota checks.
+    // private state only while visible: five minutes for an observed entry,
+    // fifteen minutes for pending watches. No extra daily-job polling.
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") setRetry(i => i+1);
-    }, 300_000);
+    }, pollMs);
     return () => window.clearInterval(timer);
-  }, [viewerId, refreshable]);
+  }, [viewerId, refreshable, pollMs]);
 
   useEffect(() => {
     const syncSelection = () => setSelectedId(readSelectedFollowup());
@@ -157,7 +166,9 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
         const expired = data.expired.map((p:unknown) => parseExpiredFollowup(p,now));
         const pending = data.plans.map((p:unknown) => {
           const raw = p && typeof p==="object" ? p as Record<string,unknown> : null;
-          if (!raw || raw.session !== data.session || raw.status!=="pending" || raw.needs_confirmation!==true) return null;
+          if (!raw || raw.status!=="pending" || raw.needs_confirmation!==true) return null;
+          if (raw.monitoring===true) return parseMonitoringFollowup(raw,now);
+          if (raw.session!==data.session) return null;
           return parseCurrentFollowup(raw,session,now)
             ?? parseExpiredFollowup({...raw,status:"expired",needs_confirmation:false},now);
         });
@@ -176,7 +187,7 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
   useEffect(() => {
     if (state.viewer !== viewerId || state.kind !== "ready") return;
     const now = Date.now();
-    const expirations = state.plans.flatMap(p => p.status === "pending" ? [Date.parse(p.expires_at)] : []).filter(ms => ms > now);
+    const expirations = state.plans.flatMap(p => p.status === "pending" ? [followupDisplayEnd(p)] : []).filter(ms => Number.isFinite(ms) && ms > now);
     if (!expirations.length) return;
     const timer = window.setTimeout(() => { setExpiryTick(t => t + 1); setRetry(i => i+1); }, Math.min(...expirations) - now + 20);
     return () => window.clearTimeout(timer);
@@ -187,7 +198,7 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
     ? state.plans.flatMap((p):DisplayMediumFollowup[] => {
       if (p.kind === "manual_observed_followup") return p.status==="confirmed" || isRetainedClosedFollowup(p,now) ? [p] : [];
       if (p.status === "expired") return isRetainedExpiredFollowup(p,now) ? [p] : [];
-      if (Date.parse(p.expires_at) > now) return [p];
+      if (followupDisplayEnd(p) > now) return [p];
       // At the exact client expiry instant, never keep showing a stale active
       // price range while the private route checks for a durable observation.
       const expired = expireFollowup(p,now);
@@ -220,10 +231,20 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
               <h3 dir="ltr" className="break-all text-base font-black text-zinc-950 dark:text-white">{plan.symbol}</h3>
               <span className="text-xs font-bold text-zinc-700 dark:text-zinc-300">{followupStatus(plan, isAr)}</span>
             </div>
+            {plan.kind==="manual_conditional_plan" && plan.status==="pending" && plan.monitoring && <p className="mb-2 text-xs font-bold text-amber-800 dark:text-amber-300">{isAr?"متابعة مستمرة من":"Monitoring since"} <bdi>{plan.session}</bdi> · {isAr?"دون دخول مؤكد":"No confirmed entry"}</p>}
             {plan.status==="expired" && <p className="mb-2 text-xs font-bold text-zinc-700 dark:text-zinc-300">
-              {isAr?"جلسة المتابعة السابقة":"Previous plan session"}: <bdi>{plan.session}</bdi> · {isAr?"لا توجد نتيجة دخول مؤكدة؛ المستويات تاريخية وليست إشارة حالية.":"No confirmed entry outcome; these are historical levels, not a current signal."}
+              {plan.watch_end_reason && <>{plan.watch_end_reason==="stop_before_entry"?(isAr?"رُصد الوقف قبل الدخول":"Stop observed before entry"):(isAr?"رُصد الهدف قبل الدخول":"Target observed before entry")} · </>}{isAr?"جلسة بدء المتابعة":"Original watch session"}: <bdi>{plan.session}</bdi> · {isAr?"لا توجد نتيجة دخول مؤكدة؛ المستويات تاريخية وليست إشارة حالية.":"No confirmed entry outcome; these are historical levels, not a current signal."}
             </p>}
             <Levels plan={plan} isAr={isAr} />
+            {plan.kind==="manual_conditional_plan" && plan.status==="pending" && plan.first_range_evidence && <p className="mt-1 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+              {isAr?"رُصد سعر داخل نطاق الدخول":"Price observed inside entry range"} <bdi>{priceFormat.format(plan.first_range_evidence.price)}</bdi> · <bdi>{plan.first_range_evidence.session}</bdi>
+              {" · "}{isAr?"لم يُؤكد دخول الصفقة بعد":"Trade entry not yet confirmed"}
+            </p>}
+            {plan.kind==="manual_conditional_plan" && plan.status==="pending" && plan.monitoring_review && <p className="mt-1 text-xs font-bold text-zinc-700 dark:text-zinc-300">
+              {isAr?"آخر مراجعة":"Last review"} <bdi>{plan.monitoring_review.session}</bdi> · {plan.monitoring_review.price===null
+                ? (isAr?"سعر غير مؤكد":"Unverified price")
+                : <><bdi>{priceFormat.format(plan.monitoring_review.price)}</bdi> · {plan.monitoring_review.inside_range?(isAr?"داخل النطاق؛ التأكيد مطلوب":"Inside range; confirmation required"):(isAr?"خارج النطاق":"Outside range")}</>}
+            </p>}
             {plan.kind === "manual_observed_followup" && plan.basis_adjusted && <p className="mt-1 text-xs font-bold text-zinc-700 dark:text-zinc-300">{isAr ? "تم تعديل أساس الأسعار بعد إجراء رأسمالي؛ المرجع الحالي:" : "Price basis adjusted after corporate action; current reference:"} <bdi>{priceFormat.format(plan.current_entry_basis)}</bdi></p>}
             {plan.kind === "manual_observed_followup" && <p className="mt-1 text-xs font-bold text-zinc-700 dark:text-zinc-300">{isAr ? "بيانات متأخرة 15 دقيقة، ليست تنفيذًا فعليًا" : "15-minute delayed data, not a broker fill"}</p>}
             {plan.kind==="manual_observed_followup" && plan.closure && <ClosureDetails closure={plan.closure} isAr={isAr} />}
@@ -258,9 +279,9 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
       {expiredPlans.length > 0 && (
         <details open={currentPlans.length===0} className="mt-5 rounded-xl border border-zinc-300 p-3 dark:border-zinc-700">
           <summary className="flex min-h-11 cursor-pointer items-center gap-2 font-black text-zinc-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-600 dark:text-white">
-            {isAr?"متابعات سابقة انتهت صلاحيتها":"Expired followups"} <bdi>({expiredPlans.length})</bdi>
+            {isAr?"متابعات سابقة انتهت دون دخول":"Watches ended without entry"} <bdi>({expiredPlans.length})</bdi>
           </summary>
-          <p className="mt-1 text-xs font-bold text-zinc-700 dark:text-zinc-300">{isAr?"آخر 30 يومًا • لا يوجد دخول مرصود مؤكد لهذه الخطط، ولا تُعاد صلاحيتها تلقائيًا.":"Last 30 days • no confirmed observed entry for these plans; they are not renewed automatically."}</p>
+          <p className="mt-1 text-xs font-bold text-zinc-700 dark:text-zinc-300">{isAr?"لا يوجد دخول مؤكد لهذه المتابعات. تنتهي فقط عند فقد شروطها.":"No confirmed entry. Watches end when invalidated."}</p>
           {state.kind==="ready" && state.expiredTruncated && <p className="text-xs text-zinc-700 dark:text-zinc-300">{isAr?"تُعرض أحدث السجلات ضمن الحد المحدد.":"Showing the latest records within the list limit."}</p>}
           <div className="mt-2 grid min-w-0 gap-3 md:grid-cols-2 lg:grid-cols-3">{expiredPlans.map(renderCard)}</div>
         </details>
@@ -285,7 +306,7 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
           const closeLabel = isAr ? "إغلاق تفاصيل المتابعة" : "Close followup details";
           const summary = pending
             ? (selected.status==="expired"
-              ? (isAr ? "انتهت صلاحية متابعة هذه الجلسة. لا توجد نتيجة دخول مؤكدة، وهذه مستويات تاريخية فقط." : "The plan expired; no confirmed entry outcome. Historical levels only.")
+              ? (isAr ? "انتهت المتابعة دون دخول مؤكد، وهذه مستويات تاريخية فقط." : "The plan expired; no confirmed entry outcome. Historical levels only.")
               : (isAr ? "الدخول مشروط ولم يتأكد بعد" : "Conditional plan; no entry confirmed"))
             : (isAr ? "بيانات مزود السوق متأخرة 15 دقيقة؛ السعر المرصود ليس تنفيذًا من وسيط." : "Provider data is 15 minutes delayed; the observed price is not a broker fill.");
 
@@ -339,7 +360,7 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
                           <div className="space-y-2 break-words text-xs font-bold leading-relaxed text-zinc-700 dark:text-zinc-300">
                             <p>{isAr ? "إغلاق مرجعي" : "Reference close"}: <bdi>{priceFormat.format(selected.reference_close)} {currency}</bdi> · <bdi>{selected.reference_session}</bdi></p>
                             {pending ? (
-                              <p>{selected.status==="expired" ? (isAr?"انتهت المتابعة":"Expired") : (isAr ? "تنتهي المتابعة" : "Expires")}: <bdi>{formatCairo.format(new Date(selected.expires_at))}</bdi> {isAr ? "القاهرة" : "Cairo"}</p>
+                              selected.status==="pending" && selected.monitoring ? <p>{isAr?"متابعة مستمرة حتى تحقق الدخول أو فقد سبب المتابعة، دون موعد انتهاء.":"Monitoring continues until entry or invalidation, without an expiry date."}</p> : <p>{selected.status==="expired" ? (isAr?"انتهت المتابعة":"Expired") : (isAr ? "تنتهي المتابعة" : "Expires")}: <bdi>{formatCairo.format(new Date((selected.status==="expired" ? selected.watch_ended_at : undefined) ?? selected.expires_at))}</bdi> {isAr ? "القاهرة" : "Cairo"}</p>
                             ) : (
                               <>
                                 <p>{isAr ? "توقيت السعر المرصود" : "Observed price time"}: <bdi>{formatCairo.format(new Date(selected.observed_as_of))}</bdi></p>

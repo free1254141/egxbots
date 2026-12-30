@@ -5,13 +5,15 @@ Strict Project Rule:
 - NEVER sync web/ (Next.js frontend), static images/icons, Android APKs, docs, or non-Python assets.
 """
 
+import argparse
 import os
 import subprocess
 import sys
 from pathlib import Path
-from dotenv import load_dotenv
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-load_dotenv(".env")
+from scripts.hf_deploy_window import add_emergency_option, require_deploy_window
 
 ALLOWED_EXACT_FILES = {
     "requirements.txt",
@@ -45,7 +47,18 @@ def is_allowed_hf_file(fpath: str) -> bool:
     return False
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("base_ref", nargs="?", default="HEAD~1")
+    parser.add_argument("target_ref", nargs="?", default="HEAD")
+    parser.add_argument("commit_message", nargs="?")
+    add_emergency_option(parser)
+    args = parser.parse_args(argv)
+
+    from dotenv import load_dotenv
+
+    load_dotenv(".env")
+    require_deploy_window(args.emergency_market_hours_reason, announce=False)
     token = os.getenv("HF_TOKEN")
     if not token:
         print("[ERROR] HF_TOKEN not found in environment or .env", file=sys.stderr)
@@ -53,8 +66,7 @@ def main():
 
     from huggingface_hub import HfApi, CommitOperationAdd, CommitOperationDelete
 
-    base_ref = sys.argv[1] if len(sys.argv) > 1 else "HEAD~1"
-    target_ref = sys.argv[2] if len(sys.argv) > 2 else "HEAD"
+    base_ref, target_ref = args.base_ref, args.target_ref
 
     cmd = ["git", "-c", "core.quotepath=false", "diff", "--name-status", f"{base_ref}..{target_ref}"]
     out = subprocess.check_output(cmd, text=True, encoding="utf-8")
@@ -98,8 +110,9 @@ def main():
         print("[HF Deploy] No updated Python or backend files to deploy.")
         return
 
-    commit_msg = sys.argv[3] if len(sys.argv) > 3 else f"Sync Python backend updates ({target_ref})"
+    commit_msg = args.commit_message or f"Sync Python backend updates ({target_ref})"
     api = HfApi(token=token)
+    require_deploy_window(args.emergency_market_hours_reason)
     info = api.create_commit(
         repo_id="weeasdwee/AI_BOT",
         repo_type="space",

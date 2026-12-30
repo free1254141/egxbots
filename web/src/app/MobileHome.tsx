@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ArrowUpLeft, Briefcase, FileText, Gem, Lock, Sparkles, TrendingDown, TrendingUp } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useMarket } from "@/contexts/MarketContext";
@@ -11,6 +11,8 @@ import { analyzeDisclosures, type CostComparisonItem, type DisclosureItem } from
 import { useAuth } from "@/contexts/AuthContext";
 import { requestShortSwings } from "@/lib/short-swings-client";
 import ManualMediumFollowups from "@/components/ManualMediumFollowups";
+import { combinedMediumActiveCount, confirmedMediumActiveCount, type ScopedMediumActiveCount } from "@/lib/medium-active-count";
+import { MANUAL_MEDIUM_SECTION_ID } from "@/lib/manual-medium-followup";
 
 type Signal = {
     symbol: string;
@@ -62,9 +64,22 @@ export default function MobileHome() {
     const [belowCostState, setBelowCostState] = useState<MarketRows<CostComparisonItem> | null>(null);
     const [disclosureState, setDisclosureState] = useState<MarketRows<DisclosureItem> | null>(null);
     const results: StrategyState["results"] = scope && strategyState?.scope === scope ? strategyState.results : {};
+    const followupScope = market === "egx" ? scope : null;
+    const [observedCount, setObservedCount] = useState<ScopedMediumActiveCount | null>(null);
+    const confirmedCount = confirmedMediumActiveCount(followupScope, observedCount);
+    const reportConfirmedCount = useCallback((count: number) => {
+        if (followupScope && Number.isSafeInteger(count) && count >= 0) {
+            setObservedCount(current => current?.scope === followupScope && current.count === count
+                ? current : { scope: followupScope, count });
+        }
+    }, [followupScope]);
     const groups = STRATEGY_ORDER.flatMap(id => {
         const group = results[id];
-        return group && group.total > 0 ? [group] : [];
+        if (id === "medium_swings" && confirmedCount) {
+            const medium = group ?? { id, ar: "المتوسطة", en: "Medium", signals: [], total: 0, gated: false };
+            return [{ ...medium, activeCount: combinedMediumActiveCount(group?.total ?? null, confirmedCount) ?? 0 }];
+        }
+        return group && group.total > 0 ? [{ ...group, activeCount: group.total }] : [];
     });
     const groupsLoading = supportedMarket && (!accountId || STRATEGY_ORDER.some(id => results[id] === undefined));
     const groupsUnavailable = STRATEGY_ORDER.some(id => results[id] === null);
@@ -222,9 +237,9 @@ export default function MobileHome() {
                 </div>
                 {/* The signed-in phone shell replaces LandingClient entirely.
                     Mount the same private followups here, independent of automated strategy results. */}
-                {market === "egx" && accountId && (
+                {followupScope && accountId && (
                     <div className="-mx-4 sm:-mx-6">
-                        <ManualMediumFollowups viewerId={accountId} isAr={isAr} />
+                        <ManualMediumFollowups key={followupScope} viewerId={accountId} isAr={isAr} onConfirmedCount={reportConfirmedCount} />
                     </div>
                 )}
                 {!supportedMarket && <p className="mt-4 text-sm text-zinc-600 dark:text-zinc-300">
@@ -242,13 +257,17 @@ export default function MobileHome() {
                         <div className="flex items-center justify-between">
                             <h3 className="text-sm font-black text-black dark:text-white">
                                 {isAr ? `استراتيجية ${group.ar}` : `${group.en} strategy`}
-                                <span className="ms-2 rounded-md border-2 border-black bg-emerald-400 px-2 py-0.5 font-mono text-[11px] font-black text-black dark:border-white">{group.total}</span>
+                                <span className="ms-2 rounded-md border-2 border-black bg-emerald-400 px-2 py-0.5 font-mono text-[11px] font-black text-black dark:border-white">{group.activeCount}</span>
                             </h3>
                             <Link href={`/scanner/backtests?tab=${group.id}`} prefetch={false} className="text-xs font-black text-amber-600 dark:text-amber-400">
                                 {isAr ? "عرض الكل ←" : "View all →"}
                             </Link>
                         </div>
-                        {group.signals.length === 0 ? (
+                        {group.id === "medium_swings" && group.total === 0 && confirmedCount ? (
+                            <Link href={`#${MANUAL_MEDIUM_SECTION_ID}`} prefetch={false} className="mt-2 inline-flex min-h-11 items-center text-xs font-black text-amber-700 dark:text-amber-400">
+                                {isAr ? "عرض صفقات المتابعة المفتوحة" : "View open follow-up trades"}
+                            </Link>
+                        ) : group.signals.length === 0 ? (
                             <Link href="/pricing" prefetch={false} className="mt-3 flex items-center gap-3 rounded-xl border-[3px] border-black bg-[#FFE600] p-4 text-black shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:border-white">
                                 <Lock className="h-5 w-5 shrink-0" />
                                 <span className="text-sm font-black">{isAr ? `${group.total} صفقة نشطة — متاحة لمشتركي Pro` : `${group.total} active trades — Pro only`}</span>

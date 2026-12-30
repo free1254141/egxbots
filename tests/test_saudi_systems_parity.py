@@ -64,7 +64,7 @@ def test_saudi_parse_args_and_zero_arg_main_ignores_pytest_argv():
         patch.object(saudi_sys, "_load_saudi_history_for_systems", return_value=(fake_idx, fake_bars, {})),
         patch.object(saudi_sys, "_build_saudi_backtests_dataset", return_value={"backtests": [], "models": [], "as_of": "2024-05-01"}) as m_bt,
         patch.object(saudi_sys, "_build_saudi_short_swings_dataset", return_value={"total_active": 0, "total_closed": 0, "kpis": {}}) as m_ss,
-        patch.object(saudi_sys, "_build_saudi_scanner_alerts_dataset", return_value={"active_signals": [], "closed_signals": [], "signals_kpis": {}}) as m_sc,
+        patch.object(saudi_sys, "_build_saudi_scanner_alerts_dataset", return_value={"active_signals": [], "closed_signals": [], "historical_simulation_kpis": {}}) as m_sc,
         patch.object(saudi_sys, "_upsert_market_cache") as m_up,
     ):
         # Simulate scheduler invoking main() with zero args even while pytest cli has extra args
@@ -73,13 +73,12 @@ def test_saudi_parse_args_and_zero_arg_main_ignores_pytest_argv():
         assert m_bt.call_count == 1
         assert m_ss.call_count == 1
         assert m_sc.call_count == 1
-        assert m_up.call_count == 4
+        assert m_up.call_count == 3
         upserted_keys = [call.args[1] for call in m_up.call_args_list]
         assert set(upserted_keys) == {
             "saudi_backtests_v1",
-            "saudi_scanner_state",
             "saudi_short_swings_v1",
-            "saudi_scanner_alerts_v1",
+            "saudi_scanner_simulation_v1",
         }
 
 
@@ -153,8 +152,10 @@ def test_scanner_alerts_causal_be_and_simulation_contract():
     assert res["ok"] is True
     assert res["market"] == "TASI"
     assert res["currency"] == "SAR"
-    assert isinstance(res["signals_kpis"], dict)
-    assert res["signals_kpis"]["total_closed"] >= 1
+    assert isinstance(res["historical_simulation_kpis"], dict)
+    assert res["historical_simulation_kpis"]["total_closed"] >= 1
+    assert all(not r["delivered"] for r in res["closed_signals"])
+    assert all(h["recipients_count"] == 0 for h in res["history"])
     be_hits = [sig for sig in res["closed_signals"] if sig["symbol"] == "1120" and sig["status"] == "target_hit"]
     assert be_hits, f"Expected TADAWUL locked-BE target_hit signal, got: {res['closed_signals']}"
     assert all(sig["return_pct"] > 0 for sig in be_hits)
@@ -240,10 +241,12 @@ def test_saudi_scanner_guards_stale_indicators_and_sent_keys_order(monkeypatch):
         }
     )
 
-    out = sa_live.execute_saudi_scanner_alerts_native(force=False, refresh_prices=False, dry_run=True, sb=fake_sb)
+    monkeypatch.setattr(sa_live, "_fetch_live_saudi_market_snapshot", lambda **_kw: {})
+    monkeypatch.setattr(sa_live, "_send_saudi_vip_html", lambda *a, **kw: {"ok": True, "message_id": 404})
+    out = sa_live.execute_saudi_scanner_alerts_native(force=False, refresh_prices=False, sb=fake_sb)
     assert out["ok"] is True
     assert out["new_signals"] == 1
-    state_row = next(r["payload"] for r in fake_sb.tables["market_cache"] if r["cache_key"] == "saudi_scanner_state")
+    state_row = next(r["payload"] for r in fake_sb.tables["market_cache"] if r["cache_key"] == sa_live.STATE_CACHE_KEY)
     assert {s["symbol"] for s in state_row["active_signals"]} == {"1120"}
     assert "1120:volume_surge" in state_row["sent_today"]["sent_keys"]
     assert "volume_surge:1120" not in state_row["sent_today"]["sent_keys"]
@@ -260,6 +263,10 @@ def test_short_swings_verified_intraday_quote_respects_saudi_close_hour():
         "volume": 500_000.0,
         "date": "2026-11-17",
         "observed_at": (now_riyadh - dt.timedelta(minutes=2)).isoformat(),
+        "market_timestamp_verified": True,
+        "data_delay_seconds": 900,
+        "price_as_of": (now_riyadh - dt.timedelta(minutes=17)).isoformat(),
     }
     assert ss_engine._verified_intraday_quote(quote, now_riyadh, close_minutes=900) is not None
+    assert ss_engine._verified_intraday_quote({**quote, "market_timestamp_verified": False}, now_riyadh, close_minutes=900) is None
     assert ss_engine._verified_intraday_quote(quote, now_riyadh, close_minutes=870) is None

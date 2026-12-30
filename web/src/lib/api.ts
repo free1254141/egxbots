@@ -2527,9 +2527,9 @@ export async function fetchFairValueReportCached<T = any>(
 
 export async function fetchSaudiBacktestsCached(
   signal?: AbortSignal,
-): Promise<{ backtests: any[]; models: any[] }> {
-  return fetchDailyPublicJsonCached<{ backtests: any[]; models: any[] }>(
-    "egxbots_saudi_backtests_v1",
+): Promise<{ backtests: any[]; models: any[]; medium_simulation_kpis?: import("@/lib/saudi-signal-provenance").SaudiResearchSummary | null }> {
+  return fetchDailyPublicJsonCached<{ backtests: any[]; models: any[]; medium_simulation_kpis?: import("@/lib/saudi-signal-provenance").SaudiResearchSummary | null }>(
+    "egxbots_saudi_backtests_v2",
     "/api/saudi/backtests",
     DAILY_PUBLIC_JSON_TTL_MS,
     signal,

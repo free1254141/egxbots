@@ -42,6 +42,8 @@ import { TrackedScannerSignal, ScannerSignalsKPIs, ScannerType, isCountedScanner
 import ScannerDefinitionsGuide from "@/app/profile/components/ScannerDefinitionsGuide";
 import ScannerIntradayChartModal, { prefetchIntradaySession } from "@/app/profile/components/ScannerIntradayChartModal";
 import { useMarket } from "@/contexts/MarketContext";
+import SaudiResearchSummary from "./SaudiResearchSummary";
+import { SAUDI_FAST_PUBLICATION_BASIS, type SaudiResearchSummary as Research } from "@/lib/saudi-signal-provenance";
 
 interface FastScannerTabProps {
   isAr?: boolean;
@@ -68,6 +70,8 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
   const [activeSignals, setActiveSignals] = useState<TrackedScannerSignal[]>([]);
   const [closedSignals, setClosedSignals] = useState<TrackedScannerSignal[]>([]);
   const [signalsKpis, setSignalsKpis] = useState<ScannerSignalsKPIs | null>(null);
+  const [simulation, setSimulation] = useState<Research | null>(null);
+  const [liveStateAvailable, setLiveStateAvailable] = useState(true);
 
   // Filters & Sorting
   const [categoryFilter, setCategoryFilter] = useState<"all" | ScannerType>("all");
@@ -169,12 +173,15 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
       if (res.ok) {
         const data = await res.json();
         if (version !== requestVersion.current) return;
-        if (data.ok && data.status !== "unavailable" && Array.isArray(data.active_signals) && Array.isArray(data.closed_signals)) {
+        if (data.ok && data.status !== "unavailable" && Array.isArray(data.active_signals) &&
+            Array.isArray(data.closed_signals) && (market !== "tasi" || data.live_publication_basis === SAUDI_FAST_PUBLICATION_BASIS)) {
           setDataAvailable(true);
           if (typeof data.is_pro === "boolean") setUserHasPro(data.is_pro);
           if (Array.isArray(data.active_signals)) setActiveSignals(data.active_signals);
           if (Array.isArray(data.closed_signals)) setClosedSignals(data.closed_signals);
           setSignalsKpis(data.signals_kpis || null);
+          setSimulation(market === "tasi" ? data.historical_simulation_kpis ?? null : null);
+          setLiveStateAvailable(market !== "tasi" || data.live_state_available === true);
         } else setDataAvailable(false);
       } else setDataAvailable(false);
     } catch (err) {
@@ -801,6 +808,11 @@ export default function FastScannerTab({ isAr = true, isPro = false, initialView
           );
         })}
       </div>
+
+      {isSaudi && dataAvailable === true && !liveStateAvailable && <p className="mt-4 text-sm text-amber-600 dark:text-amber-400">
+        {isAr ? "السجل الحي الموثق غير متاح حتى أول تشغيل للنظام المحدّث." : "Verified live history is unavailable until the updated scanner first runs."}
+      </p>}
+      {isSaudi && dataAvailable === true && <SaudiResearchSummary data={simulation} isAr={isAr} fast />}
 
       {/* ── 3. TOP 4 SPOTLIGHT KPI CARDS (Neo-Brutalist Grid - Consistent across Medium, Short & Fast) ── */}
       {viewMode !== "calendar" && dataAvailable === true && (

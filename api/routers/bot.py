@@ -1299,17 +1299,26 @@ def get_candles(symbol: str, bot_id: str = "primary", limit: int = 150, exchange
             if (now - ts).total_seconds() < cache_duration:
                 return cached_data
 
-        _init_supabase()
-        if not stock_ai.supabase and (exchange or "").upper() != "EGX":
-            raise HTTPException(status_code=503, detail="Supabase not available")
+        # Gulf/metal candles have their own market database and never depend
+        # on the Egyptian virtual-bot registry. An EGX outage must not prevent
+        # the independent, market-scoped loader below from serving these charts.
+        explicit_exchange = (exchange or "").upper()
+        separate_market = explicit_exchange in (
+            "TADAWUL", "TASI", "SR", "DFM", "ADX", "UAE", "QSE", "QATAR", "COMMODITIES"
+        ) or symbol.upper() in ("XAUUSD", "XAGUSD")
+        if not separate_market:
+            _init_supabase()
+            if not stock_ai.supabase and explicit_exchange != "EGX":
+                raise HTTPException(status_code=503, detail="Supabase not available")
 
-        # EGX historical prices are available even when no virtual bot exists.
+        # Public historical prices are available without a virtual bot.
         bot = None
-        try:
-            bot = get_bot_or_404(bot_id)
-        except HTTPException:
-            if (exchange or "").upper() != "EGX":
-                raise
+        if not separate_market:
+            try:
+                bot = get_bot_or_404(bot_id)
+            except HTTPException:
+                if explicit_exchange != "EGX":
+                    raise
 
         # Try to resolve normalized symbol (e.g. BATUSD -> BAT/USD) using bot config
         if bot and hasattr(bot.config, "coins") and bot.config.coins:

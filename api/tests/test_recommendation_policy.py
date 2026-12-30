@@ -91,10 +91,8 @@ def test_strong_stock_is_not_closed_only_because_its_sector_is_weak():
     assert result["status"] == "open"
 
 
-@pytest.mark.parametrize("signal_close, expected_updates", [(100, 1), (50, 0)])
-def test_daily_evaluator_closes_using_hf_archive_when_supabase_has_no_prices(
-    monkeypatch, signal_close, expected_updates
-):
+@pytest.mark.parametrize("signal_close", [100, 50])
+def test_live_medium_cannot_close_or_ratchet_using_only_hf_archive(monkeypatch, signal_close):
     from api import daily_bot_run
     import api.hf_history_cache as history
     import api.recommendation_events as events
@@ -159,14 +157,11 @@ def test_daily_evaluator_closes_using_hf_archive_when_supabase_has_no_prices(
     monkeypatch.setattr(events, "record_event", lambda *_args, **_kwargs: {"id": "event-1"})
     monkeypatch.setattr(daily_bot_run, "_telegram_recommendation_writes_enabled", lambda: False)
 
-    assert daily_bot_run.evaluate_old_recommendations() == expected_updates
-    if expected_updates:
-        assert recommendation["status"] == "win"
-        assert recommendation["exit_price"] == 110
-        assert recommendation["rich_details"]["evaluation"]["closed_on"] == "2026-09-02"
-    else:
-        assert recommendation["status"] == "open"
-        assert "exit_price" not in recommendation
+    assert daily_bot_run.evaluate_old_recommendations() == 0
+    assert recommendation["status"] == "open"
+    assert recommendation["target_price"] == 110
+    assert recommendation["stop_loss"] == 95
+    assert "exit_price" not in recommendation
 
 
 def test_unadjusted_corporate_action_drop_is_blocked_instead_of_false_stop_hit():

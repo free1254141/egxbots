@@ -112,7 +112,8 @@ class SyntheticSession:
         self.sent.append((str(cid),text,deepcopy(kwargs)))
         assert kwargs.get("single_attempt") is True
         return self.reply
-    def fetch(self, limit=350, meta=None, *, fallback_symbols=None):
+    def fetch(self, limit=350, meta=None, *, fallback_symbols=None, entry_symbols=(),
+              required_entry_overlay=0):
         self.fetches+=1
         meta.update(price_as_of=(self.wall-timedelta(minutes=15)).isoformat(),
                     fetched_at=self.wall.isoformat(),update_mode="delayed_streaming_900",data_delay_seconds=900)

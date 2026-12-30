@@ -1,6 +1,7 @@
 "use client";
 
 import { isManualMediumRow } from "@/lib/manual-medium-active";
+import { combinedMediumActiveCount, confirmedMediumActiveCount, type ScopedMediumActiveCount } from "@/lib/medium-active-count";
 import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense } from "react";
 import { createPortal } from "react-dom";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -331,7 +332,19 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
     // Outdated warning retry state
     const [isOutdated, setIsOutdated] = useState(false);
     const [proViewerId, setProViewerId] = useState<string | null>(null);
+    const [checkedProViewerId, setCheckedProViewerId] = useState<string | null>(null);
     const hasProAccess = Boolean(user && proViewerId === user.id);
+    const followsViewer = showMediumFollowups && !isLandingPage && !analyticsOnly && market === "egx" && !authLoading
+        ? user?.id ?? null : null;
+    const followupScope = hasProAccess && followsViewer ? `${followsViewer}:egx` : null;
+    const [observedCount, setObservedCount] = useState<ScopedMediumActiveCount | null>(null);
+    const confirmedCount = confirmedMediumActiveCount(followupScope, observedCount);
+    const reportConfirmedCount = useCallback((count: number) => {
+        if (followupScope && Number.isSafeInteger(count) && count >= 0) {
+            setObservedCount(current => current?.scope === followupScope && current.count === count
+                ? current : { scope: followupScope, count });
+        }
+    }, [followupScope]);
     const proRefreshViewerRef = useRef<string | null>(null);
 
     // Detail dialog state
@@ -399,6 +412,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         let active = true;
         if (!user) {
             setProViewerId(null);
+            setCheckedProViewerId(null);
             return () => { active = false; };
         }
         let checking = false;
@@ -412,6 +426,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
             } catch {
                 if (active) setProViewerId(null);
             } finally {
+                if (active) setCheckedProViewerId(user.id);
                 checking = false;
             }
         };
@@ -793,6 +808,12 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
         };
     }, [recommendations, shariaOnly]);
 
+    const followupsLoading = Boolean(followupScope && confirmedCount === null);
+    const mediumActiveCount = combinedMediumActiveCount(
+        recsVerified && !(followupsLoading && tabCounts.activeCount === 0) ? tabCounts.activeCount : null,
+        confirmedCount,
+    );
+
     // Active counts for the other strategies, so the tab that actually has
     // a recommendation is visible (and opened first when medium is empty).
     const [strategyCounts, setStrategyCounts] = useState<{ short_swings: number | null; fast_scanner: number | null }>({ short_swings: null, fast_scanner: null });
@@ -813,12 +834,15 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
     }, [limit, isLandingPage, user?.id, authLoading, isSaudi]);
     useEffect(() => {
         if (autoPickedStrategyRef.current || tabParam || !recsVerified) return;
-        if (tabCounts.activeCount > 0) { autoPickedStrategyRef.current = true; return; }
+        if ((mediumActiveCount ?? 0) > 0) { autoPickedStrategyRef.current = true; return; }
+        // Wait for the private EGX follow-up read before leaving Medium. A
+        // pending or closed watch does not keep the medium tab selected.
+        if (followsViewer && (checkedProViewerId !== followsViewer || (hasProAccess && confirmedCount === null))) return;
         if (strategyCounts.short_swings === null || strategyCounts.fast_scanner === null) return;
         autoPickedStrategyRef.current = true;
         if (strategyCounts.short_swings > 0) setMainTab("short_swings");
         else if (strategyCounts.fast_scanner > 0) setMainTab("fast_scanner");
-    }, [tabParam, recsVerified, tabCounts.activeCount, strategyCounts]);
+    }, [tabParam, recsVerified, mediumActiveCount, strategyCounts, followsViewer, checkedProViewerId, hasProAccess, confirmedCount]);
 
     const isProView = Boolean(user && hasProAccess);
     const isAnonymousView = !user;
@@ -2384,7 +2408,7 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
 
             {limit === Infinity && (!isLandingPage || user) && (
                 <div className="mobile-strategy-bar sticky top-[var(--header-offset,68px)] z-40 min-w-0 md:hidden">
-            <TradeStrategyTabs selected={mainTab} isAr={isAr} onSelect={selectStrategy} counts={{ medium_swings: recsVerified ? tabCounts.activeCount : null, short_swings: strategyCounts.short_swings, fast_scanner: strategyCounts.fast_scanner }} />
+            <TradeStrategyTabs selected={mainTab} isAr={isAr} onSelect={selectStrategy} counts={{ medium_swings: mediumActiveCount, short_swings: strategyCounts.short_swings, fast_scanner: strategyCounts.fast_scanner }} />
                 </div>
             )}
 
@@ -2467,6 +2491,10 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                             </span>
                                         </div>
                                     </div>
+                                    {tab.id === "medium_swings" && mediumActiveCount !== null && (
+                                        <bdi className="shrink-0 rounded-md bg-zinc-200 px-1.5 py-0.5 text-[10px] text-zinc-950 dark:bg-zinc-700 dark:text-white"
+                                            aria-label={isAr ? `عدد الصفقات النشطة: ${mediumActiveCount}` : `${mediumActiveCount} active trades`}>{mediumActiveCount}</bdi>
+                                    )}
                                     {(tab as any).isSpecial && (
                                         <span className={`px-1 py-0.2 sm:px-1.5 sm:py-0.5 text-[8px] sm:text-[10px] font-black uppercase tracking-wider shrink-0 border border-black ${
                                             (tab as any).badge === "BETA"
@@ -2496,28 +2524,27 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                 <SystemsComparisonTab isAr={isAr} isPro={isProView} recommendations={recommendations} />
             ) : (
                 <div className="space-y-4 md:space-y-6">
-                    {showMediumFollowups && !isLandingPage && !analyticsOnly && market === "egx" && !authLoading && user && isProView && (
-                        <ManualMediumFollowups key={user.id} viewerId={user.id} isAr={isAr} />
+                    {followupScope && followsViewer && (
+                        <ManualMediumFollowups key={followupScope} viewerId={followsViewer} isAr={isAr} onConfirmedCount={reportConfirmedCount} />
                     )}
                     {/* Compact system summary first on phones: recommendation
                         count (incl. the empty state) + the averages, without
                         scrolling past banners and big KPI cards. */}
                     {limit === Infinity && (!isLandingPage || user) && (
                         <section aria-label={isAr ? "خلاصة النظام المتوسط" : "Medium system summary"} className="rounded-2xl border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950 md:hidden">
-                            {!recsVerified ? (
-                                <p role="status" className="text-sm font-black text-black dark:text-white">{recsPending ? (isAr ? "جارٍ تحميل إشارات المدى المتوسط…" : "Loading medium signals…") : (isAr ? "تعذر تأكيد إشارات المدى المتوسط." : "Medium signals could not be verified.")}</p>
-                            ) : tabCounts.activeCount === 0 ? (
+                            {!recsVerified && (
+                                <p role="status" className="text-sm font-black text-black dark:text-white">{recsPending ? (isAr ? "جارٍ تحميل إشارات المدى المتوسط الآلية…" : "Loading automated medium signals…") : (isAr ? "تعذر تأكيد إشارات المدى المتوسط الآلية." : "Automated medium signals could not be verified.")}</p>
+                            )}
+                            {mediumActiveCount !== null && (
                                 <p className="text-sm font-black text-black dark:text-white">
-                                    {isAr ? "لا توجد توصية نشطة حاليًا في النظام المتوسط" : "No active recommendation in the medium system right now"}
-                                </p>
-                            ) : (
-                                <p className="text-sm font-black text-black dark:text-white">
-                                    {isAr ? `${tabCounts.activeCount} توصية نشطة في النظام المتوسط` : `${tabCounts.activeCount} active medium-system recommendations`}
+                                    {mediumActiveCount === 0
+                                        ? (isAr ? "لا توجد صفقات نشطة حاليًا في النظام المتوسط" : "No active trades in the medium system right now")
+                                        : (isAr ? `الصفقات النشطة في المدى المتوسط: ${mediumActiveCount}` : `${mediumActiveCount} active medium-term trades`)}
                                 </p>
                             )}
                             <div className="mt-2 grid grid-cols-4 gap-2 text-center">
                                 {[
-                                    { label: isAr ? "نشطة" : "Active", value: recsVerified ? String(tabCounts.activeCount) : "—" },
+                                    { label: isAr ? "نشطة" : "Active", value: mediumActiveCount === null ? "—" : String(mediumActiveCount) },
                                     { label: isAr ? "متوسط المدة" : "Avg holding", value: systemKpis.avgHoldingDays == null ? "—" : `${systemKpis.avgHoldingDays.toFixed(1)}${isAr ? " يوم" : "d"}` },
                                     { label: isAr ? "النجاح" : "Win rate", value: systemKpis.winRate == null ? "—" : `${systemKpis.winRate.toFixed(1)}%` },
                                     { label: isAr ? "عامل الربح" : "Profit factor", value: systemKpis.profitFactor == null ? "—" : systemKpis.profitFactor.toFixed(2) },
@@ -2528,6 +2555,9 @@ function RecommendationsTableContent({ isLandingPage = false, limit = Infinity, 
                                     </div>
                                 ))}
                             </div>
+                            {(confirmedCount ?? 0) > 0 && <p className="mt-2 text-xs text-zinc-600 dark:text-zinc-400">
+                                {isAr ? "مؤشرات الأداء تخص الإشارات الآلية فقط." : "Performance metrics are for automated signals only."}
+                            </p>}
                         </section>
                     )}
                     {/* ── 1. COLLAPSIBLE DEFINITION & METHODOLOGY BANNER (Matching Short & Fast Swings) ── */}

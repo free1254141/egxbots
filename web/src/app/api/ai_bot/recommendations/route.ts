@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { SAUDI_MEDIUM_PROVENANCE_COLUMN, SAUDI_MEDIUM_PUBLISHED_KIND } from "@/lib/saudi-signal-provenance";
 import {
   resolveRequestMarket,
   getMarketExchange,
@@ -83,6 +84,9 @@ export async function GET(req: NextRequest) {
       .eq("is_public", true)
       .eq("exchange", exchange)
       .or(`model_name.is.null,model_name.neq.${MANUAL_MEDIUM_MODEL}`);
+    if (market === "tasi") {
+      recommendationsQuery.eq(SAUDI_MEDIUM_PROVENANCE_COLUMN, SAUDI_MEDIUM_PUBLISHED_KIND);
+    }
     const { data, error } = await (closedId !== null
       ? recommendationsQuery.eq("id", closedId).in("status", exactStatuses).limit(1)
       : market === "tasi"
@@ -306,7 +310,7 @@ export async function GET(req: NextRequest) {
             "Vercel-Cache-Tag": DAILY_CACHE_TAGS.recommendations,
           };
 
-    return NextResponse.json(results, { headers });
+    return NextResponse.json(market === "tasi" ? results.map(row => ({ ...row, publication_kind: SAUDI_MEDIUM_PUBLISHED_KIND })) : results, { headers });
   } catch (error) {
     console.error("ai_bot recommendations error:", error);
     // Never disguise a data outage as "zero recommendations": that looks like a

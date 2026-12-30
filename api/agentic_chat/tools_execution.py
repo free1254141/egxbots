@@ -4078,16 +4078,17 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                         return out_m
                     for _attempt in range(2):
                         try:
-                            res_mrec = (
+                            query = (
                                 sb_sa.from_("scan_results")
                                 .select("symbol,signal,entry_price,target_price,stop_loss,status,created_at")
                                 .eq("exchange", exch_code)
                                 .in_("symbol", equity_syms)
                                 .in_("status", ["open", "active"])
-                                .order("created_at", desc=True)
-                                .limit(max(len(equity_syms) * 2, 10))
-                                .execute()
                             )
+                            if exch_code == "TADAWUL":
+                                from api.saudi_signal_provenance import MEDIUM_PROVENANCE_COLUMN, MEDIUM_PUBLISHED_KIND
+                                query = query.eq("is_public", True).eq(MEDIUM_PROVENANCE_COLUMN, MEDIUM_PUBLISHED_KIND)
+                            res_mrec = query.order("created_at", desc=True).limit(max(len(equity_syms) * 2, 10)).execute()
                             for row in (res_mrec.data or []):
                                 if isinstance(row, dict) and row.get("symbol"):
                                     s_k = str(row["symbol"]).upper()
@@ -5277,7 +5278,10 @@ def _sync_get_recommendations(
         rows: List[Dict[str, Any]] = []
         mkt_syms = _group_symbols_by_exchange(symbols).get(eff_mkt, []) if symbols else []
 
-        for tbl_name in ("scan_results", "current_public_recommendations"):
+        # The Saudi view could include replay rows and omits provenance. Never
+        # use it as a fallback when the published TADAWUL ledger is empty.
+        tables = ("scan_results",) if eff_mkt == "TADAWUL" else ("scan_results", "current_public_recommendations")
+        for tbl_name in tables:
             tbl_cols = _get_saudi_table_columns(tbl_name, sb_sa)
             if tbl_cols is not None:
                 sel_cols = ",".join([c for c in desired_rec_cols if c in tbl_cols]) or safe_rec_fallback
@@ -5297,6 +5301,9 @@ def _sync_get_recommendations(
                     q = sb_sa.from_(tbl_name).select(sel_cols)
                     if use_exchange_filter:
                         q = q.eq("exchange", eff_mkt)
+                    if eff_mkt == "TADAWUL":
+                        from api.saudi_signal_provenance import MEDIUM_PROVENANCE_COLUMN, MEDIUM_PUBLISHED_KIND
+                        q = q.eq("is_public", True).eq(MEDIUM_PROVENANCE_COLUMN, MEDIUM_PUBLISHED_KIND)
                     if status == "open":
                         q = q.in_("status", ["open", "active"])
                     elif status == "closed":

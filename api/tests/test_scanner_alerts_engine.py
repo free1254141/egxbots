@@ -786,9 +786,11 @@ def _install_verified_egx_snapshot_fixture(monkeypatch, *, ticker, quote, matche
                           "close": 10.35, "change_pct": 3.5, "volume": 500_000,
                           "price_as_of":"2026-12-08T08:00:00+00:00"}
 
-    def fetch(limit=350, meta=None, *, fallback_symbols=None):
+    def fetch(limit=350, meta=None, *, fallback_symbols=None, entry_symbols=(),
+              required_entry_overlay=0):
         fetches.append(fallback_symbols)
         assert limit == 350 and fallback_symbols == []
+        assert set(entry_symbols) == set(symbols) and required_entry_overlay == 50
         assert isinstance(meta, dict)
         meta.update({"update_mode":"delayed_streaming_900","data_delay_seconds":900,
                      "price_as_of":row["price_as_of"],"fetched_at":wall.isoformat()})

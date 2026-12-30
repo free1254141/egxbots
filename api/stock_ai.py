@@ -4181,15 +4181,20 @@ def run_pipeline(
                 "features": json.dumps([_sanitize_value(v) for v in (feat_vals.tolist() if hasattr(feat_vals, "tolist") else list(feat_vals))]),
                 "created_at": dt.datetime.now().isoformat()
             }
-            # Check if there is already an open recommendation for this symbol
-            existing = (
+            # Chart/adaptive predictions are not a live public Medium
+            # publication. Do not rewrite its signal, price or CAS version.
+            egx_training_log = str(logging_exchange).upper() == "EGX"
+            query = (
                 supabase.table("scan_results")
                 .select("id")
                 .eq("symbol", data["symbol"])
                 .eq("status", "open")
                 .or_("model_name.is.null,model_name.neq.manual_reviewed")
-                .execute()
             )
+            if egx_training_log:
+                data["is_public"] = False
+                query = query.eq("exchange", logging_exchange).not_.is_("is_public", "true")
+            existing = query.execute()
             if existing.data:
                 rec_id = existing.data[0]["id"]
                 update_data = {
@@ -4199,8 +4204,11 @@ def run_pipeline(
                     "features": data["features"],
                     "updated_at": dt.datetime.now().isoformat()
                 }
-                (supabase.table("scan_results").update(_sanitize_for_json(update_data))
-                 .eq("id", rec_id).eq("status","open").or_("model_name.is.null,model_name.neq.manual_reviewed").execute())
+                update = (supabase.table("scan_results").update(_sanitize_for_json(update_data))
+                          .eq("id", rec_id).eq("status","open").or_("model_name.is.null,model_name.neq.manual_reviewed"))
+                if egx_training_log:
+                    update = update.eq("exchange", logging_exchange).not_.is_("is_public", "true")
+                update.execute()
             else:
                 supabase.table("scan_results").insert(_sanitize_for_json(data)).execute()
         except Exception as e:

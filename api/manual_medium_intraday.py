@@ -14,6 +14,7 @@ MODE = "delayed_streaming_900"
 DELAY = timedelta(seconds=900)
 LAG = timedelta(minutes=10)
 RUN_PHASES = {"morning", "midday", "close"}
+RANGE_MODE = "approved_range_only_v1"
 NAMESPACE = UUID("43a8088e-2761-41d5-8553-ca8ce1dae9fb")
 
 
@@ -103,6 +104,18 @@ def prepare_observed_admission(plan,row,now,context):
         geometry=_manual_geometry({"last_close":price,"target_price":target,"stop_loss":stop})
         if not geometry["accepted"]:
             return {"status":"pending","reason":geometry["reason"]}
+        if context.get("activation_mode") == RANGE_MODE:
+            from api.recommendation_policy import is_corporate_action_gap
+            # Preserve the existing price-basis discontinuity guard, not the
+            # automated model's market, liquidity or technical thresholds.
+            if is_corporate_action_gap(plan["reference_close"], row["open"], price):
+                return {"status":"pending","reason":"price_basis_review_required"}
+            # The reviewed watch itself is the entry strategy. Geometry and
+            # exact fresh delayed quote remain mandatory; model filters do not.
+            return {"status":"verified_candidate","reason":"observed_quote_inside_approved_range_not_filled",
+                    "proposal_id":str(uuid5(NAMESPACE,plan_id)), "plan_id":plan_id,"session":quote.session,
+                    "quote_receipt":quote.evidence(),"target":str(target),"stop":str(stop),
+                    "risk_reward":geometry["risk_reward"]}
         if context.get("active_or_in_cooldown") is not False:
             return {"status":"pending","reason":"existing_or_cooldown_unknown"}
         if context.get("listed_verified") is not True or context.get("historical_liquidity") is not True:
@@ -156,7 +169,8 @@ def pending_phase_snapshot(phase, plans, observations, contexts, durable_states,
     return {"phase":phase,"status":"evaluated_no_writes","plans":outcomes}
 
 
-def compare_same_day_verified_point(entry_receipt, row, now, *, published_at, target, stop, last_seen=None):
+def compare_same_day_verified_point(entry_receipt, row, now, *, published_at, target, stop, last_seen=None,
+                                    stop_only=False):
     """A real later quote is required to validate a same-day stop or target.
 
     Never evaluate cumulative OHLC against entry-day thresholds. A delayed
@@ -181,9 +195,11 @@ def compare_same_day_verified_point(entry_receipt, row, now, *, published_at, ta
         if quote.as_of<=baseline:
             return {"status":"unchanged","reason":"same_or_pre_publication_quote"}
         sell=None
-        if quote.price<=_decimal(stop):
+        stop_level=_decimal(stop)
+        stop_broken=quote.price<stop_level if stop_only else quote.price<=stop_level
+        if stop_broken:
             sell="observed_stop_hit"
-        elif quote.price>=_decimal(target):
+        elif not stop_only and quote.price>=_decimal(target):
             sell="observed_target_hit"
         return {"status":"verified_exit_point" if sell else "holding",
                 "reason":sell or "between_barriers","observation":quote.evidence()}

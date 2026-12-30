@@ -768,6 +768,24 @@ def _run_early_inventory_if_due(now_utc, enabled, active_days, last_slot):
     return slot
 
 
+def _run_roster_history_bootstrap_if_due(now_utc, enabled, active_days, last_slot):
+    if not enabled or os.getenv("EGX_ROSTER_HISTORY_BOOTSTRAP_ENABLED", "0").strip() != "1":
+        return last_slot
+    from api.egx_inventory import roster_history_slot, run_roster_history_bootstrap
+    slot = roster_history_slot(now_utc, active_days)
+    if slot is None or slot == last_slot:
+        return last_slot
+    try:
+        from api import stock_ai
+        stock_ai._init_supabase()
+        if stock_ai.supabase:
+            result = run_roster_history_bootstrap(stock_ai.supabase, now=now_utc, active_days=active_days)
+            print(f"[INVENTORY] Pre-market missing-history bootstrap: {result}")
+    except Exception as exc:
+        print(f"[INVENTORY] Pre-market missing-history bootstrap failed: {type(exc).__name__}")
+    return slot
+
+
 def _run_pending_medium_watch_notifications_if_due(now_utc, enabled, last_slot):
     """Quiet poll before the approved slot; durable channel claims inside."""
     if not enabled:
@@ -828,6 +846,7 @@ def _scheduler_worker():
     # Once-daily admin alert after the second (close) run, including Fri/Sat.
     expired_alert_run_minutes = _expired_subscription_alert_run_minutes()
     last_inventory_slot = None
+    last_roster_history_slot = None
 
     while not _stop_event.is_set():
         try:
@@ -838,6 +857,9 @@ def _scheduler_worker():
             # Run before other periodic jobs, after the EODHD UTC quota reset.
             last_inventory_slot = _run_early_inventory_if_due(
                 _now_utc(), enabled, active_days, last_inventory_slot,
+            )
+            last_roster_history_slot = _run_roster_history_bootstrap_if_due(
+                _now_utc(), enabled, active_days, last_roster_history_slot,
             )
 
             # Retry delivery is a separate operational concern from the daily

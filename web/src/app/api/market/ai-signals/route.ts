@@ -1,3 +1,4 @@
+import { SAUDI_MEDIUM_PROVENANCE_COLUMN, SAUDI_MEDIUM_PUBLISHED_KIND } from "@/lib/saudi-signal-provenance";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import {
@@ -57,14 +58,14 @@ export async function GET(req: NextRequest) {
     }
 
     // 1. Fetch latest open AI recommendations
-    const { data: recommendations, error: recError } = await supabase
+    const recQuery = supabase
       .from("scan_results")
       .select("symbol, name, signal, entry_price, target_price, stop_loss, precision, top_reasons, model_name, created_at")
       .eq("country", country)
       .eq("status", "open")
-      .eq("is_public", true)
-      .order("created_at", { ascending: false })
-      .limit(50);
+      .eq("is_public", true);
+    if (market === "tasi") recQuery.eq(SAUDI_MEDIUM_PROVENANCE_COLUMN, SAUDI_MEDIUM_PUBLISHED_KIND);
+    const { data: recommendations, error: recError } = await recQuery.order("created_at", { ascending: false }).limit(50);
 
     if (recError) {
       console.error("Failed to fetch scan results:", recError);

@@ -20,6 +20,7 @@ import requests
 from dotenv import load_dotenv
 from supabase import Client, create_client
 
+from api.saudi_signal_provenance import MEDIUM_PROVENANCE_COLUMN, MEDIUM_PUBLISHED_KIND, telegram_message_id
 from api.web_origin import get_web_origin
 
 RIYADH_TZ = ZoneInfo("Asia/Riyadh")
@@ -196,7 +197,7 @@ def build_saudi_open_recommendations_message(open_rows: List[Dict[str, Any]]) ->
                 p_val = float(prec)
                 if p_val <= 1.0:
                     p_val *= 100.0
-                prec_str = f" | 🧠 الثقة: <b>{p_val:.0f}%</b>"
+                prec_str = f" | 🧠 الدرجة المسجلة للنموذج: <b>{p_val:.0f}%</b> (ليست نسبة نجاح)"
             except (TypeError, ValueError):
                 pass
 
@@ -233,18 +234,22 @@ def dispatch_saudi_open_recommendations(
     res = (
         client.table("scan_results")
         .select("symbol,name,status,signal,entry_price,last_close,target_price,stop_loss,precision,created_at")
+        .eq("exchange", "TADAWUL")
         .eq("status", "open")
         .eq("is_public", True)
+        .eq(MEDIUM_PROVENANCE_COLUMN, MEDIUM_PUBLISHED_KIND)
         .order("precision", desc=True)
         .limit(20)
         .execute()
     )
     open_rows = res.data or []
+    if not open_rows:
+        return {"ok": True, "skipped": True, "reason": "no_verified_open_recommendations", "sent_count": 0}
     text = build_saudi_open_recommendations_message(open_rows)
     send_res = _send_telegram_message(text=text, chat_id=chat_id, parse_mode="HTML", dry_run=dry_run)
     send_res["sent_count"] = len(open_rows)
 
-    if send_res.get("ok") and dedup_date and not dry_run:
+    if telegram_message_id(send_res) is not None and dedup_date and not dry_run:
         state = _read_market_cache(client, "telegram_saudi_recs_sent")
         dates = list(dict.fromkeys([*(state.get("dates") or []), dedup_date]))[-14:]
         _write_market_cache(

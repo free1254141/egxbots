@@ -126,6 +126,15 @@ function returnMatches(exit: number, basis: number, value: unknown, status: unkn
   return typeof value==="number" && Number.isFinite(value) && Number.isFinite(expected)
     && Math.abs(value-expected)<=0.000051 && (status==="win" ? expected>=0 : status==="loss" && expected<0);
 }
+function delayedExitMatches(proof: Row, row: Row, date: string, after: number, updated: number): boolean {
+  const a=stamp(proof.as_of),r=stamp(proof.recorded_at);
+  return proof.source==="tradingview_quote_cache" && proof.version==="manual_medium_delayed_observation_v1"
+      && proof.update_mode==="delayed_streaming_900" && proof.quote_delay_seconds===900
+      && proof.symbol===row.symbol && proof.exchange==="EGX" && proof.execution==="observed_price_not_broker_fill"
+      && positive(receiptPrice(proof.volume)) && Number.isFinite(a) && Number.isFinite(r)
+      && Number.isFinite(after) && a>after && r<=updated && r-a>=900000 && r-a<=1500000
+      && cairoFollowupSession(a)===date && cairoFollowupSession(r)===date;
+}
 function projectClosure(row: Row, details: Row, session: string, currentBasis: number, now: number): FollowupClosure | null {
   if (row.status==="open") return null;
   const ev = obj(details.evaluation);
@@ -141,6 +150,17 @@ function projectClosure(row: Row, details: Row, session: string, currentBasis: n
   if (!positive(row.exit_price) || !returnMatches(row.exit_price,currentBasis,row.profit_loss_pct,row.status)) return unknown;
   const reason=ev.exit_reason;
   if (date > session) {
+    if (reason==="observed_stop_hit" && ev.execution==="observed_exit_price_not_broker_fill") {
+      const proof=obj(ev.exit_evidence), prior=obj(ev.prior_stop_basis);
+      const published=persistedUtc(row.created_at), stableVersion=stamp(prior?.version_at);
+      if (!proof || !prior || !validDay(prior.session) || prior.session<session || prior.session>=date ||
+          prior.session!==ev.last_evaluated_date || ev.live_management_policy!=="egx_public_medium_stop_only_v1" ||
+          !Number.isFinite(published) || !Number.isFinite(stableVersion) || stableVersion<published ||
+          !(cairoFollowupSession(stableVersion)<date) || !positive(row.stop_loss) || prior.stop_loss!==row.stop_loss ||
+          row.exit_price>=row.stop_loss || receiptPrice(proof.price)!==row.exit_price ||
+          !delayedExitMatches(proof,row,date,stableVersion,updated)) return unknown;
+      return {...unknown,basis:"provider_delayed_point",reason,exit_price:row.exit_price,return_pct:row.profit_loss_pct};
+    }
     // Preserve the evaluator's recorded later-session exit reference; it is
     // not a fill and does not share the same-day delayed-quote evidence kind.
     const reference=obj(ev.signal_reference);
@@ -161,12 +181,7 @@ function projectClosure(row: Row, details: Row, session: string, currentBasis: n
     if (!Number.isFinite(verified) || verified<published || verified>updated || cairoFollowupSession(verified)!==session) return unknown;
     return {...unknown,basis:"certified_session_close",reason,exit_price:row.exit_price,return_pct:row.profit_loss_pct};
   }
-  const a=stamp(proof.as_of),r=stamp(proof.recorded_at);
-  if (proof.source!=="tradingview_quote_cache" || proof.version!=="manual_medium_delayed_observation_v1" ||
-      proof.update_mode!=="delayed_streaming_900" || proof.quote_delay_seconds!==900 ||
-      proof.symbol!==row.symbol || proof.exchange!=="EGX" || proof.execution!=="observed_price_not_broker_fill" ||
-      !positive(receiptPrice(proof.volume)) || !Number.isFinite(a) || !Number.isFinite(r) ||
-      a<=published || r>updated || r-a<900000 || r-a>1500000 || cairoFollowupSession(a)!==session || cairoFollowupSession(r)!==session) return unknown;
+  if (!delayedExitMatches(proof,row,session,published,updated)) return unknown;
   return {...unknown,basis:"provider_delayed_point",reason,exit_price:row.exit_price,return_pct:row.profit_loss_pct};
 }
 
@@ -209,7 +224,9 @@ export function projectConfirmedMediumFollowup(value: unknown, checkpoint: unkno
       row.precision !== null || row.risk_adjusted_return !== null || !validFollowupId(row.batch_id) ||
       !numericId.test(String(row.id)) || !validFollowupId(source.watch_plan_id) ||
       source.kind !== "manual" || source.version !== "manual_medium_v1" ||
-      source.activation_mode !== "approved_numeric_intraday_rules" || source.technical_conditions_confirmed !== true ||
+      !((source.activation_mode === "approved_numeric_intraday_rules" && source.technical_conditions_confirmed === true) ||
+        (source.activation_mode === "approved_range_only_v1" && source.technical_conditions_confirmed === false &&
+          source.range_confirmed === true && validDay(source.original_watch_session))) ||
       !validFollowupId(source.decision_id) || typeof row.symbol !== "string" || !symbolPattern.test(row.symbol) ||
       cp.status !== "confirmed" || !validFollowupId(cp._version) || cp.plan_id !== source.watch_plan_id ||
       cp.batch_id !== row.batch_id || cp.row_id !== String(row.id) ||

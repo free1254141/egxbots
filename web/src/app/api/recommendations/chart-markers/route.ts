@@ -1,3 +1,4 @@
+import { SAUDI_MEDIUM_PROVENANCE_COLUMN, SAUDI_MEDIUM_PUBLISHED_KIND } from "@/lib/saudi-signal-provenance";
 import { NextRequest, NextResponse } from "next/server";
 import { getMarketSupabaseServiceClient, resolveRequestMarket } from "@/lib/supabase/route-data";
 import { isSaudiSymbol } from "@/lib/saudi-stocks";
@@ -49,10 +50,11 @@ export async function GET(request: NextRequest) {
       resolveRequestMarket(request) === "tasi";
     const effectiveExchange = isSaudiReq ? "TADAWUL" : exchange;
     const db = getMarketSupabaseServiceClient(isSaudiReq ? "tasi" : "egx", { cacheMarketData: true });
-    const { data, error } = await db.from("scan_results")
+    const markerQuery = db.from("scan_results")
       .select("id,created_at,updated_at,status,signal,entry_price,exit_price,profit_loss_pct,last_close,target_price,stop_loss")
-      .eq("symbol", symbol).eq("exchange", effectiveExchange).eq("is_public", true)
-      .order("created_at", { ascending: false }).limit(500);
+      .eq("symbol", symbol).eq("exchange", effectiveExchange).eq("is_public", true);
+    if (isSaudiReq) markerQuery.eq(SAUDI_MEDIUM_PROVENANCE_COLUMN, SAUDI_MEDIUM_PUBLISHED_KIND);
+    const { data, error } = await markerQuery.order("created_at", { ascending: false }).limit(500);
     if (error) throw error;
     const visible = ((data || []) as ScanRow[]).filter((row) => {
       const statusLow = String(row.status || "").toLowerCase();

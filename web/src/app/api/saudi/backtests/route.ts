@@ -1,3 +1,4 @@
+import { SAUDI_RESEARCH_BASIS } from "@/lib/saudi-signal-provenance";
 import { NextResponse } from "next/server";
 import { unstable_cache } from "next/cache";
 import { getMarketSupabaseClient } from "@/lib/supabase/route-data";
@@ -25,9 +26,11 @@ const getCachedSaudiBacktests = unstable_cache(
     return {
       backtests: Array.isArray(parsed?.backtests) ? parsed.backtests : [],
       models: Array.isArray(parsed?.models) ? parsed.models : [],
+      medium_simulation_kpis: parsed?.medium_simulation_kpis?.performance_basis === SAUDI_RESEARCH_BASIS
+        ? parsed.medium_simulation_kpis : null,
     };
   },
-  ["saudi-backtests-v1"],
+  ["saudi-backtests-v2"],
   { revalidate: 86400, tags: [DAILY_CACHE_TAGS.market] },
 );
 

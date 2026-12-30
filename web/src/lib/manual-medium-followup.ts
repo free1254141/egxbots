@@ -2,6 +2,8 @@
  * A followup is still a plan, not an open recommendation or executed entry.
  */
 export const MANUAL_MEDIUM_PLAN_KEY = "manual_medium_plan_day_v1:";
+export const MANUAL_MEDIUM_WATCH_STATE_KEY = "manual_medium_watch_lifecycle_v1:";
+export const MANUAL_MEDIUM_WATCH_INDEX_KEY = "manual_medium_watch_index_v1";
 export const MANUAL_MEDIUM_SECTION_ID = "medium-followups";
 export const EXPIRED_FOLLOWUP_HISTORY_DAYS = 30;
 export const EXPIRED_FOLLOWUP_HISTORY_LIMIT = 30;
@@ -35,12 +37,17 @@ export type MediumFollowup = {
   potential_pct_at_ceiling: number;
   needs_confirmation: true;
   expires_at: string;
+  monitoring?: true;
+  monitoring_review?: { session: string; price: number | null; inside_range: boolean | null };
+  first_range_evidence?: {session:string;price:number;kind:"verified_provider_point"|"verified_session_open"|"verified_session_close"};
 };
 
 /** Historical display only. This does not grant permission to enter or extend a plan. */
 export type ExpiredMediumFollowup = Omit<MediumFollowup, "status" | "needs_confirmation"> & {
   status: "expired";
   needs_confirmation: false;
+  watch_end_reason?: "stop_before_entry" | "target_before_entry";
+  watch_ended_at?: string;
 };
 
 export function cairoFollowupSession(now: number): string {
@@ -147,6 +154,77 @@ export function projectApprovedFollowups(value: unknown, session: string, now: n
   return result;
 }
 
+/** An indefinite watch does not renew the one-session admission approval. */
+export function followupDisplayEnd(p: MediumFollowup | ExpiredMediumFollowup): number {
+  return p.monitoring===true ? Number.POSITIVE_INFINITY : timestamp(p.expires_at);
+}
+export function projectMonitoringFollowups(value: unknown, session: string, now: number): MediumFollowup[] | null {
+  const data=record(value);
+  if (!data || !properDate(session)) return null;
+  const end=timestamp(data.expires_at), start=timestamp(data.display_from);
+  if (!Number.isFinite(end) || !Number.isFinite(start)) return null;
+  const rows=projectApprovedFollowups(value,session,end-1);
+  if (!rows) return null;
+  return now>=start ? rows.map(p=>({...p,monitoring:true})) : [];
+}
+function rangeEvidence(p:MediumFollowup,value:unknown,now:number) {
+  const r=record(value);
+  if (!r || !properDate(r.session)||r.session<p.session||r.session>cairoFollowupSession(now) ||
+    !["verified_provider_point","verified_session_open","verified_session_close"].includes(String(r.kind)) ||
+    !positive(Number(r.price))||Number(r.price)<p.entry_trigger||Number(r.price)>p.entry_ceiling) return undefined;
+  return {session:r.session,price:Number(r.price),kind:r.kind as "verified_provider_point"|"verified_session_open"|"verified_session_close"};
+}
+export function parseMonitoringFollowup(value: unknown, now: number): MediumFollowup | null {
+  const p=record(value);
+  if (!p || !properDate(p.session) || p.session>cairoFollowupSession(now) || p.monitoring!==true) return null;
+  const end=timestamp(p.expires_at);
+  if (!Number.isFinite(end) || cairoTimeFormatter.format(end)!=="20:00:00") return null;
+  const base=parseCurrentFollowup(p,p.session,Math.min(now,end-1));
+  if (!base) return null;
+  const review=record(p.monitoring_review);
+  if (review && (!properDate(review.session) || review.session<p.session || review.session>cairoFollowupSession(now)
+      || (review.price!==null && !positive(review.price)) || (review.inside_range!==null && typeof review.inside_range!=="boolean")
+      || (review.price===null ? review.inside_range!==null : review.inside_range!==(Number(review.price)>=base.entry_trigger&&Number(review.price)<=base.entry_ceiling)))) return null;
+  const first=rangeEvidence(base,p.first_range_evidence,now);
+  if (p.first_range_evidence!==undefined&&!first) return null;
+  return {...base,monitoring:true,...(first?{first_range_evidence:first}:{}),...(review ? {monitoring_review:{
+    session:review.session as string,price:review.price as number|null,inside_range:review.inside_range as boolean|null}}:{})};
+}
+
+export function watchIndexSessions(value: unknown, now: number): string[] | null {
+  const p=record(value);
+  if (!p || p.schema_version!=="manual_medium_watch_index_v1" || !Array.isArray(p.sessions) ||
+      p.sessions.length>365 || !p.sessions.every(x=>properDate(x)&&x<=cairoFollowupSession(now)) ||
+      new Set(p.sessions).size!==p.sessions.length) return null;
+  return [...p.sessions];
+}
+export function monitoringReview(p: MediumFollowup, state: unknown, now: number): MediumFollowup | null {
+  const r=record(state);
+  if (!r || r.status!=="watching" || r.plan_id!==p.id || r.symbol!==p.symbol ||
+    !properDate(r.session) || r.session<p.session || r.session>cairoFollowupSession(now) ||
+    !Number.isFinite(timestamp(r.checked_at)) || timestamp(r.checked_at)>now ||
+    cairoFollowupSession(timestamp(r.checked_at))!==r.session) return null;
+  const q=record(r.quote);
+  const first=rangeEvidence(p,r.first_range_evidence,now);
+  const base={...p,...(first?{first_range_evidence:first}:{})};
+  if (!q) return {...base,monitoring_review:{session:r.session,price:null,inside_range:null}};
+  if (q.symbol!==p.symbol || q.exchange!=="EGX" || q.session!==r.session || typeof q.price!=="string" || !positive(Number(q.price))) return null;
+  const price=Number(q.price);
+  return {...base,monitoring_review:{session:r.session,price,inside_range:price>=p.entry_trigger&&price<=p.entry_ceiling}};
+}
+export function endedMonitoringFollowup(p: MediumFollowup, state: unknown, now: number): ExpiredMediumFollowup | null {
+  const r=record(state), q=record(r?.quote);
+  if (!r || r.status!=="ended" || r.plan_id!==p.id || r.symbol!==p.symbol ||
+      (r.reason!=="stop_before_entry" && r.reason!=="target_before_entry") ||
+      !properDate(r.session) || r.session<p.session || r.session>cairoFollowupSession(now) ||
+      !q || q.symbol!==p.symbol || q.exchange!=="EGX" || q.session!==r.session ||
+      typeof q.price!=="string" || !positive(Number(q.price)) ||
+      (r.reason==="stop_before_entry" ? Number(q.price)>p.stop_loss : Number(q.price)<p.target_price)) return null;
+  const ended=timestamp(r.checked_at);
+  if (!Number.isFinite(ended) || ended>now || cairoFollowupSession(ended)!==r.session || ended>=followupDisplayEnd(p)) return null;
+  return {...p,status:"expired",needs_confirmation:false,watch_end_reason:r.reason,watch_ended_at:r.checked_at as string};
+}
+
 /** Exact Cairo date keys, including today, with no weekend guess or renewal. */
 export function retainedFollowupSessions(now: number): string[] {
   const current = Date.parse(cairoFollowupSession(now));
@@ -156,8 +234,8 @@ export function retainedFollowupSessions(now: number): string[] {
 }
 
 export function isRetainedExpiredFollowup(p: ExpiredMediumFollowup, now: number): boolean {
-  return p.status === "expired" && Number.isFinite(now) && timestamp(p.expires_at) <= now
-    && retainedFollowupSessions(now).includes(p.session);
+  return p.status === "expired" && Number.isFinite(now) && (p.watch_ended_at ? timestamp(p.watch_ended_at) : followupDisplayEnd(p)) <= now
+    && retainedFollowupSessions(now).includes(p.watch_ended_at ? cairoFollowupSession(timestamp(p.watch_ended_at)) : p.session);
 }
 
 /** At expiry, use the exact validated immutable plan, never its levels as an active signal. */
@@ -169,11 +247,20 @@ export function expireFollowup(p: MediumFollowup, now: number): ExpiredMediumFol
 export function parseExpiredFollowup(value: unknown, now: number): ExpiredMediumFollowup | null {
   const p = record(value);
   if (!p || p.status !== "expired" || p.needs_confirmation !== false || !properDate(p.session)
-      || !Number.isFinite(now) || !retainedFollowupSessions(now).includes(p.session)) return null;
+      || !Number.isFinite(now) || !retainedFollowupSessions(now).includes(typeof p.watch_ended_at==="string" ? cairoFollowupSession(timestamp(p.watch_ended_at)) : p.session)) return null;
   const end = timestamp(p.expires_at);
-  if (!Number.isFinite(end) || end > now || cairoTimeFormatter.format(end) !== "20:00:00") return null;
+  if (!Number.isFinite(end) || cairoTimeFormatter.format(end) !== "20:00:00") return null;
   const pending = parseCurrentFollowup({...p,status:"pending",needs_confirmation:true}, p.session, end-1);
-  return pending ? expireFollowup(pending, now) : null;
+  if (!pending) return null;
+  const base: MediumFollowup = {...pending,...(p.monitoring===true ? {monitoring:true}: {})};
+  if (p.watch_end_reason!==undefined || p.watch_ended_at!==undefined) {
+    if ((p.watch_end_reason!=="stop_before_entry" && p.watch_end_reason!=="target_before_entry") ||
+        !Number.isFinite(timestamp(p.watch_ended_at)) || timestamp(p.watch_ended_at)>now ||
+        cairoFollowupSession(timestamp(p.watch_ended_at))<p.session ||
+        timestamp(p.watch_ended_at)>=followupDisplayEnd(base)) return null;
+    return {...base,status:"expired",needs_confirmation:false,watch_end_reason:p.watch_end_reason,watch_ended_at:p.watch_ended_at as string};
+  }
+  return expireFollowup(base, now);
 }
 
 /** Validate the original approval at its immutable end, then relabel only as expired. */

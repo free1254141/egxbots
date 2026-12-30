@@ -1935,9 +1935,9 @@ def _cancel_recommendation_for_corporate_action(
 
 def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=None, unverified_symbols=None, verified_quotes=None):
     """
-    Evaluate public EGX recommendations using the versioned bar policy.
-    Legacy rows preserve their published barriers and do not receive a newly
-    invented time limit. New rows carry their immutable execution policy.
+    Evaluate open public EGX Medium recommendations, not portfolio positions.
+    A verified stop breach is the only ordinary exit; a target is a trend
+    milestone. Preserve the published entry snapshot and offline replay rules.
     """
     # PERF: Select only the columns we actually use — avoids pulling large JSONB fields like `top_reasons`/`features`
     query = supabase.table("scan_results").select(
@@ -1978,49 +1978,6 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
     if not open_recs:
         print("[EVALUATE] No open recommendations to evaluate.")
         return report if return_report else 0
-
-    # Build one shared market/sector snapshot for all open recommendations.
-    # Missing or misaligned data fails closed and never invents a risk exit.
-    sector_risk_by_date = {}
-    sector_by_symbol = {}
-    weak_symbols_by_date = {}
-    try:
-        from api.routers.scan_tech import _fetch_company_fundamentals
-        from api.market_strategy import market_context, sector_snapshot
-        from api.egx_index_identity import validated_index_rows, benchmark_context_current
-        from api.recommendation_freshness import expected_session
-        evaluation_session = expected_session()
-        pairs = [(str(r["symbol"]).upper(), str(r.get("exchange") or "EGX")) for r in open_recs]
-        funds = _fetch_company_fundamentals(pairs)
-        for symbol, exchange in pairs:
-            fund = funds.get(f"{symbol}|{exchange}") or {}
-            sector_by_symbol[symbol] = str(fund.get("Sector", fund.get("sector", fund.get("industry", "")))).strip().lower()
-
-        snapshots = supabase.table("market_heatmap").select("symbol,sector,change_pct,cmf_20,cap,captured_at").gte(
-            "captured_at", (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)).isoformat()
-        ).order("captured_at", desc=True).limit(1000).execute().data or []
-        index_history = {}
-        for index_symbol in ("EGX30", "EGX100"):
-            index_rows = supabase.table("stock_prices").select("date,open,high,low,close,volume").eq("symbol", index_symbol).eq(
-                "exchange", "INDX"
-            ).lte("date", evaluation_session).order("date", desc=True).limit(60).execute().data or []
-            index_history[index_symbol] = validated_index_rows(index_rows, latest_day=evaluation_session)
-        context = market_context(index_history.get("EGX30", []), index_history.get("EGX100", []))
-        # A technical lack of index evidence is not a bearish exit signal.
-        sector_context_valid = benchmark_context_current(context, evaluation_session)
-        sector_state = sector_snapshot(snapshots, market_stress=sector_context_valid and bool(context.get("market_stress")))
-        current = sector_state.get("date")
-        if sector_context_valid and current == evaluation_session:
-            current_risk = {
-                sector: {**state, "market": context}
-                for sector, state in sector_state.get("sectors", {}).items()
-                if state.get("defensive_exit")
-            }
-            if current_risk:
-                sector_risk_by_date[current] = current_risk
-                weak_symbols_by_date[current] = set(sector_state.get("weak_symbols") or [])
-    except Exception as risk_error:
-        print(f"[EVALUATE] Sector-risk confirmation unavailable; continuing with price barriers: {risk_error}")
 
     from api.hf_history_cache import load_history_snapshot, merge_snapshot_with_live
     archive = load_history_snapshot("EGX")
@@ -2093,7 +2050,7 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
             return merge_snapshot_with_live(past, [current]) if health == "verified" else past
 
         merged_prices = eligible_history(merge_snapshot_with_live(archived, p_res.data))
-        from api.recommendation_policy import CorporateActionDiscontinuity, evaluate_bars, resolve_signal_reference
+        from api.recommendation_policy import CorporateActionDiscontinuity, LIVE_MEDIUM_TREND_VERSION, evaluate_bars, resolve_signal_reference
         details = rec.get("rich_details") if isinstance(rec.get("rich_details"), dict) else {}
         existing_adjustments_raw = rec.get("adjustments") if isinstance(rec.get("adjustments"), list) else []
         already_rebased = bool(
@@ -2185,7 +2142,6 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
             continue
         lifecycle = dict(details.get("evaluation") or {})
         lifecycle["signal_reference"] = reference
-        policy = dict(details.get("recommendation_policy") or {})
         management = dict(details.get("management_policy") or {})
         if not management and os.getenv("PUBLIC_PROFIT_PROTECTION_ENABLED", "true").lower() in {"1", "true", "yes", "on"}:
             management = _profit_protection_policy()
@@ -2205,12 +2161,7 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                 outcome = evaluate_bars(
                     entry=entry_price, target=target_price, stop=stop_loss, bars=prices,
                     entry_date=created_at_date, cursor=cursor,
-                    max_sessions=policy.get("max_sessions"),
-                    trail_pct=policy.get("trail_pct"),
-                    sector_risk_by_date=sector_risk_by_date,
-                    recommendation_sector=sector_by_symbol.get(str(symbol).upper()),
-                    recommendation_symbol=str(symbol).upper(),
-                    weak_symbols_by_date=weak_symbols_by_date,
+                    live_medium_trend_session=session,
                     profit_protection=management,
                     corporate_action_dates=sym_action_dates,
                     rebase_corporate_actions=True,
@@ -2231,16 +2182,11 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                     outcome = evaluate_bars(
                         entry=entry_price, target=target_price, stop=stop_loss, bars=prices,
                         entry_date=created_at_date, cursor=cursor,
-                        max_sessions=policy.get("max_sessions"),
-                        trail_pct=policy.get("trail_pct"),
-                        sector_risk_by_date=sector_risk_by_date,
-                        recommendation_sector=sector_by_symbol.get(str(symbol).upper()),
-                        recommendation_symbol=str(symbol).upper(),
-                        weak_symbols_by_date=weak_symbols_by_date,
+                        live_medium_trend_session=session,
                         profit_protection=management,
                         corporate_action_dates=sym_action_dates,
                         rebase_corporate_actions=True,
-                    **({"verified_observed_entry": observed_reference} if intraday else {}),
+                        **({"verified_observed_entry": observed_reference} if intraday else {}),
                     )
                 except (ValueError, TypeError) as retry_err:
                     print(f"[EVALUATE] Verified rebase failed for {symbol}: {retry_err}; leaving checkpoint unchanged.")
@@ -2281,9 +2227,10 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
             else (((latest_close / effective_entry_for_pl) - 1.0) * 100.0)
         )
         new_stop = outcome["stop_loss"]
+        new_target = outcome["target_price"]
         new_adjustments = outcome["adjustments"]
         update_applied = True
-        trend_strength = policy.get("version", "legacy_preserved_barriers")
+        trend_strength = LIVE_MEDIUM_TREND_VERSION
         existing_adjustments = rec.get("adjustments") or []
         if isinstance(existing_adjustments, str):
             try:
@@ -2297,11 +2244,10 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
             sessions_held=outcome["sessions_held"],
             exit_reason=outcome["exit_reason"],
             closed_on=outcome["closed_on"],
+            live_management_policy=LIVE_MEDIUM_TREND_VERSION,
         )
-        if outcome.get("sector_risk"):
-            lifecycle["exit_reason_ar"] = "تراجع سيولة القطاع مع هبوط مؤشري EGX30 وEGX100"
-            lifecycle["exit_reason_en"] = "Sector liquidity outflow during broad EGX30/EGX100 drawdown"
-            lifecycle["sector_risk"] = outcome["sector_risk"]
+        if found_event:
+            lifecycle["execution"] = "modeled_daily_reference_not_broker_fill"
         if outcome.get("rebased"):
             lifecycle["rebased"] = True
             lifecycle["rebase_factor"] = outcome.get("rebase_factor")
@@ -2343,6 +2289,8 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
             }
             if new_stop is not None and new_stop != stop_loss:
                 update_data["stop_loss"] = new_stop
+            if new_target is not None and new_target != target_price:
+                update_data["target_price"] = new_target
             if all_adjustments:
                 update_data["adjustments"] = all_adjustments
 
@@ -2355,8 +2303,12 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                     .eq("updated_at", rec.get("updated_at"))
                     .execute()
                 )
-                normal_verify = supabase.table("scan_results").select("id").eq("id", rec["id"]).eq("status", "open").eq("updated_at", update_data["updated_at"]).execute()
-                if not getattr(normal_verify, "data", None):
+                barrier_fields = [field for field in ("target_price", "stop_loss") if field in update_data]
+                normal_verify = supabase.table("scan_results").select(",".join(["id", *barrier_fields])).eq(
+                    "id", rec["id"]
+                ).eq("status", "open").eq("updated_at", update_data["updated_at"]).execute()
+                saved = getattr(normal_verify, "data", None) or []
+                if len(saved) != 1 or any(saved[0].get(field) != update_data[field] for field in barrier_fields):
                     print(f"[EVALUATE] {symbol}: normal update skipped because recommendation changed concurrently.")
                     update_applied = False
                     new_adjustments = []
@@ -2445,7 +2397,9 @@ def evaluate_old_recommendations(batch_id=None, return_report=False, symbols=Non
                     old_values=event_values(rec),
                     new_values={**update_data, "adjustment_type": adj.get("type")},
                     price_at_event=latest_close,
-                    event_identity=adj.get("timestamp") or adj.get("type"),
+                    event_identity=(f"{adj['timestamp']}:{adj['type']}"
+                                    if adj.get("policy_version") == LIVE_MEDIUM_TREND_VERSION
+                                    else adj.get("timestamp") or adj.get("type")),
                     **({"source":"manual_medium_observed","initial_status":"blocked_read_only"} if intraday else {}),
                 )
                 if not event_rec:
@@ -3147,10 +3101,14 @@ async def generate_daily_recommendations(
         cairo_day = now_utc.astimezone(ZoneInfo("Africa/Cairo")).replace(
             hour=0, minute=0, second=0, microsecond=0,
         ).astimezone(dt.timezone.utc)
-        base = lambda: supabase.table("scan_results").select("id", count="exact").eq("is_public", True).eq("exchange", "EGX").limit(1)
-        # Legacy recommendations predate the versioned publication policy. Keep
-        # the daily cap global, but do not let that historical backlog consume
-        # the rolling/open capacity reserved for newly governed publications.
+        base = lambda: (supabase.table("scan_results").select("id", count="exact")
+                        .eq("is_public", True).eq("exchange", "EGX")
+                        .or_("rich_details->recommendation_source->>activation_mode.is.null,"
+                             "rich_details->recommendation_source->>activation_mode.neq.approved_range_only_v1")
+                        .limit(1))
+        # Legacy recommendations consume the daily model budget; independently
+        # approved range-only watches do not. Keep the model rolling/open
+        # policy scoped to versioned entries. The RPC enforces the same scope.
         governed = lambda: base().filter("rich_details->recommendation_policy->>version", "not.is", "null")
         daily_count = base().gte("created_at", cairo_day.isoformat()).execute().count or 0
         rolling_count = governed().gte("created_at", (now_utc - dt.timedelta(days=30)).isoformat()).execute().count or 0
@@ -3774,6 +3732,35 @@ async def generate_daily_recommendations(
     return len(persisted_recommendations)
 
 
+def _daily_medium_quote_cache(fetch):
+    """Share only verified provider responses across a single daily phase.
+
+    A missing symbol stays missing for this phase; callers still validate the
+    delayed timestamp against their own current clock. Do not retry a rejected
+    provider after an HTTP/auth/rate-limit response.
+    """
+    attempted, cache = set(), {}
+    blocked = False
+
+    def shared(symbols, now, diagnostics):
+        nonlocal blocked
+        requested = list(dict.fromkeys(symbols))
+        missing = [symbol for symbol in requested if symbol not in attempted]
+        if missing and not blocked:
+            attempted.update(missing)
+            batch_diagnostics = {}
+            result = fetch(missing, now, batch_diagnostics)
+            diagnostics.update(batch_diagnostics)
+            if not isinstance(result, dict):
+                raise ValueError("unrecognized_provider_payload")
+            cache.update({symbol: row for symbol, row in result.items() if symbol in missing})
+            if batch_diagnostics.get("quote_error"):
+                blocked = True
+        return {symbol: cache[symbol] for symbol in requested if symbol in cache}
+
+    return shared
+
+
 def _refresh_market_status_cache():
     """Refresh exact benchmark history with free providers; missing series fail closed."""
     from api.free_data_provider import get_market_status_free
@@ -4255,17 +4242,30 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                     _record_step('evaluate_recommendations', not (evaluation['blocked'] or evaluation['errors']), json.dumps(evaluation), evaluation['evaluated'])
 
     async def _check_reviewed_pending_watches():
-        # Deliberately audit-only. This step must not change the 3 recommendation
-        # strategy states or send/trigger an active recommendation.
+        # Public Medium delayed-point checks; short and fast remain separate.
         try:
             from api.manual_medium_watch_checks import audit_reviewed_watch_phase, review_enabled
             from api.manual_medium_activate import lifecycle_ready, run_approved_intraday_activation, runtime_ready
-            if lifecycle_ready():
+            shared_quote = None
+            if phase in {"morning", "midday"}:
+                from api.scanner_alerts_engine import _fetch_egx_timestamped_quotes
+                shared_quote = _daily_medium_quote_cache(_fetch_egx_timestamped_quotes)
+            if lifecycle_ready() or phase in {"morning","midday"}:
                 from api.manual_medium_observed_exit import review_active_same_day_observed_watches
-                await asyncio.to_thread(review_active_same_day_observed_watches, stock_ai.supabase, phase,
-                                        close_versions=_close_quote_evidence() if phase == "close" else None)
+                lifecycle=await asyncio.to_thread(review_active_same_day_observed_watches, stock_ai.supabase, phase,
+                                                  quote_fetch=shared_quote,
+                                                  close_versions=_close_quote_evidence() if phase == "close" else None)
+                prior_reviews=lifecycle.get("prior_reviews") or {}
+                if prior_reviews:
+                    counts={}
+                    for verdict in prior_reviews.values():
+                        label=str(verdict.get("reason") or verdict.get("status") or "unknown")
+                        counts[label]=counts.get(label,0)+1
+                    _append_step_log("public_medium_prior_session_stop_review","success",
+                        json.dumps({"verdicts":counts,"capacity_reached":lifecycle.get("prior_capacity_reached")}),len(prior_reviews))
             if runtime_ready():
-                activate = await asyncio.to_thread(run_approved_intraday_activation, stock_ai.supabase, phase)
+                activate = await asyncio.to_thread(run_approved_intraday_activation, stock_ai.supabase, phase,
+                                                   quote_fetch=shared_quote)
                 checked_active = activate.get("plans") or {}
                 if checked_active:
                     verdict_counts = {}
@@ -4279,6 +4279,7 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                 return
             result = await asyncio.to_thread(
                 audit_reviewed_watch_phase, stock_ai.supabase, phase, job_run_id,
+                quote_fetch=shared_quote,
                 close_versions=_close_quote_evidence() if phase == "close" else None, persist=True,
             )
             state=result.get("status")
@@ -4477,11 +4478,14 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                 from api.daily_job_outcome import effective_daily_steps
                 sync_step = next((step for step in effective_daily_steps(steps_log) if step.get("step") == "sync_prices"), {})
                 source_evidence = _close_quote_evidence() if sync_step.get("verified_quotes") is not None else None
-                current_symbols = current_indicator_symbols(all_indicator_records, symbols_raw, expected_session(), source_evidence)
+                indicator_session = expected_session()
+                current_symbols = current_indicator_symbols(all_indicator_records, symbols_raw, indicator_session, source_evidence)
                 _record_step("calculate_indicators", ind_fail == 0 and bool(current_symbols),
                              f"{ind_success} processed, {ind_fail} failed, {len(all_indicator_records)} records; "
                              f"{len(current_symbols)} current-session symbols / "
-                             f"{len(source_evidence) if source_evidence is not None else len(symbols_raw)} considered", len(current_symbols))
+                             f"{len(source_evidence) if source_evidence is not None else len(symbols_raw)} considered", len(current_symbols),
+                             coverage={"scope": "indicators", "session": indicator_session,
+                                       "current_symbols": sorted(current_symbols)})
             except Exception as e:
                 _record_step("calculate_indicators", False, str(e)[:200], 0)
                 print(f"[INDICATORS] Error: {e}")

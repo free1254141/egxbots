@@ -45,7 +45,7 @@ def validate_observed_entry(rec, claim):
 
 def evaluate_observed_next_day(rec, claim, bars, current_session, verified_quotes, *, corporate_action_dates=(),
                                market_health_by_date=None, weak_symbols_by_date=None, sector=None):
-    """Share existing stop/target/trend rules after the entry session is over."""
+    """Keep observing until a later-session stop breach, never a target or timeout."""
     try:
         entry_day,original=validate_observed_entry(rec,claim)
         details=rec["rich_details"]
@@ -71,14 +71,11 @@ def evaluate_observed_next_day(rec, claim, bars, current_session, verified_quote
             return {"status":"open","reason":"waiting_for_verified_daily_close","updates":False}
         if not ev.get("rebased") and not price_basis_matches(rec["entry_price"],original,tolerance=0):
             raise ValueError("persisted_entry_changed_without_rebase")
-        policy=details["recommendation_policy"]
         return evaluate_bars(entry=rec["entry_price"],target=rec["target_price"],stop=rec["stop_loss"],
                             bars=trusted,entry_date=entry_day,cursor=cursor,
-                            max_sessions=policy["max_sessions"],trail_pct=policy.get("trail_pct"),
-                            recommendation_sector=sector,recommendation_symbol=rec["symbol"],
-                            sector_risk_by_date=market_health_by_date,weak_symbols_by_date=weak_symbols_by_date,
                             profit_protection=details.get("management_policy"),corporate_action_dates=corporate_action_dates,
-                            rebase_corporate_actions=True,verified_observed_entry=original)
+                            rebase_corporate_actions=True,verified_observed_entry=original,
+                            live_medium_trend_session=current_session)
     except CorporateActionDiscontinuity:
         return {"status":"open","reason":"corporate_action_needs_review","updates":False}
     except (KeyError,ValueError,TypeError,AttributeError,OverflowError):

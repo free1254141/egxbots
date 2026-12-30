@@ -5,9 +5,15 @@ Strict Rule:
 - NEVER sync web/, static assets, docs, or non-python packages.
 """
 
+import argparse
 import os
 import sys
 from pathlib import Path
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.hf_deploy_window import add_emergency_option, require_deploy_window
+
 # Deployment-only dependencies are imported in main(), so offline manifest checks stay read-only.
 
 FILES_TO_SYNC = [
@@ -95,10 +101,12 @@ FILES_TO_SYNC = [
     "api/manual_medium_service.py",
     "api/manual_medium_intraday.py",
     "api/manual_medium_activate.py",
+    "api/manual_medium_entry_delivery.py",
     "api/manual_medium_intraday_context.py",
     "api/manual_medium_observed_exit.py",
     "api/manual_medium_observed_lifecycle.py",
     "api/manual_medium_watch_checks.py",
+    "api/manual_medium_continuation.py",
     "api/manual_medium_vip.py",
     "api/market_strategy.py",
     "api/model_catalog.py",
@@ -163,6 +171,7 @@ FILES_TO_SYNC = [
     "api/scanner_history_evidence.py",
     "api/stock_scoring.py",
     "api/saudi_scanner_alerts_engine.py",
+    "api/saudi_signal_provenance.py",
     "api/scanner_alerts_scheduler.py",
     "jobs/__init__.py",
     "jobs/daily_disclosures_sync.py",
@@ -235,11 +244,18 @@ FILES_TO_SYNC = [
 ]
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    add_emergency_option(parser)
+    args = parser.parse_args(argv)
+
     from dotenv import load_dotenv
-    from huggingface_hub import HfApi, CommitOperationAdd
 
     load_dotenv(".env")
+    require_deploy_window(args.emergency_market_hours_reason, announce=False)
+
+    from huggingface_hub import HfApi, CommitOperationAdd
+
     token = os.getenv("HF_TOKEN")
     if not token:
         print("[ERROR] HF_TOKEN not found in environment or .env", file=sys.stderr)
@@ -271,6 +287,7 @@ def main():
     print(f"\n[DEPLOY] Committing {len(operations)} files to HF Space '{repo_id}'...")
 
     api = HfApi(token=token)
+    require_deploy_window(args.emergency_market_hours_reason)
     info = api.create_commit(
         repo_id=repo_id,
         repo_type="space",
