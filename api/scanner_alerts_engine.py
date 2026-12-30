@@ -3622,7 +3622,7 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
             "لم يرصد النظام سعرًا مؤهلًا داخل نافذة الدخول بعد النشر؛ "
             f"آخر سعر مرصود {cancelled.get('entry_observation_price')} ج.م. "
             "لا يُحسب هذا كصفقة منفذة أو خسارة.",
-            single_attempt=True,
+            push_service_type="scanner_alert_cancelled", single_attempt=True,
         )
         confirm_exits(cancel_claims, cancel_result)
 
@@ -3655,7 +3655,7 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         ])
         protection_result = send_telegram_alert(
             vip_channel, "\n".join(protection_lines),
-            push_service_type="scanner_alert_exit", single_attempt=True,
+            push_service_type="scanner_alert_protection_exit", single_attempt=True,
         )
         if not confirm_exits(protection_claims, protection_result):
             logger.warning("[SCANNER_PY] Protection-exit delivery unconfirmed; retain dispatch lock.")
@@ -3707,7 +3707,7 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
             hit_lines.append("━━━━━━━━━━━━━━━━━━━━")
             hit_lines.append("💡 <i>إدارة المحفظة: متابعة المستهدفات الفنية وتأمين نقطة الدخول سر استدامة النمو.</i>")
             hit_lines.append("📲 <a href=\"https://egxbots.com/scanner/backtests?tab=fast_scanner\">عرض الشارت التفاعلي للإشارات المغلقة بلوحة الرصد اللحظي</a>")
-            sent_hits_res = send_telegram_alert(vip_channel, "\n".join(hit_lines), push_service_type="scanner_alert_exit", single_attempt=True)
+            sent_hits_res = send_telegram_alert(vip_channel, "\n".join(hit_lines), push_service_type="scanner_alert_target_exit", single_attempt=True)
             if not confirm_exits(hit_claims, sent_hits_res):
                 logger.warning("[SCANNER_PY] Exit delivery unconfirmed; retain dispatch lock.")
         else:
@@ -3753,7 +3753,7 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         free_lines.append(format_pro_cta_sentence(is_html=True))
         free_lines.append("👉 <b>اشترك الآن وفعل اشتراكك الفوري:</b> https://egxbots.com/pricing")
         if free_claims:
-            free_result = send_telegram_alert(free_channel, "\n".join(free_lines), push_service_type="scanner_alert_exit", single_attempt=True)
+            free_result = send_telegram_alert(free_channel, "\n".join(free_lines), push_service_type="scanner_alert_target_promotion", single_attempt=True)
             confirm_exits(free_claims, free_result)
 
     if dedup_stops:
@@ -3779,7 +3779,7 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
             sl_lines.append("━━━━━━━━━━━━━━━━━━━━")
             sl_lines.append("⚖️ <i>قاعدة ذهبية: قطع الخسارة مبكراً عند -2.5% / -3.0% يحمي المحفظة من أي تصحيح عنيف.</i>")
             sl_lines.append("📲 <a href=\"https://egxbots.com/scanner/backtests?tab=fast_scanner\">مراجعة سجل الإشارات والشارت اللحظي بلوحة الرصد</a>")
-            sent_stops_res = send_telegram_alert(vip_channel, "\n".join(sl_lines), push_service_type="scanner_alert_exit", single_attempt=True)
+            sent_stops_res = send_telegram_alert(vip_channel, "\n".join(sl_lines), push_service_type="scanner_alert_stop_exit", single_attempt=True)
             if not confirm_exits(stop_claims, sent_stops_res):
                 logger.warning("[SCANNER_PY] Exit delivery unconfirmed; retain dispatch lock.")
         else:
@@ -3941,7 +3941,7 @@ def _execute_scanner_alerts_leased(lease, start_time, cairo, vip_channel, free_c
         )
         lines.append("📲 <a href=\"https://egxbots.com/scanner/backtests?tab=fast_scanner\">فتح شارت وإشارات الرصد</a>")
 
-        sent_batch_res = send_telegram_alert(vip_channel, "\n".join(lines), single_attempt=True)
+        sent_batch_res = send_telegram_alert(vip_channel, "\n".join(lines), push_service_type="scanner_alert_entry", single_attempt=True)
         msg_id = _message_id_of(sent_batch_res)
         if msg_id:
             alerts_dispatched = 1

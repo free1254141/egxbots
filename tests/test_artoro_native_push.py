@@ -217,3 +217,56 @@ def test_automation_device_respects_owner_and_enabled_modes(monkeypatch):
     owner_mode(monkeypatch)
     assert push.automation_device(OTHER) is False
     assert push.automation_device(OWNER) is True
+
+
+@pytest.mark.parametrize("service,event,view", [
+    ("scanner_alert", "فتح صفقة لحظية جديدة", "active"),
+    ("scanner_alert_entry", "فتح صفقة لحظية جديدة", "active"),
+    ("scanner_alert_cancelled", "إلغاء أهلية الدخول", "closed"),
+    ("scanner_alert_protection_exit", "إغلاق وقائي", "closed"),
+    ("scanner_alert_target_exit", "إغلاق إشارة لحظية", "closed"),
+    ("scanner_alert_target_promotion", "تحقيق هدف فني", "closed"),
+    ("scanner_alert_stop_exit", "تفعيل وقف الخسارة", "closed"),
+    ("scanner_alert_exit", "إغلاق إشارة لحظية", "closed"),
+    ("scanner_alert_unrecognized", "تحديث الرصد اللحظي", "all"),
+])
+def test_scanner_lifecycle_type_not_message_keywords(monkeypatch, service, event, view):
+    enabled_mode(monkeypatch)
+    db = make_db()
+    monkeypatch.setattr(push, "_pro_user_ids", lambda _db, _users: {OWNER})
+    monkeypatch.setattr(push, "_access_token", lambda *a, **kw: "mock")
+    deliver = MagicMock(return_value={"status":"accepted","error_code":"","attempts":1,"message_id":"m1"})
+    monkeypatch.setattr(push, "_deliver_with_retry", deliver)
+    # Both an entry and a closure may include every one of these terms.
+    msg = "<b>#CIRA</b> الهدف الأول: 40.09 وقف الخسارة: 37.21؛ #TALM خروج آمن وتحقيق المستهدف"
+    result = push.notify_from_telegram_delivery(db, msg, service, "VIP_NOTIFY")
+    assert result["status"] == "completed"
+    args = deliver.call_args.args
+    payload = push._payload(TOKEN, args[1], args[2], args[3], **args[4])["message"]
+    inbox = db.table("user_notifications").upsert.call_args.args[0][0]
+    assert payload["data"]["title"] == inbox["title"] == f"CIRA، TALM — {event}"
+    assert payload["data"]["body"] == inbox["body"]
+    assert payload["notification"]["title"] == "ARTORO | " + inbox["title"]
+    assert payload["data"]["href"] == inbox["href"] == f"/scanner/backtests?tab=fast_scanner&view={view}&market=egx"
+    assert "40.09" not in inbox["body"] and "37.21" not in inbox["body"]
+    if view == "active":
+        assert "ليست تنفيذًا فعليًا" in inbox["body"]
+    # Replayed identical event cannot send twice.
+    push.notify_from_telegram_delivery(db, msg, service, "VIP_NOTIFY")
+    assert deliver.call_count == 1
+
+
+@pytest.mark.parametrize("legacy,new", [
+    ("scanner_alert", "scanner_alert_entry"),
+    ("scanner_alert", "scanner_alert_cancelled"),
+    ("scanner_alert_exit", "scanner_alert_protection_exit"),
+    ("scanner_alert_exit", "scanner_alert_target_exit"),
+    ("scanner_alert_exit", "scanner_alert_target_promotion"),
+    ("scanner_alert_exit", "scanner_alert_stop_exit"),
+])
+def test_typed_scanner_copy_preserves_existing_reservation_key(monkeypatch, legacy, new):
+    dispatch = MagicMock(return_value={"status": "completed"})
+    monkeypatch.setattr(push, "dispatch_event", dispatch)
+    for service in (legacy, new):
+        push.notify_from_telegram_delivery(object(), "#TALM وقف الخسارة", service, "VIP_NOTIFY")
+    assert dispatch.call_args_list[0].args[2] == dispatch.call_args_list[1].args[2]
