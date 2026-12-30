@@ -6,6 +6,7 @@ import { broadcastEntitlements } from "@/lib/entitlements";
 import { toast } from "sonner";
 
 const mockQuota = jest.fn();
+const mockReplacement = jest.fn();
 const mockTriggerSuccess = jest.fn();
 const mockTrackOffer = jest.fn();
 jest.mock("@/lib/trial-journey", () => ({ trackTrialOffer: (...args: unknown[]) => mockTrackOffer(...args) }));
@@ -14,6 +15,7 @@ let mockPathname = "/profile";
 let mockChatOpen = false;
 jest.mock("@/lib/user-quota-client", () => ({
   fetchUserQuotaCached: (...args: unknown[]) => mockQuota(...args),
+  replacementUserQuota: (...args: unknown[]) => mockReplacement(...args),
   invalidateUserQuotaCache: jest.fn(),
 }));
 jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: mockUserId ? { id: mockUserId } : null }) }));
@@ -101,12 +103,22 @@ test("late chat viewport mount relocates the eligible offer without losing it", 
   expect(mockTrackOffer).toHaveBeenCalledWith("first-user", "offer_rendered", "chat");
 });
 
+test("an obsolete quota request joins the current account refresh without showing an error", async () => {
+  mockQuota.mockResolvedValueOnce(null);
+  mockReplacement.mockResolvedValueOnce(quota({ trial_eligible: true }));
+  render(<TelegramOnboardingDialog />);
+  await offer();
+  expect(mockReplacement).toHaveBeenCalledWith("first-user");
+  expect(mockQuota).toHaveBeenCalledTimes(1);
+  expect(mockTrackOffer.mock.calls.some(([, action]) => action === "offer_error")).toBe(false);
+});
+
 test("inline eligibility failure offers a retry rather than silently hiding the entry", async () => {
   mockQuota.mockResolvedValueOnce(null).mockResolvedValueOnce(quota({ trial_eligible: true }));
   render(<TelegramOnboardingDialog />);
   fireEvent.click(await screen.findByRole("button", { name: "Retry trial check" }));
   await offer();
-  expect(mockTrackOffer).toHaveBeenCalledWith("first-user", "offer_error", "page");
+  expect(mockTrackOffer).toHaveBeenCalledWith("first-user", "offer_error", "page", "quota_unavailable");
   expect(global.fetch).not.toHaveBeenCalled();
 });
 
@@ -122,10 +134,10 @@ test("dismissed chat offer keeps optional re-entry and pricing without automatic
   expect(global.fetch).not.toHaveBeenCalled();
 });
 
-test("RPC_UNAVAILABLE reconciles a committed trial with authenticated quota", async () => {
+test.each([[400, "RPC_UNAVAILABLE"], [503, "Trial activation temporarily unavailable"]])("HTTP %i reconciles a committed trial with authenticated quota", async (status, error) => {
   const expiry = new Date(Date.now() + 86400000).toISOString();
   mockQuota.mockResolvedValueOnce(quota({ trial_eligible: true })).mockResolvedValueOnce(quota({ is_trial: true, trial_expires_at: expiry }));
-  (global.fetch as jest.Mock).mockResolvedValue(respond(false, { error: "RPC_UNAVAILABLE" }));
+  (global.fetch as jest.Mock).mockResolvedValue({ ...respond(false, { error }), status });
   render(<TelegramOnboardingDialog />);
   fireEvent.click(await offer());
   await waitFor(() => expect(mockTriggerSuccess).toHaveBeenCalledWith({ expires_at: expiry }));
@@ -217,6 +229,24 @@ test("switching users discards a prior account's pending activation response", a
   expect(mockTriggerSuccess).not.toHaveBeenCalled();
   expect(broadcastEntitlements).not.toHaveBeenCalled();
   await offer();
+});
+
+test("a verified trial on Telegram return hides the offer without attributing a web click", async () => {
+  mockQuota.mockResolvedValueOnce(quota({ trial_eligible: true }))
+    .mockResolvedValueOnce(quota({ telegram_linked: true, is_pro: true, is_trial: true, has_chat_pro: true,
+      trial_expires_at: new Date(Date.now() + 86400000).toISOString() }));
+  render(<TelegramOnboardingDialog />);
+  await offer();
+  act(() => window.dispatchEvent(new Event(OPEN_TELEGRAM_SETUP_EVENT)));
+  const dialog = screen.getByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("link", { name: "Link your Telegram account" }));
+  fireEvent.click(await within(dialog).findByRole("button", { name: "Check link status" }));
+  await within(dialog).findByText("Telegram is linked and your Pro trial is active.");
+  fireEvent.click(dialog);
+  expect(screen.queryByRole("button", { name: "Activate 3-day trial" })).toBeNull();
+  expect(broadcastEntitlements).toHaveBeenCalledWith(true, true);
+  expect(mockTrackOffer.mock.calls.some(([, action]) => action === "offer_activate")).toBe(false);
+  expect(global.fetch).not.toHaveBeenCalled();
 });
 
 test("Telegram can be opened directly or copied, and the return is checked once after user action", async () => {

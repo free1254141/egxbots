@@ -18,6 +18,7 @@ import {
   trackTrialJourney,
   trialJourney,
   trialPlanSuggestion,
+  trackTrialOffer,
   trialUsageNote,
   type TrialJourneySnapshot,
   type TrialRetailPlan,
@@ -233,6 +234,7 @@ export default function PricingClient() {
     const { signal } = request.controller;
     const isCurrent = () => trialRequestRef.current === request && !signal.aborted;
     trialRequestRef.current = request;
+    trackTrialOffer(request.owner, "offer_activate", "pricing");
     setTrialLoading(true);
     const complete = (detail: { invite_link?: string | null; expires_at?: string | null; telegram_sent?: boolean }) => {
       invalidateUserQuotaCache(request.owner);
@@ -272,8 +274,10 @@ export default function PricingClient() {
           telegram_sent: data.telegram_sent,
         });
       } else {
-        if (["RPC_UNAVAILABLE", "TRIAL_ALREADY_USED", "ALREADY_PRO"].includes(data?.error) && await recover()) return;
+        if ((res.status === 503 || ["RPC_UNAVAILABLE", "TRIAL_ALREADY_USED", "ALREADY_PRO"].includes(data?.error)) && await recover()) return;
         if (!isCurrent()) return;
+        const denied = ["ALREADY_PRO", "TRIAL_ALREADY_USED", "PREVIOUS_SUBSCRIBER", "TRIAL_ABUSE_IP"].includes(data?.error);
+        trackTrialOffer(request.owner, "offer_error", "pricing", denied ? "activation_rejected" : "activation_unavailable");
         clearTrialAutostart();
         notifyTrialActivationError(data, isAr, request.owner);
       }
@@ -282,6 +286,7 @@ export default function PricingClient() {
         if (request.prepared && await recover()) return;
         if (!isCurrent()) return;
         if (request.prepared) clearTrialAutostart();
+        trackTrialOffer(request.owner, "offer_error", "pricing", "network");
         toast.error(isAr ? "حدث خطأ في الاتصال" : "Network error");
       }
     } finally {

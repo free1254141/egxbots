@@ -45,3 +45,16 @@ it("deduplicates offer telemetry within a tab and never sends owner identifiers 
   expect(JSON.parse(init.body)).toEqual({ event_name: "feature_use", path: "/chat", metadata: { feature: "trial_journey", action: "offer_rendered", placement: "chat" } });
   expect(options).toEqual({ requireToken: true });
 });
+
+it("allows a later interaction when analytics was unavailable and distinguishes error causes", async () => {
+  sessionStorage.clear();
+  mockHfAuthFetch.mockClear().mockResolvedValueOnce({ ok: true, status: 202 });
+  const report = () => trackTrialOffer("account-a", "offer_error", "pricing", "network");
+  report();
+  report();
+  await Promise.resolve();
+  report();
+  trackTrialOffer("account-a", "offer_error", "pricing", "activation_rejected");
+  expect(mockHfAuthFetch).toHaveBeenCalledTimes(3);
+  expect(JSON.parse(mockHfAuthFetch.mock.calls[2][1].body).metadata.reason).toBe("activation_rejected");
+});

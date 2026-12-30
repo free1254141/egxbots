@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+import pytest
+from api.telegram_bot import _telegram_trial_expiry
 
 import api.perf_utils as perf_utils
 import api.stock_ai as stock_ai
@@ -147,3 +150,54 @@ def test_send_pro_welcome_to_user_telegram_uses_trial_copy_and_vision_onboarding
     urls = [b.get("url") for row in buttons for b in row if b.get("url")]
     assert "vip_auto_pack" in callbacks
     assert any("https://egxbots.com/chat" in u for u in urls)
+
+
+def future():
+    return (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_confirmed_telegram_trial_has_one_distinct_event(wrapped):
+    db = MagicMock()
+    expiry = future()
+    result = {"success": True, "expires_at": expiry}
+    rpc = db.rpc.return_value.execute
+    if wrapped:
+        rpc.side_effect = RuntimeError(str(result))
+    else:
+        rpc.return_value.data = result
+    assert _telegram_trial_expiry(db, "owner", 123) == expiry
+    rpc.assert_called_once()
+    db.table.assert_called_once_with("user_activity_events")
+    db.table.return_value.insert.assert_called_once_with({
+        "user_id": "owner", "event_name": "trial_started", "path": "/telegram-bot",
+        "metadata": {"source": "telegram_auto_trial"},
+    })
+
+
+def test_rejection_does_not_retry_or_credit_a_trial():
+    db = MagicMock()
+    db.rpc.return_value.execute.return_value.data = {"success": False, "expires_at": future()}
+    assert _telegram_trial_expiry(db, "owner", 123) is None
+    db.rpc.assert_called_once()
+    db.table.assert_not_called()
+
+
+@pytest.mark.parametrize("age", [0, 3600])
+def test_lost_result_requires_new_owner_trial_and_never_repeats_write(age):
+    db = MagicMock()
+    db.rpc.return_value.execute.side_effect = TimeoutError()
+    expiry = future()
+    query = db.table.return_value.select.return_value
+    query.eq.return_value.gte.return_value.limit.return_value.execute.side_effect = lambda: SimpleNamespace(data=[{
+        "started_at": (datetime.now(timezone.utc) - timedelta(seconds=age)).isoformat(),
+        "expires_at": expiry,
+    }])
+    assert _telegram_trial_expiry(db, "owner", 123) == (None if age else expiry)
+    db.rpc.assert_called_once()
+    query.eq.assert_called_once_with("user_id", "owner")
+    if age:
+        db.table.return_value.insert.assert_not_called()
+    else:
+        event = db.table.return_value.insert.call_args.args[0]
+        assert event["metadata"] == {"source": "telegram_trial_reconciled"}

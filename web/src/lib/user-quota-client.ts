@@ -15,6 +15,14 @@ const memoryCache = new Map<string, CachedQuotaEntry>();
 const inFlightRequests = new Map<string, Promise<any | null>>();
 let listenersBound = false;
 
+/** Join a replacement request after invalidation without issuing another GET. */
+export async function replacementUserQuota(userId: string): Promise<any | null> {
+  const pending = inFlightRequests.get(userId);
+  if (pending) return pending;
+  const entry = memoryCache.get(userId);
+  return entry && Date.now() - entry.ts < QUOTA_TTL_MS ? entry.data : null;
+}
+
 const isValidQuotaPayload = (data: any): boolean =>
   Boolean(data && data.ok !== false && (data.ok === true || data.plan));
 

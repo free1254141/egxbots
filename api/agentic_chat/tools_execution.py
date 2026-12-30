@@ -8174,6 +8174,7 @@ def _sync_get_disclosures(
         return {
             "status": "success", "market": ui_mkt, "exchange": "EGX", "currency": currency,
             "count": len(verified), "disclosures": verified, "verified_only": True,
+            **({"rights_issue_lookup": "For actual EGX subscription terms use calculate_corporate_action with the symbol and explicit quantity; empty archived disclosures do not establish that no official filing exists."} if clean_sym and not verified else {}),
             "note": "Only verified filings are returned. Publication and transaction dates are separate; "
                     "a requested or planned trade is not an execution, and a sale is not a bullish signal.",
         }
@@ -8218,6 +8219,7 @@ def _sync_get_disclosures(
         "currency": currency,
         "count": len(rows),
         "disclosures": rows,
+        **({"rights_issue_lookup": "For actual EGX subscription terms use calculate_corporate_action with the symbol and explicit quantity; empty archived disclosures do not establish that no official filing exists."} if clean_sym and not rows else {}),
     }
 
 
@@ -8234,6 +8236,7 @@ def _sync_calculate_corporate_action(
     subscription_price: Optional[float] = None,
     market: Optional[str] = None,
     user_id: Optional[str] = None,
+    rights_terms_are_hypothetical: bool = False,
 ) -> Dict[str, Any]:
     """Deterministic Ex-Date Corporate Actions Calculator with optional live price + portfolio auto-fill."""
     from api.corporate_events_engine import calculate_corporate_action
@@ -8250,21 +8253,22 @@ def _sync_calculate_corporate_action(
     eff_avg = avg_buy_price
     used_pf = False
 
+    if action_type == "rights_issue" and clean_sym and eff_mkt == "EGX":
+        # Actual rights terms come from the original exchange announcement.
+        # Explicit quantities are scenario inputs, not a lookup in the user's wallet.
+        from api.agentic_chat.rights_issue_evidence import (
+            resolve_egx_rights_terms, calculate_verified_rights, hypothetical_rights_terms,
+        )
+        terms = (
+            hypothetical_rights_terms(clean_sym, ratio_new, ratio_for, subscription_price)
+            if rights_terms_are_hypothetical is True else resolve_egx_rights_terms(clean_sym)
+        )
+        return calculate_verified_rights(terms, shares, avg_buy_price, pre_ex_price=pre_ex_price)
+
     if action_type == "rights_issue" and not all(_safe_price(x) for x in (ratio_new, ratio_for, subscription_price)):
-        # Missing terms are a recoverable evidence gap, never a failed transaction.
-        headlines = []
-        if clean_sym and eff_mkt == "EGX":
-            try:
-                rows = (_get_sb().from_("corporate_actions").select("title,created_at")
-                        .eq("exchange", eff_mkt).eq("symbol", clean_sym)
-                        .in_("action_type", ["rights_issue", "capital_increase"])
-                        .order("created_at", desc=True).limit(4).execute().data or [])
-                headlines = [{"headline": str(row.get("title") or "")[:190],
-                              "indexed_at": row.get("created_at")} for row in rows]
-            except Exception as exc:
-                logger.warning("Rights context unavailable: %s", type(exc).__name__)
+        # Missing terms outside the EGX source path remain recoverable.
         return {"status": "needs_input", "symbol": clean_sym, "shares": shares,
-                "avg_buy_price": avg_buy_price, "unverified_headlines": headlines,
+                "avg_buy_price": avg_buy_price, "unverified_headlines": [],
                 "message": "راجع إفصاحات الشركة أولاً. العناوين ليست شروطاً موثقة. استخدم فقط نسبة وسعر الإصدار نفسه من إعلان موثق أو المستخدم ثم أعد الحساب. عند غيابها اذكر الكمية والتكلفة الإجمالية المشروطة باستحقاق الكمية، واطلب صورة إعلان النسبة والسعر والمصاريف. لا تستنتج سعر الاكتتاب من سعر تداول الحق أو السهم ولا تفترض نسبة أو تاريخ استحقاق."}
 
     if clean_sym:
@@ -8335,6 +8339,7 @@ async def execute_calculate_corporate_action(
     subscription_price: Optional[float] = None,
     market: Optional[str] = None,
     user_id: Optional[str] = None,
+    rights_terms_are_hypothetical: bool = False,
 ) -> Dict[str, Any]:
     return await _run_sync_tool(
         _sync_calculate_corporate_action,
@@ -8350,6 +8355,7 @@ async def execute_calculate_corporate_action(
         subscription_price,
         market,
         user_id,
+        rights_terms_are_hypothetical,
     )
 
 
@@ -12370,6 +12376,7 @@ async def dispatch_tool(
                 subscription_price=arguments.get("subscription_price"),
                 market=arguments.get("market"),
                 user_id=user_id,
+                rights_terms_are_hypothetical=arguments.get("rights_terms_are_hypothetical") is True,
             )
 
         elif tool_name == "optimize_portfolio":

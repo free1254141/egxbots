@@ -13,7 +13,7 @@ import TrialWelcomePrompt from "@/components/TrialWelcomePrompt";
 import { broadcastEntitlements } from "@/lib/entitlements";
 import { getTrialDeviceFingerprint } from "@/lib/device-fingerprint";
 import { useDialogFocus } from "@/lib/use-dialog-focus";
-import { fetchUserQuotaCached, invalidateUserQuotaCache } from "@/lib/user-quota-client";
+import { fetchUserQuotaCached, invalidateUserQuotaCache, replacementUserQuota } from "@/lib/user-quota-client";
 import { activeTrialExpiry } from "@/lib/trial-visible-reply";
 import { trackTrialOffer } from "@/lib/trial-journey";
 import {
@@ -70,7 +70,7 @@ function AccountOnboarding({ userId }: { userId: string }) {
   const showOnRoute = Boolean(pathname && !SKIP_OFFER_ROUTE.test(pathname));
   const inChat = Boolean(pathname && (pathname === "/chat" || pathname.startsWith("/chat/"))) || chatOpen;
   const shouldCheck = (showOnRoute && (!dismissed || inChat)) || mode !== null;
-  const placement = mode === "trial" ? "dialog" : inChat ? "chat" : "page";
+  const placement = mode === "trial" ? "dialog" : inChat && chatSlot ? "chat" : "page";
 
   const dismissOffer = () => {
     setDismissed(true);
@@ -126,9 +126,11 @@ function AccountOnboarding({ userId }: { userId: string }) {
     const force = retry !== lastCheckedRetry.current;
     lastCheckedRetry.current = retry;
     const quotaRequest = force ? fetchUserQuotaCached(userId, { force: true }) : fetchUserQuotaCached(userId);
-    void quotaRequest.then((quota) => {
+    void quotaRequest.then(async (initial) => {
       if (!current) return;
-      if (!quota?.ok || !quota.plan) {
+      const quota = initial ?? await replacementUserQuota(userId);
+      if (!current) return;
+      if (quota?.ok === false || !quota?.plan) {
         setAvailability("error");
         return;
       }
@@ -158,7 +160,17 @@ function AccountOnboarding({ userId }: { userId: string }) {
       if (quota?.ok && quota.plan?.telegram_linked === true) {
         setTelegramLinked(true);
         setTelegramWaiting(false);
-        setTelegramMessage(isAr ? "تم ربط تليجرام." : "Telegram is linked.");
+        const active = activeTrialExpiry(quota.plan, Date.now()) !== null;
+        if (active || quota.plan.is_pro === true || quota.plan.trial_eligible === false) {
+          setAvailability("unavailable");
+          setMessage(null);
+        }
+        if (active && availability === "eligible") {
+          broadcastEntitlements(true, quota.plan.has_chat_pro ?? true);
+        }
+        setTelegramMessage(active
+          ? isAr ? "تم ربط تليجرام وتجربة Pro نشطة." : "Telegram is linked and your Pro trial is active."
+          : isAr ? "تم ربط تليجرام." : "Telegram is linked.");
       } else if (!silent) {
         setTelegramMessage(quota?.ok
           ? isAr ? "اضغط Start في البوت ثم تحقق مرة أخرى." : "Tap Start in the bot, then check again."
@@ -172,7 +184,7 @@ function AccountOnboarding({ userId }: { userId: string }) {
       telegramCheckPending.current = false;
       if (currentAccount.current) setTelegramChecking(false);
     }
-  }, [isAr, userId]);
+  }, [availability, isAr, userId]);
 
   useEffect(() => {
     if (mode !== "telegram") return;
@@ -220,7 +232,7 @@ function AccountOnboarding({ userId }: { userId: string }) {
         });
         return;
       }
-      if (data?.error === "ALREADY_PRO" || data?.error === "TRIAL_ALREADY_USED" || data?.error === "RPC_UNAVAILABLE") {
+      if (response.status === 503 || data?.error === "ALREADY_PRO" || data?.error === "TRIAL_ALREADY_USED" || data?.error === "RPC_UNAVAILABLE") {
         const quota = await fetchUserQuotaCached(userId, { force: true });
         if (controller.signal.aborted) return;
         const expiry = quota?.ok ? activeTrialExpiry(quota.plan, Date.now()) : null;
@@ -237,13 +249,13 @@ function AccountOnboarding({ userId }: { userId: string }) {
         }
       }
       if (["ALREADY_PRO", "TRIAL_ALREADY_USED", "PREVIOUS_SUBSCRIBER", "TRIAL_ABUSE_IP"].includes(data?.error)) {
-        trackTrialOffer(userId, "offer_error", placement);
+        trackTrialOffer(userId, "offer_error", placement, "activation_rejected");
         setMessage(isAr
           ? "التجربة غير متاحة لهذا الحساب. تقدر تكمّل مجانًا."
           : "The trial is unavailable for this account. You can continue for free.");
         setAvailability("unavailable");
       } else {
-        trackTrialOffer(userId, "offer_error", placement);
+        trackTrialOffer(userId, "offer_error", placement, "activation_unavailable");
         setMessage(isAr
           ? "تعذر تفعيل التجربة. حاول مرة أخرى أو كمّل مجانًا."
           : "We couldn't activate the trial. Try again or continue for free.");
@@ -255,7 +267,7 @@ function AccountOnboarding({ userId }: { userId: string }) {
         if (controller.signal.aborted) return;
         const expiry = quota?.ok ? activeTrialExpiry(quota.plan, Date.now()) : null;
         if (expiry !== null) { openSuccess({ expires_at: new Date(expiry).toISOString() }); return; }
-        trackTrialOffer(userId, "offer_error", placement);
+        trackTrialOffer(userId, "offer_error", placement, "network");
         setMessage(isAr
         ? "تعذر الاتصال. حاول مرة أخرى أو كمّل مجانًا."
         : "We couldn't connect. Try again or continue for free.");
@@ -284,7 +296,7 @@ function AccountOnboarding({ userId }: { userId: string }) {
       trackTrialOffer(userId, "offer_rendered", mode === "trial" ? "dialog" : renderPlacement);
     }
     if ((showOffer || mode === "trial") && availability === "error") {
-      trackTrialOffer(userId, "offer_error", mode === "trial" ? "dialog" : renderPlacement);
+      trackTrialOffer(userId, "offer_error", mode === "trial" ? "dialog" : renderPlacement, "quota_unavailable");
     }
   }, [userId, showOffer, mode, availability, renderPlacement]);
   const inlineOffer = showOffer && (availability === "error" ? (

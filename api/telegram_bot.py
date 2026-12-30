@@ -5,7 +5,7 @@ import os
 import threading
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 import requests
@@ -25,6 +25,67 @@ logger = logging.getLogger(__name__)
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("telegram").setLevel(logging.WARNING)
+
+
+def _telegram_trial_expiry(db, uid, chat_id):
+    """One activation attempt. A wrapped/lost RPC result must not trigger another write."""
+    import ast
+
+    def timestamp(value):
+        if not isinstance(value, str):
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else None
+        except ValueError:
+            return None
+
+    attempted = datetime.now(timezone.utc)
+    try:
+        result = db.rpc("start_pro_trial", {
+            "p_user_id": uid, "p_canonical_email": None, "p_ip_hash": None,
+            "p_device_hash": None, "p_telegram_chat_id": str(chat_id),
+        }).execute().data
+    except Exception as exc:
+        result = exc.args[0] if exc.args else None
+        logger.warning("Telegram trial RPC response interrupted (%s)", type(exc).__name__)
+    if isinstance(result, str) and len(result) <= 4096:
+        try:
+            result = json.loads(result)
+        except ValueError:
+            try:
+                result = ast.literal_eval(result)
+            except (SyntaxError, ValueError, RecursionError):
+                result = None
+    if isinstance(result, dict) and result.get("success") is False:
+        return None
+    expiry = timestamp(result.get("expires_at")) if isinstance(result, dict) and result.get("success") is True else None
+    source = "telegram_auto_trial"
+    if not expiry or expiry <= datetime.now(timezone.utc):
+        # Require a new, active trial for this owner. Do not attribute a concurrent
+        # web activation to a Telegram click when the response was ambiguous.
+        rows = (db.table("subscription_trials").select("started_at,expires_at")
+                .eq("user_id", uid).gte("started_at", attempted.isoformat()).limit(1).execute().data or [])
+        started = timestamp(rows[0].get("started_at")) if rows else None
+        expiry = timestamp(rows[0].get("expires_at")) if rows else None
+        now = datetime.now(timezone.utc)
+        if not started or not expiry or not attempted <= started <= now < expiry:
+            logger.warning("Telegram trial activation could not be confirmed")
+            return None
+        source = "telegram_trial_reconciled"
+    try:
+        from api.routers.offload_user import invalidate_trial_entitlements
+        invalidate_trial_entitlements(uid)
+    except Exception as exc:
+        logger.warning("Telegram trial cache refresh failed (%s)", type(exc).__name__)
+    try:
+        db.table("user_activity_events").insert({
+            "user_id": uid, "event_name": "trial_started", "path": "/telegram-bot",
+            "metadata": {"source": source},
+        }).execute()
+    except Exception as exc:
+        logger.warning("Telegram trial event unavailable (%s)", type(exc).__name__)
+    return expiry.isoformat()
 
 
 class TelegramBot:
@@ -995,45 +1056,15 @@ class TelegramBot:
                             prev_ord = supabase.table("local_payment_orders").select("id").eq("user_id", uid).eq("status", "approved").limit(1).execute()
                             prev_fnd = supabase.table("founders_offer_members").select("user_id").eq("user_id", uid).limit(1).execute()
                             if not (prev_trial and prev_trial.data) and not (prev_ord and prev_ord.data) and not (prev_fnd and prev_fnd.data):
-                                rpc_data = None
-                                try:
-                                    rpc_res = supabase.rpc("start_pro_trial", {
-                                        "p_user_id": uid,
-                                        "p_canonical_email": None,
-                                        "p_ip_hash": None,
-                                        "p_device_hash": None,
-                                        "p_telegram_chat_id": str(chat_id),
-                                    }).execute()
-                                    rpc_data = getattr(rpc_res, "data", None)
-                                except Exception as rpc_exc:
-                                    arg0 = rpc_exc.args[0] if getattr(rpc_exc, "args", None) else None
-                                    if isinstance(arg0, dict) and "success" in arg0:
-                                        rpc_data = arg0
-                                    else:
-                                        try:
-                                            rpc_res2 = supabase.rpc("start_pro_trial", {"p_user_id": uid}).execute()
-                                            rpc_data = getattr(rpc_res2, "data", None)
-                                        except Exception as rpc_exc2:
-                                            arg1 = rpc_exc2.args[0] if getattr(rpc_exc2, "args", None) else None
-                                            if isinstance(arg1, dict) and "success" in arg1:
-                                                rpc_data = arg1
-                                if isinstance(rpc_data, dict) and rpc_data.get("success"):
+                                trial_end = _telegram_trial_expiry(supabase, uid, chat_id)
+                                if trial_end:
                                     is_pro = True
                                     has_vip = True
                                     has_chat = True
-                                    sub_end = rpc_data.get("expires_at")
+                                    sub_end = trial_end
                                     plan_label = "تجربة Pro المجانية (3 أيام)"
-                                    try:
-                                        supabase.table("user_activity_events").insert({
-                                            "user_id": uid,
-                                            "event_name": "trial_started",
-                                            "path": "/telegram-bot",
-                                            "metadata": {"source": "telegram_auto_trial", "telegram_chat_id": str(chat_id)},
-                                        }).execute()
-                                    except Exception:
-                                        pass
                         except Exception as auto_trial_err:
-                            self._log(f"Auto trial activation on Telegram link skipped: {auto_trial_err}")
+                            self._log(f"Auto trial activation on Telegram link skipped: {type(auto_trial_err).__name__}")
 
                     if is_pro:
                         try:

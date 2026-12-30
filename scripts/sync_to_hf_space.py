@@ -33,6 +33,7 @@ FILES_TO_SYNC = [
     "api/agentic_chat/intraday_volume.py",
     "api/agentic_chat/market_events.py",
     "api/agentic_chat/level_evidence.py",
+    "api/agentic_chat/rights_issue_evidence.py",
     "api/agentic_chat/session_memory.py",
     "api/agentic_chat/task_planning.py",
     "api/agentic_chat/tool_evidence.py",

@@ -227,7 +227,7 @@ describe("pricing entitlement refresh", () => {
       if (url === "/api/subscription/trial") {
         const expiresAt = new Date(Date.now() + 3 * 86_400_000).toISOString();
         quotaData = { plan: { is_trial: true, is_pro: true, trial_expires_at: expiresAt } };
-        if (rpcUnavailable) return { ok: false, json: async () => ({ error: "RPC_UNAVAILABLE" }) } as Response;
+        if (rpcUnavailable) return { ok: false, status: 503, json: async () => ({ error: "Trial activation temporarily unavailable" }) } as Response;
         return { ok: true, json: async () => ({ success: true, expires_at: expiresAt }) } as Response;
       }
       throw new Error(`Unexpected request: ${url}`);
@@ -302,11 +302,14 @@ describe("pricing entitlement refresh", () => {
   });
 
   it("recovers activation from verified quota even when the trial RPC returned an error", async () => {
+    sessionStorage.clear();
     window.history.replaceState(null, "", "/pricing?from=trial_offer");
     const request = mockTrialPricing({}, { plan: { trial_eligible: true, is_pro: false } }, true);
     render(<PricingClient />);
     fireEvent.click(await screen.findByRole("button", { name: "Start 3-Day Free Trial" }));
     await screen.findByText("Your Pro trial is active");
+    expect(request.mock.calls.some(([url, init]) => url === "/api/analytics/events" &&
+      JSON.parse(init.body).metadata.action === "offer_activate" && JSON.parse(init.body).path === "/pricing")).toBe(true);
     expect(request.mock.calls.filter(([url]) => url === "/api/subscription/trial")).toHaveLength(1);
     expect(request.mock.calls.some(([url]) => url === "/api/payment/easykash/create")).toBe(false);
   });
