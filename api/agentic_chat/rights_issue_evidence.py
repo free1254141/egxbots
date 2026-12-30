@@ -16,8 +16,6 @@ import threading
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from zoneinfo import ZoneInfo
 
-from api.perf_utils import SingleFlight
-
 _URL = "https://beta.egx.com.eg/api/bff/egx/news-search"
 _CAIRO = ZoneInfo("Africa/Cairo")
 _MAX_BYTES = 1_500_000
@@ -258,7 +256,20 @@ def calculate_verified_rights(terms, shares, avg_buy_price, *, pre_ex_price=None
 # that a corporate action exists. The official dated filing must confirm it.
 _LARGE_RAW_DECLINE = Decimal("-20")
 _MAX_PRICE_CONTEXT_LOOKUPS = 2
-_RIGHTS_PRICE_SINGLE_FLIGHT = SingleFlight()
+_RIGHTS_PRICE_SINGLE_FLIGHT = None
+_RIGHTS_PRICE_FLIGHT_LOCK = threading.Lock()
+
+
+def _rights_price_single_flight():
+    # perf_utils imports agentic_chat.auth_guard during application bootstrap.
+    # Importing its class here at module load would re-enter perf_utils before
+    # SingleFlight is defined. Construct once on the first actual price lookup.
+    global _RIGHTS_PRICE_SINGLE_FLIGHT
+    with _RIGHTS_PRICE_FLIGHT_LOCK:
+        if _RIGHTS_PRICE_SINGLE_FLIGHT is None:
+            from api.perf_utils import SingleFlight
+            _RIGHTS_PRICE_SINGLE_FLIGHT = SingleFlight()
+        return _RIGHTS_PRICE_SINGLE_FLIGHT
 _RIGHTS_PRICE_LOOKBACK_DAYS = 30
 
 
@@ -356,7 +367,7 @@ def rights_price_contexts(rows, *, market="EGX", bars_by_symbol=None, today=None
         checked.add(symbol)
         same_session = quote_day == event_day
         terms = (
-            _RIGHTS_PRICE_SINGLE_FLIGHT.do(
+            _rights_price_single_flight().do(
                 f"{symbol}:{event_day}", lambda: resolve_egx_rights_terms(symbol, today=event_day)
             )
             if len(checked) <= _MAX_PRICE_CONTEXT_LOOKUPS else {}

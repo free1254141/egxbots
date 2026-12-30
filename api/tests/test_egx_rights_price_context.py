@@ -191,3 +191,35 @@ def test_stock_tool_neither_relabels_nor_quantifies_the_raw_break_as_return(sour
     assert rows["ELEC"]["indicator_price_basis_verified"] is False
     assert "quant_intelligence" not in rows["ELEC"]
     assert rows["FWRY"]["change_pct"] == -.39
+
+
+def test_cold_perf_utils_import_does_not_cycle_into_rights_context():
+    """Production imports perf_utils before agentic_chat's router; test fresh interpreter."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    dummy = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiJ9.dW51c2Vk"
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONPATH": str(root),
+        "SUPABASE_URL": "https://qa.invalid",
+        "SUPABASE_KEY": dummy,
+        "SUPABASE_SERVICE_ROLE_KEY": dummy,
+        "DEEPSEEK_API_KEY": "qa-only",
+    }
+    script = """
+import socket
+def deny(*args, **kwargs):
+    raise RuntimeError('external network blocked')
+socket.socket.connect = socket.socket.connect_ex = socket.socket.sendto = deny
+from api.perf_utils import SingleFlight
+from api.agentic_chat import rights_issue_evidence
+first = rights_issue_evidence._rights_price_single_flight()
+assert isinstance(first, SingleFlight)
+assert first is rights_issue_evidence._rights_price_single_flight()
+"""
+    proc = subprocess.run([sys.executable, "-c", script], cwd=root, env=env, capture_output=True, text=True, timeout=25)
+    assert proc.returncode == 0, proc.stderr
