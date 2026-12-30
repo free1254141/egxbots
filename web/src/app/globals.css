@@ -1390,6 +1390,12 @@ html.dark .landing-trust-chip {
   }
 }
 
+/* Only the open automation editor needs exclusive access to its actions.
+   This works for its inline desktop layout and its portaled phone layout. */
+body.app-shell:has([data-scheduled-automation-editor]) :is(.mobile-nav-chat-launcher, .mobile-nav-support-launcher) {
+  display: none;
+}
+
 /* Auth/onboarding reuse the landing page's neo-brutalist palette and geometry. */
 .auth-screen, .neobrutal-layout { --onboarding-accent: #fde047; }
 html.dark .auth-screen, html.dark .neobrutal-layout { --onboarding-accent: #ca8a04; }

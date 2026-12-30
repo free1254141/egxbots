@@ -8,13 +8,12 @@ Strict Rule:
 import os
 import sys
 from pathlib import Path
-from dotenv import load_dotenv
-from huggingface_hub import HfApi, CommitOperationAdd
-
-load_dotenv(".env")
+# Deployment-only dependencies are imported in main(), so offline manifest checks stay read-only.
 
 FILES_TO_SYNC = [
     "api/agentic_chat/session_screen.py",
+    "api/agentic_chat/automation_screen.py",
+    "api/agentic_chat/rights_issue_evidence.py",
     "api/agentic_chat/index_constituents.py",
     "api/_vendor/tradingview_screener/__init__.py",
     "api/_vendor/tradingview_screener/_license.py",
@@ -33,7 +32,6 @@ FILES_TO_SYNC = [
     "api/agentic_chat/intraday_volume.py",
     "api/agentic_chat/market_events.py",
     "api/agentic_chat/level_evidence.py",
-    "api/agentic_chat/rights_issue_evidence.py",
     "api/agentic_chat/session_memory.py",
     "api/agentic_chat/task_planning.py",
     "api/agentic_chat/tool_evidence.py",
@@ -238,6 +236,10 @@ FILES_TO_SYNC = [
 
 
 def main():
+    from dotenv import load_dotenv
+    from huggingface_hub import HfApi, CommitOperationAdd
+
+    load_dotenv(".env")
     token = os.getenv("HF_TOKEN")
     if not token:
         print("[ERROR] HF_TOKEN not found in environment or .env", file=sys.stderr)

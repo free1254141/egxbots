@@ -609,7 +609,7 @@ def test_chat_review_optimizations_standalone_telegram_and_automation_metrics():
         async def _fake_post(self, url, *args, **kwargs):
             nonlocal call_num
             call_num += 1
-            payload = kwargs.get("json", {})
+            payload = (kwargs["json"] if "json" in kwargs else _json.loads(kwargs["content"]))
             if call_num == 1:
                 return httpx.Response(
                     200,

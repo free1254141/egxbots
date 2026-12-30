@@ -240,6 +240,7 @@ class TestScheduledAutomationNamesCapPivotAndHHMM:
         try:
             with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "test-key"}), \
                  patch.object(worker.dt, "datetime", wraps=dt.datetime) as mock_dt, \
+                 patch.object(worker, "_choose_scheduled_report_route", return_value=("narrative", None)), \
                  patch.object(worker, "_fetch_market_indicators_brief", return_value="• #FWRY (فوري): آخر سعر مسجل 18.05 ج.م"), \
                  patch.object(worker, "_guard_automation_reply", side_effect=lambda txt, **_kw: txt), \
                  patch.object(worker.requests, "post", side_effect=_fake_post):

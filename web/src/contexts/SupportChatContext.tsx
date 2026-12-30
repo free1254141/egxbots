@@ -216,8 +216,9 @@ export function SupportChatProvider({ children }: { children: React.ReactNode })
         };
         document.addEventListener("visibilitychange", onVisibilityChange);
 
-        // Periodic safety-net: 120s (was 30s) — Realtime handles the real-time part
-        const interval = setInterval(syncMessages, 120000);
+        // Periodic safety-net: 300s — Realtime handles the real-time part; the
+        // shorter interval only burned Vercel Function invocations.
+        const interval = setInterval(syncMessages, 300000);
 
         return () => {
             clearInterval(interval);

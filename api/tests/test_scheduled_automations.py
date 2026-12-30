@@ -217,6 +217,7 @@ class TestScheduledAutomationsWorker(unittest.TestCase):
         ]
         with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "test-key"}), \
              patch.object(worker, "_detect_automation_market", return_value="EGX"), \
+             patch.object(worker, "_choose_scheduled_report_route", return_value=("narrative", None)), \
              patch("api.agentic_chat.market_events.build_market_events_context", return_value=""), \
              patch.object(worker, "_guard_automation_reply", side_effect=lambda text, **_: text), \
              patch.object(worker, "_is_test_runtime", return_value=True), \

@@ -174,9 +174,9 @@ async def _review_tool_free_draft(client: httpx.AsyncClient, headers: Dict[str, 
         "أعد JSON فقط: {\"requires_tools\": boolean, \"requires_rephrase\": boolean, \"tool_names\": [أسماء الأدوات المناسبة], "
         "\"alternative_allowed\": boolean, \"reason\": سبب في ١٢ كلمة كحد أقصى}. لا تطلب أداة للأسئلة العامة أو سؤال توضيحي لازم فعلاً.\n"
         f"الأدوات المتاحة: {', '.join(tool_names)}\n"
-        f"سياق المتابعة: {json.dumps([m for m in (recent_messages or []) if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)][ -8:], ensure_ascii=False)[-3500:]}\n"
-        f"الدليل الذي جُلب: {evidence_summary[:6500]}\n"
-        f"طلب المستخدم: {user_message[:1500]}\nالمسودة: {draft[:6500]}"
+        f"سياق المتابعة: {json.dumps([m for m in (recent_messages or []) if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)][ -8:], ensure_ascii=False)[-1500:]}\n"
+        f"الدليل الذي جُلب: {evidence_summary[:4000]}\n"
+        f"طلب المستخدم: {user_message[:1500]}\nالمسودة: {draft[:4000]}"
     )
     try:
         response = await client.post(
@@ -994,13 +994,13 @@ def _compact_history_content(
     if is_latest_turn:
         max_len = 4600
     elif is_recent:
-        max_len = 2200
+        max_len = 1600
     else:
-        max_len = 550
+        max_len = 400
     if len(text) <= max_len:
         return text
     if is_latest_turn:
-        head_len, tail_len = 2600, 1800
+        head_len, tail_len = 1800, 1200
         seen_syms: List[str] = []
         for tok in re.findall(r"\b[A-Z]{3,6}\b", text):
             if tok not in _HISTORY_INDICATOR_STOPWORDS and tok not in seen_syms:
@@ -1010,11 +1010,13 @@ def _compact_history_content(
         syms_note = f"؛ الرموز المذكورة: {', '.join(seen_syms)}" if seen_syms else ""
         sep = f"\n[ملخص سياق داخلي — الرد الأصلي وصل للمستخدم كاملاً دون بتر{syms_note}]\n"
     elif is_recent:
-        head_len, tail_len = 1200, 950
+        head_len, tail_len = 900, 600
         sep = "\n[ملخص سياق داخلي — الرد الأصلي وصل للمستخدم كاملاً]\n"
     else:
-        head_len, tail_len = 300, 180
         sep = "\n[ملخص سياق سابق مكتمل]\n"
+        keep = max_len - len(sep)
+        head_len = keep * 5 // 8
+        tail_len = keep - head_len
     return f"{text[:head_len].rstrip()}{sep}{text[-tail_len:].lstrip()}"
 
 
@@ -3737,7 +3739,12 @@ async def _run_agentic_chat_stream_impl(
                         or ("manage_portfolio" in used and used <= {"manage_portfolio", "get_stock_levels", "get_stock", "get_technical_scan", "get_accumulation_stocks", "search_stocks"}
                             and any(p.get("operation") == "view" for p in turn_tool_payloads))
                     ))
-                    if (tools_executed_count == 0 or partial_reads) and not completion_retry_used and active_tools_schema:
+                    _simple_tool_free = (
+                        tools_executed_count == 0 and not partial_reads and answer_completed
+                        and len(message or "") <= 120 and len(content or "") <= 600
+                        and not _claims_completed_portfolio_write(content)
+                    )
+                    if (tools_executed_count == 0 or partial_reads) and not _simple_tool_free and not completion_retry_used and active_tools_schema:
                         available_names = [t["function"]["name"] for t in active_tools_schema]
                         evidence_summary = ", ".join(sorted(used))
                         if partial_reads:

@@ -243,3 +243,55 @@ def test_dsml_evidence_retry_uses_newly_executed_result(monkeypatch):
     assert "FRESH" in extra["content"]
     done = next(e for e in events if e.get("type") == "done")
     assert done["usage"]["context_budget_v1"]["attempts"][-1]["phase"] == "synthesis_evidence_retry"
+
+
+
+def test_utf8_transport_preserves_the_actual_prompt_headers_and_binary_free_evidence():
+    payload = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "system", "content": "دليل مؤرخ 📈، السعر ١٧٫٨"},
+            {"role": "user", "content": "حلل محفظتي \"بالتفصيل\"\nوقارن الأسعار"},
+            {"role": "assistant", "content": None, "tool_calls": [_tool_call("x1", "get_stock", {"symbols": ["FWRY"]})]},
+            {"role": "tool", "content": '{"date":"2026-12-29","price":17.8,"source":"البورصة"}', "tool_call_id": "x1"},
+        ],
+        "tool_choice": "auto", "max_tokens": 4096, "temperature": 0.2,
+    }
+    original = deepcopy(payload)
+    raw = []
+
+    def record(request):
+        raw.append(request)
+        return httpx.Response(200, json={"usage": {"prompt_tokens": 161}})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(record)) as client:
+            meter = PromptRequestMetrics()
+            headers = {"Authorization": "Bearer fixture", "Accept": "application/json"}
+            await client.post("https://fixture.invalid", headers=headers, json=payload)
+            await meter.client(client, "plan_primary").post("https://fixture.invalid", headers=headers, json=payload)
+            return meter
+
+    meter = asyncio.run(run())
+    assert json.loads(raw[0].content) == json.loads(raw[1].content) == payload == original
+    assert raw[1].headers["authorization"] == raw[0].headers["authorization"] == "Bearer fixture"
+    assert raw[1].headers["content-type"] == raw[0].headers["content-type"] == "application/json"
+    assert raw[1].headers["accept"] == raw[0].headers["accept"] == "application/json"
+    assert len(raw[1].content) <= len(raw[0].content)  # newer HTTPX already uses this encoding
+    assert "دليل مؤرخ 📈".encode() in raw[1].content
+    assert meter.attempts[0]["wire_bytes"] == len(raw[1].content)
+    assert meter.attempts[0]["prompt_tokens"] == 161
+
+
+def test_history_keeps_latest_followup_and_bounds_real_omissions():
+    end = "المطلوب التالي: متوسط 25 جلسة بعد تصحيح الرمز"
+    near_cap = "تفاصيل المحفظة: " + ("ص" * 3900) + end
+    assert pipeline._compact_history_content(near_cap, is_recent=True, is_latest_turn=True) == near_cap
+    too_long = "FWRY: أصل التقرير\n" + ("ص" * 20000) + end
+    compact = pipeline._compact_history_content(too_long, is_recent=True, is_latest_turn=True)
+    assert compact.startswith("FWRY:") and compact.endswith(end)
+    assert len(compact) < 4600
+    assert "ملخص سياق داخلي" in compact
+    older = pipeline._compact_history_content(too_long, is_recent=False)
+    assert older.startswith("FWRY:") and older.endswith(end)
+    assert len(older) <= 400

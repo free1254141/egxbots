@@ -631,27 +631,32 @@ def _iter_candidate_batches(db: Any, audience: str, user_id: Optional[str], owne
         yield batch
 
 
-def _scanner_alert_copy(message: str) -> Tuple[str, str]:
-    """Title/body naming the symbol and event from our own Telegram alert text.
+# Only the producer knows the lifecycle event. A planned stop or target in
+# an entry message is NOT evidence that the stop or target was reached.
+_SCANNER_EVENT_COPY = {
+    "scanner_alert": ("فتح صفقة لحظية جديدة", "active"),
+    "scanner_alert_entry": ("فتح صفقة لحظية جديدة", "active"),
+    "scanner_alert_cancelled": ("إلغاء أهلية الدخول", "closed"),
+    "scanner_alert_protection_exit": ("إغلاق وقائي", "closed"),
+    "scanner_alert_target_exit": ("إغلاق إشارة لحظية", "closed"),
+    "scanner_alert_target_promotion": ("تحقيق هدف فني", "closed"),
+    "scanner_alert_stop_exit": ("تفعيل وقف الخسارة", "closed"),
+    "scanner_alert_exit": ("إغلاق إشارة لحظية", "closed"),
+}
 
-    Symbols are emitted as ``#SYMBOL`` by scanner_alerts_engine. Falls back to
-    the generic copy when no symbol is present.
-    """
-    text = re.sub(r"<[^>]+>", " ", message or "")
-    match = re.search(r"#([A-Z][A-Z0-9]{1,9})\b", text)
-    if not match:
-        return ("تنبيه سكانر", "فيه تنبيه جديد من السكانر — افتح ARTORO للمتابعة.")
-    symbol = match.group(1)
-    if "وقف الخسارة" in text or "تفعيل وقف" in text:
-        event = "تفعيل وقف الخسارة"
-    elif "خروج آمن" in text or "وقف التعادل" in text or "تأمين الأرباح" in text:
-        event = "خروج آمن وتأمين الأرباح"
-    elif "حقق" in text or "تحقيق" in text or "المستهدف" in text or "الهدف الأول بنجاح" in text:
-        event = "تحقيق الهدف"
+
+def _scanner_alert_copy(message: str, service: str) -> Tuple[str, str, str]:
+    """Use typed lifecycle events, never infer outcomes from alert prose."""
+    event, view = _SCANNER_EVENT_COPY.get(service, ("تحديث الرصد اللحظي", "all"))
+    symbols = _symbols_from(message)
+    joined = "، ".join(symbols)
+    title = f"{joined} — {event}" if joined else event
+    if service in {"scanner_alert", "scanner_alert_entry"}:
+        body = "تم فتح إشارة لحظية جديدة" + (f" ({joined})" if joined else "")
+        body += " — راجع سعر الرصد والهدف والوقف في الفرص. الإشارة ليست تنفيذًا فعليًا."
     else:
-        event = "إشارة لحظية جديدة"
-    return (f"{symbol} — {event}",
-            f"{event} على سهم {symbol} من السكانر اللحظي — افتح الفرص لمتابعة التفاصيل.")
+        body = event + (f" ({joined})" if joined else "") + " — افتح الفرص لمتابعة التفاصيل."
+    return title, body, view
 
 
 def _symbols_from(message: str) -> List[str]:
@@ -876,11 +881,9 @@ def notify_from_telegram_delivery(db: Any, message: str, service_type: str,
             view = "closed" if service.endswith("_exit") else "all" if service.endswith("_update") else "active"
             href = f"/scanner/backtests?tab=short_swings&view={view}&market=egx"
         elif subkind == "scanner_alert":
-            view = "closed" if service == "scanner_alert_exit" else "active"
+            title, body, view = _scanner_alert_copy(message, service)
             href = f"/scanner/backtests?tab=fast_scanner&view={view}&market=egx"
-        if subkind == "scanner_alert":
-            title, body = _scanner_alert_copy(message)
-        elif not (subkind in {"recommendation_exit", "recommendation_update"} and audience == "free"):
+        if subkind != "scanner_alert" and not (subkind in {"recommendation_exit", "recommendation_update"} and audience == "free"):
             title, body = _signal_copy(subkind, title, body, message)
         report_kind = {"market_outlook": "outlook", "daily_report": "market",
                        "no_buy": "no_buy", "weekly_report": "weekly"}.get(subkind)
@@ -906,7 +909,14 @@ def notify_from_telegram_delivery(db: Any, message: str, service_type: str,
         # Distinguish exact close records without exposing their ids in the event key.
         digest_input = (message or "") + (f"\n{href}" if subkind in {"recommendation_exit", "recommendation_update"} and ("&closed_id=" in href or "&recommendation_id=" in href) else "")
         digest = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()[:16]
-        event_key = f"tg:{service}:{_cairo_date()}:{digest}"[:160]
+        key_service = service
+        # Keep reservation keys stable when the producer adds precise event types.
+        if service in {"scanner_alert_entry", "scanner_alert_cancelled"}:
+            key_service = "scanner_alert"
+        elif service in {"scanner_alert_protection_exit", "scanner_alert_target_exit",
+                         "scanner_alert_target_promotion", "scanner_alert_stop_exit"}:
+            key_service = "scanner_alert_exit"
+        event_key = f"tg:{key_service}:{_cairo_date()}:{digest}"[:160]
         return dispatch_event(db, kind, event_key, audience=audience, subkind=subkind,
                               title=title, body=body, href=href, source="telegram")
     except Exception as exc:

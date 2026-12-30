@@ -251,3 +251,175 @@ def calculate_verified_rights(terms, shares, avg_buy_price, *, pre_ex_price=None
             "new_avg_cost_before_fees_floor_example":float(((old_cost+cash)/(qty+whole)).quantize(Decimal(".0001"))) if old_cost is not None else None,
             "fee_status":terms["fee_status"],
             "message":"الأرقام مشروطة بملكية الأسهم المستحقة بنهاية جلسة تاريخ الحق. العدد النظري قد يتضمن كسر سهم؛ العدد الصحيح لأسفل مثال حسابي وليس قاعدة تخصيص مؤكدة. المبلغ قبل أي مصاريف غير مذكورة في هذا الإعلان. لا يثبت امتلاك الأسهم اليوم الاستحقاق، ولا تختلط تكلفة تداول الحق بسعر الاكتتاب."}
+
+# Raw moves beyond this level are candidates for a basis check, not evidence
+# that a corporate action exists. The official dated filing must confirm it.
+_LARGE_RAW_DECLINE = Decimal("-20")
+_MAX_PRICE_CONTEXT_LOOKUPS = 2
+_RIGHTS_PRICE_SINGLE_FLIGHT = None
+_RIGHTS_PRICE_FLIGHT_LOCK = threading.Lock()
+
+
+def _rights_price_single_flight():
+    # perf_utils imports agentic_chat.auth_guard during application bootstrap.
+    # Importing its class here at module load would re-enter perf_utils before
+    # SingleFlight is defined. Construct once on the first actual price lookup.
+    global _RIGHTS_PRICE_SINGLE_FLIGHT
+    with _RIGHTS_PRICE_FLIGHT_LOCK:
+        if _RIGHTS_PRICE_SINGLE_FLIGHT is None:
+            from api.perf_utils import SingleFlight
+            _RIGHTS_PRICE_SINGLE_FLIGHT = SingleFlight()
+        return _RIGHTS_PRICE_SINGLE_FLIGHT
+_RIGHTS_PRICE_LOOKBACK_DAYS = 30
+
+
+def _day(value):
+    try:
+        return date.fromisoformat(str(value))
+    except (ValueError, TypeError):
+        return None
+
+
+def _next_trading_day(day):
+    from api.egx_trading_calendar import is_egx_session
+    if not is_egx_session(day):
+        return None
+    for n in range(1, 15):
+        candidate = day + timedelta(days=n)
+        if is_egx_session(candidate):
+            return candidate
+    return None
+
+
+def _large_raw_decline(value):
+    try:
+        v = Decimal(str(value))
+        return v if v.is_finite() and Decimal("-100") < v <= _LARGE_RAW_DECLINE else None
+    except (ValueError, InvalidOperation, TypeError):
+        return None
+
+
+def rights_price_contexts(rows, *, market="EGX", bars_by_symbol=None, today=None):
+    """Check at most two anomalous symbols against typed official filings.
+
+    The saved percentage and any historical price gap are raw, not total
+    returns. A qualifying event is a suspension of comparisons, never a
+    position adjustment. On later sessions only an evidenced historical gap
+    can suppress position P&L; never infer entitlement from account holdings.
+    """
+    if market != "EGX":
+        return {}
+    today = today or datetime.now(_CAIRO).date()
+    bars_by_symbol = bars_by_symbol or {}
+    candidates = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("exchange", market) != "EGX":
+            continue
+        symbol = str(row.get("symbol") or "").strip().upper()
+        quote_day = _day(row.get("date"))
+        if (not re.fullmatch(r"[A-Z][A-Z0-9]{0,11}", symbol)
+                or not quote_day or not 0 <= (today - quote_day).days <= _RIGHTS_PRICE_LOOKBACK_DAYS):
+            continue
+        try:
+            if not _next_trading_day(quote_day):
+                continue
+        except ValueError:  # invalid local market calendar cannot confirm an event
+            continue
+
+        raw_decline = _large_raw_decline(row.get("change_pct"))
+        if raw_decline is not None:
+            candidates.append((symbol, quote_day, quote_day, raw_decline))
+            continue
+        # Only dated, adjacent sessions; never compare a suspended quotation
+        # with a many-sessions-old baseline as though it were a daily move.
+        bars = {}
+        conflicted = set()
+        for bar in bars_by_symbol.get(symbol, ()):
+            if not isinstance(bar, dict):
+                continue
+            day, close = _day(bar.get("date")), _positive(bar.get("close"))
+            if day and close and 0 <= (quote_day - day).days <= _RIGHTS_PRICE_LOOKBACK_DAYS:
+                if day in bars and bars[day] != close:
+                    conflicted.add(day)
+                bars[day] = close
+        for day in conflicted:
+            bars.pop(day, None)
+        days = sorted(bars, reverse=True)
+        for cur, prev in zip(days, days[1:]):
+            try:
+                consecutive = _next_trading_day(prev) == cur
+            except ValueError:
+                consecutive = False
+            if not consecutive:
+                continue
+            decline = _large_raw_decline((bars[cur] / bars[prev] - 1) * 100)
+            if decline is not None:
+                candidates.append((symbol, quote_day, cur, decline))
+                break
+
+    # Current-session breaks first, then the largest raw gaps. Shop around
+    # neither providers nor alternate endpoints; use the existing short cache.
+    candidates.sort(key=lambda r: (r[1] != r[2], r[3], r[0]))
+    result, checked = {}, set()
+    for symbol, quote_day, event_day, raw_decline in candidates:
+        if symbol in checked:
+            continue
+        checked.add(symbol)
+        same_session = quote_day == event_day
+        terms = (
+            _rights_price_single_flight().do(
+                f"{symbol}:{event_day}", lambda: resolve_egx_rights_terms(symbol, today=event_day)
+            )
+            if len(checked) <= _MAX_PRICE_CONTEXT_LOOKUPS else {}
+        )
+        record = _day(terms.get("record_date"))
+        published = _day(terms.get("published_date"))
+        source = str(terms.get("source_url") or "")
+        try:
+            verified = (
+                terms.get("status") == "verified" and terms.get("symbol") == symbol
+                and published and record and published <= record
+                and _next_trading_day(record) == event_day
+                and re.fullmatch(r"https://beta\.egx\.com\.eg/ar/news/[0-9]{1,10}", source)
+            )
+        except ValueError:
+            verified = False
+        if not verified and not same_session:
+            continue
+        note = (
+            f"انتهى حق الاكتتاب بنهاية جلسة {record} بحسب إعلان البورصة، "
+            f"و{event_day} أول جلسة بعدها حسب التقويم. "
+            "فرق السعر الخام عند الفصل ليس عائداً معدلاً ولا خسارة مؤكدة. "
+            "لا يتوفر سعر مرجعي معدل مؤكد؛ لا تفترض إضافة الحقوق أو استحقاق أي حساب."
+            if verified else
+            "فرق سعري خام كبير يحتاج تحققاً من أساس المقارنة والإفصاحات؛ "
+            "لم يتأكد أثر إجراء رأسمالي أو عائد معدل، فلا تعرضه كخسارة مؤكدة."
+        )
+        result[symbol] = {
+            "symbol": symbol,
+            "exchange": "EGX",
+            "status": "verified_rights_basis_change" if verified else "price_basis_unverified",
+            "snapshot_date": quote_day.isoformat(),
+            "break_session": event_day.isoformat(),
+            "event_session_comparison_withheld": same_session,
+            "raw_change_at_break_pct": float(round(raw_decline, 2)),
+            "adjusted_change_pct": None,
+            "eligibility_verified": False,
+            "position_profit_comparable": False,
+            "record_date": record.isoformat() if verified else None,
+            "source_url": source if verified else None,
+            "note_ar": note,
+        }
+    return result
+
+
+def apply_rights_price_context(row, context):
+    """Protect downstream response builders without discarding the price."""
+    if not context:
+        return row
+    row["corporate_action_price_context"] = context
+    if context["event_session_comparison_withheld"]:
+        row["change_pct"] = None
+        row["change_pct_rankable"] = False
+    return row
+

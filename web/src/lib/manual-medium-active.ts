@@ -1,4 +1,4 @@
-import { cairoFollowupSession, validFollowupId, type MediumFollowup } from "./manual-medium-followup";
+import { cairoFollowupSession, validFollowupId, type MediumFollowup, type ExpiredMediumFollowup } from "./manual-medium-followup";
 
 export const MANUAL_MEDIUM_ATTEMPT_KEY = "manual_medium_intraday_attempt_v1:";
 export const MANUAL_MEDIUM_MODEL = "manual_reviewed";
@@ -189,7 +189,7 @@ export type ActiveMediumFollowup = Pick<MediumFollowup, "id" | "symbol" | "excha
   basis_adjusted: boolean; current_entry_basis: number;
   closure: FollowupClosure | null;
 };
-export type DisplayMediumFollowup = MediumFollowup | ActiveMediumFollowup;
+export type DisplayMediumFollowup = MediumFollowup | ExpiredMediumFollowup | ActiveMediumFollowup;
 
 export { isManualMediumRow } from "./systems-comparison";
 export function watchIdFromActiveRow(v: unknown): string | null {

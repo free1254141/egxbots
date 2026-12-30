@@ -85,7 +85,9 @@ test("private API preserves PRO gate and excludes manual rows before scoring",()
  assert(model.indexOf(".filter((row: any) => !isManualMediumRow(row))")<model.indexOf("const locked ="));
  assert(ui.includes("بيانات متأخرة 15 دقيقة، ليست تنفيذًا فعليًا"));
  assert(ui.includes("plans.find(p => p.id === selectedId)"));
- assert(ui.includes("60_000"));
+ assert(ui.includes("300_000"));
+ assert(!ui.includes("}, 60_000)"));
+ assert(ui.includes('p.status==="confirmed" || (p.status==="pending"'));
 });
 
 test("actual sibling backend staged and published synthetic contract is accepted by the Web projection",()=>{
@@ -219,7 +221,7 @@ test("actual private Next route contract: later closed records capped, exact old
  const routeMocks={
    "next/server":'export class NextRequest{}; export class NextResponse {static json(v,o){return Response.json(v,o)}}',
    "@/lib/supabase/viewer-context":'export async function getViewerContext(req){return {authenticated:true,pro:req.headers.get("x-pro")==="1",userId:"synthetic"}}',
-   "@/lib/supabase/route-data":'export function resolveRequestMarket(){return "egx"};export function getMarketSupabaseServiceClient(){return globalThis.followupHistoryDB}',
+   "@/lib/supabase/route-data":'export function resolveRequestMarket(req){return new URL(req.url).searchParams.get("market")};export function getMarketSupabaseServiceClient(){return globalThis.followupHistoryDB}',
    "@/lib/ai/plan-gate":'export function paymentsEnabled(){return true}',
  };
  const historyHooks=registerHooks({resolve(specifier,context,next){
@@ -246,6 +248,23 @@ test("actual private Next route contract: later closed records capped, exact old
    // never by creation time or entry session.
    const open=fixture();open.row.id=900;open.cp.row_id="900";
    dbRows.push(open.row);checkpoints.push({checkpoint_key:"manual_medium_intraday_attempt_v1:"+plan,payload:open.cp});
+   // Seven previous approved sessions with five plans apiece. Preserve exact IDs
+   // beyond the 30 item display limit, without turning plans into observations.
+   const expiredIds=[];
+   for(let d=0;d<7;d++){
+     const day=new Date(Date.parse("2027-01-02")-d*86400000).toISOString().slice(0,10);
+     const reference=new Date(Date.parse(day)-86400000).toISOString().slice(0,10);
+     const plans=[];
+     for(let i=0;i<5;i++){
+       const eid="33333333-aaaa-4222-8333-"+String(d*5+i).padStart(12,"0");
+       expiredIds.push(eid);
+       plans.push({id:eid,symbol:"QA"+String(i),exchange:"EGX",kind:"manual_conditional_plan",status:"pending",session:day,reference_session:reference,reference_close:100,entry_trigger:101,entry_ceiling:103,target_price:117,stop_loss:96,reason_ar:"متابعة مع سيولة مؤكدة",needs_confirmation:true,source:"manual",expires_at:day+"T20:00:00+02:00",conditions_ar:["تحقق من تحسن السيولة"],resistance_levels:[],potential_pct_at_ceiling:13.5922});
+     }
+     checkpoints.push({checkpoint_key:"manual_medium_plan_day_v1:"+day,payload:{schema_version:"manual_medium_plan_v1",status:"approved_pending",session:day,approval_ref:approval,_version:batch,display_from:day+"T07:00:00+02:00",expires_at:day+"T20:00:00+02:00",plans}});
+   }
+   // A confirmed attempt with unavailable public observation must not show as
+   // an expired no-confirmed-entry card.
+   checkpoints.push({checkpoint_key:"manual_medium_intraday_attempt_v1:"+expiredIds[1],payload:{status:"confirmed",plan_id:expiredIds[1],row_id:"9999"}});
    let readCount=0;
    globalThis.followupHistoryDB={from(table){
      readCount++;
@@ -262,6 +281,18 @@ test("actual private Next route contract: later closed records capped, exact old
    const res=await GET(req(true));assert.equal(res.status,200);
    const body=await res.json();
    assert.equal(body.active.length,1);assert.equal(body.history.length,30);assert.equal(body.history_truncated,true);
+   assert.equal(body.expired.length,30);assert.equal(body.expired_truncated,true);
+   assert.equal(body.plans.length,0);
+   assert(body.expired.every(p=>p.status==="expired"&&!p.needs_confirmation&&p.observed_price===undefined));
+   assert(!body.expired.some(p=>p.id===expiredIds[1]));
+   const oldestExpired=expiredIds.at(-1);
+   const historical=await (await GET(req(true,oldestExpired))).json();
+   assert.equal(historical.expired.length,31);
+   assert.equal(historical.expired.find(p=>p.id===oldestExpired).session,"2026-12-27");
+   const n=readCount;
+   const otherMarket=await GET(new Request("https://fixture.invalid/api/ai_bot/manual-medium-plans?market=tasi",{headers:{"x-pro":"1"}}));
+   assert.equal(readCount,n);assert.deepEqual((await otherMarket.json()).expired,[]);
+
    const oldest=checkpoints[0].payload.plan_id;
    assert(!body.history.some(p=>p.id===oldest));
    const exact=await GET(req(true,oldest));assert.equal(exact.status,200);

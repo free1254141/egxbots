@@ -177,6 +177,11 @@ class ScannerSessionContracts(unittest.TestCase):
                     self.assertEqual(s.closed("UP")["status"],"target_hit")
                     self.assertEqual(s.closed("DOWN")["status"],"stopped_out")
             self.assertEqual(s.count("intraday_scan","delivered"),2)
+            sent_types = [kw.get("push_service_type") for _, _, kw in s.sent]
+            self.assertIn("scanner_alert_entry", sent_types)
+            self.assertIn("scanner_alert_target_exit", sent_types)
+            self.assertIn("scanner_alert_stop_exit", sent_types)
+            self.assertIn("scanner_alert_target_promotion", sent_types)
             self.assertEqual(len(s.state["closed_signals"]),2)
             self.assertEqual(s.state["signals_kpis"]["verified_observed_model_closed"],2)
             self.assertEqual(s.fetches,59)
@@ -227,6 +232,7 @@ class ScannerSessionContracts(unittest.TestCase):
             s.run("13:40",{"GAP":{**VOL,"volume":3000000,"close":10.6,"high":10.8},
                            "LATE":{**VOL,"volume":3000000}})
             self.assertEqual(s.closed("GAP")["status"],"cancelled")
+            self.assertIn("scanner_alert_cancelled", [kw.get("push_service_type") for _, _, kw in s.sent])
             self.assertIsNone(s.closed("GAP")["return_pct"])
             self.assertTrue(s.active("LATE")["is_late_session"])
             s.run("14:15",{"LATE":VOL})

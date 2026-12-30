@@ -2078,7 +2078,7 @@ def _fix_broken_quote_markdown(text: str) -> Tuple[str, bool]:
 # Threshold phrasings ("RSI فوق 70", "RSI>70") are NOT readings and must not be
 # parsed as one — doing so flipped the label on lines whose real value was valid.
 _RSI_VALUE_RE = re.compile(
-    r"RSI\s*(?:\(\s*14\s*\))?\s*(?:عند|عندما|هو|تبلغ|=|:|：)?\s*(\d{1,3}(?:\.\d+)?)"
+    r"RSI\s*(?:\(\s*14\s*\))?\s*(?:عند|عندما|هو|تبلغ|=|:|：)?\s*(\d{1,3}(?:\.\d+)?)", re.I
 )
 # "ليس تشبع بيعي", "دون تشبع شرائي", "لا تشبع بيعي" are already correct statements.
 _RSI_NEGATION_BEFORE_RE = re.compile(r"(?:ليس|ليست|دون|غير|بدون|بلا|لا)\s*$")
@@ -2113,27 +2113,111 @@ def _align_rsi_label(line: str, pattern: str, replacement: str) -> Tuple[str, bo
     return new_line, changed
 
 
-def _fix_explicit_rsi_threshold_claims(text: str) -> Tuple[str, bool]:
-    """Check a literal RSI value and the literal inequality in its adjacent label."""
+_DISPLAY_NUMBER_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫٬", "01234567890123456789.,")
+_RSI_ASSERTION_RE = re.compile(
+    r"(?P<neg>(?:ليس|ليست|لا|مش)\s+)?(?P<rel>أقل\s+من|اقل\s+من|أدنى\s+من|ادنى\s+من"
+    r"|أعلى\s+من|اعلى\s+من|أكثر\s+من|اكثر\s+من|دون|تحت|فوق|<=|>=|[<>≤≥])"
+    r"\s*(?P<bound>30|70)(?!\d|[.,]\d)",
+)
+_RSI_SCOPE_BREAK_RE = re.compile(
+    r"\b(?:إذا|اذا|لو|بشرط|يشترط|شرط|حتى|قبل|بعد|أمس|امس|سابقاً|سابقا|سابق|السابق|كان|"
+    r"عندها|تجاوز|يتجاوز|يهبط|يرتفع|ينخفض|أو)\b"
+)
+_RSI_ADJACENT_LABEL_RE = re.compile(
+    r"[\s()*_:،,–—=\-]*(?:(?:في\s+(?:منطقة|نطاق)|بمنطقة|ضمن|"
+    r"(?:ضعف|قوة)\s+نسبي[ةه]?|تشبع\s+(?:بيعي|شرائي))[\s()*_:،,–—=\-]*)*"
+)
+
+
+def _fix_explicit_rsi_threshold_claims(
+    text: str, tool_payloads: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[str, bool]:
+    """Reconcile literal comparisons against a reading or unambiguous same-stock evidence.
+
+    This is an assertion check, not an intent router. Keep conditional rules
+    and other dates/assets untouched; a naked threshold is not an RSI reading.
+    """
+    observations: Dict[str, Set[float]] = {}
+    for payload in tool_payloads or []:
+        if not isinstance(payload, dict):
+            continue
+        for row in (payload.get("stocks") or []):
+            if not isinstance(row, dict) or not row.get("symbol"):
+                continue
+            sym = str(row["symbol"]).strip().upper()
+            raw = row.get("rsi_14")
+            try:
+                value = float(raw) if not isinstance(raw, bool) else -1
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if 0 <= value <= 100 and re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,15}", sym):
+                observations.setdefault(sym, set()).add(value)
+
+    def symbols_in(line: str) -> Set[str]:
+        return {
+            sym for sym in observations
+            if re.search(rf"(?<![A-Z0-9]){re.escape(sym)}(?![A-Z0-9])", line, re.I)
+        }
+
     changed = False
     lines = []
-    pattern = re.compile(r"(?P<rsi>RSI\s*[:=]?\s*(?P<value>\d+(?:\.\d+)?))(?P<context>\s*\([^()\n]{0,80}?)"
-                         r"(?P<neg>ليس\s+)?(?P<rel>أقل|أعلى)\s+من\s+(?P<bound>30|70)(?=\s*\))", re.I)
     for line in text.splitlines(keepends=True):
-        if len(re.findall(r"\bRSI\b", line, re.I)) != 1:
+        # Keep the normalized view length-aligned so we only replace the claim.
+        view = line.translate(_DISPLAY_NUMBER_TRANS).translate(str.maketrans({"*": " ", "`": " "}))
+        tokens = list(re.finditer(r"(?<![A-Z0-9])RSI(?![A-Z0-9])", view, re.I))
+        if len(tokens) != 1:
             lines.append(line)
             continue
-        def check(m):
-            nonlocal changed
-            value, bound = float(m.group("value")), float(m.group("bound"))
-            if not 0 <= value <= 100 or value == bound:
-                return m.group(0)
-            true_relation = value < bound if m.group("rel") == "أقل" else value > bound
-            if true_relation == (not bool(m.group("neg"))):
-                return m.group(0)
-            changed = True
-            return f"{m.group('rsi')}{m.group('context')}{'أقل' if value < bound else 'أعلى'} من {m.group('bound')}"
-        lines.append(pattern.sub(check, line))
+        rsi = tokens[0]
+        if _RSI_SCOPE_BREAK_RE.search(view[max(0, rsi.start()-80):rsi.start()]):
+            lines.append(line)
+            continue
+        attached = symbols_in(view)
+        if not attached and len(observations) == 1 and not (
+            set(_TICKER_LIKE_RE.findall(view)) - _TECH_ACRONYMS
+        ):
+            attached = set(observations)
+        values = observations.get(next(iter(attached))) if len(attached) == 1 else None
+        source_value = next(iter(values)) if values is not None and len(values) == 1 else None
+        reading = _RSI_VALUE_RE.match(view, rsi.start())
+        if reading:
+            literal = reading.group(1)
+            value = float(literal)
+            places = len(literal.partition(".")[2])
+            if source_value is not None and abs(source_value - value) <= 0.5 * 10 ** -places + 1e-8:
+                value = source_value
+            start = reading.end()
+        elif source_value is not None:
+            value, start = source_value, rsi.end()
+        else:
+            lines.append(line)
+            continue
+        claim = _RSI_ASSERTION_RE.search(view, start, min(len(view), start + 85))
+        # Attach the inequality to RSI only within the same local indicator
+        # phrase, never to a different number elsewhere in the same sentence.
+        if (
+            claim is None or not 0 <= value <= 100 or len(attached) > 1
+            or not _RSI_ADJACENT_LABEL_RE.fullmatch(view[start:claim.start()])
+            or re.match(r"\s*(?:يوم|جلس|%|جنيه|ج\.م|سهم|نقط)", view[claim.end():])
+            or not reading and not re.search(r"ضعف|قوة|تشبع", view[start:claim.start()])
+        ):
+            lines.append(line)
+            continue
+        bound = float(claim.group("bound"))
+        rel = claim.group("rel")
+        below = (
+            rel in ("دون", "تحت", "<", "<=", "≤")
+            or rel.startswith(("أقل", "اقل", "أدنى", "ادنى"))
+        )
+        inclusive = rel in ("<=", "≤", ">=", "≥")
+        true_relation = value < bound if below else value > bound
+        true_relation = true_relation or (inclusive and value == bound)
+        if true_relation == (not bool(claim.group("neg"))):
+            lines.append(line)
+            continue
+        actual = "أقل من" if value < bound else "أعلى من" if value > bound else "عند مستوى"
+        lines.append(line[:claim.start()] + f"{actual} {claim.group('bound')}" + line[claim.end():])
+        changed = True
     return "".join(lines), changed
 
 
@@ -2209,6 +2293,70 @@ def _fix_rsi_extreme_labels(text: str) -> Tuple[str, bool]:
     if not changed:
         return text, False
     return "\n".join(out_lines), True
+
+
+_INDEX_CLOSE_ASSERTION_RE = re.compile(
+    r"(?:[أا]غلق|[أا]قفل)(?:\s+(?:أمس|امس|اليوم))?\s+(?:عند|على)"
+    r"|[إا](?:غلاق|قفال)(?:[ًا]*)\s+(?:نهائي[ًاأ]*|مؤكد[ًاأ]*|رسمي[ًاأ]*|جلسة\s+مكتملة)",
+    re.I,
+)
+_INDEX_ASSERTION_NEGATED_RE = re.compile(
+    r"(?:ليس[ت]?|لا\s+يمثل|لا\s+يُ?عدّ?|غير|لم\s+يتأكد)[ *`_():]*$"
+)
+
+
+def _fix_unverified_index_close_claims(
+    text: str, tool_payloads: List[Dict[str, Any]],
+) -> Tuple[str, bool]:
+    """A sourced index observation may not be called final without exact-row evidence."""
+    observations = []
+    for payload in tool_payloads or []:
+        if not isinstance(payload, dict) or payload.get("index_close_verified") is not False:
+            continue
+        name, day = str(payload.get("index_name") or ""), str(payload.get("date") or "")
+        if not re.fullmatch(r"[A-Z0-9 ]{2,15}", name) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            continue
+        raw = next((payload.get(k) for k in ("index_close", "egx30_close", "tasi_close") if payload.get(k) is not None), None)
+        value = _to_pos_float_guard(raw)
+        if value is not None:
+            observations.append((name, value, day))
+    if not observations:
+        return text, False
+
+    changed = False
+    lines = []
+    for line in text.splitlines(keepends=True):
+        view = line.translate(_DISPLAY_NUMBER_TRANS)
+        dates = set(re.findall(r"\d{4}-\d{2}-\d{2}", view))
+        quoted_numbers = re.findall(rf"(?<![\d.,])({_IDX_MAG_RE})(?!\d|[.,]\d)", view)
+        for name, value, day in observations:
+            parts = re.findall(r"[A-Z]+|[0-9]+", name)
+            name_pattern = rf"(?<![A-Z0-9]){'[ ]*'.join(map(re.escape, parts))}(?![A-Z0-9])"
+            is_named = re.search(name_pattern, view, re.I)
+            if dates - {day} or not (
+                is_named or len(observations) == 1
+                and re.search(r"المؤشر", view) and not re.search(_IDX_NAME_RE, view, re.I)
+            ):
+                continue
+            if not any(
+                abs(float(raw.replace(",", "")) - value) <= 0.5 * 10 ** -len(raw.partition(".")[2]) + 1e-8
+                for raw in quoted_numbers
+            ):
+                continue
+
+            def _replace(m):
+                nonlocal changed
+                if _INDEX_ASSERTION_NEGATED_RE.search(line[max(0, m.start()-35):m.start()]):
+                    return m.group(0)
+                changed = True
+                if m.group(0).startswith(("أغلق", "اغلق", "أقفل", "اقفل")):
+                    return f"سجّل في لقطة {day} غير المؤكدة كإغلاق عند"
+                return "لقطة غير مؤكدة كإغلاق"
+
+            line = _INDEX_CLOSE_ASSERTION_RE.sub(_replace, line)
+            break
+        lines.append(line)
+    return "".join(lines), changed
 
 
 def _has_stale_quote_payload(tool_payloads: List[Dict[str, Any]]) -> bool:
@@ -3441,7 +3589,7 @@ def verify_and_guard_reply(
         block_cache = True
 
     # Check 0c: RSI extreme labels must respect the <30 / >70 thresholds.
-    guarded, rsi_threshold_fixed = _fix_explicit_rsi_threshold_claims(guarded)
+    guarded, rsi_threshold_fixed = _fix_explicit_rsi_threshold_claims(guarded, tool_payloads)
     if rsi_threshold_fixed:
         warnings.append("rsi_threshold_claim_fixed")
         block_cache = True
@@ -3568,6 +3716,11 @@ def verify_and_guard_reply(
         idx_unit_fixed = True
     if idx_unit_fixed:
         warnings.append("index_currency_unit_fixed")
+
+    guarded, index_status_fixed = _fix_unverified_index_close_claims(guarded, tool_payloads)
+    if index_status_fixed:
+        warnings.append("unverified_index_close_claim_fixed")
+        block_cache = True
 
     # Check D2: Equal-Weight Composite Benchmark Transparency Guard
     ew_indices: List[Tuple[str, float]] = []

@@ -567,6 +567,7 @@ def test_qa_regressions_dialect_privacy_zero_prev_vol_and_optimizer_parity() -> 
             )
 
         with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "test-key"}), \
+             patch.object(worker, "_choose_scheduled_report_route", return_value=("narrative", None)), \
              patch.object(worker.requests, "post", side_effect=_fake_post):
 
             with patch.object(
@@ -758,6 +759,7 @@ def test_scheduled_automations_multi_market_detection_routing_and_fallback() -> 
     try:
         with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "test-key"}), \
              patch.object(worker, "_market_supabase_request", side_effect=_fake_market_req), \
+             patch.object(worker, "_choose_scheduled_report_route", return_value=("narrative", None)), \
              patch.object(worker, "_supabase_request", side_effect=AssertionError("Must NOT hit primary EGX DB for Saudi market reads")), \
              patch.object(worker, "_guard_automation_reply", side_effect=_fake_guard), \
              patch.object(worker.requests, "post", side_effect=_fake_post):

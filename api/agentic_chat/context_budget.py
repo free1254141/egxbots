@@ -6,6 +6,8 @@ import json
 import time
 from typing import Any
 
+from httpx import AsyncClient as _HttpxAsyncClient, Headers
+
 from api.agentic_chat.tools_schema import _FOLLOWUP_PARAM_SCHEMA, _MARKET_PARAM_SCHEMA
 
 
@@ -152,6 +154,27 @@ def _components(payload: dict[str, Any], phase: str) -> dict[str, list[int]]:
     return result
 
 
+async def _post_json(client: Any, url: str, payload: dict[str, Any], **kwargs: Any) -> Any:
+    """Serialize the same JSON values without the older HTTPX ASCII expansion.
+
+    Older HTTPX encodes Arabic characters as six-byte escapes.  UTF-8 saves
+    transport bytes only; provider-visible instructions and usage are unchanged.
+    Lightweight provider doubles/adapters keep their usual json= contract.
+    """
+    if not isinstance(client, _HttpxAsyncClient):
+        return await client.post(url, json=payload, **kwargs)
+    try:
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (UnicodeEncodeError, ValueError):
+        # Keep the stock client's behavior for values it may reject or escape.
+        return await client.post(url, json=payload, **kwargs)
+
+    headers = Headers(kwargs.pop("headers", None))
+    if "content-type" not in headers:
+        headers["Content-Type"] = "application/json"
+    return await client.post(url, content=body, headers=headers, **kwargs)
+
+
 class PromptRequestMetrics:
     """Keep bounded, content-free attempt metadata without changing usage accounting."""
 
@@ -166,11 +189,11 @@ class PromptRequestMetrics:
             async def post(self, url: str, *, json: dict[str, Any], **kwargs: Any) -> Any:
                 if len(metrics.attempts) >= _MAX_MEASURED_ATTEMPTS:
                     metrics.omitted_attempts += 1
-                    return await client.post(url, json=json, **kwargs)
+                    return await _post_json(client, url, json, **kwargs)
                 started = time.monotonic()
                 response = None
                 try:
-                    response = await client.post(url, json=json, **kwargs)
+                    response = await _post_json(client, url, json, **kwargs)
                     return response
                 finally:
                     elapsed_ms = round((time.monotonic() - started) * 1000)
