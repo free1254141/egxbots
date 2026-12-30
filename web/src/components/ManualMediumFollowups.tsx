@@ -98,11 +98,12 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
   const refreshable = state.viewer === viewerId && state.kind === "ready" && state.plans.some(p=>p.status!=="closed");
   useEffect(() => {
     if (!refreshable) return;
-    // The delayed provider does not warrant sub-minute polling. Read fresh
-    // private state once per minute only when the user is viewing Home.
+    // The delayed provider does not warrant frequent polling. Read fresh
+    // private state every five minutes only when the user is viewing Home;
+    // this route was a top Function-invocation driver in quota checks.
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") setRetry(i => i+1);
-    }, 60_000);
+    }, 300_000);
     return () => window.clearInterval(timer);
   }, [viewerId, refreshable]);
 
