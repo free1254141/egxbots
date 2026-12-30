@@ -13,13 +13,17 @@ import {
   cairoFollowupSession,
   MANUAL_MEDIUM_SECTION_ID,
   parseCurrentFollowup,
+  parseExpiredFollowup,
+  expireFollowup,
+  isRetainedExpiredFollowup,
+  EXPIRED_FOLLOWUP_HISTORY_LIMIT,
   validFollowupId,
 } from "@/lib/manual-medium-followup";
 
 import { FOLLOWUP_HISTORY_LIMIT, isRetainedClosedFollowup, parseObservedFollowup, type DisplayMediumFollowup, type FollowupClosure } from "@/lib/manual-medium-active";
 
 type LoadState = { viewer: string; kind: "loading" | "unavailable" | "locked" }
-  | { viewer: string; kind: "ready"; plans: DisplayMediumFollowup[]; historyTruncated: boolean };
+  | { viewer: string; kind: "ready"; plans: DisplayMediumFollowup[]; historyTruncated: boolean; expiredTruncated: boolean };
 
 const priceFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6, useGrouping: false });
 
@@ -36,7 +40,7 @@ function entryRange(plan: DisplayMediumFollowup): string {
 
 function followupStatus(plan: DisplayMediumFollowup, isAr: boolean): string {
   return plan.kind === "manual_conditional_plan"
-    ? (isAr ? "في انتظار تحقق الدخول" : "Entry not confirmed")
+    ? (plan.status === "expired" ? (isAr ? "انتهت صلاحية المتابعة" : "Followup expired") : (isAr ? "في انتظار تحقق الدخول" : "Entry not confirmed"))
     : plan.status === "closed"
       ? (isAr ? "متابعة مغلقة" : "Closed followup")
       : (isAr ? "تم رصد تحقق الدخول" : "Observed entry confirmed");
@@ -95,7 +99,7 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [expiryTick, setExpiryTick] = useState(0);
-  const refreshable = state.viewer === viewerId && state.kind === "ready" && state.plans.some(p=>p.status!=="closed");
+  const refreshable = state.viewer === viewerId && state.kind === "ready" && state.plans.some(p=>p.status==="confirmed" || (p.status==="pending" && Date.parse(p.expires_at)>Date.now()));
   useEffect(() => {
     if (!refreshable) return;
     // The delayed provider does not warrant frequent polling. Read fresh
@@ -112,7 +116,12 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
     syncSelection();
     const syncHistoryLink = () => { syncSelection(); setRetry(i=>i+1); };
     window.addEventListener("popstate", syncHistoryLink);
-    return () => window.removeEventListener("popstate", syncHistoryLink);
+    const refreshOnReturn = () => { if (document.visibilityState === "visible") setRetry(i=>i+1); };
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => {
+      window.removeEventListener("popstate", syncHistoryLink);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
   }, [viewerId]);
 
   useEffect(() => {
@@ -136,19 +145,27 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
         if (!res.ok) throw new Error("Followups unavailable");
         const data = await res.json();
         if (controller.signal.aborted) return;
-        if (!Array.isArray(data?.plans) || data.plans.length > 5 || !Array.isArray(data?.active) || data.active.length > 50 || !Array.isArray(data?.history) || data.history.length > FOLLOWUP_HISTORY_LIMIT+1 || typeof data.history_truncated!=="boolean") throw new Error("Invalid followups");
+        if (!Array.isArray(data?.plans) || data.plans.length > 5 || !Array.isArray(data?.active) || data.active.length > 50 || !Array.isArray(data?.history) || data.history.length > FOLLOWUP_HISTORY_LIMIT+1 || typeof data.history_truncated!=="boolean"
+          || !Array.isArray(data?.expired) || data.expired.length > EXPIRED_FOLLOWUP_HISTORY_LIMIT+1 || typeof data.expired_truncated!=="boolean") throw new Error("Invalid followups");
         const now = Date.now();
         const session = cairoFollowupSession(now);
-        if (data.plans.length && data.session !== session) throw new Error("Outdated followups");
+        if (data.plans.length && typeof data.session !== "string") throw new Error("Invalid followup session");
         const active = data.active.map((p: unknown) => parseObservedFollowup(p,now));
         const history = data.history.map((p: unknown) => parseObservedFollowup(p,now));
         if (active.some((p: DisplayMediumFollowup | null)=>p?.status!=="confirmed") ||
           history.some((p: DisplayMediumFollowup | null)=>p?.kind!=="manual_observed_followup" || !isRetainedClosedFollowup(p,now))) throw new Error("Invalid followup groups");
-        const plans = [...active,...data.plans.map((p: unknown) => parseCurrentFollowup(p, session, now)),...history];
+        const expired = data.expired.map((p:unknown) => parseExpiredFollowup(p,now));
+        const pending = data.plans.map((p:unknown) => {
+          const raw = p && typeof p==="object" ? p as Record<string,unknown> : null;
+          if (!raw || raw.session !== data.session || raw.status!=="pending" || raw.needs_confirmation!==true) return null;
+          return parseCurrentFollowup(raw,session,now)
+            ?? parseExpiredFollowup({...raw,status:"expired",needs_confirmation:false},now);
+        });
+        const plans = [...active,...pending,...history,...expired];
         if (!plans.every((p: DisplayMediumFollowup | null): p is DisplayMediumFollowup => p !== null) || new Set(plans.map((p: DisplayMediumFollowup)=>p.id)).size !== plans.length) {
           throw new Error("Invalid followup records");
         }
-        setState({ viewer: viewerId, kind: "ready", plans, historyTruncated:data.history_truncated });
+        setState({ viewer: viewerId, kind: "ready", plans, historyTruncated:data.history_truncated, expiredTruncated:data.expired_truncated });
       } catch {
         if (!controller.signal.aborted) setState({ viewer: viewerId, kind: "unavailable" });
       }
@@ -159,15 +176,26 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
   useEffect(() => {
     if (state.viewer !== viewerId || state.kind !== "ready") return;
     const now = Date.now();
-    const expirations = state.plans.flatMap(p => p.kind === "manual_conditional_plan" ? [Date.parse(p.expires_at)] : []).filter(ms => ms > now);
+    const expirations = state.plans.flatMap(p => p.status === "pending" ? [Date.parse(p.expires_at)] : []).filter(ms => ms > now);
     if (!expirations.length) return;
-    const timer = window.setTimeout(() => setExpiryTick(t => t + 1), Math.min(...expirations) - now + 20);
+    const timer = window.setTimeout(() => { setExpiryTick(t => t + 1); setRetry(i => i+1); }, Math.min(...expirations) - now + 20);
     return () => window.clearTimeout(timer);
   }, [state, viewerId, expiryTick]);
 
+  const now = Date.now();
   const plans = state.viewer === viewerId && state.kind === "ready"
-    ? state.plans.filter(p => p.kind === "manual_observed_followup" ? p.status==="confirmed" || isRetainedClosedFollowup(p,Date.now()) : Date.parse(p.expires_at) > Date.now())
+    ? state.plans.flatMap((p):DisplayMediumFollowup[] => {
+      if (p.kind === "manual_observed_followup") return p.status==="confirmed" || isRetainedClosedFollowup(p,now) ? [p] : [];
+      if (p.status === "expired") return isRetainedExpiredFollowup(p,now) ? [p] : [];
+      if (Date.parse(p.expires_at) > now) return [p];
+      // At the exact client expiry instant, never keep showing a stale active
+      // price range while the private route checks for a durable observation.
+      const expired = expireFollowup(p,now);
+      return expired ? [expired] : [];
+    })
     : [];
+  const currentPlans = plans.filter(p=>p.status==="pending"||p.status==="confirmed");
+  const expiredPlans = plans.filter(p=>p.status==="expired");
   // Only a verified exact id may cause a dialog. No fallback to another pick.
   const selected = selectedId ? plans.find(p => p.id === selectedId) : null;
   const heading = isAr ? "متابعة المدى المتوسط" : "Medium-term followups";
@@ -192,6 +220,9 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
               <h3 dir="ltr" className="break-all text-base font-black text-zinc-950 dark:text-white">{plan.symbol}</h3>
               <span className="text-xs font-bold text-zinc-700 dark:text-zinc-300">{followupStatus(plan, isAr)}</span>
             </div>
+            {plan.status==="expired" && <p className="mb-2 text-xs font-bold text-zinc-700 dark:text-zinc-300">
+              {isAr?"جلسة المتابعة السابقة":"Previous plan session"}: <bdi>{plan.session}</bdi> · {isAr?"لا توجد نتيجة دخول مؤكدة؛ المستويات تاريخية وليست إشارة حالية.":"No confirmed entry outcome; these are historical levels, not a current signal."}
+            </p>}
             <Levels plan={plan} isAr={isAr} />
             {plan.kind === "manual_observed_followup" && plan.basis_adjusted && <p className="mt-1 text-xs font-bold text-zinc-700 dark:text-zinc-300">{isAr ? "تم تعديل أساس الأسعار بعد إجراء رأسمالي؛ المرجع الحالي:" : "Price basis adjusted after corporate action; current reference:"} <bdi>{priceFormat.format(plan.current_entry_basis)}</bdi></p>}
             {plan.kind === "manual_observed_followup" && <p className="mt-1 text-xs font-bold text-zinc-700 dark:text-zinc-300">{isAr ? "بيانات متأخرة 15 دقيقة، ليست تنفيذًا فعليًا" : "15-minute delayed data, not a broker fill"}</p>}
@@ -222,8 +253,18 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
         ? (isAr ? "المتابعة المطلوبة غير متاحة الآن أو انتهت صلاحيتها." : "This followup is unavailable or expired.")
         : (isAr ? "لا توجد متابعات معتمدة للجلسة." : "No approved followups for this session.")}</p>}
       <div className="mt-3 grid min-w-0 gap-3 md:grid-cols-2 lg:grid-cols-3">
-        {plans.filter(p=>p.status!=="closed").map(renderCard)}
+        {currentPlans.map(renderCard)}
       </div>
+      {expiredPlans.length > 0 && (
+        <details open={currentPlans.length===0} className="mt-5 rounded-xl border border-zinc-300 p-3 dark:border-zinc-700">
+          <summary className="flex min-h-11 cursor-pointer items-center gap-2 font-black text-zinc-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-600 dark:text-white">
+            {isAr?"متابعات سابقة انتهت صلاحيتها":"Expired followups"} <bdi>({expiredPlans.length})</bdi>
+          </summary>
+          <p className="mt-1 text-xs font-bold text-zinc-700 dark:text-zinc-300">{isAr?"آخر 30 يومًا • لا يوجد دخول مرصود مؤكد لهذه الخطط، ولا تُعاد صلاحيتها تلقائيًا.":"Last 30 days • no confirmed observed entry for these plans; they are not renewed automatically."}</p>
+          {state.kind==="ready" && state.expiredTruncated && <p className="text-xs text-zinc-700 dark:text-zinc-300">{isAr?"تُعرض أحدث السجلات ضمن الحد المحدد.":"Showing the latest records within the list limit."}</p>}
+          <div className="mt-2 grid min-w-0 gap-3 md:grid-cols-2 lg:grid-cols-3">{expiredPlans.map(renderCard)}</div>
+        </details>
+      )}
       {plans.some(p=>p.status==="closed") && (
         <details className="mt-5 rounded-xl border border-zinc-300 p-3 dark:border-zinc-700">
           <summary className="flex min-h-11 cursor-pointer items-center gap-2 font-black text-zinc-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-600 dark:text-white">{isAr?"سجل المتابعات المغلقة":"Closed followup history"} <bdi>({plans.filter(p=>p.status==="closed").length})</bdi></summary>
@@ -243,7 +284,9 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
           });
           const closeLabel = isAr ? "إغلاق تفاصيل المتابعة" : "Close followup details";
           const summary = pending
-            ? (isAr ? "الدخول مشروط ولم يتأكد بعد" : "Conditional plan; no entry confirmed")
+            ? (selected.status==="expired"
+              ? (isAr ? "انتهت صلاحية متابعة هذه الجلسة. لا توجد نتيجة دخول مؤكدة، وهذه مستويات تاريخية فقط." : "The plan expired; no confirmed entry outcome. Historical levels only.")
+              : (isAr ? "الدخول مشروط ولم يتأكد بعد" : "Conditional plan; no entry confirmed"))
             : (isAr ? "بيانات مزود السوق متأخرة 15 دقيقة؛ السعر المرصود ليس تنفيذًا من وسيط." : "Provider data is 15 minutes delayed; the observed price is not a broker fill.");
 
           return (
@@ -296,7 +339,7 @@ export default function ManualMediumFollowups({ viewerId, isAr }: { viewerId: st
                           <div className="space-y-2 break-words text-xs font-bold leading-relaxed text-zinc-700 dark:text-zinc-300">
                             <p>{isAr ? "إغلاق مرجعي" : "Reference close"}: <bdi>{priceFormat.format(selected.reference_close)} {currency}</bdi> · <bdi>{selected.reference_session}</bdi></p>
                             {pending ? (
-                              <p>{isAr ? "تنتهي المتابعة" : "Expires"}: <bdi>{formatCairo.format(new Date(selected.expires_at))}</bdi> {isAr ? "القاهرة" : "Cairo"}</p>
+                              <p>{selected.status==="expired" ? (isAr?"انتهت المتابعة":"Expired") : (isAr ? "تنتهي المتابعة" : "Expires")}: <bdi>{formatCairo.format(new Date(selected.expires_at))}</bdi> {isAr ? "القاهرة" : "Cairo"}</p>
                             ) : (
                               <>
                                 <p>{isAr ? "توقيت السعر المرصود" : "Observed price time"}: <bdi>{formatCairo.format(new Date(selected.observed_as_of))}</bdi></p>

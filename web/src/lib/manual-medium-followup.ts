@@ -3,6 +3,8 @@
  */
 export const MANUAL_MEDIUM_PLAN_KEY = "manual_medium_plan_day_v1:";
 export const MANUAL_MEDIUM_SECTION_ID = "medium-followups";
+export const EXPIRED_FOLLOWUP_HISTORY_DAYS = 30;
+export const EXPIRED_FOLLOWUP_HISTORY_LIMIT = 30;
 const SESSION_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const TICKER_RE = /^[A-Z][A-Z0-9_]{0,14}$/;
@@ -33,6 +35,12 @@ export type MediumFollowup = {
   potential_pct_at_ceiling: number;
   needs_confirmation: true;
   expires_at: string;
+};
+
+/** Historical display only. This does not grant permission to enter or extend a plan. */
+export type ExpiredMediumFollowup = Omit<MediumFollowup, "status" | "needs_confirmation"> & {
+  status: "expired";
+  needs_confirmation: false;
 };
 
 export function cairoFollowupSession(now: number): string {
@@ -137,6 +145,47 @@ export function projectApprovedFollowups(value: unknown, session: string, now: n
     result.push(p);
   }
   return result;
+}
+
+/** Exact Cairo date keys, including today, with no weekend guess or renewal. */
+export function retainedFollowupSessions(now: number): string[] {
+  const current = Date.parse(cairoFollowupSession(now));
+  if (!Number.isFinite(current)) return [];
+  return Array.from({length: EXPIRED_FOLLOWUP_HISTORY_DAYS}, (_, i) =>
+    new Date(current-i*86400000).toISOString().slice(0,10));
+}
+
+export function isRetainedExpiredFollowup(p: ExpiredMediumFollowup, now: number): boolean {
+  return p.status === "expired" && Number.isFinite(now) && timestamp(p.expires_at) <= now
+    && retainedFollowupSessions(now).includes(p.session);
+}
+
+/** At expiry, use the exact validated immutable plan, never its levels as an active signal. */
+export function expireFollowup(p: MediumFollowup, now: number): ExpiredMediumFollowup | null {
+  const expired: ExpiredMediumFollowup = { ...p, status: "expired", needs_confirmation: false };
+  return isRetainedExpiredFollowup(expired, now) ? expired : null;
+}
+
+export function parseExpiredFollowup(value: unknown, now: number): ExpiredMediumFollowup | null {
+  const p = record(value);
+  if (!p || p.status !== "expired" || p.needs_confirmation !== false || !properDate(p.session)
+      || !Number.isFinite(now) || !retainedFollowupSessions(now).includes(p.session)) return null;
+  const end = timestamp(p.expires_at);
+  if (!Number.isFinite(end) || end > now || cairoTimeFormatter.format(end) !== "20:00:00") return null;
+  const pending = parseCurrentFollowup({...p,status:"pending",needs_confirmation:true}, p.session, end-1);
+  return pending ? expireFollowup(pending, now) : null;
+}
+
+/** Validate the original approval at its immutable end, then relabel only as expired. */
+export function projectExpiredFollowups(value: unknown, session: string, now: number): ExpiredMediumFollowup[] | null {
+  if (!retainedFollowupSessions(now).includes(session)) return [];
+  const data = record(value);
+  if (!data) return null;
+  const end = timestamp(data.expires_at);
+  if (!Number.isFinite(end)) return null;
+  if (end > now) return [];
+  const pending = projectApprovedFollowups(value, session, end-1);
+  return pending?.map(p => expireFollowup(p, now)!).filter(Boolean) ?? null;
 }
 
 export function followupHref(id: unknown): string | null {

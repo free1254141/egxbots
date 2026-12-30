@@ -143,3 +143,25 @@ test("immediate approved display does not wait for VIP posting time", () => {
   assert.deepEqual(projectApprovedFollowups(checkpoint(),session,before),[]);
   assert.equal(projectApprovedFollowups(checkpoint({expires_at:"2026-12-29T14:31:00+02:00"}),session,now),null);
 });
+
+test("expires without changing the pending approval and remains for exactly 30 Cairo days", async()=>{
+  const {projectExpiredFollowups,parseExpiredFollowup,retainedFollowupSessions,expireFollowup}=await import("../web/src/lib/manual-medium-followup.ts");
+  const original=checkpoint();
+  assert.deepEqual(projectExpiredFollowups(original,session,after-1),[]);
+  for(const at of [after,Date.parse("2026-12-30T00:01:00+02:00"),Date.parse("2027-01-27T23:59:59+02:00")]){
+    const rows=projectExpiredFollowups(original,session,at);
+    assert.equal(rows.length,1);assert.equal(rows[0].status,"expired");assert.equal(rows[0].needs_confirmation,false);
+    assert.equal(rows[0].session,session);assert.equal(rows[0].entry_trigger,102);
+    assert.equal(rows[0].id,id);assert.deepEqual(parseExpiredFollowup(rows[0],at),rows[0]);
+    assert.equal(parseCurrentFollowup(rows[0],session,at),null);
+    assert.equal(rows[0].observed_price,undefined);assert.equal(rows[0].profit_loss_pct,undefined);
+    assert.equal(rows[0].approval_ref,undefined);assert.equal(rows[0].internal_memo,undefined);
+  }
+  assert.equal(original.plans[0].status,"pending");
+  assert.deepEqual(projectExpiredFollowups(original,session,Date.parse("2027-01-28T00:00:00+02:00")),[]);
+  assert.equal(retainedFollowupSessions(after).length,30);
+  const current=projectApprovedFollowups(original,session,now)[0];
+  assert.equal(expireFollowup(current,after-1),null);
+  assert.equal(expireFollowup(current,after).status,"expired");
+  assert.equal(projectExpiredFollowups(checkpoint({plans:[plan({exchange:"TADAWUL"})]}),session,after),null);
+});

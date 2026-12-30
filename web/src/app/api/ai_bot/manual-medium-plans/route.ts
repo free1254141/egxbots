@@ -7,6 +7,10 @@ import {
   canReadMediumFollowups,
   MANUAL_MEDIUM_PLAN_KEY,
   projectApprovedFollowups,
+  projectExpiredFollowups,
+  retainedFollowupSessions,
+  EXPIRED_FOLLOWUP_HISTORY_LIMIT,
+  type ExpiredMediumFollowup,
   validFollowupId,
 } from "@/lib/manual-medium-followup";
 
@@ -24,7 +28,7 @@ export async function GET(req: NextRequest) {
     const viewer = await getViewerContext(req);
     if (!viewer.authenticated) return json({ error: "Sign in required" }, 401);
     if (!canReadMediumFollowups(viewer, paymentsEnabled())) return json({ error: "PRO access required" }, 403);
-    if (resolveRequestMarket(req) !== "egx") return json({ plans: [], active: [], history: [], history_truncated: false });
+    if (resolveRequestMarket(req) !== "egx") return json({ plans: [], active: [], history: [], history_truncated: false, expired: [], expired_truncated:false });
     const now = Date.now();
     const session = cairoFollowupSession(now);
     const db = getMarketSupabaseServiceClient("egx", { cacheMarketData: false });
@@ -37,6 +41,28 @@ export async function GET(req: NextRequest) {
       ? []
       : projectApprovedFollowups(result.data[0]?.payload, session, now);
     if (!plans) return json({ error: "Followups temporarily unavailable" }, 503);
+    // The plan approval stays in its original daily checkpoint even when the
+    // activation window expires. Retain the approved reference for 30 Cairo days.
+    const expired: ExpiredMediumFollowup[] | null = result.data.length
+      ? projectExpiredFollowups(result.data[0]?.payload,session,now) : [];
+    if (!expired) return json({error:"Followups temporarily unavailable"},503);
+    const priorKeys = retainedFollowupSessions(now).slice(1).map(day=>MANUAL_MEDIUM_PLAN_KEY+day);
+    const prior = await db.from("short_swing_checkpoints").select("checkpoint_key,payload")
+      .in("checkpoint_key",priorKeys).limit(priorKeys.length+1);
+    if (prior.error || !Array.isArray(prior.data) || prior.data.length>priorKeys.length) {
+      return json({ error: "Followups temporarily unavailable" }, 503);
+    }
+    const seenDays = new Set<string>();
+    for (const checkpoint of prior.data) {
+      const key=checkpoint.checkpoint_key;
+      if (!priorKeys.includes(key) || seenDays.has(key)) {
+        return json({ error: "Followups temporarily unavailable" }, 503);
+      }
+      seenDays.add(key);
+      const retained=projectExpiredFollowups(checkpoint.payload,key.slice(MANUAL_MEDIUM_PLAN_KEY.length),now);
+      // A malformed historical approval is never surfaced as a valid plan.
+      if (retained) expired.push(...retained);
+    }
     // An active observation remains visible across trading sessions. Its
     // immutable entry evidence is never replaced by a fresh daily close.
     const fields = "id,batch_id,symbol,exchange,model_name,signal,status,is_public,precision,risk_adjusted_return,entry_price,target_price,stop_loss,exit_price,profit_loss_pct,updated_at,created_at,rich_details,adjustments";
@@ -68,19 +94,23 @@ export async function GET(req: NextRequest) {
         if (single.data.length===1 && watchIdFromActiveRow(single.data[0])===requested) rows.push(single.data[0]);
       }
     }
-    const keys = [...new Set((rows as unknown[]).map(watchIdFromActiveRow).filter((id): id is string=>Boolean(id))
-      .map(id=>MANUAL_MEDIUM_ATTEMPT_KEY+id))];
-    const attempts = keys.length ? await db.from("short_swing_checkpoints")
-      .select("checkpoint_key,payload").in("checkpoint_key",keys).limit(82) : {data:[],error:null};
-    if (attempts.error || !Array.isArray(attempts.data) || attempts.data.length > keys.length) {
-      return json({ error: "Followups temporarily unavailable" }, 503);
-    }
+    const rowIds = (rows as unknown[]).map(watchIdFromActiveRow).filter((id): id is string=>Boolean(id));
+    const keys = [...new Set([...rowIds,...expired.map(p=>p.id)].map(id=>MANUAL_MEDIUM_ATTEMPT_KEY+id))];
+    // Partition exact attempt keys to keep the REST filter bounded even with 30 historical sessions.
+    const groups = Array.from({length:Math.ceil(keys.length/60)},(_,i)=>keys.slice(i*60,(i+1)*60));
+    const attempts = await Promise.all(groups.map(group=>db.from("short_swing_checkpoints")
+      .select("checkpoint_key,payload").in("checkpoint_key",group).limit(group.length+1)));
     const checkpointByKey = new Map<string,unknown>();
-    for (const row of attempts.data) {
-      if (!keys.includes(row.checkpoint_key) || checkpointByKey.has(row.checkpoint_key)) {
+    for (const [i, batch] of attempts.entries()) {
+      if (batch.error || !Array.isArray(batch.data) || batch.data.length>groups[i].length) {
         return json({ error: "Followups temporarily unavailable" }, 503);
       }
-      checkpointByKey.set(row.checkpoint_key,row.payload);
+      for (const row of batch.data) {
+        if (!groups[i].includes(row.checkpoint_key) || checkpointByKey.has(row.checkpoint_key)) {
+          return json({ error: "Followups temporarily unavailable" }, 503);
+        }
+        checkpointByKey.set(row.checkpoint_key,row.payload);
+      }
     }
     const active: ActiveMediumFollowup[] = [], history: ActiveMediumFollowup[] = [];
     const seen = new Set<string>();
@@ -98,8 +128,23 @@ export async function GET(req: NextRequest) {
     const selected=validFollowupId(requested) ? sortedHistory.find(p=>p.id===requested) : undefined;
     const capped=sortedHistory.slice(0,FOLLOWUP_HISTORY_LIMIT);
     if (selected && !capped.some(p=>p.id===selected.id)) capped.push(selected);
-    return json({ session, plans: plans.filter(p=>!seen.has(p.id)), active, history:capped,
-      history_truncated:closedRows.data.length>FOLLOWUP_HISTORY_LIMIT || sortedHistory.length>FOLLOWUP_HISTORY_LIMIT });
+    // A durable confirmation or any corresponding scan row wins over an
+    // expired pending approval, even if its public observation projection failed.
+    const knownRows = new Set(rowIds);
+    const expiredIds = new Set<string>();
+    const currentIds = new Set(plans.map(p=>p.id));
+    const sortedExpired = expired.filter(p=>{
+      if (expiredIds.has(p.id)) return false;
+      expiredIds.add(p.id);
+      const attempt=checkpointByKey.get(MANUAL_MEDIUM_ATTEMPT_KEY+p.id) as {status?:unknown}|undefined;
+      return !currentIds.has(p.id) && !knownRows.has(p.id) && !seen.has(p.id) && attempt?.status!=="confirmed";
+    }).sort((a,b)=>b.session.localeCompare(a.session)||a.symbol.localeCompare(b.symbol));
+    const cappedExpired = sortedExpired.slice(0,EXPIRED_FOLLOWUP_HISTORY_LIMIT);
+    const exactExpired = validFollowupId(requested) ? sortedExpired.find(p=>p.id===requested) : undefined;
+    if (exactExpired && !cappedExpired.some(p=>p.id===exactExpired.id)) cappedExpired.push(exactExpired);
+    return json({ session, plans: plans.filter(p=>!seen.has(p.id)), active, history:capped, expired:cappedExpired,
+      history_truncated:closedRows.data.length>FOLLOWUP_HISTORY_LIMIT || sortedHistory.length>FOLLOWUP_HISTORY_LIMIT,
+      expired_truncated:sortedExpired.length>EXPIRED_FOLLOWUP_HISTORY_LIMIT });
   } catch {
     return json({ error: "Followups temporarily unavailable" }, 503);
   }
