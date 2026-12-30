@@ -16,7 +16,7 @@ const hooks = registerHooks({
     return nextResolve(specifier, context);
   },
 });
-const { fetchUserQuotaCached, invalidateUserQuotaCache } = await import(quotaUrl);
+const { fetchUserQuotaCached, invalidateUserQuotaCache, replacementUserQuota } = await import(quotaUrl);
 hooks.deregister();
 
 class MemoryStorage {
@@ -87,6 +87,8 @@ test("post-activation refresh defeats an older Free response still parsing", asy
   body.resolve(free);
   assert.equal(await stale, null);
   assert.deepEqual(await fetchUserQuotaCached("after-trial"), trial);
+  assert.deepEqual(await replacementUserQuota("after-trial"), trial);
+  assert.equal(await replacementUserQuota("other-account"), null);
   assert.deepEqual(readStored("after-trial"), trial);
   assert.deepEqual(readStored("after-trial", browser.localStorage), trial);
   assert.equal(browser.localStorage.getItem("egx_pro_active"), "true");
@@ -102,10 +104,12 @@ test("superseded rejection cannot remove a newer pending request", async () => {
   calls[0].reject(new Error("old network error"));
   assert.equal(await stale, null);
   const joining = fetchUserQuotaCached("refresh-in-flight");
+  const replacement = replacementUserQuota("refresh-in-flight");
   await Promise.resolve();
   assert.equal(calls.length, 2);
   calls[1].resolve(response(paid));
   assert.deepEqual(await Promise.all([current, joining]), [paid, paid]);
+  assert.deepEqual(await replacement, paid);
 });
 
 test("global entitlement invalidation stops outstanding replies from repopulating storage", async () => {

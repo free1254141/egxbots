@@ -63,6 +63,18 @@ class RPCContractTests(TestCase):
                 self.assertTrue(all(call.args[2] != "trial_started"
                                     for call in event.call_args_list))
 
+    def test_ambiguous_result_evicts_only_the_requesting_account(self):
+        from api.routers.offload import _QUOTA_CACHE
+        for cache in (routes._VIEWER_PLAN_CACHE, _QUOTA_CACHE):
+            for owner in ("fixture", "fixture-neighbor"):
+                cache.set(owner, {"is_trial": False})
+                self.addCleanup(cache.delete, owner)
+        response, _, _, _ = self._call(None)
+        self.assertEqual(response.status_code, 503)
+        for cache in (routes._VIEWER_PLAN_CACHE, _QUOTA_CACHE):
+            self.assertFalse(cache.get("fixture")[0])
+            self.assertTrue(cache.get("fixture-neighbor")[0])
+
     def test_trial_explicit_rejection_remains_400(self):
         response,event,invite,welcome=self._call({"success":False,"error":"TRIAL_ALREADY_USED"})
         self.assertEqual(response.status_code,400)

@@ -3622,6 +3622,16 @@ def _check_trial_abuse(sb: Any, user_id: str, email: Optional[str], tg_chat_id: 
     return {"blocked": False, "canonical_email": canonical}
 
 
+def invalidate_trial_entitlements(uid: str) -> None:
+    """A committed trial can outlive its RPC response. Refresh only this owner."""
+    _VIEWER_PLAN_CACHE.delete(uid)
+    try:
+        from api.routers.offload import _QUOTA_CACHE
+        _QUOTA_CACHE.delete(uid)
+    except Exception as exc:
+        print(f"[trial] quota cache refresh failed ({type(exc).__name__})")
+
+
 def _log_trial_event(sb: Any, uid: str, event_name: str, metadata: Dict[str, Any]) -> None:
     """Best-effort trial funnel telemetry; a logging failure never breaks activation."""
     try:
@@ -3809,6 +3819,7 @@ async def post_subscription_trial(request: Request):
         if isinstance(first_arg, dict) and isinstance(first_arg.get("success"), bool):
             rpc_data = first_arg
         else:
+            invalidate_trial_entitlements(uid)
             _log_trial_event(
                 sb,
                 uid,
@@ -3827,6 +3838,7 @@ async def post_subscription_trial(request: Request):
     )
     if (not isinstance(rpc_data, dict) or type(rpc_data.get("success")) is not bool
             or (rpc_data["success"] and (rpc_expiry is None or rpc_expiry <= datetime.now(timezone.utc)))):
+        invalidate_trial_entitlements(uid)
         _log_trial_event(
             sb, uid, "trial_activation_failed",
             {"reason": "RPC_INVALID_RESULT", "telegram_linked": bool(tg_id),
@@ -3849,16 +3861,11 @@ async def post_subscription_trial(request: Request):
         )
         return JSONResponse({"ok": False, "error": (rpc_data or {}).get("error"), "message": (rpc_data or {}).get("message")}, status_code=400, headers=_PRIVATE_NO_STORE)
 
-    _VIEWER_PLAN_CACHE.delete(uid)
+    invalidate_trial_entitlements(uid)
     # Revoke telegram_link +10 bonus credits when user activates the 3-day Pro trial
     # (the trial itself is the reward for linking Telegram, preventing a 10-msg post-expiry paywall bypass)
     try:
         sb.table("chat_bonus_credits").delete().eq("user_id", uid).eq("source", "telegram_link").execute()
-    except Exception:
-        pass
-    try:
-        from api.routers.offload import _QUOTA_CACHE
-        _QUOTA_CACHE.delete(uid)
     except Exception:
         pass
     _log_trial_event(

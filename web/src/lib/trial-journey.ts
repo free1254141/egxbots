@@ -83,15 +83,22 @@ export function trackTrialJourney(
 export function trackTrialOffer(
   owner: string,
   action: "offer_rendered" | "offer_activate" | "offer_dismiss" | "offer_error" | "offer_pricing" | "offer_reopen",
-  placement: "page" | "chat" | "dialog",
+  placement: "page" | "chat" | "dialog" | "pricing",
+  reason?: "quota_unavailable" | "activation_rejected" | "activation_unavailable" | "network",
 ): void {
-  const key = `egxbots_trial_offer_event:${owner}:${action}:${placement}`;
+  const key = `egxbots_trial_offer_event:${owner}:${action}:${placement}` + (reason ? ":" + reason : "");
   try {
     if (sessionStorage.getItem(key)) return;
     sessionStorage.setItem(key, "1");
   } catch { /* Private browsing: interaction still works. */ }
+  const release = () => {
+    try { sessionStorage.removeItem(key); } catch { /* Storage unavailable. */ }
+  };
+  const path = placement === "pricing" ? "/pricing" : placement === "chat" ? "/chat" : "/";
   void hfAuthFetch("/api/analytics/events", {
     method: "POST", headers: { "content-type": "application/json" }, keepalive: true,
-    body: JSON.stringify({ event_name: "feature_use", path: placement === "chat" ? "/chat" : "/", metadata: { feature: "trial_journey", action, placement } }),
-  }, { requireToken: true }).catch(() => {});
+    body: JSON.stringify({ event_name: "feature_use", path, metadata: { feature: "trial_journey", action, placement, reason } }),
+  }, { requireToken: true }).then(response => {
+    if (!response.ok || response.status === 202) release();
+  }).catch(release);
 }
