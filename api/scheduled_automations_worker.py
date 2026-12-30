@@ -33,7 +33,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from api.agentic_chat.automation_screen import (
-    SCREEN_INSTRUCTIONS, SCREEN_TOOL, claims_unverified_sma_relation, run_scheduled_screen,
+    ROUTE_INSTRUCTIONS, ROUTE_TOOL, SCREEN_INSTRUCTIONS, claims_unverified_sma_relation,
+    parse_scheduled_route, run_scheduled_screen,
 )
 from api.perf_utils import SingleFlight
 from api.artoro_native_push import automation_device, automation_finished
@@ -82,6 +83,11 @@ _AUTOMATION_SNAP_CACHE = (
     if _BoundedTTLCache is not None
     else None
 )
+_AUTOMATION_ROUTE_CACHE = (
+    _BoundedTTLCache(max_entries=256, default_ttl=24 * 3600.0)
+    if _BoundedTTLCache is not None
+    else None
+)
 _FALLBACK_SNAP_LOCK = threading.Lock()
 _FALLBACK_SNAP_STORE: Dict[str, tuple[float, str]] = {}
 
@@ -124,6 +130,8 @@ def _clear_automation_snapshot_cache() -> None:
     """Reset the in-memory automation snapshot cache (used by tests & maintenance)."""
     if _AUTOMATION_SNAP_CACHE is not None:
         _AUTOMATION_SNAP_CACHE.clear()
+    if _AUTOMATION_ROUTE_CACHE is not None:
+        _AUTOMATION_ROUTE_CACHE.clear()
     with _FALLBACK_SNAP_LOCK:
         _FALLBACK_SNAP_STORE.clear()
 
@@ -160,9 +168,10 @@ def _is_test_runtime() -> bool:
     return bool("pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST") or os.getenv("TESTING"))
 
 
-def _record_automation_deepseek_usage(raw_usage: Optional[Dict[str, Any]]) -> None:
+def _record_automation_deepseek_usage(raw_usage: Optional[Dict[str, Any]],
+                                      *, tool: Optional[str] = None) -> None:
     """Compute exact DeepSeek token/cost metrics into thread-local storage for chat history logging."""
-    if not isinstance(raw_usage, dict):
+    if not isinstance(raw_usage, dict) and not tool:
         return
     try:
         from api.agentic_chat.pipeline import (
@@ -170,8 +179,9 @@ def _record_automation_deepseek_usage(raw_usage: Optional[Dict[str, Any]]) -> No
             _finalize_usage_cost,
             _new_usage_accumulator,
         )
-        acc = _new_usage_accumulator()
-        _accumulate_deepseek_usage(acc, raw_usage)
+        acc = getattr(_AUTO_METRICS_TLS, "usage_acc", None) or _new_usage_accumulator()
+        _AUTO_METRICS_TLS.usage_acc = acc
+        _accumulate_deepseek_usage(acc, raw_usage, [tool] if tool else None)
         _AUTO_METRICS_TLS.last_usage = _finalize_usage_cost(acc, cached=False)
     except Exception:
         pass
@@ -1233,7 +1243,7 @@ def _build_automation_snapshot_context(
         if all_symbols:
             sym_filter = ",".join(all_symbols[:30])
             raw_rows = _supabase_request(
-                f"stock_technical_indicators?symbol=in.({sym_filter})&select=symbol,date,close,change_pct,volume,r_vol,rsi_14,ema_20,ema_50,ema_200,macd,macd_signal,bb_upper,bb_lower,atr_14,vwap_20,cmf_20,egx_ai_score,king_ai_score,divergence_summary&order=date.desc&limit=90"
+                f"stock_technical_indicators?symbol=in.({sym_filter})&exchange=eq.EGX&select=symbol,date,close,change_pct,volume,r_vol,rsi_14,ema_20,ema_50,ema_200,macd,macd_signal,bb_upper,bb_lower,atr_14,vwap_20,cmf_20,egx_ai_score,king_ai_score,divergence_summary&order=date.desc&limit=90"
             ) or []
             rows: List[Dict[str, Any]] = []
             seen_syms: set[str] = set()
@@ -1340,6 +1350,7 @@ def _build_automation_snapshot_context(
     ema20_backfill_map: Dict[str, float] = {}
     px_by_sym: Dict[str, List[Dict[str, Any]]] = {}
     wyckoff_score_map: Dict[str, Dict[str, Any]] = {}
+    rights_price_facts: Dict[str, Dict[str, Any]] = {}
     if isinstance(rows, list) and rows:
         row_syms = [_strip_market_symbol_suffix(str(r.get("symbol") or "")) for r in rows if r.get("symbol")][:30]
         if row_syms:
@@ -1439,6 +1450,10 @@ def _build_automation_snapshot_context(
                 except Exception:
                     pass
 
+        if eff_mkt == "EGX":
+            from api.agentic_chat.rights_issue_evidence import rights_price_contexts
+            rights_price_facts = rights_price_contexts(rows, bars_by_symbol=px_by_sym)
+
         lines = [f"📊 بيانات {mkt_label_ar} والمؤشرات الفنية المسجلة (مقارنات المتوسطات محسوبة بدقة في الخلفية):"]
         above_all_emas_syms: List[str] = []
         has_missing_ema20 = False
@@ -1451,6 +1466,9 @@ def _build_automation_snapshot_context(
             close_f = float(close or 0.0)
             r_date = str(r.get("date") or r.get("updated_at") or "")[:10]
             chg = float(r["change_pct"]) if r.get("change_pct") is not None else None
+            price_context = rights_price_facts.get(sym)
+            if price_context and price_context["event_session_comparison_withheld"]:
+                chg = None
             rsi = float(r["rsi_14"]) if r.get("rsi_14") is not None else None
             macd = float(r["macd"]) if r.get("macd") is not None else None
             macd_signal = float(r["macd_signal"]) if r.get("macd_signal") is not None else None
@@ -1498,6 +1516,13 @@ def _build_automation_snapshot_context(
                     pass
             ai_sc = r.get("egx_ai_score") if r.get("egx_ai_score") is not None else r.get("king_ai_score")
             extra = []
+            if price_context:
+                source = price_context.get("source_url")
+                extra.append(
+                    f"تغير أساس المقارنة: {price_context['note_ar']}"
+                    + (f" المصدر الرسمي: {source}" if source else "")
+                    + " لا تستنتج إشارة مؤكدة من مؤشر يخلط سعري ما قبل وما بعد الحدث."
+                )
             if macd is not None:
                 macd_note = f"MACD: {macd:.6g}"
                 if macd_signal is not None:
@@ -1693,6 +1718,8 @@ def _build_automation_snapshot_context(
                     "currency": row_curr,
                     "date": r_date,
                     "rsi_14": rsi, "change_pct": chg, "macd": macd, "macd_signal": macd_signal,
+                    **({"corporate_action_price_context": price_context,
+                        "indicator_price_basis_verified": False} if price_context else {}),
                     "above_all_emas": above_all_flag,
                     "ema_20": ema20,
                     "ema_50": ema50,
@@ -1791,7 +1818,13 @@ def _build_automation_snapshot_context(
         pos_detail_lines: List[str] = []
         for psym, pname, pos_curr, qty_raw, entry_f, cur_px, _qty_f, pos_val in enriched_pos:
             pnl_tag = ""
-            if cur_px is not None and entry_f > 0:
+            if psym in rights_price_facts and cur_px is not None:
+                unpriced_cnt += 1
+                pnl_tag = (
+                    f" | سعر السهم {cur_px:g} {pos_curr}؛ ربح أو خسارة المركز غير قابلة للحسم "
+                    "بدون تسوية أثر الحقوق والتحقق من استحقاق الحساب"
+                )
+            elif cur_px is not None and entry_f > 0:
                 pnl_pct = ((cur_px - entry_f) / entry_f) * 100.0
                 if pnl_pct > 0.05:
                     win_cnt += 1
@@ -1825,7 +1858,15 @@ def _build_automation_snapshot_context(
             summary_parts.append(f"بلا مقارنة سعرية {unpriced_cnt}")
         port_header = f"💼 محفظة المشترك المسجلة حالياً ({' | '.join(summary_parts)} — التزم بهذا التصنيف الحتمي حرفياً):"
         port_block = [port_header]
-        if dom_total_val > 0 and dom_total_cost > 0 and not watch_rows and all(x[-1] is not None and x[4] > 0 for x in enriched_pos):
+        incomparable_positions = sum(p[0] in rights_price_facts for p in raw_port_positions)
+        if incomparable_positions:
+            port_block.append(
+                f"⚠️ {incomparable_positions} مركز بلا مقارنة ربح/خسارة بعد تغير أساس السعر. "
+                "القيمة المعروضة للأسهم وحدها، لا يثبت الرصيد استحقاق الحقوق أو قيدها. "
+                "لا تحسب صافي المحفظة أو تحوّل حركة السعر الخام إلى خسارة مؤكدة."
+            )
+        if (dom_total_val > 0 and dom_total_cost > 0 and not incomparable_positions
+                and not watch_rows and all(x[-1] is not None and x[4] > 0 for x in enriched_pos)):
             total_pnl = dom_total_val - dom_total_cost
             total_pnl_pct = (total_pnl / dom_total_cost) * 100.0
             port_block.append(
@@ -2074,7 +2115,9 @@ def _build_automation_snapshot_context(
                 tail_parts = []
                 if a.get("rsi_14") is not None:
                     tail_parts.append(f"RSI={float(a['rsi_14']):.1f}")
-                if a.get("change_pct") is not None:
+                acc_price_context = rights_price_facts.get(asym)
+                raw_break_day = (acc_price_context or {}).get("break_session")
+                if a.get("change_pct") is not None and str(a.get("scan_date") or "")[:10] != raw_break_day:
                     tail_parts.append(f"تغير={float(a['change_pct']):+.2f}%")
                 tail_str = (" | " + " | ".join(tail_parts)) if tail_parts else ""
                 is_dist = (phase_l == "distribution") or (dist_sc >= 60.0)
@@ -2118,7 +2161,8 @@ def _build_automation_snapshot_context(
     if raw_port_positions or watch_rows:
         grounded_payloads.append({"scheduled_portfolio": {
             "positions": [{"symbol": p[0], "quantity": p[3],
-                           "close": (snapshot_stocks_by_sym.get(p[0]) or {}).get("close")}
+                           "close": (snapshot_stocks_by_sym.get(p[0]) or {}).get("close"),
+                           **({"profit_comparable": False} if p[0] in rights_price_facts else {})}
                           for p in raw_port_positions],
             "watchlist_symbols": [p[0] for p in watch_rows],
         }})
@@ -2188,6 +2232,8 @@ def _is_cacheable_automation_prompt(prompt: str) -> bool:
 
 
 def _record_cached_automation_usage() -> None:
+    if getattr(_AUTO_METRICS_TLS, "usage_acc", None):
+        return  # A fresh plan call for this report still consumed tokens.
     """Record zero-token/zero-cost cached hit usage into thread-local storage."""
     try:
         from api.agentic_chat.pipeline import _finalize_usage_cost, _new_usage_accumulator
@@ -2260,9 +2306,62 @@ def _split_automation_coverage(reply: str) -> Tuple[str, bool]:
     return clean, complete
 
 
+def _choose_scheduled_report_route(
+    prompt: str, market: str, user_id: str, headers: Dict[str, str],
+) -> tuple[str, Optional[list[dict]]]:
+    """Bounded provider planning before evidence; cache only the validated exact-task decision."""
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 4000:
+        return "invalid", None
+    # Scope the cache per account. Do not send identity, portfolio, or prices to the planner.
+    cache = _AUTOMATION_ROUTE_CACHE if user_id else None
+    key = hashlib.sha256(json.dumps([market, user_id, prompt]).encode()).hexdigest() if cache is not None else ""
+    if cache is not None:
+        hit, plan = cache.get(key)
+        if hit:
+            return plan
+    payload = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "system", "content": ROUTE_INSTRUCTIONS},
+            {"role": "user", "content": json.dumps({"market": market, "request": prompt}, ensure_ascii=False)},
+        ],
+        "tools": [ROUTE_TOOL],
+        "tool_choice": {"type": "function", "function": {"name": ROUTE_TOOL["function"]["name"]}},
+        "temperature": 0,
+        "max_tokens": 180,
+    }
+    timeout = 6
+    try:
+        if requests is not None:
+            response = requests.post(DEEPSEEK_API_URL, headers=headers, json=payload, timeout=timeout)
+            if response.status_code != 200:
+                logger.warning("[AUTOMATIONS_WORKER] Planner HTTP %s.", response.status_code)
+                return "invalid", None
+            data = response.json()
+        else:
+            req = urllib.request.Request(DEEPSEEK_API_URL, data=json.dumps(payload).encode(),
+                                         headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                data = json.loads(response.read().decode("utf-8"))
+        _record_automation_deepseek_usage(data.get("usage"))
+        choices = data.get("choices")
+        if not isinstance(choices, list) or len(choices) != 1:
+            return "invalid", None
+        plan = parse_scheduled_route(choices[0])
+        # Do not turn a one-off unsupported decision into a 24h outage.
+        # Non-tool, malformed, truncated and transport failures never reach this cache.
+        if cache is not None and plan[0] in ("market_screen", "narrative"):
+            cache.set(key, plan)
+        return plan
+    except Exception as exc:
+        logger.warning("[AUTOMATIONS_WORKER] Scheduled report plan unavailable: %s.", type(exc).__name__)
+        return "invalid", None
+
+
 def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") -> str:
     """Generates a professional multi-market stock consultation using DeepSeek with snapshot & prefix caching."""
     _AUTO_METRICS_TLS.last_usage = None
+    _AUTO_METRICS_TLS.usage_acc = None
     _AUTO_METRICS_TLS.last_cached = False
     _AUTO_METRICS_TLS.last_cache_key = None
     _AUTO_METRICS_TLS.last_snapshot_payloads = []
@@ -2353,6 +2452,30 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
                 else f"{mkt_name_ar} مغلق حالياً (خارج ساعات التداول الرسمية {open_ar} – {close_ar} {days_ar}) — التوقيت الآن: {day_ar} {mkt_now.strftime('%Y-%m-%d %H:%M')} {tz_ar}."
             )
 
+    deepseek_headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {deepseek_key}",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    }
+    # Retain the existing privacy check. Never route personal requests into a public screen.
+    if not _contains_personal_portfolio_intent(f"{user_name} {prompt}"):
+        route, calls = _choose_scheduled_report_route(prompt, target_exchange, user_id, deepseek_headers)
+        if route == "market_screen":
+            _AUTO_METRICS_TLS.last_content_engine = "scheduled_market_screen"
+            try:
+                answer, status = run_scheduled_screen(
+                    calls, market=target_exchange,
+                    now=now_cairo if target_exchange == "EGX" else mkt_now, personal=False,
+                )
+            except Exception as exc:
+                logger.warning("[AUTOMATIONS_WORKER] Market screen unavailable: %s", type(exc).__name__)
+                answer, status = "⚠️ تعذر إكمال مسح السوق المجدول بالبيانات الموثقة.", "unavailable"
+            _AUTO_METRICS_TLS.last_content_status = status
+            _record_automation_deepseek_usage(None, tool="screen_scheduled_market")
+            return answer
+        if route != "narrative":
+            return "⚠️ تعذر إكمال الاستشارة المجدولة بالشروط المطلوبة. لم تُرسل أسهم أو تقديرات غير متحققة."
+
     indicators_brief = _fetch_market_indicators_brief(
         symbols,
         prompt=prompt,
@@ -2400,7 +2523,7 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
             # (within unambiguous JSON framing of the full snapshot).
             event_fingerprint = f"|{events_ctx}|"
             fp_raw = json.dumps([
-                "v8", target_exchange, scope_tag, prompt,
+                "v9", target_exchange, scope_tag, prompt,
                 "" if is_public_snapshot else user_name,
                 in_trading_hours, live_hour_bucket, next_session_str,
                 AUTOMATION_STATIC_SYSTEM_PROMPT, event_fingerprint, indicators_brief, snap_payloads,
@@ -2440,26 +2563,6 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
 
     # Static immutable system prompt unlocks 100% DeepSeek Prefix Cache continuity across all hours & days.
     system_prompt = AUTOMATION_STATIC_SYSTEM_PROMPT
-    allow_screen = not has_personal_data and not _contains_personal_portfolio_intent(f"{user_name} {prompt}")
-
-    def _finalize_screen(choice: Dict[str, Any]) -> Optional[str]:
-        message = choice.get("message") or {}
-        if "tool_calls" not in message and choice.get("finish_reason") != "tool_calls":
-            return None
-        _AUTO_METRICS_TLS.last_content_engine = "scheduled_market_screen"
-        try:
-            calls = message.get("tool_calls") if choice.get("finish_reason") == "tool_calls" else None
-            answer, status = run_scheduled_screen(
-                calls, market=target_exchange,
-                now=now_cairo if target_exchange == "EGX" else mkt_now,
-                personal=not allow_screen,
-            )
-        except Exception as exc:
-            logger.warning("[AUTOMATIONS_WORKER] Market screen unavailable: %s", type(exc).__name__)
-            answer, status = "⚠️ تعذر إكمال مسح السوق المجدول بالبيانات الموثقة.", "unavailable"
-        _AUTO_METRICS_TLS.last_content_status = status
-        return answer
-
     prompt_user_label = "مشترك Pro" if is_public_snapshot else user_name
     user_content = (
         f"السوق المستهدف: {mkt_name_ar} ({target_exchange})\n"
@@ -2524,7 +2627,7 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
                                   complete_possible: bool = True, engine: str = "deepseek-v3") -> str:
         _AUTO_METRICS_TLS.last_snapshot_payloads = snap_payloads
         answer, complete = _split_automation_coverage(raw_reply)
-        if complete and claims_unverified_sma_relation(answer):
+        if claims_unverified_sma_relation(answer):
             _AUTO_METRICS_TLS.last_content_status = "unavailable"
             _AUTO_METRICS_TLS.last_content_engine = "notice"
             return "⚠️ لم يتحقق التقرير من المتوسط البسيط المطلوب بأداة المسح؛ لم تُرسل أسهم غير متحققة."
@@ -2571,25 +2674,13 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
             "temperature": 0.3,
             "max_tokens": dyn_max_tokens,
         }
-        if allow_screen:
-            payload.update(tools=[SCREEN_TOOL], tool_choice="auto")
-
-        # 1. Primary engine: DeepSeek Chat with browser-standard User-Agent
-        deepseek_headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {deepseek_key}",
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        }
+        # 1. Primary engine: DeepSeek Chat with browser-standard User-Agent.
         if requests is not None:
             try:
                 r = requests.post(DEEPSEEK_API_URL, headers=deepseek_headers, json=payload, timeout=ds_timeout)
                 if r.status_code == 200:
                     res_data = r.json()
                     choice0 = (res_data.get("choices") or [{}])[0]
-                    screen_answer = _finalize_screen(choice0)
-                    if screen_answer is not None:
-                        _record_automation_deepseek_usage(res_data.get("usage"))
-                        return screen_answer
                     content = (choice0.get("message") or {}).get("content", "").strip()
                     if content:
                         was_trunc = choice0.get("finish_reason") == "length"
@@ -2612,10 +2703,6 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
                 with urllib.request.urlopen(req, timeout=ds_timeout) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                     choice0 = (data.get("choices") or [{}])[0]
-                    screen_answer = _finalize_screen(choice0)
-                    if screen_answer is not None:
-                        _record_automation_deepseek_usage(data.get("usage"))
-                        return screen_answer
                     content = (choice0.get("message") or {}).get("content", "").strip()
                     if content:
                         was_trunc = choice0.get("finish_reason") == "length"
@@ -2645,16 +2732,11 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
                     "temperature": 0.3,
                     "max_tokens": nv_max_tokens,
                 }
-                if allow_screen:
-                    nv_payload.update(tools=[SCREEN_TOOL], tool_choice="auto")
                 if requests is not None:
                     nv_resp = requests.post("https://integrate.api.nvidia.com/v1/chat/completions", headers=nv_headers, json=nv_payload, timeout=30)
                     if nv_resp.status_code == 200:
                         nv_data = nv_resp.json()
                         nv_choice0 = (nv_data.get("choices") or [{}])[0]
-                        screen_answer = _finalize_screen(nv_choice0)
-                        if screen_answer is not None:
-                            return screen_answer
                         content = (nv_choice0.get("message") or {}).get("content", "").strip()
                         if content:
                             was_trunc = nv_choice0.get("finish_reason") == "length"

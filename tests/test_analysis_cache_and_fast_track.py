@@ -61,7 +61,7 @@ async def test_single_stock_fast_track_single_llm_call_and_cache_hit(monkeypatch
     post_calls = []
 
     async def fake_post(self, url, *args, **kwargs):
-        payload = kwargs.get("json", {})
+        payload = (kwargs["json"] if "json" in kwargs else json.loads(kwargs["content"]))
         post_calls.append(payload)
         # Fast-track sends grounded context without tools schema
         assert "tools" not in payload
@@ -259,7 +259,7 @@ async def test_pipeline_history_bypasses_fast_track_and_cache(monkeypatch):
     seen_tools_flag = []
 
     async def fake_post(self, url, *args, **kwargs):
-        payload = kwargs.get("json", {})
+        payload = (kwargs["json"] if "json" in kwargs else json.loads(kwargs["content"]))
         seen_tools_flag.append("tools" in payload)
         return httpx.Response(
             200,
@@ -387,7 +387,7 @@ async def test_pipeline_round1_model_driven_cache_hit(monkeypatch):
     post_calls = []
 
     async def fake_post(self, url, *args, **kwargs):
-        post_calls.append(kwargs.get("json", {}))
+        post_calls.append((kwargs["json"] if "json" in kwargs else json.loads(kwargs["content"])))
         return httpx.Response(
             200,
             json={
@@ -518,7 +518,7 @@ async def test_pipeline_synthesis_dsml_safety_fallback(monkeypatch):
     synth_calls = []
 
     async def dsml_then_clean_post(self, url, *args, **kwargs):
-        synth_calls.append(kwargs.get("json", {}))
+        synth_calls.append((kwargs["json"] if "json" in kwargs else json.loads(kwargs["content"])))
         if len(synth_calls) == 1:
             return httpx.Response(
                 200,
@@ -820,7 +820,7 @@ async def test_multi_turn_standalone_caches_and_prunes_and_followup_bypasses(mon
     async def fake_post_standalone(self, url, *args, **kwargs):
         nonlocal llm_call_idx
         llm_call_idx += 1
-        payload = kwargs.get("json", {})
+        payload = (kwargs["json"] if "json" in kwargs else json.loads(kwargs["content"]))
         if llm_call_idx == 1:
             # Round 1: Model reads history and explicitly signals is_contextual_followup=False
             return httpx.Response(
@@ -958,7 +958,7 @@ async def test_multi_turn_standalone_caches_and_prunes_and_followup_bypasses(mon
     async def fake_post_followup(self, url, *args, **kwargs):
         nonlocal f_call
         f_call += 1
-        payload = kwargs.get("json", {})
+        payload = (kwargs["json"] if "json" in kwargs else json.loads(kwargs["content"]))
         if f_call == 1:
             return httpx.Response(
                 200,

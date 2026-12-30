@@ -316,6 +316,7 @@ def test_empty_portfolio_automation_skips_random_stocks_and_singleflight_coalesc
         time.sleep(0.15)
         return _FakeResp()
 
+    monkeypatch.setattr(saw, "_choose_scheduled_report_route", lambda *_: ("narrative", None))
     monkeypatch.setattr(saw, "requests", SimpleNamespace(post=_slow_post))
     results = []
     cached_flags = []

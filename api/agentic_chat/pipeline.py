@@ -992,7 +992,7 @@ def _compact_history_content(
     """
     text = str(content or "")
     if is_latest_turn:
-        max_len = 3200
+        max_len = 4600
     elif is_recent:
         max_len = 1600
     else:
@@ -1013,8 +1013,10 @@ def _compact_history_content(
         head_len, tail_len = 900, 600
         sep = "\n[ملخص سياق داخلي — الرد الأصلي وصل للمستخدم كاملاً]\n"
     else:
-        head_len, tail_len = 300, 180
         sep = "\n[ملخص سياق سابق مكتمل]\n"
+        keep = max_len - len(sep)
+        head_len = keep * 5 // 8
+        tail_len = keep - head_len
     return f"{text[:head_len].rstrip()}{sep}{text[-tail_len:].lstrip()}"
 
 

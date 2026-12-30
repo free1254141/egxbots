@@ -11,8 +11,8 @@ from api.agentic_chat import automation_screen as sus
 from api.agentic_chat.session_screen import session_days
 
 PROMPT = "بيان بالاسهم التى تباع بأقل من القيمة العادلة وايضا أقل من متوسط بسيط 25جلسة"
-AS_OF = "2026-12-27"
-NOW = datetime(2026, 12, 28, 9, 30, tzinfo=ZoneInfo("Africa/Cairo"))
+AS_OF = "2026-12-29"
+NOW = datetime(2026, 12, 30, 9, 30, tzinfo=ZoneInfo("Africa/Cairo"))
 
 
 class Query:
@@ -49,7 +49,7 @@ class Query:
         return SimpleNamespace(data=self.rows)
 
 
-def _data(extra=()):
+def _data(extra=(), missing=()):
     days = session_days("EGX", 25, now=NOW)
     assert days[-1] == AS_OF
     # Constructed 24 earlier closes reproduce the documented BONY/ORAS regression conclusion.
@@ -59,6 +59,8 @@ def _data(extra=()):
     for symbol, (last, average) in precise.items():
         stocks.append(dict(symbol=symbol, exchange="EGX", is_active=True))
         for day in days:
+            if symbol in missing and day == days[0]:
+                continue
             close = last if day == AS_OF else (average * 25 - last) / 24
             prices.append(dict(symbol=symbol, exchange="EGX", date=day, close=close,
                                updated_at=day + "T17:00:00+00:00", volume=10))
@@ -83,6 +85,23 @@ def _plan(**kwargs):
     return [{"type": "function", "function": {
         "name": "screen_scheduled_market", "arguments": json.dumps(args),
     }}]
+
+
+def _route_choice(kind="market_screen", **screen):
+    arguments = {"kind": kind}
+    if kind == "market_screen":
+        arguments["screen"] = json.loads(_plan(**screen)[0]["function"]["arguments"])
+    return {"finish_reason": "tool_calls", "message": {
+        "content": "FORGED_MODEL_REPORT BONY", "tool_calls": [{"type": "function", "function": {
+            "name": sus.ROUTE_TOOL["function"]["name"], "arguments": json.dumps(arguments),
+        }}],
+    }}
+
+
+def _response(choice):
+    return SimpleNamespace(status_code=200, json=lambda: {
+        "choices": [choice], "usage": {"prompt_tokens": 550, "completion_tokens": 35}
+    })
 
 
 @pytest.fixture(autouse=True)
@@ -115,24 +134,33 @@ def test_dual_condition_worker_entrypoint_and_fake_delivery(monkeypatch, _baseli
     real_run = sus.run_scheduled_screen
     monkeypatch.setattr(worker, "run_scheduled_screen", lambda calls, market, now, personal:
                         real_run(calls, market=market, now=NOW, personal=personal))
-    monkeypatch.setattr(tools, "_get_sb", _data)
+    monkeypatch.setattr(tools, "_get_sb", lambda: _data(extra=(
+        ("PRMH", (2.07, 2.014)), ("COMI", (128, 125.9772)),
+        ("KORA", (1.75, 1.756)), ("MISS", (5, 8)),
+    ), missing={"MISS"}))
     monkeypatch.setattr(report, "_get_fair_value", lambda m: _report([
         _fv("BONY", 4.15, 6.85), _fv("ORAS", 738, 902.33),
+        _fv("PRMH", 2.07, 3.04), _fv("COMI", 128, 133.31),
+        _fv("KORA", 1.75, 2.32), _fv("MISS", 5, 8),
         _fv("FAKE", 5, 8, valuation_quality="technical_only"),
         _fv("DIFF", 5, 8, currencySymbol="$"),
         _fv("COST", 5, 4),
     ]))
 
     requests, sent, updates, histories = [], [], [], []
+    monkeypatch.setattr(worker, "_fetch_market_indicators_brief",
+                        lambda *_a, **_k: pytest.fail("typed screen must run before the narrative snapshot"))
 
     def _post(_url, **kwargs):
         requests.append(kwargs["json"])
-        assert "(SMA)" not in kwargs["json"]["messages"][1]["content"]
-        assert PROMPT in kwargs["json"]["messages"][1]["content"]
-        assert kwargs["json"]["tools"] == [sus.SCREEN_TOOL]
-        return SimpleNamespace(status_code=200, json=lambda: {"choices": [
-            {"message": {"content": "FORGED_MODEL_REPORT BONY", "tool_calls": _plan()}, "finish_reason": "tool_calls"}
-        ]})
+        payload = kwargs["json"]
+        assert json.loads(payload["messages"][1]["content"]) == {"request": PROMPT, "market": "EGX"}
+        assert payload["tools"] == [sus.ROUTE_TOOL]
+        assert payload["tool_choice"] == {"type": "function", "function": {"name": "plan_scheduled_report"}}
+        assert payload["max_tokens"] <= 180 and kwargs["timeout"] <= 6
+        assert "owner-qa" not in str(payload) and "قيم عادلة" not in str(payload)
+        return _response(_route_choice())
+
 
     def _db(path, **kwargs):
         updates.append((path, kwargs))
@@ -150,13 +178,19 @@ def test_dual_condition_worker_entrypoint_and_fake_delivery(monkeypatch, _baseli
     assert len(requests) == len(sent) == len(histories) == 1
     msg = sent[0][1]
     assert "**ORAS**" in msg and "740.9768" in msg and "902.33" in msg
-    assert all(word not in msg for word in ("BONY", "FAKE", "DIFF", "COST", "FORGED", "RAW_PRIVATE"))
-    assert "2026-12-27" in msg and "2026-12-05" in msg and "تغطية جزئية" in msg
+    assert "**KORA**" in msg and "1.756" in msg and "2.32" in msg
+    assert "المطابقات المثبتة: 2" in msg and "1 غير قابلة للحسم" in msg
+    assert all(word not in msg for word in (
+        "PRMH", "COMI", "BONY", "FAKE", "DIFF", "COST", "MISS", "FORGED", "RAW_PRIVATE",
+    ))
+    assert AS_OF in msg and "2026-12-05" in msg and "تغطية جزئية" in msg
     assert result["delivery_status"] == "accepted" and result["content_status"] == "partial"
     assert updates[-1][1]["payload"]["last_status"] == "report_partial"
     assert "last_run_date" not in updates[-1][1]["payload"]
     assert histories[0][1]["content_status"] == "partial"
     assert histories[0][1]["engine"] == "scheduled_market_screen"
+    assert histories[0][1]["usage"]["tools_used"] == ["screen_scheduled_market"]
+    assert histories[0][1]["usage"]["total_tokens"] == 585
 
 
 @pytest.mark.parametrize("bad", [
@@ -176,7 +210,7 @@ def test_malformed_plan_never_queries(monkeypatch, bad):
 def test_no_portfolio_scope_tool(monkeypatch, _baseline_stubs):
     sent = []
     def _post(_url, **kwargs):
-        assert "tools" not in kwargs["json"]
+        assert "tools" not in kwargs["json"] and "tool_choice" not in kwargs["json"]
         return SimpleNamespace(status_code=200, json=lambda: {"choices": [
             {"message": {"content": "نتيجة تحليل خاصة\n" + worker._AUTOMATION_COVERAGE_COMPLETE},
              "finish_reason": "stop"}
@@ -206,7 +240,7 @@ def test_context_fallback_never_delivered_as_answer(monkeypatch, _baseline_stubs
     (AS_OF, _fv("ORAS", 738, 902.33, price_session_date="2026-12-28")),
     (AS_OF, _fv("ORAS", 737, 902.33)),
     (AS_OF, _fv("ORAS", 738, 902.33, fundamentals_updated_at=None)),
-    (AS_OF, _fv("ORAS", 738, 902.33, fundamentals_updated_at="2026-12-28T01:00:00Z")),
+    (AS_OF, _fv("ORAS", 738, 902.33, fundamentals_updated_at="2026-12-30T01:00:00Z")),
     (AS_OF, _fv("ORAS", 738, 902.33, fundamentals_updated_at="2026-07-28T01:00:00Z")),
 ])
 def test_stale_missing_or_misaligned_valuation_is_unknown(monkeypatch, date, valuation):
@@ -266,6 +300,7 @@ def test_no_limit_truncation_is_not_full_content(monkeypatch):
 
 
 def test_coverage_marker_cannot_certify_unverified_sma_claim(monkeypatch, _baseline_stubs):
+    monkeypatch.setattr(worker, "_choose_scheduled_report_route", lambda *_: ("narrative", None))
     sent = []
     text = "BONY تحت SMA25 وORAS أقل من المتوسط البسيط 25 جلسة.\n" + worker._AUTOMATION_COVERAGE_COMPLETE
     monkeypatch.setattr(worker.requests, "post", lambda *_a, **_k: SimpleNamespace(
@@ -278,6 +313,7 @@ def test_coverage_marker_cannot_certify_unverified_sma_claim(monkeypatch, _basel
 
 
 def test_guard_failure_cannot_certify_or_cache(monkeypatch, _baseline_stubs):
+    monkeypatch.setattr(worker, "_choose_scheduled_report_route", lambda *_: ("narrative", None))
     def broken_guard(*_a, **_k):
         raise ValueError("unavailable")
     sent = []
@@ -294,6 +330,7 @@ def test_guard_failure_cannot_certify_or_cache(monkeypatch, _baseline_stubs):
 
 
 def test_legacy_partial_adapter_labels_user_delivery_not_helper(monkeypatch, _baseline_stubs):
+    monkeypatch.setattr(worker, "_choose_scheduled_report_route", lambda *_: ("narrative", None))
     sent = []
     text = "بيانات إغلاق الجلسة السابقة فقط\n" + worker._AUTOMATION_COVERAGE_PARTIAL
     monkeypatch.setattr(worker.requests, "post", lambda *_a, **_k: SimpleNamespace(
@@ -305,3 +342,92 @@ def test_legacy_partial_adapter_labels_user_delivery_not_helper(monkeypatch, _ba
     assert len(sent) == 1 and "[تغطية جزئية للطلب]" in sent[0][1]
     assert "بيانات إغلاق الجلسة السابقة فقط" in sent[0][1]
     assert worker._generate_ai_consultation("اختبار", "QA") == "بيانات إغلاق الجلسة السابقة فقط"
+
+
+
+@pytest.mark.parametrize("answer", [
+    {"finish_reason": "stop", "message": {"content": "PRMH، KORA، COMI"}},
+    {"finish_reason": "length", "message": _route_choice()["message"]},
+    _route_choice("unsupported_screen"),
+    _route_choice(sessions=True),
+    _route_choice(sessions=0),
+    _route_choice(complete_request=False),
+    _route_choice(fair_value="different"),
+    _route_choice(direction="unknown"),
+    _route_choice(unrequested="drop condition"),
+])
+def test_invalid_or_unsupported_route_never_runs_snapshot_or_screen(monkeypatch, _baseline_stubs, answer):
+    monkeypatch.setattr(worker.requests, "post", lambda *_a, **_k: _response(answer))
+    monkeypatch.setattr(worker, "_fetch_market_indicators_brief", lambda *_a, **_k: pytest.fail("snapshot"))
+    monkeypatch.setattr(worker, "run_scheduled_screen", lambda *_a, **_k: pytest.fail("screen"))
+    body = worker._generate_ai_consultation(PROMPT, "QA", user_id="route-qa")
+    assert "تعذر إكمال" in body and not any(sym in body for sym in ("PRMH", "KORA", "COMI"))
+    assert worker._AUTO_METRICS_TLS.last_content_status == "unavailable"
+
+
+@pytest.mark.parametrize("question,screen", [
+    ("هات الأسهم اللي قفلت فوق متوسط إغلاق آخر 9 جلسات", dict(sessions=9, direction="above", fair_value="none")),
+    ("Find stocks below their SMA40 and below fair value", dict(sessions=40, direction="below", fair_value="below")),
+    ("هات أول 3 أسهم فوق متوسط بسيط ١٠ جلسات وأعلى من القيمة العادلة",
+     dict(sessions=10, direction="above", fair_value="above", limit=3)),
+])
+def test_model_selected_parameters_and_exact_route_cache(monkeypatch, _baseline_stubs, question, screen):
+    posts, executions = [], []
+
+    def post(_url, **kwargs):
+        posts.append(kwargs["json"])
+        assert json.loads(kwargs["json"]["messages"][1]["content"])["request"] == question
+        return _response(_route_choice(**screen))
+
+    def render(calls, *, market, now, personal):
+        assert market == "EGX" and not personal
+        parsed = json.loads(calls[0]["function"]["arguments"])
+        assert parsed == {"complete_request": True, **screen}
+        executions.append(parsed)
+        return "typed result", "complete"
+
+    monkeypatch.setattr(worker.requests, "post", post)
+    monkeypatch.setattr(worker, "run_scheduled_screen", render)
+    monkeypatch.setattr(worker, "_fetch_market_indicators_brief", lambda *_a, **_k: pytest.fail("snapshot"))
+    for uid in ("route-QA-A", "route-QA-A", "route-QA-B"):
+        assert worker._generate_ai_consultation(question, "QA", user_id=uid) == "typed result"
+    assert len(posts) == 2             # Only the same account+market+request shares the bounded routing entry.
+    assert len(executions) == 3        # Never reuse old market screening results from the planning cache.
+
+
+def test_narrative_route_preserves_grounding_and_combined_response_usage(monkeypatch, _baseline_stubs):
+    requests = []
+
+    def post(_url, **kwargs):
+        payload = kwargs["json"]
+        requests.append(payload)
+        if "tool_choice" in payload:
+            assert "RAW_PRIVATE_TEST_MARKER" not in str(payload)
+            return _response(_route_choice("narrative"))
+        assert "RAW_PRIVATE_TEST_MARKER" in payload["messages"][1]["content"]
+        return _response({"finish_reason": "stop", "message": {
+            "content": "ملخص السوق\n" + worker._AUTOMATION_COVERAGE_COMPLETE}})
+
+    monkeypatch.setattr(worker.requests, "post", post)
+    question = "لخص وضع السوق وأهم الأخبار"
+    assert worker._generate_ai_consultation(question, "QA", user_id="route-qa") == "ملخص السوق"
+    assert len(requests) == 2
+    assert worker._AUTO_METRICS_TLS.last_usage["llm_rounds"] == 2
+    assert worker._AUTO_METRICS_TLS.last_usage["total_tokens"] == 1170
+    assert worker._generate_ai_consultation(question, "QA", user_id="route-qa") == "ملخص السوق"
+    assert len(requests) == 2
+    assert worker._AUTO_METRICS_TLS.last_usage["total_tokens"] == 0
+
+
+
+@pytest.mark.parametrize("failed_choice", [
+    _route_choice("unsupported_screen"),
+    {"finish_reason": "stop", "message": {"content": "unverified"}},
+])
+def test_transient_unsupported_or_invalid_plan_is_not_cached(monkeypatch, _baseline_stubs, failed_choice):
+    attempts = iter([failed_choice, _route_choice()])
+    monkeypatch.setattr(worker.requests, "post", lambda *_a, **_k: _response(next(attempts)))
+    monkeypatch.setattr(worker, "run_scheduled_screen", lambda *_a, **_k: ("verified typed result", "complete"))
+    first = worker._generate_ai_consultation(PROMPT, "QA", user_id="route-retry")
+    assert "تعذر إكمال" in first
+    assert worker._generate_ai_consultation(PROMPT, "QA", user_id="route-retry") == "verified typed result"

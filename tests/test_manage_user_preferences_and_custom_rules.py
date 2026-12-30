@@ -212,7 +212,7 @@ async def test_pipeline_injects_user_rules_and_enforces_sharia(monkeypatch, filt
     model_args = {"preset":"momentum_and_volume", "sharia_only":filter_requested,
                   "is_contextual_followup":not filter_requested, "market":"EGX"}
     async def fake_post(self, url, *args, **kwargs):
-        payload = kwargs.get("json", {})
+        payload = (kwargs["json"] if "json" in kwargs else json.loads(kwargs["content"]))
         captured_payloads.append(payload)
         if payload.get("response_format") == {"type":"json_object"} and payload.get("max_tokens")==700:
             message = {"role":"assistant","content":json.dumps({

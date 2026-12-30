@@ -468,6 +468,7 @@ def test_primary_deepseek_requests_path_applies_output_guard() -> None:
     with (
         patch.dict("os.environ", {"DEEPSEEK_API_KEY": "test-key"}, clear=False),
         patch.object(worker, "_fetch_market_indicators_brief", return_value="• #COMI: 100"),
+        patch.object(worker, "_choose_scheduled_report_route", return_value=("narrative", None)),
         patch.object(worker.requests, "post", return_value=fake_resp),
     ):
         out = worker._generate_ai_consultation("حلل COMI", "أحمد")

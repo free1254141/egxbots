@@ -141,46 +141,127 @@ def test_egx_dividend_entitlement_skips_exceptional_closed_session(monkeypatch):
     assert "2026-12-17" in rule
 
 
-def test_egx_market_quote_requires_completed_close_job(monkeypatch):
+@pytest.mark.parametrize(
+    "stamp,live,expected",
+    [
+        ("2026-12-29T08:19:49.376707+00:00", False, False),
+        ("2026-12-29T12:29:59+00:00", False, False),
+        ("2026-12-29T12:30:00+00:00", False, True),
+        ("2026-12-29T12:30:00", False, False),
+        (None, False, False),
+        ("2026-12-29T12:30:00+00:00", True, False),
+    ],
+)
+def test_egx_market_quote_requires_exact_snapshot_close_evidence(monkeypatch, stamp, live, expected):
+    from api.agentic_chat.output_guard import verify_and_guard_reply
+
+    calls = []
+
     class Query:
-        def __init__(self, table, completed, payload):
-            self.table, self.completed, self.payload = table, completed, payload
-        def select(self, *_): return self
+        def __init__(self, table):
+            self.table = table
+        def select(self, field):
+            calls.append((self.table, field))
+            return self
         def eq(self, *_): return self
-        def gte(self, *_): return self
-        def lt(self, *_): return self
-        def order(self, *_ , **__): return self
+        def order(self, *_, **__): return self
         def limit(self, *_): return self
         @property
         def not_(self): return self
         def is_(self, *_): return self
         def execute(self):
             data = {
-                "market_cache": [{"payload": self.payload}],
-                "stock_prices": [{"close": 49005.8, "date": "2026-12-16"},
-                                 {"close": 49371.5, "date": "2026-12-15"}],
-                "daily_job_runs": ([{"status": "completed"}] if self.completed else []),
+                "market_cache": [{"payload": {"date": "2026-12-28",
+                                              "top_gainers": [{"symbol": "STALE"}],
+                                              "breadth": {"advancing": 99}}}],
+                "stock_prices": [{"close": 50818.3, "date": "2026-12-29", "updated_at": stamp},
+                                 {"close": 50669.4, "date": "2026-12-28",
+                                  "updated_at": "2026-12-28T15:00:00+00:00"}],
                 "stock_technical_indicators": [],
             }
             return SimpleNamespace(data=data[self.table])
-    class DB:
-        def __init__(self, completed, payload=None):
-            self.completed, self.payload = completed, payload or {}
-        def from_(self, table): return Query(table, self.completed, self.payload)
-    monkeypatch.setattr(tools_execution, "_get_latest_table_date", lambda *_: None)
-    monkeypatch.setattr(tools_execution, "_get_sb", lambda: DB(False, {
-        "date": "2026-12-15", "top_gainers": [{"symbol": "STALE"}],
-        "breadth": {"advancing": 99},
-    }))
-    provisional = tools_execution._sync_get_market("EGX")
-    assert provisional["index_close_verified"] is False
-    assert "لقطة" in provisional["index_quote_label_ar"]
-    assert provisional["top_gainers"] == []
-    assert provisional["breadth"] is None
-    monkeypatch.setattr(tools_execution, "_get_sb", lambda: DB(True))
-    final = tools_execution._sync_get_market("EGX")
-    assert final["index_close_verified"] is True
-    assert final["egx30_close"] == 49005.8
+
+    monkeypatch.setattr(tools_execution, "_get_sb", lambda: SimpleNamespace(from_=Query))
+    monkeypatch.setattr(tools_execution, "get_exchange_session_state", lambda *_: {
+        "today_str": "2026-12-29" if live else "2026-12-30", "is_live_session": live,
+        "timezone_name": "Africa/Cairo",
+    })
+    monkeypatch.setattr(tools_execution, "_set_tool_cached", lambda *_: None)
+    quote = tools_execution._sync_get_market("EGX")
+    assert ("stock_prices", "close,date,updated_at") in calls
+    assert all(table != "daily_job_runs" for table, _ in calls)
+    assert quote["index_close_verified"] is expected
+    assert quote["egx30_close"] == 50818.3
+    assert quote["egx30_change_pct"] == 0.29
+    assert quote["date"] == "2026-12-29"
+    assert quote["previous_saved_index_date"] == "2026-12-28"
+    assert quote["top_gainers"] == []
+    assert quote["breadth"] is None
+    assert quote["last_verified_index_close_date"] == ("2026-12-29" if expected else "2026-12-28")
+    if stamp == "2026-12-29T08:19:49.376707+00:00":
+        assert quote["index_snapshot_updated_at"] == "2026-12-29T10:19+02:00"
+
+    original = "**المؤشر:** EGX30 أغلق عند **50,818.3 نقطة** (+0.29%) — إغلاق جلسة مكتملة."
+    checked = verify_and_guard_reply(original, [quote], market="EGX")
+    if expected:
+        assert checked["reply"] == original
+        assert "unverified_index_close_claim_fixed" not in checked["warnings"]
+    else:
+        assert "أغلق عند" not in checked["reply"] and "إغلاق جلسة مكتملة" not in checked["reply"]
+        assert "50,818.3 نقطة" in checked["reply"] and "2026-12-29" in checked["reply"]
+        assert "unverified_index_close_claim_fixed" in checked["warnings"]
+        assert checked["block_cache"]
+        correct = "EGX30 عند 50,818.3 نقطة؛ ليست إغلاقاً نهائياً."
+        assert verify_and_guard_reply(correct, [quote], market="EGX")["reply"] == correct
+        older = "EGX30 أغلق عند 50,669.4 نقطة يوم 2026-12-28."
+        assert verify_and_guard_reply(older, [quote], market="EGX")["reply"] == older
+
+
+def test_scheduled_rsi_prose_threshold_matches_same_stock_evidence():
+    from api import scheduled_automations_worker
+    evidence = [{"stocks": [{"symbol": "FWRY", "date": "2026-12-30", "rsi_14": 39.5}]}]
+    text = (
+        "## تحليل FWRY\n"
+        "| RSI | 39.5 (ضعف نسبي وليس تشبع بيعي) |\n"
+        "**قراءة الاتجاه:** السعر تحت المتوسطات الثلاثة، والزخم دون خط الإشارة، "
+        "وRSI في منطقة ضعف نسبي دون 30. لا يوجد اختراق مؤكد."
+    )
+    checked = scheduled_automations_worker._guard_automation_reply(text, tool_payloads=evidence)
+    assert "| RSI | 39.5 (ضعف نسبي وليس تشبع بيعي) |" in checked
+    assert "RSI في منطقة ضعف نسبي أعلى من 30" in checked
+    assert "لا يوجد اختراق مؤكد" in checked
+
+
+@pytest.mark.parametrize(("reported", "corrected"), [
+    ("RSI 30 (أقل من 30)", "RSI 30 (عند مستوى 30)"),
+    ("RSI 70 (أعلى من 70)", "RSI 70 (عند مستوى 70)"),
+    ("RSI 29.9 (أقل من 30)", "RSI 29.9 (أقل من 30)"),
+    ("RSI 70.1 (أعلى من 70)", "RSI 70.1 (أعلى من 70)"),
+    ("RSI ٣٩٫٥ (ضعف نسبي دون ٣٠)", "RSI ٣٩٫٥ (ضعف نسبي أعلى من 30)"),
+    ("RSI 39.5، والسعر فوق 70", "RSI 39.5، والسعر فوق 70"),
+    ("لو RSI 39.5 (أقل من 30)", "لو RSI 39.5 (أقل من 30)"),
+    ("RSI فوق 70 يعني تشبع شرائي", "RSI فوق 70 يعني تشبع شرائي"),
+])
+def test_rsi_assertions_are_strict_and_scoped(reported, corrected):
+    from api.agentic_chat.output_guard import verify_and_guard_reply
+    result = verify_and_guard_reply(reported, [], market="EGX")
+    assert result["reply"] == corrected
+    assert ("rsi_threshold_claim_fixed" in result["warnings"]) == (reported != corrected)
+
+
+def test_rsi_prose_does_not_borrow_another_stock_or_date():
+    from api.agentic_chat.output_guard import verify_and_guard_reply
+    evidence = [{"stocks": [
+        {"symbol": "FWRY", "rsi_14": 39.5, "date": "2026-12-30"},
+        {"symbol": "KORA", "rsi_14": 28.5, "date": "2026-12-30"},
+    ]}]
+    comparisons = (
+        "KORA: RSI في منطقة ضعف نسبي دون 30.",
+        "FWRY أمس: RSI في منطقة ضعف نسبي دون 30.",
+        "RSI في منطقة ضعف نسبي دون 30.",
+    )
+    for reply in comparisons:
+        assert verify_and_guard_reply(reply, evidence, market="EGX")["reply"] == reply
 
 
 def test_stop_all_automations_verifies_remaining_and_is_user_scoped(monkeypatch):
@@ -233,7 +314,7 @@ async def test_missing_levels_answer_forces_tool_before_publishing(monkeypatch):
     calls = []
 
     async def fake_post(self, _url, **kwargs):
-        payload = kwargs["json"]
+        payload = kwargs["json"] if "json" in kwargs else json.loads(kwargs["content"])
         calls.append(payload)
         if len(calls) == 1:
             message = {"role": "assistant", "content": "قول لي لو عايز أجيب أرقام الدعم."}

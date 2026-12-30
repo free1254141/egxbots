@@ -88,6 +88,7 @@ OFFLINE_TEST_SUITES = [
     "api/tests/test_bcd522ec_audit_fixes.py",
     "api/tests/test_scheduled_automations.py",
     "api/tests/test_scheduled_market_screen.py",
+    "api/tests/test_egx_rights_price_context.py",
     "api/tests/test_automation_notification_result.py",
     "tests/test_push_notification_routes.py",
     "tests/test_artoro_native_push.py",

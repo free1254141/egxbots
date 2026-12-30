@@ -33,6 +33,7 @@ from api.stock_aliases import (
 from api.sharia_stocks import SHARIA_SET, is_sharia_compliant
 from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
 from api.agentic_chat.intraday_volume import get_exchange_session_state, resolve_intraday_r_vol
+from api.agentic_chat.rights_issue_evidence import apply_rights_price_context, rights_price_contexts
 from api.agentic_chat.deterministic_calc import (
     determine_rsi_label,
     calculate_stop_loss,
@@ -3170,33 +3171,29 @@ def _indicators_at_quote(
     return _compute_indicators_from_price_rows([bar for bar in bars if (d := _session_day(bar)) and d <= quote_day])
 
 
-def _completed_daily_rows_for_session(
-    rows: List[Dict[str, Any]], session_date: str, is_live_session: bool,
-) -> List[Dict[str, Any]]:
-    """Exclude today's daily bar as a completed close while the market is open."""
-    today = str(session_date or "")[:10]
-    result = []
-    for row in rows or []:
-        if not isinstance(row, dict):
-            continue
-        day = str(row.get("date") or "")[:10]
-        if day and (day < today if is_live_session else day <= today):
-            result.append(row)
-    return sorted(result, key=lambda item: str(item.get("date") or ""), reverse=True)
-
-
 def _egx_index_snapshot_rows(
     rows: List[Dict[str, Any]], session_date: str, is_live_session: bool,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Return current snapshot rows and a separate prior-dated reference set."""
-    today = str(session_date or "")[:10]
-    snapshots = [
-        row for row in (rows or [])
-        if isinstance(row, dict) and str(row.get("date") or "")[:10] <= today
+    """Return dated readings, with exact post-close evidence tracked separately."""
+    from api.agentic_chat.session_screen import post_close_row, strict_date
+    from api.egx_trading_calendar import is_egx_session
+
+    snapshots = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        day, close = _session_day(row), _safe_float(row.get("close"))
+        if not day or day > session_date or close is None or close <= 0:
+            continue
+        if is_egx_session(strict_date(day)):
+            snapshots.append(row)
+    snapshots.sort(key=lambda row: str(row["date"]), reverse=True)
+    completed = [
+        row for row in snapshots
+        if not (is_live_session and row["date"] == session_date)
+        and post_close_row(row, "EGX", row["date"])
     ]
-    snapshots.sort(key=lambda row: str(row.get("date") or ""), reverse=True)
-    prior = _completed_daily_rows_for_session(rows, today, is_live_session)
-    return snapshots, prior
+    return snapshots, completed
 
 
 def _reconcile_egx_provider_quote(
@@ -3558,6 +3555,7 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 pass
 
         strategies = _egx_strategy_context(sb, egx_syms) if egx_syms else {}
+        price_context_inputs = []
         for sym in egx_syms:
             meta_row = stocks_meta_map.get(sym, {})
             canon_row = CANONICAL_EGX_STOCK_NAMES.get(sym) or {}
@@ -3890,6 +3888,23 @@ def _sync_get_stock(symbols: List[str], market: Optional[str] = None) -> Dict[st
                 except Exception as qi_err:
                     logger.debug(f"[get_stock] quant_engine skipped for {sym}: {qi_err}")
             stocks_data.append(egx_item)
+            price_context_inputs.append({
+                "symbol": sym, "date": egx_session["today_str"] if live else quote_day,
+                # Provider consistency may withhold the conventional number,
+                # but a raw gap can still identify a basis break to verify.
+                "change_pct": live.get("change_pct_recomputed") if live else change_pct,
+            })
+        rights_contexts = rights_price_contexts(price_context_inputs, bars_by_symbol=by_sym)
+        for row in stocks_data:
+            ctx = rights_contexts.get(row["symbol"])
+            if ctx:
+                apply_rights_price_context(row, ctx)
+                row["indicator_price_basis_verified"] = False
+                if ctx["event_session_comparison_withheld"]:
+                    row["verdict"] = "تغير أساس السعر؛ لا يُصنف من الفرق الخام"
+                    row.pop("quant_intelligence", None)
+                    for k in ("composite_score", "composite_grade", "composite_verdict", "composite_breakdown"):
+                        row.pop(k, None)
 
     # ── 2. Unified Non-EGX Exchanges (TADAWUL/TASI, QSE, DFM, ADX, KSE, and any future exchange) ─
     for exch_code, exch_syms in non_egx_groups.items():
@@ -5017,42 +5032,47 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
     egx_session = get_exchange_session_state("EGX")
     market_is_live = bool(egx_session.get("is_live_session"))
     prior_index_date = None
+    index_updated_at = None
+    index_close_verified = False
+    index_change_verified = False
+    last_verified_index_date = None
     try:
-        res_egx30 = (sb.from_("stock_prices").select("close,date")
+        res_egx30 = (sb.from_("stock_prices").select("close,date,updated_at")
                      .eq("symbol", "EGX30").eq("exchange", "INDX")
                      .order("date", desc=True).limit(4).execute())
-        all_index_rows = res_egx30.data or []
         index_rows, completed_index_rows = _egx_index_snapshot_rows(
-            all_index_rows, str(egx_session.get("today_str") or ""), market_is_live
+            res_egx30.data or [], str(egx_session.get("today_str") or ""), market_is_live
         )
-        prior_index_date = completed_index_rows[0].get("date") if completed_index_rows else None
+        last_verified_index_date = completed_index_rows[0]["date"] if completed_index_rows else None
         if index_rows:
-            egx30_close = _safe_float(index_rows[0].get("close"))
-            m_date = index_rows[0].get("date")
+            reading = index_rows[0]
+            egx30_close = _safe_float(reading.get("close"))
+            m_date = reading["date"]
+            index_close_verified = any(row is reading for row in completed_index_rows)
+            try:
+                stamp = datetime.fromisoformat(str(reading.get("updated_at") or "").replace("Z", "+00:00"))
+                if stamp.tzinfo is not None:
+                    index_updated_at = stamp.astimezone(pytz.timezone(egx_session.get("timezone_name") or "Africa/Cairo")).isoformat(timespec="minutes")
+            except (TypeError, ValueError, OverflowError):
+                pass
             if len(index_rows) >= 2:
-                prev = _safe_float(index_rows[1].get("close"))
+                prior = index_rows[1]
+                prev = _safe_float(prior.get("close"))
+                prior_index_date = prior["date"]
                 if prev and egx30_close:
                     egx30_change_pct = round(((egx30_close - prev) / prev) * 100, 2)
+                    if index_close_verified and any(row is prior for row in completed_index_rows):
+                        from api.agentic_chat.session_screen import session_days, strict_date
+                        # Dates already have exact close evidence; compare their
+                        # calendar adjacency independently of wall-clock time.
+                        session_end = datetime.combine(strict_date(m_date), datetime.max.time())
+                        index_change_verified = session_days("EGX", 2, m_date, now=session_end) == [prior_index_date, m_date]
     except Exception:
         pass
 
     current_intraday_snapshot = bool(
-        market_is_live and m_date and str(m_date)[:10] == str(egx_session.get("today_str") or "")[:10]
+        market_is_live and m_date and m_date == str(egx_session.get("today_str") or "")
     )
-    index_close_verified = False
-    if m_date:
-        try:
-            job_rows = (sb.from_("daily_job_runs")
-                        .select("job_type,status,started_at")
-                        .eq("job_type", "daily_bot")
-                        .gte("started_at", f"{m_date}T00:00:00Z")
-                        .lt("started_at", f"{m_date}T23:59:59Z")
-                        .order("started_at", desc=True).limit(1).execute()).data or []
-            index_close_verified = bool(
-                not current_intraday_snapshot and job_rows and job_rows[0].get("status") == "completed"
-            )
-        except Exception:
-            index_close_verified = False
 
     # Every market stat below (index, breadth, movers) must describe the SAME
     # snapshot date. Previously the movers fallback queried change_pct without
@@ -5129,6 +5149,15 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
     if not breadth and payload_matches_snapshot:
         breadth = payload.get("breadth")
 
+    # A raw price-basis break is not a member of the ranked change list.
+    # Breadth remains the stored indicator cohort and explicitly uses raw signs.
+    rights_contexts = rights_price_contexts([
+        {**row, "date": b_date} for row in top_gainers + top_losers if isinstance(row, dict)
+    ])
+    if rights_contexts:
+        top_gainers = [r for r in top_gainers if r.get("symbol") not in rights_contexts]
+        top_losers = [r for r in top_losers if r.get("symbol") not in rights_contexts]
+
     res = {
         "status": "success",
         "market": "EGX (البورصة المصرية)",
@@ -5138,22 +5167,33 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
         "is_official_benchmark": True,
         "currency": "ج.م",
         "egx30_close": egx30_close if egx30_close is not None else payload.get("egx30_close"),
-        "egx30_change_pct": egx30_change_pct if egx30_change_pct is not None else payload.get("egx30_change_pct"),
+        # Do not attach a cached change from another date to a sourced observation.
+        "egx30_change_pct": egx30_change_pct if m_date else payload.get("egx30_change_pct"),
         "index_close_verified": index_close_verified,
+        "index_snapshot_updated_at": index_updated_at,
+        "index_change_basis_ar": (
+            "تغير بين إغلاقين متتاليين موثقين" if index_change_verified else
+            "تغير عن القراءة المسجلة السابقة؛ ليس عائد إغلاق معتمداً"
+        ),
         "index_quote_label_ar": (
             "لقطة من جلسة جارية؛ ليست إغلاقاً نهائياً"
             if current_intraday_snapshot else
             "إغلاق جلسة مكتملة" if index_close_verified else
-            "آخر لقطة متاحة؛ إغلاق اليوم لم يتأكد بعد"
+            "آخر لقطة مؤرخة؛ إغلاق جلسة هذه القراءة غير مؤكد"
         ),
         "date": m_date or payload.get("date"),
         "market_session_is_live": market_is_live,
         "previous_saved_index_date": prior_index_date,
+        "last_verified_index_close_date": last_verified_index_date,
         "breadth_date": b_date,
         "breadth": breadth,
         "breadth_summary": _summarize_breadth(breadth),
         "top_gainers": top_gainers,
         "top_losers": top_losers,
+        **({
+            "corporate_action_price_contexts": list(rights_contexts.values()),
+            "breadth_note_ar": "الاتساع من إشارات التغير الخام في العينة ولا يتضمن تسوية حقوق الاكتتاب.",
+        } if rights_contexts else {}),
         "liquidity_summary": (payload.get("liquidity") if payload_matches_snapshot else None) or "لا تتوفر قراءة موثقة للسيولة الإجمالية في هذه اللقطة.",
     }
     if index_close_verified:
@@ -5915,6 +5955,15 @@ def _sync_get_technical_scan(
 
     _enrich_egx_scan_primary_levels(sb, results, {r.get("symbol"): r for r in rows if isinstance(r, dict)})
     _annotate_stale_quotes(results, "EGX")
+    rights_contexts = rights_price_contexts(results)
+    for row in results:
+        ctx = rights_contexts.get(row["symbol"])
+        if ctx:
+            apply_rights_price_context(row, ctx)
+            row["verdict"] = "تغير أساس السعر؛ لا يُصنف من الفرق الخام"
+            row["indicator_price_basis_verified"] = False
+    if preset in ("top_gainers", "top_losers"):
+        results = [r for r in results if r["symbol"] not in rights_contexts]
     egx_scan_out: Dict[str, Any] = {
         "status": "success",
         "market": ui_mkt,
@@ -5922,6 +5971,7 @@ def _sync_get_technical_scan(
         "currency": currency,
         "preset": preset,
         "stocks": results,
+        **({"corporate_action_price_contexts": list(rights_contexts.values())} if rights_contexts else {}),
     }
     if egx_scan_fallback_note:
         egx_scan_out["scan_fallback_note_ar"] = egx_scan_fallback_note
@@ -6330,6 +6380,15 @@ def _sync_get_accumulation_stocks(
 
     _enrich_egx_scan_primary_levels(sb, stocks, ti_map if acc_symbols and "ti_map" in locals() else {})
     _annotate_stale_quotes(stocks, "EGX")
+    rights_contexts = rights_price_contexts([
+        {**row, "date": row.get("price_date")} for row in stocks
+    ])
+    for row in stocks:
+        ctx = rights_contexts.get(row["symbol"])
+        if ctx:
+            apply_rights_price_context(row, ctx)
+            row["verdict"] = "تغير أساس السعر؛ لا يُصنف من الفرق الخام"
+            row["indicator_price_basis_verified"] = False
     out_egx: Dict[str, Any] = {
         "status": "success",
         "market": ui_mkt,
@@ -8810,6 +8869,27 @@ def _build_portfolio_view_payload(
             pos_entry["split_adjusted_ema"] = True
         enriched.append(pos_entry)
 
+    # Public filing lookup uses only market identity and dated observations;
+    # no quantities, customer identity, cost basis or other account data.
+    rights_inputs = []
+    egx_positions = []
+    egx_history_for_rights = {}
+    for item in enriched:
+        sym, market = _resolve_symbol_and_market(item["symbol"])
+        if market != "EGX":
+            continue
+        rights_inputs.append({"symbol": sym, "date": item.get("price_as_of"),
+                              "change_pct": item.get("change_pct")})
+        egx_positions.append((sym, item))
+        egx_history_for_rights[sym] = price_hist_by_sym.get(("EGX", item["symbol"])) or price_hist_by_sym.get(("EGX", sym)) or []
+    rights_contexts = rights_price_contexts(rights_inputs, bars_by_symbol=egx_history_for_rights)
+    for sym, item in egx_positions:
+        ctx = rights_contexts.get(sym)
+        if ctx:
+            apply_rights_price_context(item, ctx)
+            item["profit_value"] = item["profit_pct"] = None
+            item["profit_comparable"] = False
+
     distinct_currs = {str(p.get("currency") or "ج.م") for p in enriched}
     egp_positions = [p for p in enriched if (p.get("currency") or "ج.م") == "ج.م"]
     has_multi_currency = len(distinct_currs) > 1
@@ -8827,7 +8907,10 @@ def _build_portfolio_view_payload(
     total_cost = None if has_unknown_cost else sum(p["cost_basis"] or 0 for p in base_positions)
     has_unknown_val = any(p["market_value"] is None for p in base_positions)
     total_value = None if has_unknown_val else sum(p["market_value"] or 0 for p in base_positions)
-    total_profit = (total_value - total_cost) if (total_cost is not None and total_value is not None) else None
+    incomparable = sum(p.get("profit_comparable") is False for p in base_positions)
+    total_profit = (
+        total_value - total_cost if total_cost is not None and total_value is not None and not incomparable else None
+    )
     total_profit_pct = ((total_profit / total_cost) * 100) if (total_cost and total_cost > 0 and total_profit is not None) else None
     equity = (total_value + eff_cash_for_totals) if total_value is not None else eff_cash_for_totals
 
@@ -8935,7 +9018,10 @@ def _build_portfolio_view_payload(
             if sub:
                 sub_cost = sum(x["cost_basis"] or 0 for x in sub) if all(x["cost_basis"] is not None for x in sub) else None
                 sub_val = sum(x["market_value"] or 0 for x in sub) if all(x["market_value"] is not None for x in sub) else None
-                sub_pnl = (sub_val - sub_cost) if (sub_val is not None and sub_cost is not None) else None
+                sub_pnl = (sub_val - sub_cost) if (
+                    sub_val is not None and sub_cost is not None
+                    and all(x.get("profit_comparable") is not False for x in sub)
+                ) else None
                 totals_by_market[m_key] = {
                     "market": m_lbl,
                     "currency": curr_lbl,
@@ -8982,6 +9068,13 @@ def _build_portfolio_view_payload(
             ],
             "losing_positions_count": len(losing_items),
             "breakeven_positions_count": len(breakeven_items),
+            **({
+                "incomparable_profit_positions_count": incomparable,
+                "portfolio_valuation_scope_ar": (
+                    "القيمة السوقية للأسهم المسجلة فقط دون حقوق غير مثبتة. "
+                    "لا تستنتج صافي ربح أو خسارة للمحفظة من طرح التكلفة عند غياب تسوية الحقوق."
+                ),
+            } if incomparable else {}),
             **(
                 {
                     "has_multi_currency": True,
