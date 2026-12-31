@@ -283,7 +283,51 @@ def test_recovery_does_not_treat_unresolved_provider_disagreement_as_entry():
     assert diag["entry_overlay_recovery"]["recovered"] == 0
 
 
-def test_rate_limit_does_not_trigger_legacy_screener_request():
+def test_rate_limit_retries_bounded_and_does_not_trigger_legacy_request():
+    class FakeQuery:
+        calls = 0
+        column_counts = []
+
+        def set_markets(self, _):
+            return self
+
+        def select(self, *columns):
+            self.__class__.column_counts.append(len(columns))
+            return self
+
+        def limit(self, _):
+            return self
+
+        def get_scanner_data(self):
+            self.__class__.calls += 1
+            failure = RuntimeError("synthetic upstream rate limit")
+            failure.response = SimpleNamespace(status_code=429, headers={})
+            raise failure
+
+    diag = {}
+    with patch.dict("sys.modules", {"tradingview_screener": SimpleNamespace(Query=FakeQuery)}), \
+            patch.object(eng.time, "sleep", lambda _s: None):
+        rows, _ = eng._fetch_tv_screener_snapshot("egypt", 350, diag)
+    # Bounded retry of the identical request, never the legacy column shape,
+    # and still fail-closed (rows None) when every attempt is denied.
+    assert rows is None and FakeQuery.calls == 3
+    assert len(set(FakeQuery.column_counts)) == 1
+    assert diag["screener_error"] == "HTTP_429"
+    assert diag["screener_error_attempts"] == 3
+
+
+def test_transient_403_then_success_recovers_snapshot():
+    class FakeFrame:
+        empty = False
+        columns = []
+
+        def iterrows(self):
+            yield 0, {"name": "COMI", "close": 10.0, "open": 9.95,
+                      "high": 10.10, "low": 9.90, "change": 1.0,
+                      "volume": 100_000.0, "RSI": 55.0, "EMA10": 9.8,
+                      "EMA20": 9.7, "EMA50": 9.5, "BB.upper": 10.4,
+                      "relative_volume_10d_calc": 1.2}
+
     class FakeQuery:
         calls = 0
 
@@ -298,15 +342,21 @@ def test_rate_limit_does_not_trigger_legacy_screener_request():
 
         def get_scanner_data(self):
             self.__class__.calls += 1
-            failure = RuntimeError("synthetic upstream rate limit")
-            failure.response = SimpleNamespace(status_code=429)
-            raise failure
+            if self.__class__.calls == 1:
+                failure = RuntimeError("synthetic transient denial")
+                failure.response = SimpleNamespace(status_code=403, headers={})
+                raise failure
+            return None, FakeFrame()
 
     diag = {}
-    with patch.dict("sys.modules", {"tradingview_screener": SimpleNamespace(Query=FakeQuery)}):
-        rows, _ = eng._fetch_tv_screener_snapshot("egypt", 350, diag)
-    assert rows is None and FakeQuery.calls == 1
-    assert diag["screener_error"] == "HTTP_429"
+    with patch.dict("sys.modules", {"tradingview_screener": SimpleNamespace(Query=FakeQuery)}), \
+            patch.object(eng.time, "sleep", lambda _s: None):
+        rows, info = eng._fetch_tv_screener_snapshot("egypt", 350, diag)
+    assert FakeQuery.calls == 2
+    assert rows is not None and rows["COMI"]["close"] == 10.0
+    assert info["failure"] is None
+    assert "screener_error" not in diag
+    assert diag["screener_error_attempts"] == 2
 
 
 def test_bracket_restores_eligibility_count_at_scale():

@@ -36,10 +36,10 @@ def test_progress_callback_failure_cannot_drop_prices(monkeypatch):
     assert result['success'] == 1
 
 
-def test_daily_defaults_allow_one_retry_and_four_workers(monkeypatch):
+def test_daily_defaults_allow_two_retries_and_four_workers(monkeypatch):
     monkeypatch.delenv('SMART_SYNC_MAX_WORKERS', raising=False)
     syncer = SmartSync()
-    assert syncer.max_retries == 1 and syncer.max_workers == 4
+    assert syncer.max_retries == 2 and syncer.max_workers == 4
     assert syncer.retry_delay == 2
 
 

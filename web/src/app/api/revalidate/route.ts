@@ -80,6 +80,15 @@ async function handleRevalidate(req: NextRequest) {
           revalidatePath("/disclosures");
           revalidated.push("/disclosures");
         }
+        if (tag === "daily-public-reports") {
+          // A report page first requested before its report was stored caches
+          // the 404 under ISR; tag invalidation alone does not clear that
+          // page entry, so purge the report routes explicitly (2026-12-31
+          // /reports/2026-12-31/market stayed 404 after the report was ready).
+          revalidatePath("/reports");
+          revalidatePath("/reports/[date]/[kind]", "page");
+          revalidated.push("/reports", "/reports/[date]/[kind]");
+        }
       }
       await invalidateByTag(tags);
       cdnInvalidated.push(...tags);

@@ -1,7 +1,6 @@
 # EGX BOTS conditional manual-medium followup activation candidate
 
-**Isolated, not deployed. No production writes, real sends, model swaps, or brokerage orders.**
-Base: main `debc50b31b073568362fb2e3c0f0d8a88a6dc3d9`; HF pending release `663c3e7cbd99bbe3adacc90ab97607ae81fa85af`.
+**Deployed and live (status updated 2026-12-31).** The manual-medium lane is in production on HF/Vercel: watches persist and reconcile (main `d15e131`, retry `4ef3195`, UUID delivery `2fe3fef`, HF updated 2026-12-31 12:58 Cairo). First live proof 2026-12-31: EFIH activated 12:45 Cairo at observed 25.20 (session range 25.10-25.85, close 25.50), target 27.93 / stop 23.44, VIP Telegram message 715, Android push accepted 6/6, position open and tracked; MHOT/QNBE still watching outside range. Sections below are the original isolated-candidate design record and are historical where they say not deployed / NO-GO / activation OFF.
 Pending-only homepage/7 AM group and primary Android transmission code on this base stays intact. No new Telegram/Android messages are part of activation.
 
 ## Behavior

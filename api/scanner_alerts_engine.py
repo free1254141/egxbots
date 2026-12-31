@@ -7,6 +7,7 @@ manages active swing signal trade plans, and dispatches alerts to Telegram VIP C
 import os
 import sys
 import math
+import random
 import time
 import json
 import logging
@@ -2909,23 +2910,50 @@ def _fetch_tv_screener_snapshot(market, limit, diagnostics, *, error_key="screen
     df = None
     used_meta_columns = False
     for columns in (base_columns + delay_meta_columns, base_columns):
-        try:
-            q = Query().set_markets(market).select(*columns).limit(max(50, int(limit)))
-            _, df = q.get_scanner_data()
-            used_meta_columns = columns is not base_columns
-            break
-        except Exception as exc:
-            response = getattr(exc, "response", None)
-            status = getattr(response, "status_code", None)
-            error = f"HTTP_{status}" if isinstance(status, int) else type(exc).__name__
-            diagnostics[metadata_error_key if columns is not base_columns else error_key] = error
-            logger.warning(f"[SCANNER_PY] Live batch market snapshot ({market}) columns {len(columns)} skipped: {exc}")
-            df = None
-            # Missing optional columns can justify the legacy request shape,
-            # but access denial/rate limiting is not a schema problem.
-            if market == "egypt" and status in (401, 403, 429):
-                diagnostics[error_key] = error
+        # A transient provider denial/rate-limit/server error must not zero a
+        # whole scan (2026-12-31 14:38: one HTTP_403 -> overlay 0). Retry the
+        # identical same-session request a bounded number of times; entries
+        # stay fail-closed if every attempt fails.
+        for attempt in range(3):
+            try:
+                q = Query().set_markets(market).select(*columns).limit(max(50, int(limit)))
+                _, df = q.get_scanner_data()
+                used_meta_columns = columns is not base_columns
+                if attempt:
+                    diagnostics[f"{error_key}_attempts"] = attempt + 1
+                    diagnostics.pop(error_key, None)
+                    diagnostics.pop(metadata_error_key, None)
                 break
+            except Exception as exc:
+                response = getattr(exc, "response", None)
+                status = getattr(response, "status_code", None)
+                error = f"HTTP_{status}" if isinstance(status, int) else type(exc).__name__
+                diagnostics[metadata_error_key if columns is not base_columns else error_key] = error
+                if isinstance(status, int) and (status in (401, 403, 429) or status >= 500):
+                    diagnostics[error_key] = error
+                diagnostics[f"{error_key}_attempts"] = attempt + 1
+                logger.warning(f"[SCANNER_PY] Live batch market snapshot ({market}) columns {len(columns)} attempt {attempt + 1}/3 skipped: {exc}")
+                df = None
+                transient = isinstance(status, int) and (status in (403, 429) or status >= 500)
+                if transient and attempt < 2:
+                    retry_after = None
+                    headers = getattr(response, "headers", None) or {}
+                    try:
+                        retry_after = float(headers.get("Retry-After") or headers.get("retry-after"))
+                    except (TypeError, ValueError):
+                        retry_after = None
+                    delay = min(retry_after, 8.0) if retry_after and retry_after > 0 else 0.8 * (2 ** attempt)
+                    time.sleep(delay + random.uniform(0, 0.4))
+                    continue
+                break
+        if df is not None:
+            break
+        # Missing optional columns can justify the legacy request shape,
+        # but access denial/rate limiting is not a schema problem.
+        last_error = str(diagnostics.get(error_key) or "")
+        if market == "egypt" and (last_error in ("HTTP_401", "HTTP_403", "HTTP_429")
+                                  or last_error.startswith("HTTP_5")):
+            break
     if df is None or df.empty:
         diagnostics[error_key] = diagnostics.get(error_key) or "empty_response"
         info["failure"] = "empty"

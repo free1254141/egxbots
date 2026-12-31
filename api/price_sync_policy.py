@@ -1,5 +1,6 @@
 """Bounded recovery for provider failures; never invent missing market bars."""
 import os
+import random
 import time
 
 
@@ -104,17 +105,24 @@ def configure_tradingview_client(client):
 def retryable_price_failure(message):
     # A Yahoo 404 must not turn a TradingView timeout into a terminal symbol error.
     primary = str(message).lower().split('(yahoo fallback:', 1)[0]
-    if any(term in primary for term in ('404', 'symbol not found', 'invalid exchange', 'delisted',
+    # No-trade / terminal outcomes are not transient: retrying them inside the
+    # same sync only hammers the provider (12 illiquid EGX symbols daily).
+    if any(term in primary for term in ('no current egx session bar', 'no data found',
+                                        '404', 'symbol not found', 'invalid exchange', 'delisted',
                                         'library not installed')):
         return False
-    return any(term in primary for term in ('timeout', 'timed out', 'connection', 'rate limit',
-                                           '429', 'error', 'no data found'))
+    # Explicit transient class only -- AIH was lost for days because its
+    # "deadline exceeded" failure retried by accident of the word "error".
+    return any(term in primary for term in ('deadline exceeded', 'timeout', 'timed out',
+                                           'connection', 'rate limit', '429',
+                                           '502', '503', '504'))
 
 
-def sync_with_retries(fetch, symbol, *, max_retries, retry_delay, sleep, **kwargs):
+def sync_with_retries(fetch, symbol, *, max_retries, retry_delay, sleep,
+                      jitter=random.uniform, **kwargs):
     last_error = ''
     # Even an accidental configuration override cannot trigger unbounded retries.
-    retries = min(1, max(0, int(max_retries)))
+    retries = min(2, max(0, int(max_retries)))
     delay = min(30, max(0, float(retry_delay)))
     for attempt in range(retries + 1):
         try:
@@ -127,7 +135,9 @@ def sync_with_retries(fetch, symbol, *, max_retries, retry_delay, sleep, **kwarg
         if not retryable_price_failure(last_error):
             return False, last_error
         if attempt < retries:
-            sleep(delay)
+            # Exponential backoff + jitter: parallel symbols that hit the same
+            # provider wall must not retry in lockstep.
+            sleep(min(30, delay * 2 ** (attempt + 1)) + jitter(0, delay))
     return False, f'Failed after {retries + 1} attempts. Last error: {last_error}'
 
 

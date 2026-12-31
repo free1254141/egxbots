@@ -6,7 +6,7 @@ from api.tradingview_integration import fetch_tradingview_prices
 from api.price_sync_policy import sync_with_retries, bounded_setting
 
 class SmartSync:
-    def __init__(self, max_retries: int = 1, retry_delay: int = 2, throttle_delay: float = 0.3,
+    def __init__(self, max_retries: int = 2, retry_delay: int = 2, throttle_delay: float = 0.3,
                  max_workers: int = 4):
         self.max_retries = max_retries
         self.retry_delay = retry_delay

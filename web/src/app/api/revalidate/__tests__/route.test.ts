@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { NextRequest } from "next/server";
 import { invalidateByTag } from "@vercel/functions";
+import { revalidatePath } from "next/cache";
 import { POST } from "../route";
 
 jest.mock("next/cache", () => ({
@@ -11,7 +12,7 @@ jest.mock("@vercel/functions", () => ({
   invalidateByTag: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock("@/lib/cache/daily", () => ({
-  DAILY_CACHE_TAG_VALUES: ["daily-market-data", "daily-news-data"],
+  DAILY_CACHE_TAG_VALUES: ["daily-market-data", "daily-news-data", "daily-public-reports"],
 }));
 jest.mock("@/lib/cache/market-query-cache", () => ({
   refreshMarketQueries: jest.fn(),
@@ -58,6 +59,18 @@ describe("POST /api/revalidate authorization", () => {
     const res = await POST(request({ authorization: `Bearer ${SECRET}` }));
     expect(res.status).toBe(200);
     expect(invalidateByTag).toHaveBeenCalledWith(["daily-market-data"]);
+  });
+
+  test("daily-public-reports also purges cached report pages (incl. stale 404)", async () => {
+    const req = new NextRequest("http://localhost/api/revalidate", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${SECRET}` },
+      body: JSON.stringify({ tags: ["daily-public-reports"] }),
+    });
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    expect(revalidatePath).toHaveBeenCalledWith("/reports");
+    expect(revalidatePath).toHaveBeenCalledWith("/reports/[date]/[kind]", "page");
   });
 
   test("200 with x-admin-key carrying the same secret (firewall bypass header)", async () => {

@@ -63,5 +63,7 @@ def generate_daily_social_reports(job_run_id, steps, trigger='scheduled', dry_ru
     # own cache only after all report writes finish; never invoke an LLM here.
     if any(r.get('status') == 'ready' for r in results.values()):
         from api.cache_invalidation import invalidate_cache_tags
-        invalidate_cache_tags(['daily-public-reports'])
+        # force: telegram-report saves minutes earlier must not let the
+        # cooldown suppress invalidation for the social reports just stored.
+        invalidate_cache_tags(['daily-public-reports'], force=True)
     return {'date': date.date().isoformat(), 'reports': results, 'images': images, 'facebook_publication': fb_publication}
