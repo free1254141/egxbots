@@ -6820,6 +6820,29 @@ def _publish_fair_value_fields(value: float, facts: Dict[str, Any], gap: Dict[st
     }
 
 
+def _egx_valuation_close_confirmed(
+    sb: Any, symbol: str, day: Optional[str], price: float, bars: List[Dict[str, Any]],
+) -> bool:
+    """Only a close-job certificate for the exact saved EGX bar can label it a close."""
+    if not day:
+        return False
+    from api.agentic_chat.session_screen import post_close_row, strict_date
+    from api.egx_trading_calendar import is_egx_session
+    from api.recommendation_freshness import close_quote_health, load_current_close_quote_evidence
+
+    matching = [row for row in bars if row.get("date") == day]
+    if len(matching) != 1 or not is_egx_session(strict_date(day)):
+        return False
+    row = matching[0]
+    if (
+        row.get("symbol") != symbol or row.get("exchange") != "EGX"
+        or _safe_price(row.get("close")) != price or not post_close_row(row, "EGX", day)
+    ):
+        return False
+    evidence = load_current_close_quote_evidence(sb, day)
+    return close_quote_health(row, symbol, day, evidence, require_trading=True) == "verified"
+
+
 def _sync_get_fair_value(
     symbols: Optional[List[str]] = None,
     mode: str = "screen_undervalued",
@@ -6947,6 +6970,7 @@ def _sync_get_fair_value(
                 "currency": currency,
                 "current_price": close,
                 "price_session_date": _session_day(r),
+                "final_close_confirmed": False,
                 **_publish_fair_value_fields(fair_value, fv_extra, gap_info),
                 "status": st_code if fv_extra["valuation_quality"] == "fundamental" else "unrated",
                 "status_ar": st_ar if fv_extra["valuation_quality"] == "fundamental" else "لا يوجد تقييم أساسي مدعوم",
@@ -6970,6 +6994,7 @@ def _sync_get_fair_value(
             "currency": currency,
             "fair_value_stocks": items[:eff_limit_other],
             "valuation_mode": "specific_stocks" if symbols else mode,
+            "price_provenance_note_ar": "تاريخ السعر ليس إثباتًا لإغلاق نهائي؛ اعرضه كسعر مرجعي محفوظ.",
         }
         if sharia_only:
             out["sharia_note"] = f"تصنيف الشريعة لأسهم {cfg.name_ar} قيد الإضافة؛ تم حساب السعر العادل لجميع الأسهم المتاحة."
@@ -7025,7 +7050,7 @@ def _sync_get_fair_value(
         try:
             p_hist_res = (
                 sb.from_("stock_prices")
-                .select("symbol,date,high,low,close,volume")
+                .select("symbol,exchange,date,open,high,low,close,volume,updated_at")
                 .eq("exchange", "EGX")
                 .in_("symbol", fv_syms_egx)
                 .order("date", desc=True)
@@ -7066,6 +7091,12 @@ def _sync_get_fair_value(
         if not close:
             continue
 
+        # The deterministic single-stock answer needs proof; keep this to at
+        # most one additional bounded job-row read, never one per screen row.
+        final_close_confirmed = bool(
+            not live and len(fv_syms_egx) == 1 and symbols
+            and _egx_valuation_close_confirmed(sb, sym_up, quote_day, close, bars)
+        )
         tech = _indicators_at_quote(r, bars, quote_day)
         vwap = _safe_price(tech.get("vwap_20"))
         ema_raw = _safe_price(tech.get("ema_50"))
@@ -7111,6 +7142,7 @@ def _sync_get_fair_value(
             "technical_date": _session_day(tech),
             **(_egx_quote_metadata(live, fair_egx_session) if symbols else {}),
             "price_session_date": None if live else quote_day,
+            "final_close_confirmed": final_close_confirmed,
             **_publish_fair_value_fields(fair_value, fv_extra, gap_info),
             "status": st_code_egx if fv_extra["valuation_quality"] == "fundamental" else "unrated",
             "status_ar": st_ar_egx if fv_extra["valuation_quality"] == "fundamental" else "لا يوجد تقييم أساسي مدعوم",
@@ -7134,6 +7166,10 @@ def _sync_get_fair_value(
         "currency": currency,
         "fair_value_stocks": items[:eff_limit_egx],
         "valuation_mode": "specific_stocks" if symbols else mode,
+        "price_provenance_note_ar": (
+            "سمِّ السعر إغلاقًا فقط إذا كان final_close_confirmed صحيحًا؛ "
+            "تاريخ السعر وحده لا يثبت الإغلاق. ميّز لقطة المزود عن السعر المحفوظ."
+        ),
     }
 
 

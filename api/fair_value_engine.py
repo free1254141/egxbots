@@ -13,7 +13,7 @@ Key guarantees:
 - Applies realistic ROE-tiered haircuts (0.65x–0.80x BVPS) on loss-making companies (e.g. COSG, SVCE, EPPK)
   and never labels a loss-making company as "fair" ("في النطاق العادل").
 - Does NOT artificially prop up speculative overvalued stocks with a `0.55 * close` bubble floor, and keeps
-  `formulaSubstitutionAr` 100% arithmetically accurate even when the `+65%` upper safety cap triggers.
+  the formula breakdown explicit when a model floor or upper safety cap changes the estimate.
 """
 
 from __future__ import annotations
@@ -499,13 +499,38 @@ def compute_unified_fair_value(
     is_financial = is_financial_sector_ar(sector_ar, data.get("sector"), data.get("industry"))
     is_tech = is_tech_sector_ar(sector_ar, data.get("sector"), data.get("industry"))
 
-    def _cap_upside(raw_v: float) -> Tuple[float, float, bool]:
+    fundamental_floor_ar = "الحد الأدنى للنموذج (12% من السعر المرجعي)"
+    fundamental_cap_ar = "السقف التحفظي (65% فوق السعر المرجعي)"
+
+    def _bound_fundamental_estimate(raw_v: float) -> Tuple[float, float]:
         raw_r = round(raw_v, 2)
         if close <= 0:
-            return raw_r, raw_r, False
+            return raw_r, raw_r
         # Upper cap (+65%) guards against dirty windfall EPS outliers; NO 0.55*close bubble floor!
-        capped = round(_clamp(raw_v, close * 0.12, close * 1.65), 2)
-        return capped, raw_r, abs(capped - raw_r) > 0.02
+        return round(_clamp(raw_v, close * 0.12, close * 1.65), 2), raw_r
+
+    def _explain_estimate(
+        expression: str,
+        raw_value: float,
+        approved_value: float,
+        *,
+        floor_ar: str = fundamental_floor_ar,
+        cap_ar: str = fundamental_cap_ar,
+        final_ar: str = "السعر العادل المعتمد",
+    ) -> Tuple[str, str]:
+        # Compare displayed numbers after rounding: even a one-cent adjustment must not
+        # masquerade as the raw formula result, and an identical result needs no annotation.
+        if approved_value == raw_value:
+            return (
+                f"{expression} = {approved_value} {currency_ar}",
+                f"✅ {final_ar} = {approved_value} {currency_ar}.",
+            )
+        bound_ar = floor_ar if approved_value > raw_value else cap_ar
+        applied_ar = f"{bound_ar} = {approved_value} {currency_ar}"
+        return (
+            f"{expression} = {raw_value} -> {applied_ar}",
+            f"✅ قبل تطبيق الحدود: {raw_value} {currency_ar} -> {applied_ar}.",
+        )
 
     if eff_eps is not None and eff_eps > 0 and bvps is not None and bvps > 0 and not is_loss_making:
         eps_r = round(eff_eps, 2)
@@ -518,35 +543,31 @@ def compute_unified_fair_value(
 
         if is_financial:
             blended = 0.55 * pe_fair + 0.45 * pb_fair
-            fair_value, raw_r, was_capped = _cap_upside(blended)
+            fair_value, raw_r = _bound_fundamental_estimate(blended)
             model_type = "graham_fundamental"
             model_label_ar = "مضاعفات القطاع المالي (P/E + P/B)"
             eq_ar = "السعر العادل = (55% × هدف مكرر ربحية القطاع) + (45% × هدف القيمة الدفترية للقطاع)"
-            sub_ar = (
-                f"(0.55 × {pe_fair}) + (0.45 × {pb_fair}) = {raw_r} -> السقف التحفظي (+65%) = {fair_value} {currency_ar}"
-                if was_capped
-                else f"(0.55 × {pe_fair}) + (0.45 × {pb_fair}) = {fair_value} {currency_ar}"
+            sub_ar, final_step_ar = _explain_estimate(
+                f"(0.55 × {pe_fair}) + (0.45 × {pb_fair})", raw_r, fair_value,
             )
             steps_ar = [
                 f"1️⃣ تقييم مضاعف ربحية القطاع ({sector_ar}): ربحية السهم ({eps_r} {currency_short}) × وسيط مكرر القطاع ({sec_pe}x) = {pe_fair} {currency_ar} (وزن 55%)",
                 f"2️⃣ تقييم مضاعف القيمة الدفترية للقطاع: القيمة الدفترية ({bvps_r} {currency_short}) × وسيط مضاعف القطاع ({sec_pb}x) = {pb_fair} {currency_ar} (وزن 45%)",
-                f"✅ السعر العادل المعتمد = {fair_value} {currency_ar}." if not was_capped else f"✅ المجموع الأساسي = {raw_r} {currency_ar} -> المعتمد بعد سقف الأمان (+65%) = {fair_value} {currency_ar}.",
+                final_step_ar,
             ]
         elif is_tech:
             blended = 0.70 * pe_fair + 0.30 * pb_fair
-            fair_value, raw_r, was_capped = _cap_upside(blended)
+            fair_value, raw_r = _bound_fundamental_estimate(blended)
             model_type = "graham_fundamental"
             model_label_ar = "مضاعفات قطاع التكنولوجيا والنمو الرقمي (P/E + P/B)"
             eq_ar = "السعر العادل = (70% × هدف مكرر ربحية قطاع التكنولوجيا) + (30% × هدف مضاعف القيمة الدفترية)"
-            sub_ar = (
-                f"(0.70 × {pe_fair}) + (0.30 × {pb_fair}) = {raw_r} -> السقف التحفظي (+65%) = {fair_value} {currency_ar}"
-                if was_capped
-                else f"(0.70 × {pe_fair}) + (0.30 × {pb_fair}) = {fair_value} {currency_ar}"
+            sub_ar, final_step_ar = _explain_estimate(
+                f"(0.70 × {pe_fair}) + (0.30 × {pb_fair})", raw_r, fair_value,
             )
             steps_ar = [
                 f"1️⃣ تقييم مضاعف ربحية قطاع التكنولوجيا ({sector_ar}): ربحية السهم ({eps_r} {currency_short}) × وسيط مكرر القطاع ({sec_pe}x) = {pe_fair} {currency_ar} (وزن 70% للنمو الرقمي)",
                 f"2️⃣ تقييم مضاعف القيمة الدفترية: القيمة الدفترية ({bvps_r} {currency_short}) × وسيط مضاعف القطاع ({sec_pb}x) = {pb_fair} {currency_ar} (وزن 30%)",
-                f"✅ السعر العادل المعتمد = {fair_value} {currency_ar}." if not was_capped else f"✅ المجموع الأساسي = {raw_r} {currency_ar} -> المعتمد بعد سقف الأمان (+65%) = {fair_value} {currency_ar}.",
+                final_step_ar,
             ]
         else:
             max_mult = 22.5 if is_saudi else 16.0
@@ -554,38 +575,34 @@ def compute_unified_fair_value(
             raw_graham = math.sqrt(mult * eff_eps * bvps)
             graham_value = round(raw_graham, 2)
             blended = 0.40 * graham_value + 0.35 * pe_fair + 0.25 * pb_fair
-            fair_value, raw_r, was_capped = _cap_upside(blended)
+            fair_value, raw_r = _bound_fundamental_estimate(blended)
             model_type = "graham_fundamental"
             model_label_ar = f"نموذج جراهام {market_title} + مضاعف القطاع"
             eq_ar = "السعر العادل = (40% × قيمة جراهام المعدلة) + (35% × هدف مكرر ربحية القطاع) + (25% × هدف القيمة الدفترية للقطاع)"
-            sub_ar = (
-                f"(0.40 × {graham_value}) + (0.35 × {pe_fair}) + (0.25 × {pb_fair}) = {raw_r} -> السقف التحفظي (+65%) = {fair_value} {currency_ar}"
-                if was_capped
-                else f"(0.40 × {graham_value}) + (0.35 × {pe_fair}) + (0.25 × {pb_fair}) = {fair_value} {currency_ar}"
+            sub_ar, final_step_ar = _explain_estimate(
+                f"(0.40 × {graham_value}) + (0.35 × {pe_fair}) + (0.25 × {pb_fair})", raw_r, fair_value, final_ar="السعر العادل المرجح للسهم",
             )
             steps_ar = [
                 f"1️⃣ معادلة بنجامين جراهام المعدلة {market_graham}: √(مضاعف القطاع {mult} × ربحية السهم {eps_r} × القيمة الدفترية {bvps_r}) = {graham_value} {currency_ar} (وزن 40%)",
                 f"2️⃣ تقييم مضاعف ربحية القطاع ({sector_ar}): ربحية السهم ({eps_r}) × وسيط مكرر القطاع ({sec_pe}x) = {pe_fair} {currency_ar} (وزن 35%)",
                 f"3️⃣ تقييم مضاعف القيمة الدفترية للقطاع: القيمة الدفترية ({bvps_r}) × وسيط مضاعف القطاع ({sec_pb}x) = {pb_fair} {currency_ar} (وزن 25%)",
-                f"✅ السعر العادل المرجح للسهم = {fair_value} {currency_ar}." if not was_capped else f"✅ المجموع الأساسي = {raw_r} {currency_ar} -> المعتمد بعد سقف الأمان (+65%) = {fair_value} {currency_ar}.",
+                final_step_ar,
             ]
     elif eff_eps is not None and eff_eps > 0 and not is_loss_making:
         eps_r = round(eff_eps, 2)
         pe_fair = round(eff_eps * sec_pe, 2)
         pe_fair_out = pe_fair
-        fair_value, raw_r, was_capped = _cap_upside(pe_fair)
+        fair_value, raw_r = _bound_fundamental_estimate(pe_fair)
         model_type = "pe_multiple"
         model_label_ar = "مضاعف الربحية القطاعي (P/E)"
         eq_ar = "السعر العادل = ربحية السهم (EPS) × وسيط مضاعف ربحية القطاع (Sector P/E)"
-        sub_ar = (
-            f"{eps_r} × {sec_pe} = {raw_r} -> السقف التحفظي (+65%) = {fair_value} {currency_ar}"
-            if was_capped
-            else f"{eps_r} × {sec_pe} = {fair_value} {currency_ar}"
+        sub_ar, final_step_ar = _explain_estimate(
+            f"{eps_r} × {sec_pe}", raw_r, fair_value,
         )
         steps_ar = [
             f"1️⃣ ربحية السهم السنوية المحققة (EPS) = {eps_r} {currency_ar}",
             f"2️⃣ وسيط مضاعف الربحية لقطاع ({sector_ar}) = {sec_pe} مرة",
-            f"✅ السعر العادل المعتمد = {fair_value} {currency_ar}." if not was_capped else f"✅ القيمة الأساسية = {raw_r} {currency_ar} -> المعتمد بعد سقف الأمان (+65%) = {fair_value} {currency_ar}.",
+            final_step_ar,
         ]
     elif bvps is not None and bvps > 0:
         bvps_r = round(bvps, 2)
@@ -599,38 +616,36 @@ def compute_unified_fair_value(
             pb_fair = round(bvps * distress_pb, 2)
             pb_fair_out = pb_fair
             loss_discount_applied = True
-            upper_cap = round(close * (0.90 if (roe_chk is not None and roe_chk <= -5.0) else 0.95), 2) if close > 0 else pb_fair
+            cap_ratio = 0.90 if (roe_chk is not None and roe_chk <= -5.0) else 0.95
+            upper_cap = round(close * cap_ratio, 2) if close > 0 else pb_fair
             fair_value = round(_clamp(pb_fair, close * 0.12, upper_cap), 2) if close > 0 else pb_fair
-            was_capped = abs(fair_value - pb_fair) > 0.02
             model_type = "pb_distressed"
             model_label_ar = "قيمة دفترية مخفضة (شركة خاسرة)"
             eq_ar = "السعر العادل التحفظي = القيمة الدفترية (BVPS) × معامل خصم الخسائر (0.65x–0.80x P/B)"
-            sub_ar = (
-                f"{bvps_r} × {distress_pb} = {pb_fair} -> سقف خصم الخسائر = {fair_value} {currency_ar}"
-                if was_capped
-                else f"{bvps_r} × {distress_pb} = {fair_value} {currency_ar}"
+            sub_ar, final_step_ar = _explain_estimate(
+                f"{bvps_r} × {distress_pb}", pb_fair, fair_value,
+                cap_ar=f"سقف خصم الخسائر ({cap_ratio:.0%} من السعر المرجعي)",
+                final_ar="السعر العادل التحفظي المعتمد",
             )
             steps_ar = [
                 f"1️⃣ الشركة تسجّل صافي خسائر حالياً: القيمة الدفترية للسهم (BVPS) = {bvps_r} {currency_ar}",
                 f"2️⃣ تطبيق معامل خصم تآكل الحقوق للشركات الخاسرة = {distress_pb}x من القيمة الدفترية",
-                f"✅ السعر العادل التحفظي المعتمد = {fair_value} {currency_ar}." if not was_capped else f"✅ القيمة الدفترية المخفضة = {pb_fair} {currency_ar} -> المعتمد بسقف خصم الخسائر = {fair_value} {currency_ar}.",
+                final_step_ar,
             ]
         else:
             pb_fair = round(bvps * sec_pb, 2)
             pb_fair_out = pb_fair
-            fair_value, raw_r, was_capped = _cap_upside(pb_fair)
+            fair_value, raw_r = _bound_fundamental_estimate(pb_fair)
             model_type = "pb_multiple"
             model_label_ar = "مضاعف القيمة الدفترية (P/B)"
             eq_ar = "السعر العادل = القيمة الدفترية للسهم (BVPS) × وسيط مضاعف القيمة الدفترية للقطاع (Sector P/B)"
-            sub_ar = (
-                f"{bvps_r} × {sec_pb} = {raw_r} -> السقف التحفظي (+65%) = {fair_value} {currency_ar}"
-                if was_capped
-                else f"{bvps_r} × {sec_pb} = {fair_value} {currency_ar}"
+            sub_ar, final_step_ar = _explain_estimate(
+                f"{bvps_r} × {sec_pb}", raw_r, fair_value,
             )
             steps_ar = [
                 f"1️⃣ القيمة الدفترية للسهم من حقوق الملكية (BVPS) = {bvps_r} {currency_ar}",
                 f"2️⃣ وسيط مضاعف القيمة الدفترية لقطاع ({sector_ar}) = {sec_pb} مرة",
-                f"✅ السعر العادل المعتمد = {fair_value} {currency_ar}." if not was_capped else f"✅ القيمة الأساسية = {raw_r} {currency_ar} -> المعتمد بعد سقف الأمان (+65%) = {fair_value} {currency_ar}.",
+                final_step_ar,
             ]
     else:
         ema200_v = round(ema200_val if ema200_val is not None else close, 2)
@@ -639,34 +654,34 @@ def compute_unified_fair_value(
         if is_loss_making and close > 0:
             loss_discount_applied = True
             fair_value = round(_clamp(raw_q, close * 0.45, close * 0.85), 2)
-            was_capped = abs(fair_value - raw_q) > 0.02
             model_type = "pb_distressed"
             model_label_ar = "توازن كمي مخفض (شركة خاسرة)"
-            eq_ar = "السعر التحفظي لشركة خاسرة بدون حقوق ملكية موجبة = التوازن الكمي بسقف خصم الخسائر"
-            sub_ar = (
-                f"(0.60 × {ema200_v}) + (0.40 × {vwap20_v}) = {raw_q} -> سقف خصم الخسائر = {fair_value} {currency_ar}"
-                if was_capped
-                else f"(0.60 × {ema200_v}) + (0.40 × {vwap20_v}) = {fair_value} {currency_ar}"
+            eq_ar = "السعر التحفظي لشركة خاسرة بدون حقوق ملكية موجبة = التوازن الكمي ضمن حدود النموذج"
+            sub_ar, final_step_ar = _explain_estimate(
+                f"(0.60 × {ema200_v}) + (0.40 × {vwap20_v})", raw_q, fair_value,
+                floor_ar="الحد الأدنى للنموذج (45% من السعر المرجعي)",
+                cap_ar="سقف خصم الخسائر (85% من السعر المرجعي)",
+                final_ar="السعر التحفظي المعتمد",
             )
             steps_ar = [
                 f"1️⃣ الشركة تسجل خسائر وحقوق ملكية غير موجبة: متوسط التوازن (EMA200={ema200_v}، VWAP20={vwap20_v})",
-                f"✅ السعر التحفظي المعتمد = {fair_value} {currency_ar}.",
+                final_step_ar,
             ]
         else:
             fair_value = round(_clamp(raw_q, close * 0.60, close * 1.50), 2) if close > 0 else raw_q
-            was_capped = abs(fair_value - raw_q) > 0.02
             model_type = "quant_vwap"
             model_label_ar = "التوازن الكمي (VWAP + EMA200)"
             eq_ar = "السعر العادل الكمي = (60% × المتوسط الأسي EMA200) + (40% × متوسط التكلفة المرجح بالسيولة VWAP20)"
-            sub_ar = (
-                f"(0.60 × {ema200_v}) + (0.40 × {vwap20_v}) = {raw_q} -> المعتمد = {fair_value} {currency_ar}"
-                if was_capped
-                else f"(0.60 × {ema200_v}) + (0.40 × {vwap20_v}) = {fair_value} {currency_ar}"
+            sub_ar, final_step_ar = _explain_estimate(
+                f"(0.60 × {ema200_v}) + (0.40 × {vwap20_v})", raw_q, fair_value,
+                floor_ar="الحد الأدنى للنموذج (60% من السعر المرجعي)",
+                cap_ar="السقف الكمي (150% من السعر المرجعي)",
+                final_ar="السعر العادل التوازني المعتمد",
             )
             steps_ar = [
                 f"1️⃣ متوسط التوازن السعري طويل الأجل (EMA 200) = {ema200_v} {currency_ar} (وزن 60%)",
                 f"2️⃣ متوسط سعر التكلفة المرجح بالسيولة لآخر 20 جلسة (VWAP 20) = {vwap20_v} {currency_ar} (وزن 40%)",
-                f"✅ السعر العادل التوازني المعتمد = {fair_value} {currency_ar}.",
+                final_step_ar,
             ]
 
     quality = ("fundamental" if ((eff_eps is not None and eff_eps > 0) or (bvps is not None and bvps > 0))

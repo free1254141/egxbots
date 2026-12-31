@@ -69,3 +69,104 @@ def test_ungrounded_benchmark_is_not_presented_as_intrinsic_value():
     assert "مرجع فني فقط" in result["reply"]
     assert "لم يُصنّف" in result["reply"]
     assert "مضمون" not in result["reply"]
+
+
+@pytest.mark.parametrize(
+    "price_session_date,metadata,expected",
+    [
+        ("2026-12-31", {}, "سعر محفوظ بتاريخ 2026-12-31، والإغلاق النهائي غير مؤكد"),
+        ("2026-12-31", {"final_close_confirmed": "true"}, "الإغلاق النهائي غير مؤكد"),
+        ("2026-12-31", {"final_close_confirmed": True}, "إغلاق جلسة 2026-12-31"),
+        ("2026-12-31", {"live_quote_available": True, "final_close_confirmed": True}, "لقطة مزوّد"),
+        ("2026-12-31", {"price_type": "provider_snapshot", "final_close_confirmed": True}, "لقطة مزوّد"),
+        ("2026-12-99", {"final_close_confirmed": True}, "تاريخ السعر غير موثّق"),
+        (None, {}, "تاريخ السعر غير موثّق"),
+    ],
+)
+def test_renderer_requires_explicit_close_proof_and_prioritizes_provider_snapshot(
+    price_session_date, metadata, expected,
+):
+    event = {"valuation_mode": "specific_stocks", "fair_value_stocks": [{
+        "symbol": "POUL", "valuation_quality": "fundamental", "current_price": 6.34,
+        "price_session_date": price_session_date, "fair_value": 10.46, **metadata,
+    }]}
+    answer = verify_and_guard_reply("ادعاء غير مدعوم لإغلاق نهائي", [event])["reply"]
+    assert expected in answer
+    assert ("إغلاق جلسة" in answer) == expected.startswith("إغلاق جلسة")
+    assert "6.3400" in answer and "10.46" in answer
+    assert "ادعاء" not in answer
+
+
+@pytest.mark.parametrize(
+    "price,updated_at,certificate,quote,expected_close,job_reads",
+    [
+        (6.34, "2026-12-31T09:00:00+00:00", None, None, False, 0),
+        (6.34, "2026-12-31T13:00:00+00:00", None, None, False, 1),
+        (6.34, None, None, None, False, 0),
+        (6.40, "2026-12-31T15:01:56.450963+00:00", "2026-12-31T15:01:55+00:00", None, False, 1),
+        (6.40, "2026-12-31T15:01:56.450963+00:00", "2026-12-31T17:01:56.450963+02:00", None, True, 1),
+        (6.40, "2026-12-31T15:01:56.450963+00:00", "2026-12-31T17:01:56.450963+02:00",
+         {"close": 6.35, "quote_fetched_at": "2026-12-31T14:05:00+02:00"}, False, 0),
+    ],
+    ids=["incident-intraday", "after-bell-without-certificate", "no-row-timestamp",
+         "row-version-mismatch", "exact-post-close-readback", "provider-snapshot"],
+)
+def test_fair_value_tool_to_chat_close_provenance(
+    monkeypatch, price, updated_at, certificate, quote, expected_close, job_reads,
+):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from api import recommendation_freshness
+    from api.agentic_chat import tools_execution as tools
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromisoformat("2026-12-31T16:00:00+00:00").astimezone(tz)
+
+    monkeypatch.setattr(recommendation_freshness, "datetime", FixedDatetime)
+    day = "2026-12-31"
+    tech = {"symbol": "POUL", "date": day, "close": price, "change_pct": 0.5}
+    bars = [{**tech, "exchange": "EGX", "open": 6.20, "high": 6.45, "low": 6.16,
+             "volume": 92100, "updated_at": updated_at}]
+    steps = [{"step": "sync_prices", "status": "success",
+              "verified_quotes": {"POUL": certificate}}] if certificate else []
+    data = {"stock_technical_indicators": [tech], "stock_prices": bars,
+            "stock_fundamentals": [], "daily_job_runs": [{"steps": steps}]}
+    executed = []
+
+    class Query:
+        def __init__(self, table):
+            self.table = table
+
+        def __getattr__(self, name):
+            if name in {"select", "eq", "in_", "gte", "lt", "order", "limit"}:
+                return lambda *args, **kwargs: self
+            raise AttributeError(name)
+
+        def execute(self):
+            executed.append(self.table)
+            return SimpleNamespace(data=data[self.table])
+
+    fake_db = SimpleNamespace(from_=Query, table=Query)
+    monkeypatch.setattr(tools, "_get_sb", lambda: fake_db)
+    monkeypatch.setattr(tools, "get_exchange_session_state",
+                        lambda _: {"today_str": day, "is_live_session": quote is not None})
+    monkeypatch.setattr(tools, "_egx_session_quotes", lambda _: {"POUL": quote} if quote else {})
+    monkeypatch.setattr(tools, "_compute_fundamental_fair_value",
+                        lambda *a, **kw: (10.46, "fixture", {"valuation_quality": "fundamental"}))
+    event = tools._sync_get_fair_value(symbols=["POUL"], market="EGX")
+    assert len(event["fair_value_stocks"]) == 1
+    row = event["fair_value_stocks"][0]
+    assert row["current_price"] == (quote["close"] if quote else price)
+    assert row["fair_value"] == 10.46 and row["final_close_confirmed"] is expected_close
+    assert executed.count("stock_prices") == 1
+    assert executed.count("daily_job_runs") == job_reads
+
+    reply = verify_and_guard_reply("إغلاق جلسة غير مدعوم", [event])["reply"]
+    assert ("إغلاق جلسة" in reply) is expected_close
+    if quote:
+        assert "لقطة مزوّد" in reply
+    elif not expected_close:
+        assert "سعر محفوظ بتاريخ 2026-12-31" in reply

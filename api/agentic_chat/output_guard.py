@@ -12,6 +12,7 @@ Verifies model-synthesized replies against actual tool payloads before streaming
 from __future__ import annotations
 
 import re
+from datetime import date
 from decimal import Decimal, DecimalException, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -2731,12 +2732,21 @@ def _render_verified_fair_value(payloads: List[Dict[str, Any]]) -> Optional[str]
         return None
     currency = row.get("currency") or "ج.م"
     price = _to_pos_float_guard(row.get("current_price"))
-    day = str(row.get("price_session_date") or "")[:10]
-    date_is_known = bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day))
+    day = str(row.get("price_session_date") or "")
+    try:
+        date_is_known = date.fromisoformat(day).isoformat() == day
+    except ValueError:
+        date_is_known = False
     lines = [f"### تقييم {symbol}"]
     if price is not None:
-        basis = (f"إغلاق جلسة {day}" if date_is_known else
-                 "سعر مزوّد قد يتأخر، وليس إغلاقًا نهائيًا" if row.get("live_quote_available") is True else "تاريخ السعر غير موثّق")
+        if row.get("live_quote_available") is True or row.get("price_type") == "provider_snapshot":
+            basis = "لقطة مزوّد قد تتأخر، وليست إغلاقًا نهائيًا"
+        elif date_is_known and row.get("final_close_confirmed") is True:
+            basis = f"إغلاق جلسة {day}"
+        elif date_is_known:
+            basis = f"سعر محفوظ بتاريخ {day}، والإغلاق النهائي غير مؤكد"
+        else:
+            basis = "تاريخ السعر غير موثّق"
         lines.append(f"- سعر السوق المرجعي: **{price:,.4f} {currency}** ({basis}).")
     fair = _to_pos_float_guard(row.get("fair_value"))
     if row["valuation_quality"] == "fundamental" and fair is not None:

@@ -510,11 +510,39 @@ export function computeSingleStockFairValue(params: {
     sectorAr.includes("مدفوعات") ||
     sectorAr.includes("اتصالات");
 
-  const capUpside = (rawV: number): { fv: number; rawR: number; wasCapped: boolean } => {
+  const fundamentalFloorAr = "الحد الأدنى للنموذج (12% من السعر المرجعي)";
+  const fundamentalCapAr = "السقف التحفظي (65% فوق السعر المرجعي)";
+
+  const boundFundamentalEstimate = (rawV: number): { fv: number; rawR: number } => {
     const rawR = Number(rawV.toFixed(2));
-    if (close <= 0) return { fv: rawR, rawR, wasCapped: false };
+    if (close <= 0) return { fv: rawR, rawR };
     const fv = Number(clamp(rawV, close * 0.12, close * 1.65).toFixed(2));
-    return { fv, rawR, wasCapped: Math.abs(fv - rawR) > 0.02 };
+    return { fv, rawR };
+  };
+
+  const explainEstimate = (
+    expression: string,
+    rawValue: number,
+    approvedValue: number,
+    {
+      floorAr = fundamentalFloorAr,
+      capAr = fundamentalCapAr,
+      finalAr = "السعر العادل المعتمد",
+    }: { floorAr?: string; capAr?: string; finalAr?: string } = {},
+  ): [string, string] => {
+    // Mirror the rounded output comparison in api/fair_value_engine.py.
+    if (approvedValue === rawValue) {
+      return [
+        `${expression} = ${approvedValue} ${currencyAr}`,
+        `✅ ${finalAr} = ${approvedValue} ${currencyAr}.`,
+      ];
+    }
+    const boundAr = approvedValue > rawValue ? floorAr : capAr;
+    const appliedAr = `${boundAr} = ${approvedValue} ${currencyAr}`;
+    return [
+      `${expression} = ${rawValue} -> ${appliedAr}`,
+      `✅ قبل تطبيق الحدود: ${rawValue} ${currencyAr} -> ${appliedAr}.`,
+    ];
   };
 
   if (effEps !== null && effEps > 0 && bvps !== null && bvps > 0 && !isLossMaking) {
@@ -525,44 +553,42 @@ export function computeSingleStockFairValue(params: {
     classicGrahamValue = Number(Math.sqrt(22.5 * effEps * bvps).toFixed(2));
 
     if (isFinancial) {
-      const { fv, rawR, wasCapped } = capUpside(0.55 * peFair + 0.45 * pbFair);
+      const { fv, rawR } = boundFundamentalEstimate(0.55 * peFair + 0.45 * pbFair);
       fairValue = fv;
       modelType = "graham_fundamental";
       modelLabelAr = "مضاعفات القطاع المالي (P/E + P/B)";
       formulaEquationAr =
         "السعر العادل = (55% × هدف مكرر ربحية القطاع) + (45% × هدف القيمة الدفترية للقطاع)";
-      formulaSubstitutionAr = wasCapped
-        ? `(0.55 × ${peFair}) + (0.45 × ${pbFair}) = ${rawR} -> السقف التحفظي (+65%) = ${fairValue} ${currencyAr}`
-        : `(0.55 × ${peFair}) + (0.45 × ${pbFair}) = ${fairValue} ${currencyAr}`;
+      const [substitution, finalStep] = explainEstimate(
+        `(0.55 × ${peFair}) + (0.45 × ${pbFair})`, rawR, fairValue,
+      );
+      formulaSubstitutionAr = substitution;
       formulaStepsAr = [
         `1️⃣ تقييم مضاعف ربحية القطاع (${sectorAr}): ربحية السهم (${epsRound} ${currencyShort}) × وسيط مكرر القطاع (${sectorMedianPe}x) = ${peFair} ${currencyAr} (وزن 55%)`,
         `2️⃣ تقييم مضاعف القيمة الدفترية للقطاع: القيمة الدفترية (${bvpsRound} ${currencyShort}) × وسيط مضاعف القطاع (${sectorMedianPb}x) = ${pbFair} ${currencyAr} (وزن 45%)`,
-        wasCapped
-          ? `✅ المجموع الأساسي = ${rawR} ${currencyAr} -> المعتمد بعد سقف الأمان (+65%) = ${fairValue} ${currencyAr}.`
-          : `✅ السعر العادل المعتمد = ${fairValue} ${currencyAr}.`,
+        finalStep,
       ];
     } else if (isTechGrowth) {
-      const { fv, rawR, wasCapped } = capUpside(0.7 * peFair + 0.3 * pbFair);
+      const { fv, rawR } = boundFundamentalEstimate(0.7 * peFair + 0.3 * pbFair);
       fairValue = fv;
       modelType = "graham_fundamental";
       modelLabelAr = "مضاعفات قطاع التكنولوجيا والنمو الرقمي (P/E + P/B)";
       formulaEquationAr =
         "السعر العادل = (70% × هدف مكرر ربحية قطاع التكنولوجيا) + (30% × هدف مضاعف القيمة الدفترية)";
-      formulaSubstitutionAr = wasCapped
-        ? `(0.70 × ${peFair}) + (0.30 × ${pbFair}) = ${rawR} -> السقف التحفظي (+65%) = ${fairValue} ${currencyAr}`
-        : `(0.70 × ${peFair}) + (0.30 × ${pbFair}) = ${fairValue} ${currencyAr}`;
+      const [substitution, finalStep] = explainEstimate(
+        `(0.70 × ${peFair}) + (0.30 × ${pbFair})`, rawR, fairValue,
+      );
+      formulaSubstitutionAr = substitution;
       formulaStepsAr = [
         `1️⃣ تقييم مضاعف ربحية قطاع التكنولوجيا (${sectorAr}): ربحية السهم (${epsRound} ${currencyShort}) × وسيط مكرر القطاع (${sectorMedianPe}x) = ${peFair} ${currencyAr} (وزن 70% للنمو الرقمي)`,
         `2️⃣ تقييم مضاعف القيمة الدفترية: القيمة الدفترية (${bvpsRound} ${currencyShort}) × وسيط مضاعف القطاع (${sectorMedianPb}x) = ${pbFair} ${currencyAr} (وزن 30%)`,
-        wasCapped
-          ? `✅ المجموع الأساسي = ${rawR} ${currencyAr} -> المعتمد بعد سقف الأمان (+65%) = ${fairValue} ${currencyAr}.`
-          : `✅ السعر العادل المعتمد = ${fairValue} ${currencyAr}.`,
+        finalStep,
       ];
     } else {
       const maxMult = isSaudi ? 22.5 : 16.0;
       const mult = Number(clamp(sectorMedianPe * sectorMedianPb, 8.0, maxMult).toFixed(2));
       grahamValue = Number(Math.sqrt(mult * effEps * bvps).toFixed(2));
-      const { fv, rawR, wasCapped } = capUpside(
+      const { fv, rawR } = boundFundamentalEstimate(
         0.4 * grahamValue + 0.35 * peFair + 0.25 * pbFair
       );
       fairValue = fv;
@@ -570,35 +596,33 @@ export function computeSingleStockFairValue(params: {
       modelLabelAr = `نموذج جراهام ${marketTitleLabel} + مضاعف القطاع`;
       formulaEquationAr =
         "السعر العادل = (40% × قيمة جراهام المعدلة) + (35% × هدف مكرر ربحية القطاع) + (25% × هدف القيمة الدفترية للقطاع)";
-      formulaSubstitutionAr = wasCapped
-        ? `(0.40 × ${grahamValue}) + (0.35 × ${peFair}) + (0.25 × ${pbFair}) = ${rawR} -> السقف التحفظي (+65%) = ${fairValue} ${currencyAr}`
-        : `(0.40 × ${grahamValue}) + (0.35 × ${peFair}) + (0.25 × ${pbFair}) = ${fairValue} ${currencyAr}`;
+      const [substitution, finalStep] = explainEstimate(
+        `(0.40 × ${grahamValue}) + (0.35 × ${peFair}) + (0.25 × ${pbFair})`, rawR, fairValue, { finalAr: "السعر العادل المرجح للسهم" },
+      );
+      formulaSubstitutionAr = substitution;
       formulaStepsAr = [
         `1️⃣ معادلة بنجامين جراهام المعدلة ${marketGrahamLabel}: √(مضاعف القطاع ${mult} × ربحية السهم ${epsRound} × القيمة الدفترية ${bvpsRound}) = ${grahamValue} ${currencyAr} (وزن 40%)`,
         `2️⃣ تقييم مضاعف ربحية القطاع (${sectorAr}): ربحية السهم (${epsRound}) × وسيط مكرر القطاع (${sectorMedianPe}x) = ${peFair} ${currencyAr} (وزن 35%)`,
         `3️⃣ تقييم مضاعف القيمة الدفترية للقطاع: القيمة الدفترية (${bvpsRound}) × وسيط مضاعف القطاع (${sectorMedianPb}x) = ${pbFair} ${currencyAr} (وزن 25%)`,
-        wasCapped
-          ? `✅ المجموع الأساسي = ${rawR} ${currencyAr} -> المعتمد بعد سقف الأمان (+65%) = ${fairValue} ${currencyAr}.`
-          : `✅ السعر العادل المرجح للسهم = ${fairValue} ${currencyAr}.`,
+        finalStep,
       ];
     }
   } else if (effEps !== null && effEps > 0 && !isLossMaking) {
     const epsRound = Number(effEps.toFixed(2));
     const peFair = Number((effEps * sectorMedianPe).toFixed(2));
-    const { fv, rawR, wasCapped } = capUpside(peFair);
+    const { fv, rawR } = boundFundamentalEstimate(peFair);
     fairValue = fv;
     modelType = "pe_multiple";
     modelLabelAr = "مضاعف الربحية القطاعي (P/E)";
     formulaEquationAr = "السعر العادل = ربحية السهم (EPS) × وسيط مضاعف ربحية القطاع (Sector P/E)";
-    formulaSubstitutionAr = wasCapped
-      ? `${epsRound} × ${sectorMedianPe} = ${rawR} -> السقف التحفظي (+65%) = ${fairValue} ${currencyAr}`
-      : `${epsRound} × ${sectorMedianPe} = ${fairValue} ${currencyAr}`;
+    const [substitution, finalStep] = explainEstimate(
+      `${epsRound} × ${sectorMedianPe}`, rawR, fairValue,
+    );
+    formulaSubstitutionAr = substitution;
     formulaStepsAr = [
       `1️⃣ ربحية السهم السنوية المحققة (EPS) = ${epsRound} ${currencyAr}`,
       `2️⃣ وسيط مضاعف الربحية لقطاع (${sectorAr}) = ${sectorMedianPe} مرة`,
-      wasCapped
-        ? `✅ القيمة الأساسية = ${rawR} ${currencyAr} -> المعتمد بعد سقف الأمان (+65%) = ${fairValue} ${currencyAr}.`
-        : `✅ السعر العادل المعتمد = ${fairValue} ${currencyAr}.`,
+      finalStep,
     ];
   } else if (bvps !== null && bvps > 0) {
     const bvpsRound = Number(bvps.toFixed(2));
@@ -610,43 +634,42 @@ export function computeSingleStockFairValue(params: {
           ? 0.75
           : 0.8;
       const pbFair = Number((bvps * distressPb).toFixed(2));
-      const upperCap =
-        close > 0
-          ? Number((close * (roeChk !== null && roeChk <= -5 ? 0.9 : 0.95)).toFixed(2))
-          : pbFair;
+      const capRatio = roeChk !== null && roeChk <= -5 ? 0.9 : 0.95;
+      const upperCap = close > 0 ? Number((close * capRatio).toFixed(2)) : pbFair;
       fairValue = close > 0 ? Number(clamp(pbFair, close * 0.12, upperCap).toFixed(2)) : pbFair;
-      const wasCapped = Math.abs(fairValue - pbFair) > 0.02;
       modelType = "pb_distressed";
       modelLabelAr = "قيمة دفترية مخفضة (شركة خاسرة)";
       formulaEquationAr =
         "السعر العادل التحفظي = القيمة الدفترية (BVPS) × معامل خصم الخسائر (0.65x–0.80x P/B)";
-      formulaSubstitutionAr = wasCapped
-        ? `${bvpsRound} × ${distressPb} = ${pbFair} -> سقف خصم الخسائر = ${fairValue} ${currencyAr}`
-        : `${bvpsRound} × ${distressPb} = ${fairValue} ${currencyAr}`;
+      const [substitution, finalStep] = explainEstimate(
+        `${bvpsRound} × ${distressPb}`, pbFair, fairValue,
+        {
+          capAr: `سقف خصم الخسائر (${Math.round(capRatio * 100)}% من السعر المرجعي)`,
+          finalAr: "السعر العادل التحفظي المعتمد",
+        },
+      );
+      formulaSubstitutionAr = substitution;
       formulaStepsAr = [
         `1️⃣ الشركة تسجّل صافي خسائر حالياً: القيمة الدفترية للسهم (BVPS) = ${bvpsRound} ${currencyAr}`,
         `2️⃣ تطبيق معامل خصم تآكل الحقوق للشركات الخاسرة = ${distressPb}x من القيمة الدفترية`,
-        wasCapped
-          ? `✅ القيمة الدفترية المخفضة = ${pbFair} ${currencyAr} -> المعتمد بسقف خصم الخسائر = ${fairValue} ${currencyAr}.`
-          : `✅ السعر العادل التحفظي المعتمد = ${fairValue} ${currencyAr}.`,
+        finalStep,
       ];
     } else {
       const pbFair = Number((bvps * sectorMedianPb).toFixed(2));
-      const { fv, rawR, wasCapped } = capUpside(pbFair);
+      const { fv, rawR } = boundFundamentalEstimate(pbFair);
       fairValue = fv;
       modelType = "pb_multiple";
       modelLabelAr = "مضاعف القيمة الدفترية (P/B)";
       formulaEquationAr =
         "السعر العادل = القيمة الدفترية للسهم (BVPS) × وسيط مضاعف القيمة الدفترية للقطاع (Sector P/B)";
-      formulaSubstitutionAr = wasCapped
-        ? `${bvpsRound} × ${sectorMedianPb} = ${rawR} -> السقف التحفظي (+65%) = ${fairValue} ${currencyAr}`
-        : `${bvpsRound} × ${sectorMedianPb} = ${fairValue} ${currencyAr}`;
+      const [substitution, finalStep] = explainEstimate(
+        `${bvpsRound} × ${sectorMedianPb}`, rawR, fairValue,
+      );
+      formulaSubstitutionAr = substitution;
       formulaStepsAr = [
         `1️⃣ القيمة الدفترية للسهم من حقوق الملكية (BVPS) = ${bvpsRound} ${currencyAr}`,
         `2️⃣ وسيط مضاعف القيمة الدفترية لقطاع (${sectorAr}) = ${sectorMedianPb} مرة`,
-        wasCapped
-          ? `✅ القيمة الأساسية = ${rawR} ${currencyAr} -> المعتمد بعد سقف الأمان (+65%) = ${fairValue} ${currencyAr}.`
-          : `✅ السعر العادل المعتمد = ${fairValue} ${currencyAr}.`,
+        finalStep,
       ];
     }
   } else {
@@ -655,32 +678,42 @@ export function computeSingleStockFairValue(params: {
     const rawQ = Number((0.6 * ema200 + 0.4 * vwap20).toFixed(2));
     if (isLossMaking && close > 0) {
       fairValue = Number(clamp(rawQ, close * 0.45, close * 0.85).toFixed(2));
-      const wasCapped = Math.abs(fairValue - rawQ) > 0.02;
       modelType = "pb_distressed";
       modelLabelAr = "توازن كمي مخفض (شركة خاسرة)";
       formulaEquationAr =
-        "السعر التحفظي لشركة خاسرة بدون حقوق ملكية موجبة = التوازن الكمي بسقف خصم الخسائر";
-      formulaSubstitutionAr = wasCapped
-        ? `(0.60 × ${ema200}) + (0.40 × ${vwap20}) = ${rawQ} -> سقف خصم الخسائر = ${fairValue} ${currencyAr}`
-        : `(0.60 × ${ema200}) + (0.40 × ${vwap20}) = ${fairValue} ${currencyAr}`;
+        "السعر التحفظي لشركة خاسرة بدون حقوق ملكية موجبة = التوازن الكمي ضمن حدود النموذج";
+      const [substitution, finalStep] = explainEstimate(
+        `(0.60 × ${ema200}) + (0.40 × ${vwap20})`, rawQ, fairValue,
+        {
+          floorAr: "الحد الأدنى للنموذج (45% من السعر المرجعي)",
+          capAr: "سقف خصم الخسائر (85% من السعر المرجعي)",
+          finalAr: "السعر التحفظي المعتمد",
+        },
+      );
+      formulaSubstitutionAr = substitution;
       formulaStepsAr = [
         `1️⃣ الشركة تسجل خسائر وحقوق ملكية غير موجبة: متوسط التوازن (EMA200=${ema200}، VWAP20=${vwap20})`,
-        `✅ السعر التحفظي المعتمد = ${fairValue} ${currencyAr}.`,
+        finalStep,
       ];
     } else {
       fairValue = close > 0 ? Number(clamp(rawQ, close * 0.6, close * 1.5).toFixed(2)) : rawQ;
-      const wasCapped = Math.abs(fairValue - rawQ) > 0.02;
       modelType = "quant_vwap";
       modelLabelAr = "التوازن الكمي (VWAP + EMA200)";
       formulaEquationAr =
         "السعر العادل الكمي = (60% × المتوسط الأسي EMA200) + (40% × متوسط التكلفة المرجح بالسيولة VWAP20)";
-      formulaSubstitutionAr = wasCapped
-        ? `(0.60 × ${ema200}) + (0.40 × ${vwap20}) = ${rawQ} -> المعتمد = ${fairValue} ${currencyAr}`
-        : `(0.60 × ${ema200}) + (0.40 × ${vwap20}) = ${fairValue} ${currencyAr}`;
+      const [substitution, finalStep] = explainEstimate(
+        `(0.60 × ${ema200}) + (0.40 × ${vwap20})`, rawQ, fairValue,
+        {
+          floorAr: "الحد الأدنى للنموذج (60% من السعر المرجعي)",
+          capAr: "السقف الكمي (150% من السعر المرجعي)",
+          finalAr: "السعر العادل التوازني المعتمد",
+        },
+      );
+      formulaSubstitutionAr = substitution;
       formulaStepsAr = [
         `1️⃣ متوسط التوازن السعري طويل الأجل (EMA 200) = ${ema200} ${currencyAr} (وزن 60%)`,
         `2️⃣ متوسط سعر التكلفة المرجح بالسيولة لآخر 20 جلسة (VWAP 20) = ${vwap20} ${currencyAr} (وزن 40%)`,
-        `✅ السعر العادل التوازني المعتمد = ${fairValue} ${currencyAr}.`,
+        finalStep,
       ];
     }
   }
