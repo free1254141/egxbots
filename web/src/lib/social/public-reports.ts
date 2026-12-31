@@ -59,6 +59,6 @@ export async function getPublicReport(date: string, kind: string): Promise<Publi
   const cached = (await getPublicReports()).find(r => r.session_date === date && r.kind === kind);
   if (cached) return cached;
   const query = new URLSearchParams({ session_date: date, kind });
-  const hf = await fetchHfPublicJson<{ reports?: PublicReport[] }>(`/api/public/reports-archive?${query}`, 1, 5000);
+  const hf = await fetchHfPublicJson<{ reports?: PublicReport[] }>(`/api/public/reports-archive?${query}`, 0, 5000);
   return hf?.reports?.find(r => r.session_date === date && r.kind === kind) ?? null;
 }

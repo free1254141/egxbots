@@ -249,8 +249,10 @@ def generate_native_social_report(kind: str, date_str: str, job_run_id: str, for
             e100_prev = float(egx100_history[-2].get("close") or e100_cur)
             chg100 = ((e100_cur - e100_prev) / e100_prev) * 100 if e100_prev > 0 else 0.0
         else:
-            e30_cur, chg30 = 50650.2, 2.83
-            e100_cur, chg100 = 23011.0, 2.98
+            # Never publish invented index levels: without two real history
+            # rows per index there is no market report for this session.
+            return {"status": "skipped", "kind": kind, "date": date_str,
+                    "reason": "Insufficient index history for market report"}
 
         inds = _supabase_request(f"stock_technical_indicators?exchange=eq.EGX&date=eq.{date_str}&select=symbol,close,change_pct,volume&limit=300") or []
         pos = sum(1 for r in inds if float(r.get("change_pct") or 0) > 0.1)
@@ -267,8 +269,8 @@ def generate_native_social_report(kind: str, date_str: str, job_run_id: str, for
                     "egx100": e100_cur,
                     "egx100_change_pct": chg100,
                     "component_dates": {
-                        "egx30": date_str,
-                        "egx100": date_str
+                        "egx30": egx30_history[-1].get("date"),
+                        "egx100": egx100_history[-1].get("date")
                     }
                 }
             }

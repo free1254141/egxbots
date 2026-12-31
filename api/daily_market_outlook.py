@@ -155,7 +155,12 @@ def compose_daily_market_outlook_native(
                 data = json.loads(resp.read().decode("utf-8"))
                 content = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
                 if content:
-                    if ("EGX30" not in content or (egx100_close is not None and "EGX100" not in content)) and (egx30_close is not None or egx100_close is not None):
+                    def _level_present(close_val):
+                        if close_val is None:
+                            return True
+                        formatted = f"{float(close_val):,.2f}"
+                        return formatted in content or formatted.replace(",", "") in content.replace(",", "")
+                    if (not _level_present(egx30_close) or not _level_present(egx100_close)) and (egx30_close is not None or egx100_close is not None):
                         idx_block = f"📌 أداء المؤشرات:\n• {egx30_line}\n• {egx100_line}"
                         content = f"{idx_block}\n\n{content}"
                     logger.info("[DAILY_OUTLOOK_PY] Composed successfully via DeepSeek direct API.")
