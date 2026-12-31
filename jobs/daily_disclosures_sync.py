@@ -184,7 +184,8 @@ def disclosure_step_result(result, *, utc_now=None):
     evidence = {"sync_status": status, **counts}
     for key in ("queue_states", "outcome_reasons", "source_failures", "feed_error", "paid_claim_released", "claim_reason", "diagnostic_codes",
                 "feed_checked_at", "feed_cairo_day", "latest_discovered_date", "today_discovered",
-                "selected_latest_date", "selected_today_count", "processed_published_latest_date", "processed_published_today_count"):
+                "selected_latest_date", "selected_today_count", "processed_published_latest_date", "processed_published_today_count",
+                "live_source_passes_today"):
         if key in result:
             evidence[key] = result[key]
     usage = result.get("usage")
@@ -195,6 +196,13 @@ def disclosure_step_result(result, *, utc_now=None):
                                        "prompt_cache_miss_tokens", "completion_tokens",
                                        "unmetered_calls", "reserved_tokens")
             if type(usage.get(key)) is int and 0 <= usage[key] <= 100_000_000
+        }
+    day_usage = result.get("daily_usage")
+    if isinstance(day_usage, dict):
+        evidence["daily_usage"] = {
+            key: day_usage[key] for key in ("calls", "prompt_tokens", "prompt_cache_hit_tokens",
+                "prompt_cache_miss_tokens", "completion_tokens", "reserved_tokens", "unmetered_calls", "max_calls", "max_tokens")
+            if type(day_usage.get(key)) is int and 0 <= day_usage[key] <= 100_000_000
         }
     queue = result.get("queue_states")
     unresolved = isinstance(queue, dict) and any(

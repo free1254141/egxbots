@@ -87,6 +87,7 @@ class SchedulerFaults(incident.Incident):
         self.ids=list(incident.FILINGS)
         self.status=200
         self.no_attachment=False
+        self.heading="MASR.CA treasury shares"
         self.feed_calls=[]
         self.route_fault=None
         self.enterContext(patch.object(job,"SUPABASE_URL","https://synthetic.invalid"))
@@ -115,7 +116,7 @@ class SchedulerFaults(incident.Incident):
         rows=[]
         for code in self.ids:
             date,_,_,_, bulletin=incident.FILINGS[code]
-            rows.append({"code":code,"isin":"EGS65571C019","dateStamp":date+"T16:04:00","headingArabic":"MASR.CA treasury shares",
+            rows.append({"code":code,"isin":"EGS65571C019","dateStamp":date+"T16:04:00","headingArabic":self.heading,
                          "attachments":[] if self.no_attachment else [{"webFlag":"Y","fileName":bulletin+"_1.pdf"}]})
         return httpx.Response(200,json={"success":True,"totalCount":len(rows),"totalPages":1 if rows else 0,
                                        "pageSize":50,"pageNumber":1,"data":rows})
@@ -183,19 +184,24 @@ class SchedulerFaults(incident.Incident):
         self.ids=[300013]; self.source_off=True
         result=self.wrapper()
         self.assertFalse(result[0]); self.assertEqual(result[2]["source_unavailable"],1)
-        self.assertEqual(result[2]["usage"]["calls"],0); self.assertEqual(self.db.checkpoints,{})
+        self.assertEqual(result[2]["usage"]["calls"],0)
+        self.assertTrue(all(k.startswith("egx_disclosures_source_pass_v2_") for k in self.db.checkpoints))
     def test_timeout_and_429_attachment_fail_closed(self):
         for mode in ("429","timeout"):
             self.ids=[300013]; self.route_fault=mode
             result=self.wrapper(mode+".sqlite")
             self.assertFalse(result[0]); self.assertEqual(result[2]["usage"]["calls"],0)
             self.assertEqual(result[2]["source_unavailable"],1)
-    def test_remote_day_fence_after_restart(self):
+            self.clock += timedelta(hours=2)
+    def test_remote_day_budget_after_restart(self):
         self.ids=[300013]; self.assertTrue(self.wrapper()[0])
+        self.clock += timedelta(hours=2)
         self.ids=[299960]
         r=self.wrapper("restart.sqlite")
-        self.assertFalse(r[0]); self.assertEqual(r[2]["claim_reason"],"paid_day_already_claimed")
-        self.assertEqual(r[2]["usage"]["calls"],0); self.assertEqual(len(self.model_calls),3)
+        self.assertTrue(r[0]); self.assertEqual(r[1],1)
+        self.assertEqual(r[2]["usage"]["calls"],3); self.assertEqual(len(self.model_calls),6)
+        self.assertEqual(r[2]["daily_usage"]["calls"],6)
+        self.assertEqual(self.db.claim_writes,1)
     def test_reserved_lock_cannot_reopen_or_pay_after_crash(self):
         self.ids=[300013]
         with patch.object(s,"preview_manifest",side_effect=RuntimeError("fixture crash")):
@@ -232,6 +238,19 @@ class SchedulerFaults(incident.Incident):
         self.assertEqual(result[2]["queue_states"],{"needs_review":1})
         self.assertEqual(len(self.db.ops),1)
         self.assertEqual(next(iter(self.db.rows.values()))["shares_count"],500_000)
+    def test_authoritative_changed_manifest_reopens_published_local_queue(self):
+        self.ids=[300013]
+        self.assertTrue(self.wrapper()[0])
+        self.clock+=timedelta(hours=2)
+        self.heading="MASR.CA treasury shares revised"
+        self.current_qty[300013]=505_000
+        result=self.wrapper()
+        self.assertFalse(result[0]); self.assertEqual(result[1],0)
+        self.assertEqual(result[2]["usage"]["calls"],3)
+        self.assertEqual(result[2]["queue_states"],{"needs_review":1})
+        self.assertEqual(len(self.db.ops),1)
+        self.assertEqual(next(iter(self.db.rows.values()))["shares_count"],500_000)
+
     def test_missing_attachment_resolves_when_feed_adds_pdf(self):
         self.ids=[300013]; self.no_attachment=True
         first=self.wrapper()
@@ -247,19 +266,34 @@ class SchedulerFaults(incident.Incident):
         result=self.wrapper()
         self.assertTrue(result[0]); self.assertEqual(result[1],0)
         self.assertEqual(result[2]["queue_states"],{"no_attachment":1})
-    def test_provider_429_or_timeout_never_auto_retries_and_fences_restart(self):
+    def test_provider_429_retry_only_next_day_unknown_timeout_held(self):
         self.ids=[300013]
-        for mode in ("provider429","provider_timeout"):
-            self.route_fault=mode
-            with patch.object(s,"_post_deepseek",REAL_POST):
-                result=self.wrapper(mode+".sqlite")
-            self.assertFalse(result[0]); self.assertEqual(result[2]["usage"]["calls"],1)
-            self.assertEqual(result[2]["usage"]["unmetered_calls"],1)
-            self.assertFalse(self.db.ops)
-            second=self.wrapper(mode+"-restart.sqlite")
-            self.assertFalse(second[0]); self.assertEqual(second[2]["usage"]["calls"],0)
-            self.assertEqual(second[2]["claim_reason"],"paid_day_already_claimed")
-            self.clock+=timedelta(days=1)
+        self.route_fault="provider429"
+        with patch.object(s,"_post_deepseek",REAL_POST):
+            first=self.wrapper("rate.sqlite")
+        self.assertFalse(first[0]); self.assertEqual(first[2]["usage"]["calls"],1)
+        self.assertEqual(first[2]["usage"]["unmetered_calls"],1)
+        self.assertEqual(first[2]["outcome_reasons"],{"source_retry_waiting_day":1})
+        self.clock+=timedelta(hours=2)
+        second=self.wrapper("same-day.sqlite")
+        self.assertFalse(second[0]); self.assertEqual(second[2]["usage"]["calls"],0)
+        self.assertEqual(second[2]["outcome_reasons"],{"source_retry_waiting_day":1})
+        self.clock+=timedelta(days=1)
+        self.route_fault=None
+        next_day=self.wrapper("new-day.sqlite")
+        self.assertTrue(next_day[0]); self.assertEqual(next_day[2]["usage"]["calls"],3)
+        self.clock+=timedelta(hours=2)
+        self.ids=[299960]; self.route_fault="provider_timeout"
+        with patch.object(s,"_post_deepseek",REAL_POST):
+            unknown=self.wrapper("timeout.sqlite")
+        self.assertFalse(unknown[0]); self.assertEqual(unknown[2]["usage"]["unmetered_calls"],1)
+        self.assertEqual(unknown[2]["diagnostic_codes"],{"provider_response_unknown":1})
+        self.clock+=timedelta(days=1)
+        self.route_fault=None
+        held=self.wrapper("timeout-restart.sqlite")
+        self.assertFalse(held[0]); self.assertEqual(held[2]["usage"]["calls"],0)
+        self.assertEqual(held[2]["diagnostic_codes"],{"provider_response_unknown":1})
+
     def test_concurrent_scheduler_stage_never_spends_twice(self):
         self.ids=[300013]
         entered=threading.Event(); release=threading.Event()

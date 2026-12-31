@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import hashlib
 import json
 import os
 import re
@@ -11,7 +12,7 @@ import subprocess
 import tempfile
 import time
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -173,6 +174,8 @@ async def _read_pdf_http(url, seconds):
     timeout = httpx.Timeout(seconds, connect=min(5.0, seconds))
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         async with client.stream("GET", url) as response:
+            if response.status_code in (401, 403, 429):
+                raise ValueError("source access blocked")
             if response.status_code != 200:
                 raise ValueError("official source did not return a PDF")
             data = bytearray()
@@ -184,6 +187,8 @@ async def _read_pdf_http(url, seconds):
 
 
 def read_official_document(manifest, *, session=None, budget=None):
+    if budget is not None and getattr(budget, "official_blocked", False):
+        raise ValueError("official source access blocked")
     candidates = list(_source_candidates(manifest))
     available = min(26.0, budget.remaining()) if budget is not None else 26.0
     if available <= 0:
@@ -210,6 +215,8 @@ def read_official_document(manifest, *, session=None, budget=None):
             seconds = try_remaining(url, idx)
             try:
                 with session.get(url, timeout=(min(5, seconds), seconds), stream=True, allow_redirects=False) as response:
+                    if response.status_code in (401, 403, 429):
+                        raise ValueError("source access blocked")
                     if response.status_code != 200:
                         raise ValueError("official source did not return a PDF")
                     data = bytearray()
@@ -221,7 +228,11 @@ def read_official_document(manifest, *, session=None, budget=None):
                             raise ValueError("oversized PDF")
                 selected = selection(url, bytes(data))
                 break
-            except (ValueError, requests.RequestException):
+            except (ValueError, requests.RequestException) as error:
+                if str(error) == "source access blocked":
+                    if budget is not None:
+                        budget.official_blocked = True
+                    raise ValueError("official source access blocked") from None
                 continue
     else:
         async def bounded():
@@ -230,7 +241,11 @@ def read_official_document(manifest, *, session=None, budget=None):
                 try:
                     data = await asyncio.wait_for(_read_pdf_http(url, seconds), timeout=seconds)
                     return selection(url, data)
-                except (TimeoutError, ValueError, httpx.HTTPError):
+                except (TimeoutError, ValueError, httpx.HTTPError) as error:
+                    if str(error) == "source access blocked":
+                        if budget is not None:
+                            budget.official_blocked = True
+                        raise ValueError("official source access blocked") from None
                     continue
             return None
         _require_sync_disclosure_worker()
@@ -305,8 +320,9 @@ def _find_mirror_pdf(entry, *, timeout=10.0):
     published = entry["published_date"]
     # Bulletin filenames and announcement codes are separate identities.
     index = urlsplit(entry["source_url"]).path.rsplit("_", 1)[1].split(".", 1)[0]
-    urls = (*[url.format(symbol=symbol) for url in _MIRROR_INDEXES],
-            f"https://{_MIRROR_HOST}/ar/news/{code}")
+    # Beta announcement IDs and the mirror's legacy news article IDs are not
+    # interchangeable. Only resolve a uniquely matched actual archive anchor.
+    urls = tuple(url.format(symbol=symbol) for url in _MIRROR_INDEXES)
 
     async def read_index(client, url, seconds):
         timeout = httpx.Timeout(seconds, connect=min(4.0, seconds))
@@ -364,17 +380,31 @@ def read_mirror_document(manifest, *, budget=None):
     """Read the same filing from the approved read-only mirror when EGX attachment routes fail."""
     if not _mirror_eligible(manifest):
         raise ValueError("mirror requires a single-symbol, single-attachment EGX announcement")
+    if budget is not None and getattr(budget, "mirror_blocked", False):
+        raise ValueError("mirror access blocked")
     available = min(26.0, budget.remaining()) if budget is not None else 26.0
     if available <= 0:
         raise BudgetExhausted("disclosure_deadline_exhausted")
     deadline = time.monotonic() + available
-    mirror_url = _find_mirror_pdf(manifest, timeout=min(10.0, available / 2))
+    try:
+        mirror_url = _find_mirror_pdf(manifest, timeout=min(10.0, available / 2))
+    except ValueError as error:
+        if str(error) == "mirror access blocked" and budget is not None:
+            budget.mirror_blocked = True
+        raise
     if not mirror_url:
         raise ValueError("mirror document unavailable")
     remaining = min(deadline - time.monotonic(), budget.remaining() if budget is not None else 99.0)
     if remaining <= 0:
         raise BudgetExhausted("disclosure_deadline_exhausted")
-    data = _read_mirror_pdf_bytes(mirror_url, remaining)
+    try:
+        data = _read_mirror_pdf_bytes(mirror_url, remaining)
+    except ValueError as error:
+        if str(error) == "source access blocked":
+            if budget is not None:
+                budget.mirror_blocked = True
+            raise ValueError("mirror access blocked") from None
+        raise
     doc = document_from_pdf(manifest, data, budget=budget)
     return {**doc, "mirror_url": mirror_url, "mirror_source": _MIRROR_HOST, "fetched_via": "mirror"}
 
@@ -414,8 +444,13 @@ class DisclosureRunBudget:
         self.max_calls = calls if calls is not None else _positive_limit("EGX_GROUNDED_DISCLOSURE_MAX_CALLS", 80, 100)
         self.max_tokens = tokens if tokens is not None else _positive_limit("EGX_GROUNDED_DISCLOSURE_MAX_TOKENS", 360000, 650000)
         self.calls = self.reserved = self.prompt = self.output = self.hit = self.miss = self.unmetered_calls = 0
-        self.before_first_call = None
+        self.before_first_call = None  # retained for offline/shadow compatibility
         self.paid_claim_error = None
+        self.daily = None
+        self.source_claim = None
+        self._daily_reservation = None
+        self.mirror_blocked = False
+        self.last_failure = None
 
     def remaining(self):
         return self.deadline - self.clock()
@@ -440,6 +475,16 @@ class DisclosureRunBudget:
                 raise
             if not self.can_continue():
                 raise BudgetExhausted("disclosure_deadline_exhausted")
+        if self.daily is not None:
+            try:
+                # Check a known exhausted daily budget before creating a claim.
+                self.daily.check_available(amount)
+                if self.source_claim is not None:
+                    self.source_claim.claim()
+                self._daily_reservation = self.daily.reserve(amount)
+            except BudgetExhausted as error:
+                self.paid_claim_error = str(error)
+                raise
         self.calls += 1
         self.reserved += amount
         self.unmetered_calls += 1
@@ -457,6 +502,9 @@ class DisclosureRunBudget:
         hit, miss = integer("prompt_cache_hit_tokens"), integer("prompt_cache_miss_tokens")
         if hit is None or miss is None or hit + miss != prompt:
             hit, miss = 0, prompt  # report a safe worst-case split when the provider omits it
+        if self.daily is not None and self._daily_reservation is not None:
+            self.daily.reconcile(self._daily_reservation, prompt, output, hit, miss)
+            self._daily_reservation = None
         self.unmetered_calls -= 1
         self.reserved += prompt + output - reserve
         self.prompt += prompt
@@ -518,14 +566,28 @@ def deepseek_complete(messages, tools=None, *, budget=None):
         return await asyncio.wait_for(_post_deepseek(payload, key, allowance), timeout=allowance)
     try:
         result = asyncio.run(bounded())
+    except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
+        # No provider connection opened. Still keep the pessimistic budget
+        # reservation; only a later Cairo day may retry this first request.
+        budget.last_failure = "provider_connection_not_open"
+        budget.deadline = budget.clock()
+        raise BudgetExhausted("deepseek_connection_unavailable") from exc
     except (TimeoutError, httpx.TimeoutException) as exc:
-        # The account may already have been charged; never retry automatically.
+        # The account may already have been charged; never automatically retry.
+        budget.last_failure = "provider_response_unknown"
         budget.deadline = budget.clock()
         raise BudgetExhausted("deepseek_timeout") from exc
+    except httpx.HTTPStatusError as exc:
+        budget.last_failure = ("provider_rate_limited" if exc.response.status_code == 429
+                               else "provider_http_rejected")
+        budget.deadline = budget.clock()
+        raise BudgetExhausted("deepseek_provider_unavailable") from exc
     except httpx.HTTPError as exc:
+        budget.last_failure = "provider_response_unknown"
         budget.deadline = budget.clock()
         raise BudgetExhausted("deepseek_provider_unavailable") from exc
     except (ValueError, UnicodeError) as exc:
+        budget.last_failure = "provider_invalid_response"
         budget.deadline = budget.clock()
         raise BudgetExhausted("deepseek_invalid_response") from exc
     # Use billing data when present, even when an unusable reply was generated.
@@ -554,6 +616,7 @@ def deepseek_complete(messages, tools=None, *, budget=None):
         elif not isinstance(json.loads(message["content"]), dict):
             raise ValueError("invalid verification response")
     except (KeyError, IndexError, AttributeError, TypeError, ValueError) as exc:
+        budget.last_failure = "provider_invalid_response"
         budget.deadline = budget.clock()
         raise BudgetExhausted("deepseek_invalid_response") from exc
     return message
@@ -623,7 +686,8 @@ def _verified_publish_retry(entry, document, stored):
 
 
 def preview_manifest(entries, complete=deepseek_complete, *, read=read_official_document, related_reader=None,
-                     budget=None, publish_verified=None, verified_retries=None, published_sources=None):
+                     budget=None, publish_verified=None, verified_retries=None, published_sources=None,
+                     source_claim_factory=None):
     if not isinstance(entries, list) or len(entries) > 25:
         raise ValueError("preview requires a list of at most 25 official documents")
     budget = budget or DisclosureRunBudget()
@@ -642,7 +706,7 @@ def preview_manifest(entries, complete=deepseek_complete, *, read=read_official_
             result.append({"source_url": url, "status": "duplicate_in_run"})
             continue
         seen.add(identity)
-        if analyzed_count >= max_documents or not budget.can_continue():
+        if analyzed_count >= max_documents or (budget.remaining() <= 0 if source_claim_factory else not budget.can_continue()):
             result.append({"source_url": url, "status": "needs_review", "reason": "budget_not_started"})
             continue
         analyzed_count += 1
@@ -659,6 +723,21 @@ def preview_manifest(entries, complete=deepseek_complete, *, read=read_official_
                 if reused is not None:
                     result.append(publish_verified(entry, reused))
                     continue
+            claim = None
+            if source_claim_factory is not None:
+                try:
+                    claim = source_claim_factory(entry, doc)
+                    prior = claim.prior()
+                except BudgetExhausted as error:
+                    budget.paid_claim_error = str(error)
+                    result.append({"source_url": doc.get("source_url", url), "status": "needs_review",
+                                   "reason": "budget_not_started", "diagnostic_code": str(error)})
+                    continue
+                if prior is not None:
+                    if prior.get("status") == "verified" and prior.get("record") and publish_verified is not None:
+                        prior = publish_verified(entry, prior)
+                    result.append(prior)
+                    continue
             related = entry.get("related")
             if related is None and related_reader is not None:
                 try:
@@ -670,15 +749,36 @@ def preview_manifest(entries, complete=deepseek_complete, *, read=read_official_
                                    "status": "needs_review", "reason": "related_context_unavailable"})
                     continue
             prepared = True
-            proposed = analyze_document(doc, call, related=related or ())
-            if budget.paid_claim_error:
-                result.append({"source_url": doc.get("source_url", url), "status": "needs_review",
-                               "reason": "budget_not_started", "diagnostic_code": budget.paid_claim_error})
-                continue
+            before = budget.calls
+            budget.last_failure = None
+            budget.source_claim = claim
+            try:
+                proposed = analyze_document(doc, call, related=related or ())
+            finally:
+                budget.source_claim = None
+            paid = budget.calls > before
             outcome = {"source_url": doc.get("source_url", url), **proposed, "pages": doc["pages"],
                        "record": staged_row(doc, proposed),
                        **{k: doc[k] for k in ("mirror_url", "mirror_source", "fetched_via") if k in doc}}
-            if publish_verified is not None and outcome.get("record"):
+            if proposed.get("reason") == "budget_deferred" and not paid and source_claim_factory:
+                outcome["reason"] = "budget_not_started"
+                if budget.paid_claim_error:
+                    outcome["diagnostic_code"] = budget.paid_claim_error
+            if paid and proposed.get("reason") == "budget_deferred" and source_claim_factory:
+                if budget.calls - before == 1 and budget.last_failure in {"provider_rate_limited", "provider_connection_not_open"}:
+                    outcome["reason"] = "source_retry_waiting_day"
+                    outcome["diagnostic_code"] = budget.last_failure
+                else:
+                    outcome["diagnostic_code"] = budget.last_failure or "partial_paid_review_required"
+            if claim is not None and not claim.finish(outcome, paid):
+                # Preserve verified work locally if remote receipt confirmation
+                # failed. The durable reserved claim prevents another paid call.
+                if outcome.get("record"):
+                    outcome = {**outcome, "status": "needs_review", "reason": "publish_failed",
+                               "_ledger_state": "publish_retry", "diagnostic_code": "source_checkpoint_unconfirmed"}
+                else:
+                    outcome["diagnostic_code"] = "source_checkpoint_unconfirmed"
+            elif publish_verified is not None and outcome.get("record"):
                 outcome = publish_verified(entry, outcome)
             result.append(outcome)
         except BudgetExhausted:
@@ -992,28 +1092,291 @@ def _live_state_path():
     return str(Path(tempfile.gettempdir()) / name)
 
 
-def _claim_live_paid_day(client, day):
-    """Acquire an insert-only, private day fence across Space restarts and workers."""
-    from api.daily_recovery_state import read_checkpoint, replace_checkpoint
+class DisclosureDailyBudget:
+    """CAS-reserved cumulative Cairo-day quota, including every ambiguous call.
 
-    key = "egx_disclosures_paid_day_" + day
-    try:
-        if read_checkpoint(client, key) is not None:
-            raise BudgetExhausted("paid_day_already_claimed")
-        saved = replace_checkpoint(client, key, {"cairo_day": day, "state": "claimed"}, expected=None)
-        if saved is None:
-            raise BudgetExhausted("paid_day_claim_not_confirmed")
-    except BudgetExhausted:
-        raise
-    except Exception:
-        raise BudgetExhausted("paid_day_claim_unavailable") from None
+    An old insert-only claim is intentionally not migrated into a guessed
+    balance on that day: its true prior consumption is unknown. Tomorrow's
+    new day starts with the configured cap. Lower limits apply immediately;
+    a restart/config raise cannot enlarge the recorded cap.
+    """
+    def __init__(self, client, day, budget, checked_at, cairo):
+        self.client, self.day, self.budget = client, day, budget
+        self.checked_at, self.cairo = checked_at, cairo
+        self.key = "egx_disclosures_paid_day_" + day
+        self.blocked = None
+        self.snapshot = None
+
+    def _read(self):
+        from api.daily_recovery_state import read_checkpoint
+        try:
+            row = read_checkpoint(self.client, self.key)
+        except Exception:
+            raise BudgetExhausted("paid_day_claim_unavailable") from None
+        if row is None:
+            return None, {"cairo_day": self.day, "state": "budget_v2", "calls": 0,
+                          "reserved_tokens": 0, "unmetered_calls": 0, "prompt_tokens": 0,
+                          "completion_tokens": 0, "prompt_cache_hit_tokens": 0,
+                          "prompt_cache_miss_tokens": 0, "outstanding": {},
+                          "max_calls": self.budget.max_calls, "max_tokens": self.budget.max_tokens}
+        data = row.get("payload") or {}
+        if data.get("state") == "claimed" and data.get("cairo_day") == self.day:
+            raise BudgetExhausted("paid_day_already_claimed")  # legacy, no known balance
+        fields = ("calls", "reserved_tokens", "unmetered_calls", "prompt_tokens", "completion_tokens",
+                  "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "max_calls", "max_tokens")
+        outstanding = data.get("outstanding")
+        if (data.get("state") != "budget_v2" or data.get("cairo_day") != self.day
+                or any(type(data.get(k)) is not int or data[k] < 0 for k in fields)
+                or not 1 <= data["max_calls"] <= 100 or not 1 <= data["max_tokens"] <= 650000
+                or not isinstance(outstanding, dict) or len(outstanding) > 100
+                or any(type(k) is not str or type(v) is not int or v <= 0 for k, v in outstanding.items())
+                or data["unmetered_calls"] != len(outstanding) or data["calls"] < len(outstanding)
+                or data["prompt_tokens"] != data["prompt_cache_hit_tokens"] + data["prompt_cache_miss_tokens"]
+                or data["reserved_tokens"] != data["prompt_tokens"] + data["completion_tokens"] + sum(outstanding.values())):
+            raise BudgetExhausted("paid_day_ledger_invalid")
+        clean = {k: v for k, v in data.items() if k != "_version"}
+        self.snapshot = clean
+        return row, clean
+
+    def _fits(self, data, amount):
+        # Use monotonic elapsed time to prevent a run started just before
+        # Cairo midnight from attributing new requests to the previous day.
+        estimate = self.checked_at + timedelta(seconds=max(0, self.budget.clock() - self.budget.started))
+        if estimate.astimezone(self.cairo).date().isoformat() != self.day:
+            raise BudgetExhausted("paid_day_rolled_over")
+        if (data["calls"] >= min(data["max_calls"], self.budget.max_calls)
+                or data["reserved_tokens"] + amount > min(data["max_tokens"], self.budget.max_tokens)):
+            raise BudgetExhausted("paid_day_budget_exhausted")
+
+    def check_available(self, amount):
+        # A cached snapshot is only a cheap negative preflight; the actual
+        # authority is a fresh compare-and-set reservation for every request.
+        if self.blocked:
+            raise BudgetExhausted(self.blocked)
+        if self.snapshot is not None and self.snapshot["calls"] >= min(self.snapshot["max_calls"], self.budget.max_calls):
+            raise BudgetExhausted("paid_day_budget_exhausted")
+        # A concurrent worker may have reconciled a pessimistic debit. Do not
+        # reject a smaller remaining request from an obsolete cached balance.
+
+    def reserve(self, amount):
+        from api.daily_recovery_state import replace_checkpoint
+        token = uuid.uuid4().hex
+        for _ in range(4):
+            try:
+                row, data = self._read()
+                self._fits(data, amount)
+                data = {**data, "max_calls": min(data["max_calls"], self.budget.max_calls),
+                        "max_tokens": min(data["max_tokens"], self.budget.max_tokens),
+                        "calls": data["calls"] + 1, "reserved_tokens": data["reserved_tokens"] + amount,
+                        "unmetered_calls": data["unmetered_calls"] + 1,
+                        "outstanding": {**data["outstanding"], token: amount}}
+                saved = replace_checkpoint(self.client, self.key, data, expected=row)
+            except BudgetExhausted as error:
+                self.blocked = str(error) if str(error) != "paid_day_budget_exhausted" else None
+                raise
+            except Exception:
+                self.blocked = "paid_day_claim_unavailable"
+                raise BudgetExhausted(self.blocked) from None
+            if saved is not None:
+                self.snapshot = data
+                return token
+            # A lost response might already have reserved THIS token. Do not
+            # send on an unconfirmed, possibly charged reservation.
+            try:
+                _, seen = self._read()
+            except BudgetExhausted:
+                break
+            if token in seen["outstanding"]:
+                break
+        self.blocked = "paid_day_claim_not_confirmed"
+        raise BudgetExhausted(self.blocked)
+
+    def reconcile(self, token, prompt, output, hit, miss):
+        from api.daily_recovery_state import replace_checkpoint
+        for _ in range(4):
+            try:
+                row, data = self._read()
+                if row is None or token not in data["outstanding"]:
+                    return  # already reconciled or unknown; never decrement twice
+                pending = dict(data["outstanding"])
+                reserved = pending.pop(token)
+                new = {**data, "outstanding": pending,
+                       "reserved_tokens": data["reserved_tokens"] + prompt + output - reserved,
+                       "unmetered_calls": data["unmetered_calls"] - 1,
+                       "prompt_tokens": data["prompt_tokens"] + prompt,
+                       "completion_tokens": data["completion_tokens"] + output,
+                       "prompt_cache_hit_tokens": data["prompt_cache_hit_tokens"] + hit,
+                       "prompt_cache_miss_tokens": data["prompt_cache_miss_tokens"] + miss}
+                if replace_checkpoint(self.client, self.key, new, expected=row) is not None:
+                    self.snapshot = new
+                    return
+            except Exception:
+                return  # leave exact pessimistic reservation in place
+
+    def usage(self):
+        if self.snapshot is None:
+            return None
+        return {k: self.snapshot[k] for k in ("calls", "reserved_tokens", "unmetered_calls",
+                "prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens",
+                "prompt_cache_miss_tokens", "max_calls", "max_tokens")}
+
+
+class DisclosureSourceClaim:
+    """One verified source revision can be paid only once across workers/days.
+
+    A result is persisted BEFORE publication; a failed write can reuse the
+    verified proposal after re-reading the identical attachment. An ambiguous
+    or partially paid analysis is explicitly held for review, never replayed
+    as a new paid analysis. A confirmed pre-call deferral is reclaimable.
+    """
+    def __init__(self, client, entry, document, checked_at):
+        self.client, self.entry, self.document = client, entry, document
+        self.digest = document_source_hash(document)
+        identity = json.dumps([entry.get("announcement_id") or entry.get("source_url"), self.digest], ensure_ascii=False)
+        self.key = "egx_disclosure_source_v2_" + hashlib.sha256(identity.encode()).hexdigest()
+        self.checked_at = checked_at
+        from scripts.disclosures.egx_official_feed import CAIRO
+        self.day = checked_at.astimezone(CAIRO).date().isoformat()
+        self.owned = None
+
+    def _read(self):
+        from api.daily_recovery_state import read_checkpoint
+        try:
+            row = read_checkpoint(self.client, self.key)
+        except Exception:
+            raise BudgetExhausted("source_claim_unavailable") from None
+        return row
+
+    def _valid(self, data):
+        return (isinstance(data, dict) and data.get("source_hash") == self.digest
+                and data.get("announcement_id") == self.entry.get("announcement_id")
+                and data.get("table_version") == TABLE_VERSION
+                and data.get("state") in {"reserved", "not_sent", "verified", "needs_review", "retry_after_day"})
+
+    def prior(self):
+        row = self._read()
+        if row is None:
+            return None
+        payload = row.get("payload")
+        if not self._valid(payload):
+            return {"status": "needs_review", "reason": "source_claim_invalid", "source_url": self.document.get("source_url")}
+        state = payload["state"]
+        if state == "not_sent":
+            return None
+        if state == "retry_after_day":
+            if (type(payload.get("provider_attempts")) is int and 0 < payload["provider_attempts"] < 2
+                    and isinstance(payload.get("retry_day"), str) and payload["retry_day"] < self.day):
+                return None
+            return {"status": "needs_review", "reason": "source_retry_waiting_day",
+                    "source_url": self.document.get("source_url"), "source_hash": self.digest}
+        if state == "verified":
+            saved = payload.get("outcome")
+            reused = _verified_publish_retry(self.entry, self.document, saved)
+            return reused if reused else {"status": "needs_review", "reason": "source_verified_evidence_changed",
+                                         "source_url": self.document.get("source_url")}
+        if state == "needs_review":
+            return {"status": "needs_review", "reason": str(payload.get("reason") or "source_review_required")[:100],
+                    "source_url": self.document.get("source_url"), "source_hash": self.digest,
+                    **({"diagnostic_code": payload["diagnostic_code"]} if payload.get("diagnostic_code") else {})}
+        try:
+            stamp = datetime.fromisoformat(payload["claimed_at"])
+            pending = stamp.tzinfo is not None and self.checked_at - stamp < timedelta(minutes=15)
+        except (KeyError, ValueError, TypeError):
+            pending = False
+        return {"status": "needs_review", "reason": "source_claim_pending" if pending else "source_claim_uncertain",
+                "source_url": self.document.get("source_url"), "source_hash": self.digest}
+
+    def claim(self):
+        if self.owned is not None:
+            return
+        from api.daily_recovery_state import replace_checkpoint
+        row = self._read()
+        prior_attempts = 0
+        if row is not None:
+            data = row.get("payload")
+            if not self._valid(data):
+                raise BudgetExhausted("source_claim_pending")
+            prior_attempts = data.get("provider_attempts", 0)
+            if (type(prior_attempts) is not int or not 0 <= prior_attempts < 2
+                    or not (data["state"] == "not_sent" or (
+                        data["state"] == "retry_after_day" and isinstance(data.get("retry_day"), str)
+                        and data["retry_day"] < self.day))):
+                raise BudgetExhausted("source_claim_pending")
+        payload = {"announcement_id": self.entry.get("announcement_id"), "source_hash": self.digest,
+                   "table_version": TABLE_VERSION, "state": "reserved", "claimed_at": self.checked_at.isoformat(),
+                   "provider_attempts": prior_attempts}
+        try:
+            self.owned = replace_checkpoint(self.client, self.key, payload, expected=row)
+        except Exception:
+            self.owned = None
+        if self.owned is None:
+            raise BudgetExhausted("source_claim_not_confirmed")
+
+    def finish(self, outcome, paid):
+        if self.owned is None:
+            return True
+        from api.daily_recovery_state import replace_checkpoint
+        data = {k: v for k, v in self.owned["payload"].items() if k != "_version"}
+        if not paid:
+            data["state"] = "not_sent"
+        elif outcome.get("status") == "verified" and outcome.get("record"):
+            # Public official evidence only, no raw model payload or PDF pages.
+            saved = {k: v for k, v in outcome.items() if k not in {"pages", "_ledger_state"}}
+            saved["reason"] = "publish_failed"  # existing strict reuse validator
+            if len(json.dumps(saved, ensure_ascii=False).encode("utf-8")) > 80000:
+                return False
+            data.update(state="verified", outcome=saved)
+        elif outcome.get("reason") == "source_retry_waiting_day" and data.get("provider_attempts", 0) < 1:
+            data.update(state="retry_after_day", retry_day=self.day, provider_attempts=1,
+                        reason=outcome.get("diagnostic_code"))
+        else:
+            # A second definitive rejection becomes explicit review, just like
+            # unknown delivery or other partially paid failures.
+            if outcome.get("reason") == "source_retry_waiting_day":
+                outcome["reason"] = "source_provider_retry_exhausted"
+            data.update(state="needs_review", reason=outcome.get("reason", "source_review_required"),
+                        diagnostic_code=outcome.get("diagnostic_code"))
+        try:
+            return replace_checkpoint(self.client, self.key, data, expected=self.owned) is not None
+        except Exception:
+            return False
+
+
+def _claim_live_source_phase(client, day, checked_at):
+    """Bound source passes across lost SQLite files and independent workers."""
+    from api.daily_recovery_state import read_checkpoint, replace_checkpoint
+    key = "egx_disclosures_source_pass_v2_" + day
+    for _ in range(4):
+        try:
+            row = read_checkpoint(client, key)
+            data = row.get("payload", {}) if row else {}
+            if row:
+                if (data.get("cairo_day") != day or data.get("state") != "source_v2"
+                        or type(data.get("attempts")) is not int or not 1 <= data["attempts"] <= 3):
+                    return "source_pass_state_invalid"
+                stamp = datetime.fromisoformat(data["last_pass_at"])
+                if stamp.tzinfo is None or stamp > checked_at:
+                    return "source_pass_state_invalid"
+                if data["attempts"] >= 3:
+                    return "bounded_source_attempts_exhausted"
+                if checked_at - stamp < timedelta(minutes=30):
+                    return "source_pass_cooldown"
+            payload = {"cairo_day": day, "state": "source_v2", "attempts": data.get("attempts", 0) + 1,
+                       "last_pass_at": checked_at.isoformat()}
+            if replace_checkpoint(client, key, payload, expected=row) is not None:
+                return None
+            # Lost CAS acknowledgment grants no new pass. If another worker
+            # just acquired it the next read returns the normal cooldown.
+        except Exception:
+            return "source_pass_claim_unavailable"
+    return "source_pass_claim_not_confirmed"
 
 
 def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None, budget=None):
     """Daily grounded publish: discover, read official PDF, analyze, then publish verified rows.
 
     Legacy RSS rows are never written. A failed official PDF download costs no model call
-    and stays queued for a later Cairo day. Failed publishes return to the queue while
+    and stays queued for a bounded later source phase. Failed publishes return to the queue while
     deterministic operation IDs keep retries idempotent.
     """
     if client is None:
@@ -1024,7 +1387,7 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
     budget = budget or DisclosureRunBudget()
     checked_at = utc_now or datetime.now(timezone.utc)
     cairo_day = checked_at.astimezone(CAIRO).date().isoformat()
-    budget.before_first_call = lambda: _claim_live_paid_day(client, cairo_day)
+    budget.daily = DisclosureDailyBudget(client, cairo_day, budget, checked_at, CAIRO)
 
     def read_entry(entry):
         return read_official_or_mirror(entry, budget=budget)
@@ -1074,15 +1437,29 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
         pending = [entry for entry in entries if entry.get("announcement_id") not in known]
         remaining = iter(preview_manifest(pending, budget=budget, related_reader=related_reader, read=read_entry,
                                          publish_verified=publish, verified_retries=verified_retries,
-                                         published_sources=published_sources))
+                                         published_sources=published_sources,
+                                         source_claim_factory=lambda entry, doc: DisclosureSourceClaim(client, entry, doc, checked_at)))
         outcomes = [known[entry["announcement_id"]] if entry.get("announcement_id") in known else next(remaining)
                     for entry in entries]
         return outcomes, budget.usage()
 
     state = run_discovery_shadow(ledger, process, read_feed=read_feed or discover, utc_now=checked_at,
-                                 prioritize_recent=True, reuse_publish_retry=True)
+                                 prioritize_recent=True, reuse_publish_retry=True, live_multi_pass=True,
+                                 claim_live_phase=lambda: _claim_live_source_phase(client, cairo_day, checked_at))
     if budget.paid_claim_error:
         state["claim_reason"] = budget.paid_claim_error
+    has_checked_work = state.get("reviewed", 0) > 0 or state.get("claim_reason") in {"source_pass_cooldown", "bounded_source_attempts_exhausted"}
+    if budget.daily.usage() is None and has_checked_work:
+        # A skipped phase may still have an existing daily paid ledger. One
+        # targeted private read reports the aggregate; legacy unknown remains
+        # unlabeled rather than inventing a remaining balance.
+        try:
+            budget.daily._read()
+        except BudgetExhausted:
+            pass
+    if budget.daily.usage() is not None:
+        state["daily_usage"] = budget.daily.usage()
+    state.setdefault("usage", budget.usage())
     outcomes = state.pop("outcomes", [])
     for outcome in outcomes:
         outcome.pop("_ledger_state", None)
@@ -1094,7 +1471,7 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
         state["status"] = "live"
         state["added"] = published
         state["published"] = published
-        state["deferred"] = sum(outcome.get("reason") in {"budget_deferred", "budget_not_started"} for outcome in outcomes)
+        state["deferred"] = sum(outcome.get("reason") in {"budget_deferred", "budget_not_started", "source_claim_pending", "source_retry_waiting_day", "related_context_unavailable"} for outcome in outcomes)
         state["source_unavailable"] = sum(outcome.get("reason") == "source_read_failed" for outcome in outcomes)
         from collections import Counter
         state["outcome_reasons"] = dict(Counter(outcome.get("reason") or outcome.get("publish_status")
