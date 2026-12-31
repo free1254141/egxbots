@@ -2544,6 +2544,8 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
     if event.get("requires_login"):
         return "سجّل دخولك أولًا حتى أقدر أقرأ محفظتك وأحسب محاكاة التدوير."
     if event.get("status") != "success":
+        if event.get("priceHistoryUnavailable"):
+            return "تعذر جلب سجل الأسعار كاملًا. لم تُحسب خطة تدوير. جرّب مرة تانية."
         if event.get("cashFloorInfeasible"):
             return "لم تُعرض خطة تدوير: الحد الأدنى المطلوب للكاش بعد الرسوم لم يتحقق ضمن قيود الخطة."
         missing = ", ".join(str(s) for s in (event.get("missingHeldSymbols") or []))
@@ -2575,6 +2577,7 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
             raise ValueError("negative cash or fees")
         if abs(funding + proceeds - purchases - gross_cash) > 0.1 or abs(gross_cash - fees - net) > 0.02:
             raise ValueError("cash does not reconcile")
+        rounding_delta = round(net - (funding + proceeds - purchases - fees), 2)
         if abs(before + funding - after - gross_cash) > 0.1:
             raise ValueError("equity does not reconcile")
         frozen = event.get("frozenHoldings") or []
@@ -2582,9 +2585,16 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
             raise ValueError("inconsistent partial rotation")
         frozen_symbols = set()
         frozen_value = 0.0
-        traded_symbols = {str(r["symbol"]) for r in rows}
+        traded_symbols = {str(r["symbol"]).upper() for r in rows}
+        if len(traded_symbols) != len(rows):
+            raise ValueError("duplicate allocation")
+        def whole_shares(value):
+            if isinstance(value, bool) or int(value) != float(value):
+                raise ValueError("non-integer quantity")
+            return int(value)
+
         for f in frozen:
-            sym, qty, px, value = str(f["symbol"]), int(f["shares"]), float(f["price"]), float(f["referenceValue"])
+            sym, qty, px, value = str(f["symbol"]).upper(), whole_shares(f["shares"]), float(f["price"]), float(f["referenceValue"])
             if (not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", sym)
                     or sym in traded_symbols or sym in frozen_symbols or qty <= 0
                     or not math.isfinite(px) or not math.isfinite(value) or px <= 0
@@ -2593,10 +2603,13 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
                 raise ValueError("invalid frozen holding")
             frozen_symbols.add(sym)
             frozen_value += value
-        if frozen and (abs(float(event["frozenHoldingsValue"]) - frozen_value) > 0.01
+        if frozen and (not math.isfinite(float(event["frozenHoldingsValue"]))
+                       or not math.isfinite(float(event["fullPortfolioBeforeHoldingsValue"]))
+                       or abs(float(event["frozenHoldingsValue"]) - frozen_value) > 0.01
                        or abs(float(event["fullPortfolioBeforeHoldingsValue"]) - before - frozen_value) > 0.02):
             raise ValueError("frozen holding values do not reconcile")
-        post_fee_equity = round(before + funding + frozen_value - fees, 2)
+        initial_equity = round(before + funding + frozen_value, 2)
+        post_fee_equity = round(initial_equity - fees, 2)
         floor_pct = float((opt.get("constraints") or {}).get("minCashPct") or 0.0)
         if not math.isfinite(floor_pct) or not 0.0 <= floor_pct <= 80.0 or post_fee_equity <= 0:
             raise ValueError("invalid cash floor")
@@ -2609,12 +2622,13 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
 
         names = {"BUY": "شراء", "SELL": "بيع", "HOLD": "احتفاظ", "SKIP": "بدون عملية"}
         table = []
+        old_total = new_total = 0.0
         for r in rows:
             symbol = str(r["symbol"])
             if not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", symbol):
                 raise ValueError("invalid symbol")
-            old_shares, new_shares = int(r["currentShares"]), int(r["targetShares"])
-            delta = int(r["deltaShares"])
+            old_shares, new_shares = whole_shares(r["currentShares"]), whole_shares(r["targetShares"])
+            delta = whole_shares(r["deltaShares"])
             action = r["action"]
             if (delta != new_shares - old_shares or min(old_shares, new_shares) < 0
                     or (delta > 0 and action != "BUY") or (delta < 0 and action != "SELL")
@@ -2627,8 +2641,37 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
             value = float(r["tradeValue"])
             if not math.isfinite(price) or not math.isfinite(value) or price <= 0 or abs(round(abs(delta) * price, 2) - value) > 0.01:
                 raise ValueError("unit price and trade value do not reconcile")
+            # Optimizer weights refer to tradable capital. Display all positions
+            # and cash on the same basis, including suspended holdings.
+            old_total += old_shares * price
+            new_total += new_shares * price
+            old_w = old_shares * price * 100 / initial_equity
+            new_w = new_shares * price * 100 / post_fee_equity
             unit = f"{price:,.8f}".rstrip("0").rstrip(".")
-            table.append(f"| {symbol} | {old_w:.1f}% | {new_w:.1f}% | {names[action]} | {abs(delta):,} | {unit} | {value:,.2f} |")
+            table.append(f"| {symbol} | {old_w:.2f}% | {new_w:.2f}% | {names[action]} | {abs(delta):,} | {unit} | {value:,.2f} |")
+        if abs(old_total - before) > 0.02 or abs(new_total - after) > 0.02:
+            raise ValueError("share values do not reconcile")
+        risk_note = ""
+        if event.get("portfolioRotation") and (purchases or proceeds):
+            fee_rate = float(opt["feeRatePct"]) / 100
+            if (not math.isfinite(fee_rate) or not 0 <= fee_rate < 1
+                    or abs((proceeds + purchases) * fee_rate - fees) > 0.01):
+                raise ValueError("invalid fee rate")
+            from api.portfolio_or_optimizer import rotation_cash_stress
+            stressed_cash, required, loss = rotation_cash_stress(
+                proceeds, purchases, fee_rate, fees, net, post_fee_equity, floor_pct / 100,
+            )
+            risk_note = (f"\n- **اختبار انزلاق افتراضي** لو البيع أقل والشراء أعلى بـ0.5% لكل جانب، "
+                         f"الكاش بعد العمولة يبقى **{stressed_cash:,.2f}**، بتكلفة إضافية **{loss:,.2f}**.")
+            if stressed_cash < required:
+                return (f"لم تُعرض خطة تدوير. بعد اختبار انزلاق 0.5% لكل جانب، ينقص الكاش "
+                        f"{required - stressed_cash:,.2f} عن الحد المطلوب ({floor_pct:g}%).")
+            risk_note += f" الحد المطلوب في الاختبار **{required:,.2f}** ({floor_pct:g}%)."
+            if purchases:
+                largest = max((r for r in rows if r["action"] == "BUY"), key=lambda r: float(r["tradeValue"]))
+                size = float(largest["tradeValue"])
+                risk_note += (f"\n- أكبر شراء **{largest['symbol']}** يمثل **{size / purchases * 100:.2f}%** "
+                              f"من المشتريات. انخفاضه 1% عن السعر المرجعي يقلل قيمة الكمية المضافة بنحو **{size * 0.01:,.2f}**.")
     except (KeyError, TypeError, ValueError, OverflowError):
         return "خطة التدوير لم تجتز مطابقة الأسهم والقيمة والكاش بعد العمولة، لذلك لم أعرض أوامر بيع أو شراء غير متحققة."
 
@@ -2641,7 +2684,7 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
         "\n- **المراكز المثبّتة خارج التدوير:** "
         + "، ".join(f"{f['symbol']} ({f['shares']:,} سهم)" for f in frozen)
         + f". قيمتها المرجعية **{frozen_value:,.2f} {currency}**، ولم تُحسب منها حصيلة بيع. "
-          "الأوزان في الجدول تخص الجزء القابل للتدوير فقط."
+          f"وزنها قبل التدوير **{100*frozen_value/initial_equity:.2f}%** وبعده **{100*frozen_value/post_fee_equity:.2f}%**."
     ) if frozen else ""
     independent = event.get("portfolioRotation") is False
     title = "محاكاة توزيع مبلغ مستقل" if independent else ("محاكاة تدوير جزئي للمحفظة" if frozen else "محاكاة تدوير المحفظة")
@@ -2692,19 +2735,24 @@ def render_verified_portfolio_rotation(tool_payloads: List[Dict[str, Any]]) -> O
         if details:
             independent_details = "\n\n**بيانات الأسهم الداخلة في المحاكاة:**\n" + "\n".join(details)
         independent_details += "\n\nتوزيع مستقل للمبلغ المفترض توفره؛ لا يثبت بيع المراكز السابقة أو توفر حصيلتها، ولا يضمن تعويض الخسارة."
+    rounding_note = (f"\n- فرق تقريب قيم الصفقات المعروضة **{rounding_delta:+.2f} {currency}**."
+                     if rounding_delta else "")
     scope_label = "المراكز القابلة للتدوير" if frozen else "المراكز"
     # An independent allocation has no presumed holdings/sale proceeds. Show
     # the arithmetic in the same authoritative ledger, not model prose.
     reconciliation = (
         f"\n- مطابقة الرصيد بعد العمولة: **{funding:,.2f} + {proceeds:,.2f} − {purchases:,.2f} − {fees:,.2f} = {net:,.2f} {currency}**."
-        if independent and abs(funding + proceeds - purchases - fees - net) <= 0.02 else ""
+        if independent and not rounding_delta else ""
     )
     return (
         f"### {title} • أسعار مرجعية مؤرخة {event['priceAsOf']}\n"
         f"- قيمة {scope_label} قبل التدوير: **{before:,.2f}**، والكاش المبدئي المتاح: **{funding:,.2f} {currency}**.\n"
         f"- مبيعات **{proceeds:,.2f}**، مشتريات **{purchases:,.2f}**، عمولة تقديرية **{fees:,.2f}**، "
         f"والكاش بعد العمولة **{net:,.2f} {currency} ({net_pct:.2f}%)**."
-        f"{reconciliation}{partial_note}{scope}\n\n"
+        f"{reconciliation}{rounding_note}{partial_note}{scope}\n"
+        f"- الأوزان من إجمالي المحفظة بما فيها الكاش وأي مراكز مثبّتة. الإجمالي قبل العمولة "
+        f"**{initial_equity:,.2f}** (الكاش **{100*funding/initial_equity:.2f}%**) وبعدها **{post_fee_equity:,.2f} {currency}**."
+        f"{risk_note}\n\n"
         f"| السهم | الوزن قبل | الوزن بعد | الإجراء | الكمية | سعر السهم ({currency}) | القيمة ({currency}) |\n"
         "|---|---:|---:|---|---:|---:|---:|\n" + "\n".join(table)
         + ("\n\n**تنبيهات السيولة:** " + "؛ ".join(str(r["executionPlan"]["noteAr"]) for r in rows

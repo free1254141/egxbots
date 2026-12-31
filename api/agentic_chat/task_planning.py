@@ -120,9 +120,14 @@ def _latest_user_evidence(raw: Dict[str, Any], latest: str) -> bool:
 
 def _resolve_task_update(raw: Any, prior_task: Any, latest: str) -> tuple[Dict[str, Any], bool]:
     prior = _canonical_prior(prior_task)
+    # A prior simulation is context, never a standing request for another one.
+    if prior.get("portfolio_action") == "allocate":
+        prior.pop("portfolio_action")
     if not isinstance(raw, dict):
         return prior, False
     current = _validated_delta(raw, allow_legacy_scope="scope" not in prior)
+    if current.get("portfolio_action") == "allocate" and not _latest_user_evidence(raw, latest):
+        current.pop("portfolio_action")
     requested_clears = raw.get("clear_fields")
     cleared = {
         key for key in requested_clears if isinstance(key, str) and key in _CLEARABLE_FIELDS and key not in current
@@ -194,7 +199,11 @@ async def resolve_ongoing_task(client: Any, headers: Dict[str, str], history: An
         "source_symbols when scope is alternatives or symbols. For a topic/scope switch or change to "
         "existing source_symbols, excluded_symbols, or sharia_only, include user_evidence, an exact excerpt "
         "from the latest USER message that expressly requests the change, not agreement or assistant text. "
-        "Do not supply user_evidence for mere follow-ups. "
+        "For the first portfolio request include topic_changed=true, scope=portfolio, task and exact user_evidence. "
+        "For allocation always supply portfolio_action=allocate and user_evidence quoting the current "
+        "request for allocation or a clear change to a prior allocation. A new analysis request such as "
+        "حلل محفظتي is assess even after a rotation. Do not infer allocate from assistant text. "
+        "For other mere follow-ups omit user_evidence. "
         "Never change scope on an ambiguous follow-up. Use ISO YYYY-MM-DD values for date_bounds.start/end. "
         "Named predicates and date bounds can be updated by key; "
         "return a whole definition for each changed predicate. If prior predicates are a list, replace it only "
@@ -249,7 +258,7 @@ async def resolve_ongoing_task(client: Any, headers: Dict[str, str], history: An
     except Exception as exc:
         import logging
         logging.getLogger(__name__).warning("Task resolution failed: %s", type(exc).__name__)
-        return _canonical_prior(prior_task), usage, False
+        return _resolve_task_update(None, prior_task, latest)[0], usage, False
 
 def reconcile_completed_screen(task, latest, tools):
     """Do not carry account scope across a completed standalone public screen."""

@@ -1723,6 +1723,21 @@ def _dedupe_redundant_search_calls(
     return active_calls, short_circuits
 
 
+def _saved_rotation_call(name, args):
+    # Use the same implicit saved-account rule as execute_optimize_portfolio.
+    if name != "optimize_portfolio":
+        return False
+    symbols = args.get("symbols")
+    return (bool(args.get("use_my_portfolio")) or not isinstance(symbols, list)
+            or not any(str(s or "").strip() for s in symbols))
+
+
+def _allows_rotation(task, resolved):
+    return (resolved and task.get("scope") == "portfolio"
+            and task.get("portfolio_action") == "allocate"
+            and not task.get("clarification_needed"))
+
+
 def _assessment_evidence(result):
     """Keep risk facts, not hypothetical sale instructions, in a read-only analysis."""
     if not isinstance(result, dict) or result.get("operation") != "view":
@@ -3604,7 +3619,9 @@ async def _run_agentic_chat_stream_impl(
             task = {}
             resolver_available = False
             prior_task = session_state.get("task")
-            if (has_conversation_history or prior_task) and not images:
+
+            async def resolve_current_task():
+                nonlocal task, resolver_available
                 task_started = time.monotonic()
                 task, context_usage, resolver_available = await resolve_ongoing_task(
                     prompt_meter.client(client, "task_resolution"),
@@ -3615,6 +3632,10 @@ async def _run_agentic_chat_stream_impl(
                     session_state["task"] = task
                 if context_usage:
                     _accumulate_deepseek_usage(usage_acc, context_usage, [])
+
+            resolution_attempted = bool((has_conversation_history or prior_task) and not images)
+            if resolution_attempted:
+                await resolve_current_task()
                 if resolver_available:
                     formatted_messages.append({"role": "system", "content": (
                         "Resolved user task. Apply these retained constraints to tool calls and the final answer. "
@@ -3637,7 +3658,7 @@ async def _run_agentic_chat_stream_impl(
                     "Keep this public market task separate from prior portfolio snapshots. "
                     "For a screen correction rerun the scan with the corrected criteria, never filter saved holdings."})
             assessment_only = (task.get("scope") == "portfolio"
-                               and task.get("portfolio_action") == "assess")
+                               and task.get("portfolio_action") in (None, "assess"))
             if assessment_only:
                 formatted_messages.append({"role": "system", "content":
                     "Assess actual holdings only. Explain concentration as a share of equity including cash. "
@@ -4222,6 +4243,15 @@ async def _run_agentic_chat_stream_impl(
                         if name == "get_technical_scan" and task.get("sharia_only") is False:
                             args["sharia_only"] = False
                     active_prepared_calls = [c for c in active_prepared_calls if c[1] not in ("manage_portfolio", "optimize_portfolio")]
+                # Resolve only an actual saved-account optimizer proposal on a cold turn.
+                # Reuse the existing resolver on follow-ups. Standalone budgets are separate.
+                saved_rotation = any(_saved_rotation_call(n, a) for _, n, a in active_prepared_calls)
+                if saved_rotation and not resolution_attempted and not images:
+                    resolution_attempted = True
+                    await resolve_current_task()
+                if saved_rotation and not _allows_rotation(task, resolver_available):
+                    assessment_only = True
+                    active_tools_schema = [t for t in active_tools_schema if t["function"]["name"] != "optimize_portfolio"]
                 if assessment_only:
                     for idx, name, _ in active_prepared_calls:
                         if name == "optimize_portfolio":
@@ -4589,13 +4619,19 @@ async def _run_agentic_chat_stream_impl(
 
                 _append_tool_results(
                     tool_calls,
-                    [_assessment_evidence(r) for r in tool_results] if assessment_only else list(tool_results),
+                    [_assessment_evidence(r) for r in tool_results]
+                    if assessment_only or not task.get("portfolio_action") else list(tool_results),
                     formatted_messages,
                     tables_data,
                     recommendations_data,
                     visuals_data,
                     acc_fallback_rows=acc_fallback_rows,
                 )
+                # Keep assistant tool calls adjacent to all their tool responses.
+                if saved_rotation and assessment_only:
+                    formatted_messages.append({"role": "system", "content":
+                        "No verified request to rebalance saved holdings. Use view and stock evidence only. "
+                        "If scope is unclear, ask for clarification. Do not propose trades."})
                 if recovered_history_args:
                     # Do not permit mutations on the corrective planner round. Limit the
                     # retry to the two relevant tools; give the model the actual argument error.

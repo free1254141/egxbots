@@ -510,3 +510,40 @@ def test_scan_and_portfolio_read_does_not_force_unrequested_optimizer(monkeypatc
     ], result)
     assert [name for name, _ in tools] == ["manage_portfolio", "get_technical_scan"]
     assert "COMI" in done["reply"]
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_cold_saved_optimizer_requires_resolved_request(monkeypatch, explicit):
+    question = "دور محفظتي" if explicit else "حلل محفظتي"
+    resolutions = []
+
+    async def resolve(*args, **kwargs):
+        resolutions.append(args[3])
+        task = {"scope": "portfolio", "task": question}
+        if explicit:
+            task["portfolio_action"] = "allocate"
+        return task, None, True
+
+    monkeypatch.setattr("api.agentic_chat.task_planning.resolve_ongoing_task", resolve)
+
+    def result(name, args):
+        if name == "manage_portfolio":
+            return {"status": "success", "operation": "view", "positions": [{"symbol": "COMI"}],
+                    "portfolio_rotation_matrix": {"exit_priority_cash_freed": 500}}
+        return {"status": "error", "portfolioRotation": True, "rotationBlocked": True,
+                "missingHeldSymbols": ["COMI"]}
+
+    done, seen, tools, _ = _stream(monkeypatch, question, [
+        _reply(calls=[_call(1, "manage_portfolio", operation="view"),
+                      _call(2, "optimize_portfolio", use_my_portfolio=True)]),
+        _reply("COMI موجود في المحفظة."),
+        _reply(json.dumps({"requires_tools": False, "tool_names": []})),
+    ], result, expect_error=explicit)
+    assert resolutions == [question]
+    assert ("optimize_portfolio" in [name for name, _ in tools]) is explicit
+    if explicit:
+        assert "بلا سعر: COMI" in done["detail"] and "optimize_portfolio" not in done["detail"]
+    else:
+        evidence = [m for s in seen for m in s["messages"] if m.get("role") == "tool"]
+        assert evidence and "exit_priority_cash_freed" not in str(evidence)
+        assert "محاكاة تدوير" not in done["reply"]

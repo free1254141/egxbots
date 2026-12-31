@@ -813,16 +813,28 @@ def _cash_floor_amount(equity_after_fees: float, fraction: float) -> float:
     return math.ceil(round(max(0.0, equity_after_fees) * fraction * 100, 8)) / 100
 
 
+def rotation_cash_stress(sales, buys, fee_rate, fees, net_cash, equity, min_cash):
+    """Fixed-quantity scenario. Mark retained holdings at reference, reprice executions only."""
+    stressed_fees = round((sales * 0.995 + buys * 1.005) * fee_rate, 2)
+    extra = round((sales + buys) * 0.005 + stressed_fees - fees, 2)
+    return round(net_cash - extra, 2), _cash_floor_amount(equity - extra, min_cash), extra
+
+
 def _enforce_net_cash_floor(
     shares, current, intended_shares, prices, target_weights,
-    capital, fee_rate, min_cash, dust_threshold, has_existing, frozen_equity=0.0,
+    capital, fee_rate, min_cash, dust_threshold, has_existing, frozen_equity=0.0, protect_slippage=False,
 ):
     """Trim buys first; allow only already-targeted sales to remedy dust holds."""
     while True:
         held = sum(q * px for q, px in zip(shares, prices))
         fees = round(sum(abs(q - c) * px for q, c, px in zip(shares, current, prices)) * fee_rate, 2)
         net_cash = round(round(capital - held, 2) - fees, 2)
-        floor = _cash_floor_amount(round(capital, 2) + frozen_equity - fees, min_cash)
+        equity = round(round(capital, 2) + frozen_equity - fees, 2)
+        floor = _cash_floor_amount(equity, min_cash)
+        if protect_slippage and net_cash >= floor:
+            sales = round(sum(round((c - q) * px, 2) for q, c, px in zip(shares, current, prices) if q < c), 2)
+            buys = round(sum(round((q - c) * px, 2) for q, c, px in zip(shares, current, prices) if q > c), 2)
+            net_cash, floor, _ = rotation_cash_stress(sales, buys, fee_rate, fees, net_cash, equity, min_cash)
         if net_cash >= floor:
             return
         buyers = [i for i, q in enumerate(shares) if q > current[i]]
@@ -850,6 +862,7 @@ def optimize_portfolio_or(
     exchange: str = "EGX",
     turnover_penalty: float = 0.0,
     frozen_equity: float = 0.0,
+    protect_slippage: bool = False,
 ) -> Dict[str, Any]:
     """Run full Operations Research optimization and return rich structured results."""
     valid_assets: List[AssetInput] = []
@@ -960,7 +973,7 @@ def optimize_portfolio_or(
     current_shares = [int(round(max(0.0, float(a.current_shares)))) for a in valid_assets]
     _enforce_net_cash_floor(
         final_shares, current_shares, target_shares, [float(a.price) for a in valid_assets], target_w,
-        capital, fee_rate, min_cash, dust_threshold, has_existing, frozen_equity,
+        capital, fee_rate, min_cash, dust_threshold, has_existing, frozen_equity, protect_slippage,
     )
     final_actions = [
         "BUY" if q > c else "SELL" if q < c else "HOLD" if has_existing else "SKIP"
@@ -1089,7 +1102,8 @@ def optimize_portfolio_or(
     leftover_r = round(leftover_cash, 2)
     net_cash_after_fees = round(leftover_r - est_fees, 2)
     post_fee_equity = round(round(capital, 2) - est_fees, 2)
-    required_cash = _cash_floor_amount(post_fee_equity + frozen_equity, min_cash)
+    full_equity = round(post_fee_equity + frozen_equity, 2)
+    required_cash = _cash_floor_amount(full_equity, min_cash)
     if net_cash_after_fees < required_cash:
         raise CashFloorInfeasible("لا يمكن تحقيق الحد الأدنى للكاش بعد الرسوم دون تغيير قيود الخطة.")
     # For an existing portfolio the identity is:
@@ -1159,8 +1173,8 @@ def optimize_portfolio_or(
         "cashAfterFees": net_cash_after_fees,
         "postFeeEquity": post_fee_equity,
         "requiredCashAfterFees": required_cash,
-        "cashFloorEquityAfterFees": round(post_fee_equity + frozen_equity, 2),
-        "cashAfterFeesPct": round(net_cash_after_fees / post_fee_equity * 100, 4) if post_fee_equity > 0 else None,
+        "cashFloorEquityAfterFees": full_equity,
+        "cashAfterFeesPct": round(net_cash_after_fees / full_equity * 100, 4) if full_equity > 0 else None,
         "budgetReconciliationAr": budget_reconcile_ar,
         "estimatedFees": est_fees,
         "feeRatePct": round(fee_rate * 100.0, 3),

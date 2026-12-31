@@ -127,6 +127,10 @@ def _validate_tool_results_before_synthesis(
                 if result.get("error_code") == "read_invalid_history_args":
                     return _HISTORY_ARGS_MESSAGE + str(result.get("message") or "")
                 return _HISTORY_UNAVAILABLE_MESSAGE
+            if (fn_name == "optimize_portfolio" and result.get("portfolioRotation") is True
+                    and (result.get("rotationBlocked") or result.get("cashFloorInfeasible"))):
+                from api.agentic_chat.output_guard import render_verified_portfolio_rotation
+                return render_verified_portfolio_rotation([result]) or _INVALID_RESULT_MESSAGE
             return f"تعذر تنفيذ أداة {fn_name}: {result.get('message') or 'خطأ غير محدد'}"
 
         if fn_name not in ("get_stock", "get_stock_levels"):

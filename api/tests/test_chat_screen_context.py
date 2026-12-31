@@ -118,3 +118,31 @@ def test_stock_evidence_distinguishes_ema_from_sma():
     evidence = _strip_ui_only_fields_for_llm(payload)
     assert "exponential" in evidence["average_basis"]
     assert "average_basis" not in payload
+
+
+@pytest.mark.parametrize("raw", [None, {}, {"scope": "portfolio"}, {"portfolio_action": "assess"},
+                                 {"portfolio_action": "allocate", "user_evidence": "دور محفظتي"}])
+def test_rotation_does_not_carry_over_to_analysis(raw):
+    from api.agentic_chat.task_planning import _resolve_task_update
+    from api.agentic_chat.pipeline import _allows_rotation
+    prior = {"scope": "portfolio", "task": "دور محفظتي", "portfolio_action": "allocate"}
+    task, accepted = _resolve_task_update(raw, prior, "حلل محفظتي")
+    assert not _allows_rotation(task, accepted)
+    assert prior["portfolio_action"] == "allocate"
+
+
+def test_explicit_cold_rotation_and_confirmed_change():
+    from api.agentic_chat.task_planning import _resolve_task_update
+    from api.agentic_chat.pipeline import _allows_rotation, _saved_rotation_call
+    raw = {"scope": "portfolio", "task": "تدوير", "topic_changed": True,
+           "portfolio_action": "allocate", "user_evidence": "دور محفظتي"}
+    task, accepted = _resolve_task_update(raw, None, "دور محفظتي")
+    assert _allows_rotation(task, accepted)
+    assert not _allows_rotation(task, False)
+    assert not _allows_rotation(dict(task, clarification_needed=True), True)
+    update = {"portfolio_action": "allocate", "user_evidence": "سيب كاش 20%"}
+    assert _allows_rotation(*_resolve_task_update(update, task, "سيب كاش 20%"))
+    assert _saved_rotation_call("optimize_portfolio", {})
+    assert _saved_rotation_call("optimize_portfolio", {"symbols": [" "]})
+    assert _saved_rotation_call("optimize_portfolio", {"symbols": ["ABUK"], "use_my_portfolio": True})
+    assert not _saved_rotation_call("optimize_portfolio", {"symbols": ["ABUK"], "capital": 5000})

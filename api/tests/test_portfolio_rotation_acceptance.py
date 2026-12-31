@@ -313,3 +313,88 @@ def test_custom_stock_questions_skip_market_presets(question):
     from api.agentic_chat.analysis_cache import build_analysis_cache_key, is_cache_write_intent_safe
     assert build_analysis_cache_key(question) is None
     assert not is_cache_write_intent_safe(question, "vip_accumulation")
+
+
+def test_frozen_position_and_cash_share_one_equity_basis(run_tools):
+    db = MemoryPortfolio(3, 250)
+    for row in db.data["stock_prices"]:
+        if row["symbol"] == "CCAP":
+            row["volume"] = 0
+    view, plan = run_tools(db, 10)
+    opt = plan["optimization"]
+    reply = verify_and_guard_reply("BAD", [view, plan])["reply"]
+    before = view["totals"]["equity"]
+    after = before - opt["estimatedFees"]
+    assert opt["cashAfterFeesPct"] == pytest.approx(100 * opt["cashAfterFees"] / after, abs=0.0001)
+    assert "اختبار انزلاق" in reply
+    for row in opt["allocations"]:
+        current = row["price"] * row["currentShares"] * 100 / before
+        target = row["price"] * row["targetShares"] * 100 / after
+        assert f"| {row['symbol']} | {current:.2f}% | {target:.2f}% |" in reply
+    assert f"{plan['frozenHoldingsValue'] * 100 / after:.2f}%" in reply
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "fraction", "balance", "commission"])
+def test_corrupt_ledger_never_displays_trades(run_tools, damage):
+    view, plan = run_tools(MemoryPortfolio())
+    opt = plan["optimization"]
+    rows = opt["allocations"]
+    if damage == "duplicate":
+        rows[1]["symbol"] = rows[0]["symbol"].lower()
+    elif damage == "fraction":
+        rows[0]["targetShares"] += 0.25
+    elif damage == "balance":
+        rows[0]["targetShares"] += 1
+        rows[0]["currentShares"] += 1
+    else:
+        opt["feeRatePct"] += 0.5
+    reply = verify_and_guard_reply("BAD", [view, plan])["reply"]
+    assert "لم تجتز" in reply and "| السهم |" not in reply
+
+
+def test_stress_buffer_trims_only_buys_and_covers_frozen_equity():
+    from api.portfolio_or_optimizer import _enforce_net_cash_floor
+    shares = [0, 938]
+    _enforce_net_cash_floor(shares, [1000, 0], shares.copy(), [10, 10], [0, .94],
+                            10000, .0018, .05, 0, True, 1000, protect_slippage=True)
+    assert shares[0] == 0 and 0 < shares[1] < 938
+    sales = 10000 * .995
+    purchases = shares[1] * 10 * 1.005
+    cash = sales - purchases - round((sales + purchases) * .0018, 2)
+    assert cash >= .05 * (cash + shares[1] * 10 + 1000)
+
+
+@pytest.mark.parametrize("count", [8, 9, 14, 20, 100])
+def test_history_survives_postgrest_cap_and_keeps_query_budget(count, monkeypatch):
+    db = MemoryPortfolio(count)
+    symbols = [r["symbol"] for r in db.holdings]
+    db.data["stock_prices"] = [
+        dict(symbol=symbol, exchange="EGX", date=str(day), close=10, volume=50)
+        for symbol in symbols for day in range(120)
+    ]
+    calls = []
+    old_limit = MemoryRows.limit
+
+    def capped(self, n):
+        calls.append(n)
+        return old_limit(self, min(1000, n))
+
+    monkeypatch.setattr(MemoryRows, "limit", capped)
+    rows = te._portfolio_price_history(db, "EGX", symbols)
+    assert max(calls) <= 1000 and sum(calls) <= 2400
+    assert all(sum(row["symbol"] == s for row in rows) == min(120, 2400 // count) for s in symbols)
+
+
+def test_partial_history_failure_cannot_fund_saved_rotation(monkeypatch, run_tools):
+    db = MemoryPortfolio(14)
+    old_execute = MemoryRows.execute
+
+    def fail_second(self):
+        if self.rows and "volume" in self.rows[0] and self.rows[0]["symbol"] == "FIX08":
+            raise TimeoutError()
+        return old_execute(self)
+
+    monkeypatch.setattr(MemoryRows, "execute", fail_second)
+    view, plan = run_tools(db)
+    assert plan.get("priceHistoryUnavailable") and "optimization" not in plan
+    assert "سجل الأسعار" in verify_and_guard_reply("BAD", [view, plan])["reply"]

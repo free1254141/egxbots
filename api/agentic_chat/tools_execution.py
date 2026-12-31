@@ -8562,6 +8562,24 @@ def _assess_stock_liquidity(
     }
 
 
+def _portfolio_price_history(sb, exchange, symbols, *, since=None):
+    """Stay below PostgREST's 1,000-row cap without shrinking the risk window."""
+    if not symbols:
+        return []
+    per_symbol = min(120, 2400 // len(symbols))
+    batch_size = max(1, 1000 // per_symbol)
+    rows = []
+    for start in range(0, len(symbols), batch_size):
+        batch = symbols[start:start + batch_size]
+        query = (sb.from_("stock_prices").select("symbol, date, close, volume")
+                 .eq("exchange", exchange).in_("symbol", batch))
+        if since:
+            query = query.gte("date", since)
+        result = query.order("date", desc=True).limit(len(batch) * per_symbol).execute()
+        rows.extend(result.data or [])
+    return rows
+
+
 def _portfolio_quote(ind: Dict[str, Any], bars: List[Dict[str, Any]]) -> Tuple[Optional[float], Optional[float], Optional[str]]:
     """Take price and daily change from one dated session; indicators are a fallback."""
     def day(row: Dict[str, Any]) -> Optional[str]:
@@ -8723,16 +8741,7 @@ def _build_portfolio_view_payload(
             pass
 
         try:
-            sp_hist_res = (
-                sb.from_("stock_prices")
-                .select("symbol, date, close, volume")
-                .eq("exchange", "EGX")
-                .in_("symbol", egx_syms)
-                .order("date", desc=True)
-                .limit(min(max(len(egx_syms) * 120, 120), 2400))
-                .execute()
-            )
-            for row in sp_hist_res.data or []:
+            for row in _portfolio_price_history(sb, "EGX", egx_syms):
                 s = str(row.get("symbol", "")).upper()
                 if s:
                     lst = price_hist_by_sym.setdefault(("EGX", s), [])
@@ -10837,18 +10846,11 @@ def _sync_optimize_portfolio(
         pass
 
     try:
-        pr_res = (
-            mkt_sb.from_("stock_prices")
-            .select("symbol, date, close, volume")
-            .eq("exchange", exch)
-            .in_("symbol", resolved_syms)
-            .gte("date", cutoff_date)
-            .order("date", desc=True)
-            .limit(min(2400, max(120, len(resolved_syms) * 120)))
-            .execute()
-        )
-        price_rows = pr_res.data or []
+        price_rows = _portfolio_price_history(mkt_sb, exch, resolved_syms, since=cutoff_date)
     except Exception:
+        if use_pf:
+            return {"status": "error", "rotationBlocked": True, "priceHistoryUnavailable": True,
+                    "message": "تعذر جلب سجل الأسعار كاملًا. لم تُحسب خطة تدوير."}
         price_rows = []
 
     returns_map = compute_returns_by_date(price_rows)
@@ -11198,6 +11200,7 @@ def _sync_optimize_portfolio(
             max_sector_pct=float(max_sector_pct) if max_sector_pct is not None else 35.0,
             min_cash_pct=cash_floor_pct,
             frozen_equity=frozen_equity,
+            protect_slippage=use_pf,
             exchange=exch,
             turnover_penalty=0.015 if holdings_equity > 0 else 0.0,
         )
