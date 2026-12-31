@@ -408,7 +408,7 @@ def _offer_html() -> str:
         headline
         + "🤖 <b>الشات الذكي فقط:</b> 100 ج.م/شهر (350 رسالة تحليلية + Vision AI + محفظة 15 سهماً)\n"
         + "📡 <b>تليجرام VIP فقط:</b> 100 ج.م/شهر (تنبيهات EGX + TASI اللحظية)\n"
-        + f"👑 <b>الباقة الشاملة Pro:</b> {price} ج.م/شهر (الشات الذكي + قنوات VIP معاً بتوفير 50 ج.م)\n"
+        + f"👑 <b>الباقة الشاملة Pro:</b> {price} ج.م/شهر (الشات الذكي + قنوات VIP معاً بتوفير 65 ج.م)\n"
         + "💳 <i>الدفع عبر بوابة EasyKash المعتمدة (بطاقات بنكية محلية ودولية / محافظ إلكترونية / فوري)</i>"
     )
 
@@ -558,7 +558,7 @@ def build_email_html(s: Dict[str, Any], unsub_url: str, app_url: str) -> str:
 <div style="font-size:13px;color:#d1d5db;margin-bottom:14px;line-height:1.8;">
 🤖 <strong>الشات الذكي فقط:</strong> 100 ج.م/شهر (350 رسالة تحليلية + Vision AI + محفظة 15 سهماً)<br>
 📡 <strong>تليجرام VIP فقط:</strong> 100 ج.م/شهر (تنبيهات EGX + TASI اللحظية + إشارات فورية)<br>
-👑 <strong>الباقة الشاملة Pro:</strong> {price} ج.م/شهر (أو 750 ج.م/6 شهور • 1,350 ج.م/سنة — مع حفظ 50 / 100 ج.م للمؤسسين)<br>
+👑 <strong>الباقة الشاملة Pro:</strong> {price} ج.م/شهر (أو 675 ج.م/6 شهور • 1,215 ج.م/سنة — مع حفظ 50 / 100 ج.م للمؤسسين)<br>
 💳 الدفع الآمن عبر بوابة EasyKash (بطاقات بنكية محلية ودولية مع 3D Secure / محافظ إلكترونية / فوري)</div>
 <a href="{LINK_PRICING}" style="display:inline-block;background:#10b981;color:#000;font-weight:900;font-size:15px;padding:14px 30px;border-radius:12px;text-decoration:none;">⚡ استعراض الباقات والتفعيل عبر EasyKash ↗</a></div>
 <div style="text-align:center;font-size:13px;">

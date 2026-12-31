@@ -7,7 +7,8 @@ import Image from "next/image";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useMarket } from "@/contexts/MarketContext";
 import { useAuth } from "@/contexts/AuthContext";
-import { hfPublicFetch } from "@/lib/hf-browser-client";
+import { hfAuthFetch, hfPublicFetch } from "@/lib/hf-browser-client";
+import { checkoutDigits, normalizeCheckoutMobile } from "@/lib/checkout-phone";
 import {
   prepareTrialAutostart,
   clearTrialAutostart,
@@ -83,7 +84,7 @@ const PRICING_PLAN_IDS = new Set(["pro", "pro_6m", "pro_1y", "lifetime", "chat_o
 
 /** Strip an accidentally repeated or pasted leading dial prefix from local phone digits. */
 function stripDialPrefix(digits: string, dialCode: string): string {
-  let clean = digits.replace(/[^\d]/g, "");
+  let clean = checkoutDigits(digits);
   const dialDigits = dialCode.replace(/^\+/, "");
   if (dialDigits && clean.startsWith(`00${dialDigits}`) && clean.length - dialDigits.length - 2 >= 7) {
     clean = clean.slice(dialDigits.length + 2);
@@ -118,6 +119,25 @@ export default function PricingClient() {
   const [customerMobile, setCustomerMobile] = useState("");
   const [selectedDialCode, setSelectedDialCode] = useState("+20");
   const userPickedDialCodeRef = useRef(false);
+  const editedPhone = useRef(false);
+  const [mobileError, setMobileError] = useState(false);
+  const checkoutRequest = useRef<AbortController | null>(null);
+  const reportedBlock = useRef("");
+  useLayoutEffect(() => {
+    editedPhone.current = false;
+    checkoutRequest.current?.abort();
+    checkoutRequest.current = null;
+    setBusy(false);
+    setLocalOrder(null);
+    setOrderDurationDays(null);
+    userPickedDialCodeRef.current = false;
+    reportedBlock.current = "";
+    setCustomerMobile("");
+    setSelectedDialCode(isSaudi ? "+966" : isUae ? "+971" : isQatar ? "+974" : "+20");
+    setMobileError(false);
+    setDialDropdownOpen(false);
+    return () => checkoutRequest.current?.abort();
+  }, [configUserId, isSaudi, isUae, isQatar]);
   const [dialDropdownOpen, setDialDropdownOpen] = useState(false);
   const [step, setStep] = useState<Step>("plans");
   const paymentHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -362,8 +382,9 @@ export default function PricingClient() {
           .select("whatsapp_number")
           .eq("id", currentUserId)
           .maybeSingle();
-        if (active && data?.whatsapp_number && typeof data.whatsapp_number === "string") {
-          const cleanSaved = data.whatsapp_number.trim().replace(/[\s\-()]/g, "");
+        if (active && !editedPhone.current && data?.whatsapp_number && typeof data.whatsapp_number === "string") {
+          const cleanSaved = (data.whatsapp_number.trim().startsWith("+") ? "+" : "") + checkoutDigits(data.whatsapp_number);
+          if (!cleanSaved || cleanSaved === "+") return;
           const normalizedSaved = cleanSaved.startsWith("00") ? `+${cleanSaved.slice(2)}` : cleanSaved;
           const knownCodes = ["+966", "+971", "+965", "+974", "+973", "+968", "+962", "+961", "+249", "+218", "+216", "+212", "+20", "+44", "+1"];
           const matchedCode = knownCodes.find((code) => normalizedSaved.startsWith(code));
@@ -376,7 +397,7 @@ export default function PricingClient() {
             setSelectedDialCode("+20");
             setCustomerMobile(stripDialPrefix(normalizedSaved, "+20"));
           } else {
-            setCustomerMobile(stripDialPrefix(normalizedSaved, selectedDialCode));
+            setCustomerMobile(stripDialPrefix(normalizedSaved, isSaudi ? "+966" : isUae ? "+971" : isQatar ? "+974" : "+20"));
           }
         }
       } catch {}
@@ -385,7 +406,7 @@ export default function PricingClient() {
     return () => {
       active = false;
     };
-  }, [user?.id]);
+  }, [user?.id, isSaudi, isUae, isQatar]);
   const [copiedOrder, setCopiedOrder] = useState(false);
   const [pollRestart, setPollRestart] = useState(0);
   const [pollingExhausted, setPollingExhausted] = useState(false);
@@ -464,7 +485,7 @@ export default function PricingClient() {
         ? `0${localDigits}`
         : `${selectedDialCode}${localDigits}`;
 
-  const normalizedMobile = fullMobileNumber;
+  const normalizedMobile = normalizeCheckoutMobile(fullMobileNumber) ?? "";
 
   const isEgyptianMobile =
     selectedDialCode === "+20" &&
@@ -754,9 +775,27 @@ export default function PricingClient() {
   // The plans view is much taller than the payment view. Reset scroll before
   // switching views so the browser cannot clamp the old scroll position to
   // the bottom of the shorter payment page.
+  const recordCheckout = (action: "checkout_review" | "easykash_continue" | "checkout_blocked", plan: string, months: number, reason?: "missing_mobile" | "invalid_mobile" | "session" | "rejected" | "provider" | "network" | "redirect") => {
+    if (!user?.id || (reason && reportedBlock.current === reason)) return;
+    reportedBlock.current = reason || "";
+    const metadata = { feature: "checkout", action, reason, market, plan, duration_months: months };
+    trackEvent(action, metadata);
+    void hfAuthFetch("/api/analytics/events", {
+      method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true,
+      body: JSON.stringify({ event_name: "feature_use", path: "/pricing", metadata }),
+    }, { requireToken: true }).catch(() => {});
+  };
+
+  const recordCheckoutBlock = (reason: NonNullable<Parameters<typeof recordCheckout>[3]>) =>
+    recordCheckout("checkout_blocked", selectedPlan, selectedMonths, reason);
+
   const openPaymentStep = (planId: string) => {
+    setMobileError(false);
+    reportedBlock.current = "";
     if (conversionJourney && isTrialRetailPlan(planId)) {
       trackTrialJourney("checkout_review", "/pricing", { stage: conversionJourney.stage, market, plan: planId, duration_months: selectedMonths });
+    } else if (isTrialRetailPlan(planId)) {
+      recordCheckout("checkout_review", planId, selectedMonths);
     }
     setSelectedPlan(planId);
     setOrderDurationDays(null);
@@ -854,8 +893,17 @@ export default function PricingClient() {
       router.push(`/login?redirect=${encodeURIComponent(`/pricing?${params}`)}`);
       return;
     }
-    if (promoChecking) return;
+    if (promoChecking || checkoutRequest.current) return;
+    const checkoutToken = configTokenRef.current;
+    if (!checkoutToken) {
+      recordCheckoutBlock("session");
+      toast.error(isAr ? "الجلسة غير متاحة. سجّل دخولك من جديد للمتابعة." : "Your session is unavailable. Sign in again to continue.");
+      return;
+    }
     if (!isMobileValid) {
+      setMobileError(true);
+      recordCheckoutBlock(customerMobile ? "invalid_mobile" : "missing_mobile");
+      document.getElementById("mobile-input")?.focus();
       toast.error(
         isAr
           ? `أدخل رقم الموبايل بدون مفتاح الدولة — ${selectedDialCode} هيتضاف تلقائياً`
@@ -863,6 +911,8 @@ export default function PricingClient() {
       );
       return;
     }
+    const checkout = new AbortController();
+    checkoutRequest.current = checkout;
     setBusy(true);
     const resolvedPlanId =
       planId === "pro_6m" || planId === "pro_1y" ? "pro" : planId;
@@ -873,11 +923,19 @@ export default function PricingClient() {
       planId === "pro_6m" ? 6 : planId === "pro_1y" ? 12 : isB2bPlan ? (b2bAnnual ? 12 : 1) : selectedMonths;
     if (conversionJourney && isTrialRetailPlan(resolvedPlanId)) {
       trackTrialJourney("easykash_continue", "/pricing", { stage: conversionJourney.stage, market, plan: resolvedPlanId, duration_months: resolvedMonths });
+    } else if (isTrialRetailPlan(resolvedPlanId)) {
+      recordCheckout("easykash_continue", resolvedPlanId, resolvedMonths);
     }
+    let failure: "network" | "session" | "provider" | "rejected" | "redirect" = "network";
     try {
       const res = await fetch("/api/payment/easykash/create", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        signal: checkout.signal,
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${checkoutToken}`,
+          "x-egxbots-checkout-owner": user.id,
+        },
         body: JSON.stringify({
           plan_id: resolvedPlanId,
           mobile: normalizedMobile,
@@ -886,7 +944,9 @@ export default function PricingClient() {
           ...(includeSliderDuration ? { duration_months: resolvedMonths } : {}),
         }),
       });
+      failure = res.ok ? "redirect" : res.status === 401 ? "session" : res.status >= 500 ? "provider" : "rejected";
       const data = await res.json();
+      if (checkout.signal.aborted || checkoutRequest.current !== checkout) return;
       if (!res.ok) throw new Error(data.detail || (isAr ? "تعذر إنشاء طلب الدفع" : "Could not start checkout"));
       setLocalOrder(data.order_id);
       if (typeof data.duration_days === "number" && data.duration_days > 0) {
@@ -908,9 +968,15 @@ export default function PricingClient() {
       }
       window.location.assign(`https://www.easykash.net/DirectPayV1/${checkoutPath[1]}`);
     } catch (e: any) {
-      toast.error(e.message);
+      if (!checkout.signal.aborted && checkoutRequest.current === checkout) {
+        recordCheckoutBlock(failure);
+        toast.error(e.message);
+      }
     } finally {
-      setBusy(false);
+      if (checkoutRequest.current === checkout) {
+        checkoutRequest.current = null;
+        setBusy(false);
+      }
     }
   };
 
@@ -985,11 +1051,11 @@ export default function PricingClient() {
   }
 
   const monthlyDiscount = localConfig?.plans?.find((item: any) => item.id === "pro")?.discount || null;
-  const monthlyPrice = Number(monthlyDiscount?.original_amount_egp ?? localConfig?.plans?.find((item: any) => item.id === "pro")?.amount_egp ?? 150);
+  const monthlyPrice = Number(monthlyDiscount?.original_amount_egp ?? localConfig?.plans?.find((item: any) => item.id === "pro")?.amount_egp ?? 135);
   const paidPlans = [
-    { id: "pro", name_ar: "شهر واحد", name_en: "1 Month", days: 30, amount_egp: 150, badge: null, isLifetime: false },
-    { id: "pro_6m", name_ar: "6 شهور", name_en: "6 Months", days: 180, amount_egp: 750, badge: isAr ? "الأكثر طلباً ⭐" : "Most Popular ⭐", isLifetime: false },
-    { id: "pro_1y", name_ar: "سنة كاملة", name_en: "1 Year", days: 365, amount_egp: 1350, badge: isAr ? "أكبر توفير 💎" : "Max Value 💎", isLifetime: false },
+    { id: "pro", name_ar: "شهر واحد", name_en: "1 Month", days: 30, amount_egp: 135, badge: null, isLifetime: false },
+    { id: "pro_6m", name_ar: "6 شهور", name_en: "6 Months", days: 180, amount_egp: 675, badge: isAr ? "الأكثر طلباً ⭐" : "Most Popular ⭐", isLifetime: false },
+    { id: "pro_1y", name_ar: "سنة كاملة", name_en: "1 Year", days: 365, amount_egp: 1215, badge: isAr ? "أكبر توفير 💎" : "Max Value 💎", isLifetime: false },
     {
       id: "chat_only",
       name_ar: "الشات الذكي فقط",
@@ -1030,30 +1096,30 @@ export default function PricingClient() {
       if (plan.id === "pro") {
         if (isGrandfathered) {
           amount = 50;
-          originalAmount = monthlyPrice || 150;
+          originalAmount = monthlyPrice || 135;
         } else if (isGrandfathered100) {
           amount = 100;
-          originalAmount = monthlyPrice || 150;
+          originalAmount = monthlyPrice || 135;
         } else if (!foundersIsOpen) {
-          amount = monthlyPrice || 150;
+          amount = monthlyPrice || 135;
           originalAmount = null;
         } else {
           amount = 100;
-          originalAmount = monthlyPrice || 150;
+          originalAmount = monthlyPrice || 135;
         }
       } else if (plan.id === "pro_6m") {
         const hasFounder6m = foundersIsOpen || isGrandfathered || isGrandfathered100;
-        amount = isGrandfathered ? 300 : hasFounder6m ? 600 : 750;
-        originalAmount = hasFounder6m ? 750 : null;
+        amount = isGrandfathered ? 300 : hasFounder6m ? 600 : 675;
+        originalAmount = hasFounder6m ? 675 : null;
       } else if (plan.id === "pro_1y") {
         const hasFounder1y = foundersIsOpen || isGrandfathered || isGrandfathered100;
-        amount = isGrandfathered ? 600 : hasFounder1y ? 1200 : 1350;
-        originalAmount = hasFounder1y ? 1350 : null;
+        amount = isGrandfathered ? 600 : hasFounder1y ? 1200 : 1215;
+        originalAmount = hasFounder1y ? 1215 : null;
       }
     }
     const days = Number(configured?.days ?? plan.days);
     const monthlyEquivalent = plan.isLifetime ? null : Math.round((amount / days) * 30);
-    const unbundledBase = (days / 30) * (monthlyPrice || 150);
+    const unbundledBase = (days / 30) * (monthlyPrice || 135);
     const savingsPct = plan.isLifetime
       ? 95
       : originalAmount && originalAmount > amount
@@ -1074,11 +1140,11 @@ export default function PricingClient() {
 
   const annualPlan = paidPlans.find((p) => p.id === "pro_1y");
   const regular1yEgp = Number(
-    annualPlan?.original_amount_egp ?? (annualPlan?.amount_egp && annualPlan.amount_egp > 1000 ? annualPlan.amount_egp : 1350)
+    annualPlan?.original_amount_egp ?? (annualPlan?.amount_egp && annualPlan.amount_egp > 1000 ? annualPlan.amount_egp : 1215)
   );
   const chatOnlyPlan = paidPlans.find((p) => p.id === "chat_only")!;
   const vipOnlyPlan = paidPlans.find((p) => p.id === "vip_only")!;
-  const breakevenMonths = lifetimeBreakevenMonths(2250, monthlyPrice || 150);
+  const breakevenMonths = lifetimeBreakevenMonths(2250, monthlyPrice || 135);
 
   const b2bPlans = [
     {
@@ -1204,8 +1270,13 @@ export default function PricingClient() {
 
   const allAvailablePlans = [...paidPlans, ...b2bPlans];
   const proMonthlyPlan = paidPlans[0];
-  const regularProMonthly = monthlyPrice || 150;
+  const regularProMonthly = monthlyPrice || 135;
   const proMonthlyBase = proMonthlyPlan?.amount_egp || regularProMonthly;
+  const separateMonthly = Number(chatOnlyPlan.amount_egp) + Number(vipOnlyPlan.amount_egp);
+  const separateDisplay = displayAmount(chatOnlyPlan.amount_egp) + displayAmount(vipOnlyPlan.amount_egp);
+  const savedDisplay = Math.max(0, separateDisplay - displayAmount(proMonthlyBase));
+  const savedLabel = savedDisplay.toLocaleString() + " " + currencyLabel;
+  const savedPct = separateDisplay > 0 ? Number((100 * savedDisplay / separateDisplay).toFixed(1)) : 0;
   const selectedEntry = getDurationScheduleEntry(selectedMonths);
   const isFounderProTier = isGrandfathered || isGrandfathered100 || foundersIsOpen;
   const chatDurationPricing = computeDurationPlanPricing(chatOnlyPlan.amount_egp, selectedMonths);
@@ -1387,7 +1458,7 @@ export default function PricingClient() {
         {
           icon: <ShieldCheck className="w-4 h-4 text-emerald-500" />,
           text: isAr
-            ? `توفير فوري ${formatPrice(50)} شهرياً مقارنة بشراء الباقتين منفصلتين`
+            ? `توفير فوري ${savedLabel} شهرياً مقارنة بشراء الباقتين منفصلتين`
             : "Save instantly vs buying AI Chat & VIP Radar separately",
           included: true,
         },
@@ -1762,12 +1833,14 @@ export default function PricingClient() {
 
             <button
               type="button"
+              disabled={busy}
               onClick={() => {
+                if (checkoutRequest.current) return;
                 setStep("plans");
                 setLocalOrder(null);
                 setOrderDurationDays(null);
               }}
-              className="inline-flex items-center justify-center gap-2 border-2 border-black dark:border-white bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 px-4 py-2 text-xs font-black text-zinc-950 dark:text-white shadow-[2px_2px_0px_rgba(0,0,0,1)] transition-transform active:translate-y-0.5 self-start sm:self-auto"
+              className="inline-flex items-center justify-center gap-2 disabled:opacity-50 border-2 border-black dark:border-white bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 px-4 py-2 text-xs font-black text-zinc-950 dark:text-white shadow-[2px_2px_0px_rgba(0,0,0,1)] transition-transform active:translate-y-0.5 self-start sm:self-auto"
             >
               {isAr ? <ArrowRight className="h-4 w-4" /> : <ArrowLeft className="h-4 w-4" />}
               {isAr ? "تغيير الخطة" : "Change Plan"}
@@ -1873,6 +1946,7 @@ export default function PricingClient() {
                               type="button"
                               onClick={() => {
                                 userPickedDialCodeRef.current = true;
+                                editedPhone.current = true;
                                 setSelectedDialCode(country.code);
                                 setDialDropdownOpen(false);
                               }}
@@ -1893,10 +1967,21 @@ export default function PricingClient() {
                       <Smartphone className="w-4 h-4 text-emerald-600 shrink-0" />
                       <input
                         id="mobile-input"
+                        autoComplete="tel-national"
+                        aria-invalid={mobileError && !isMobileValid}
+                        aria-describedby="checkout-phone-hint"
+                        onBlur={() => {
+                          if (customerMobile && !isMobileValid) {
+                            setMobileError(true);
+                            recordCheckoutBlock("invalid_mobile");
+                          }
+                        }}
                         type="tel"
                         value={customerMobile}
                         onChange={(e) => {
-                          setCustomerMobile(e.target.value.replace(/[^\d]/g, ""));
+                          editedPhone.current = true;
+                          setMobileError(false);
+                          setCustomerMobile(checkoutDigits(e.target.value));
                         }}
                         placeholder={selectedDialCode === "+20" ? "1012345678" : "512345678"}
                         className="w-full bg-transparent font-mono text-base font-black outline-none placeholder:text-zinc-400 text-zinc-950 dark:text-white"
@@ -1908,10 +1993,14 @@ export default function PricingClient() {
 
                   {/* Validation hint */}
                   <div className="flex items-center justify-between text-xs font-bold pt-0.5">
-                    <span className={isMobileValid ? "text-emerald-600 dark:text-emerald-400" : "text-zinc-500"}>
+                    <span id="checkout-phone-hint" aria-live="polite" className={mobileError && !isMobileValid ? "text-red-600 dark:text-red-400" : isMobileValid ? "text-emerald-600 dark:text-emerald-400" : "text-zinc-500"}>
                       {isMobileValid
                         ? `✓ ${selectedCountry.flag} ${normalizedMobile}`
-                        : isAr
+                        : mobileError
+                          ? (selectedDialCode === "+20"
+                            ? (isAr ? "اكتب رقم موبايل مصري صحيح من ١١ رقم يبدأ بـ ٠١٠ أو ٠١١ أو ٠١٢ أو ٠١٥." : "Enter an 11-digit Egyptian mobile starting with 010, 011, 012 or 015.")
+                            : (isAr ? "راجع رقم الموبايل ومفتاح الدولة." : "Check your mobile number and country code."))
+                          : isAr
                           ? `أدخل رقمك بدون مفتاح الدولة (${selectedDialCode} تلقائي)`
                           : `Enter number without country code (${selectedDialCode} auto-added)`}
                     </span>
@@ -1973,7 +2062,7 @@ export default function PricingClient() {
                 <button
                   type="button"
                   onClick={() => startEasyKashPayment()}
-                  disabled={busy || promoChecking || (!!user && !isMobileValid) || (selectedPlan === "lifetime" && !lifetimeIsOpen)}
+                  disabled={busy || promoChecking || (selectedPlan === "lifetime" && !lifetimeIsOpen)}
                   className="w-full flex items-center justify-center gap-3 border-4 border-black dark:border-white bg-emerald-500 hover:bg-emerald-600 text-zinc-950 dark:text-black font-black text-base py-4 px-6 uppercase tracking-wider shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_#ffffff] hover:-translate-y-0.5 active:translate-y-0 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {busy ? (
@@ -2869,7 +2958,7 @@ export default function PricingClient() {
             const proCardHasPromo = proCardPricing.discountDisplay > 0;
             const founderTierRate = isGrandfathered ? 50 : 100;
             const durationText = formatDurationLabel(selectedMonths, isAr);
-            const showBundleCompare = !isGccChatOnly && isMonthly && !hasFounderRate && !proCardHasPromo && proMonthlyBase < 200;
+            const showBundleCompare = !isGccChatOnly && isMonthly && !hasFounderRate && !proCardHasPromo && savedDisplay > 0;
             const strikeOriginalEgp = proCardHasPromo
               ? proDurationPricing.totalEgp
               : hasFounderRate
@@ -2877,7 +2966,7 @@ export default function PricingClient() {
               : selectedMonths > 1
               ? proDurationPricing.undiscountedEgp
               : showBundleCompare
-              ? 200
+              ? separateMonthly
               : null;
 
             return (
@@ -2903,7 +2992,7 @@ export default function PricingClient() {
                       ) : isMonthly ? (
                         isGccChatOnly
                           ? (isAr ? "⭐ الباقة الأكثر طلباً · شات ومؤشرات ومحفظة" : "⭐ Most Popular · AI Chat & Portfolio")
-                          : (isAr ? `⭐ الباقة الشاملة · الأفضل قيمة (وفر ${formatPrice(50)})` : "⭐ Full Bundle · Best Value (Save 25%)")
+                          : (isAr ? `⭐ الباقة الشاملة · الأفضل قيمة (وفر ${savedLabel})` : `⭐ Full Bundle · Best Value (Save ${savedPct}%)`)
                       ) : isFeatured ? (
                         (isAr ? "⭐ الباقة الشاملة · 6 شهور (خصم 17%)" : "⭐ Full Bundle · 6 Months (-17%)")
                       ) : isAnnual ? (
@@ -2974,7 +3063,7 @@ export default function PricingClient() {
                       </span>
                       {showBundleCompare ? (
                         <span className="rounded-md border border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 text-xs font-black">
-                          {isAr ? `وفر ${formatPrice(50)} (25%)` : "Save 25% vs Split"}
+                          {isAr ? `وفر ${savedLabel} (${savedPct}%)` : `Save ${savedPct}% vs Split`}
                         </span>
                       ) : proDurationPricing.discountPct > 0 ? (
                         <span className="rounded-md border border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 text-xs font-black">

@@ -242,10 +242,10 @@ def message_for(
 
     lines = [lead, f"تاريخ الانتهاء: {end_date}"]
 
-    if price_egp and price_egp < 150 and window_end:
+    if price_egp in (50, 100) and window_end:
         lines.append(
             f"سعرك كمؤسس محفوظ: {price_egp} ج.م/شهر — لحد {window_end}.\n"
-            "بعد التاريخ ده بيرجع للسعر الرسمي 150 ج.م/شهر."
+            "بعد التاريخ ده بيرجع للسعر الرسمي 135 ج.م/شهر."
         )
     elif price_egp:
         lines.append(f"سعر التجديد الحالي: {price_egp} ج.م/شهر.")
@@ -310,7 +310,7 @@ def renewal_price_for(user_id: str) -> Tuple[Optional[int], Optional[str]]:
 
         price = int(round(float(plan_amount_egp("pro", user_id=user_id))))
         window_end = None
-        if price < 150:
+        if price in (50, 100):
             sub = (
                 _supabase_client()
                 .table("subscriptions")

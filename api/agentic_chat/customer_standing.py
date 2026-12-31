@@ -185,12 +185,16 @@ def _fetch_orders_and_pricing(sb: Any, user_id: str) -> Tuple[List[Dict[str, Any
         orders = []
 
     try:
-        from api.payment_common import GRANDFATHER_GRACE_DAYS, eligibility_scope, plan_amount_egp
+        from api.payment_common import (
+            GRANDFATHER_GRACE_DAYS, eligibility_scope, plan_amount_egp,
+            is_user_eligible_for_50_egp_renewal, is_user_eligible_for_100_egp_renewal,
+        )
 
         pricing["grace_days"] = int(GRANDFATHER_GRACE_DAYS)
         with eligibility_scope():
             monthly = int(round(float(plan_amount_egp("pro", user_id=user_id))))
-            if 0 < monthly < 150:
+            if (is_user_eligible_for_50_egp_renewal(user_id)
+                    or is_user_eligible_for_100_egp_renewal(user_id)):
                 pricing["monthly"] = monthly
                 pricing["p6m"] = int(round(float(plan_amount_egp("pro", user_id=user_id, duration_months=6))))
                 pricing["p1y"] = int(round(float(plan_amount_egp("pro", user_id=user_id, duration_months=12))))
@@ -588,12 +592,12 @@ def format_customer_standing_system_prompt(
         price_line = (
             f"• تسعير التجديد الفعلي (عضو مؤسس مؤهّل): Pro {snapshot.founder_monthly_egp:,} ج.م/شهر | "
             f"6 شهور {snapshot.founder_6m_egp:,} ج.م | سنة كاملة {snapshot.founder_1y_egp:,} ج.م "
-            f"(معدل مؤسسين ثابت بدلاً من السعر الرسمي 150 ج.م/شهر و1,350 ج.م/سنة — {grace_note})"
+            f"(معدل مؤسسين ثابت بدلاً من السعر الرسمي 135 ج.م/شهر و1,215 ج.م/سنة — {grace_note})"
         )
     else:
         trial_hint = " | التجربة المجانية 3 أيام متاحة له" if snapshot.trial_available else ""
         price_line = (
-            "• تسعير التجديد المتاح لحسابه: الباقة الشاملة Pro 150 ج.م/شهر (6 شهور 750 ج.م | سنة 1,350 ج.م) "
+            "• تسعير التجديد المتاح لحسابه: الباقة الشاملة Pro 135 ج.م/شهر (6 شهور 675 ج.م | سنة 1,215 ج.م) "
             f"أو باقة الشات فقط 100 ج.م/شهر أو VIP فقط 100 ج.م/شهر عبر [صفحة الأسعار والاشتراك](/pricing){trial_hint}"
         )
 

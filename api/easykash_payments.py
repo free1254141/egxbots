@@ -46,6 +46,7 @@ from api.payment_common import (
 
     is_payments_enabled,
 
+    normalize_checkout_mobile,
     normalize_duration_months,
     B2B_ANNUAL_DISCOUNT_PCT,
     B2B_PLAN_PRICES_EGP,
@@ -329,7 +330,7 @@ def _build_payment_config(*, user_id: str | None, free_limits, pro_limits, chat_
 
     if _founders_is_open or is_eligible_50 or is_eligible_100:
 
-        base_6m_orig = int(round(float(settings["pro_6m_price_egp"]) if settings.get("pro_6m_price_egp") is not None else float(os.getenv("PRO_6M_PRICE_EGP", "750"))))
+        base_6m_orig = int(round(float(settings["pro_6m_price_egp"]) if settings.get("pro_6m_price_egp") is not None else float(os.getenv("PRO_6M_PRICE_EGP", "675"))))
 
         plan_6m_amt = int(plan_6m["amount_egp"])
 
@@ -349,7 +350,7 @@ def _build_payment_config(*, user_id: str | None, free_limits, pro_limits, chat_
 
         }
 
-        base_1y_orig = int(round(float(settings["pro_1y_price_egp"]) if settings.get("pro_1y_price_egp") is not None else float(os.getenv("PRO_1Y_PRICE_EGP", "1350"))))
+        base_1y_orig = int(round(float(settings["pro_1y_price_egp"]) if settings.get("pro_1y_price_egp") is not None else float(os.getenv("PRO_1Y_PRICE_EGP", "1215"))))
 
         plan_1y_amt = int(plan_1y["amount_egp"])
 
@@ -903,16 +904,8 @@ def create_checkout(user_id: str, plan_id: str, email: str, name: str, mobile: s
 
     clean_market = _normalize_checkout_market(market)
 
-    mobile = "".join(ch for ch in str(mobile or "") if ch.isdigit() or ch == "+")
-
-    # قبول أرقام مصرية (01XXXXXXXXX) أو دولية (+CCXXXXXXXXX)
-    _mobile_clean = mobile.lstrip("+")
-    _is_egyptian = mobile.startswith("01") and len(mobile) == 11 and mobile.isdigit()
-    _is_international = (
-        (mobile.startswith("+") and 8 <= len(mobile) <= 16 and _mobile_clean.isdigit())
-        or (not mobile.startswith("0") and 7 <= len(mobile) <= 15 and mobile.isdigit())
-    )
-    if not _is_egyptian and not _is_international:
+    mobile = normalize_checkout_mobile(mobile)
+    if not mobile:
         raise ValueError(
             "Enter a valid mobile number (Egyptian: 01XXXXXXXXX or international: +CC...)"
         )
@@ -1095,7 +1088,7 @@ def create_checkout(user_id: str, plan_id: str, email: str, name: str, mobile: s
 
     except Exception as exc:
 
-        print(f"[EASYKASH] Warning: could not update profile whatsapp_number: {exc}")
+        print(f"[EASYKASH] Warning: could not update checkout profile: {type(exc).__name__}")
 
 
 

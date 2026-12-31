@@ -5,7 +5,7 @@ Reaches out to users who experienced failed or incomplete checkout attempts on E
 2. Via Resend Email.
 
 Helps resolve bank declines / 3D Secure / card errors inside EasyKash-only payment flows,
-reminds of the 3-tier pricing options (chat_only 100 EGP, vip_only 100 EGP, Pro Full Bundle 150 EGP,
+reminds of the 3-tier pricing options (chat_only 100 EGP, vip_only 100 EGP, Pro Full Bundle 135 EGP,
 with 50/100 EGP Founders protection), and adheres strictly to FRA SaaS compliance.
 """
 from __future__ import annotations
@@ -82,10 +82,10 @@ def send_failed_payment_telegram(
     if founder_price in (50, 100) and window_end:
         founder_line = (
             f"• 👑 <b>الباقة الشاملة Pro:</b> {founder_price} ج.م/شهر بسعرك المحفوظ كمؤسس "
-            f"لحد <b>{window_end}</b> (بدلاً من 150 ج.م/شهر)\n"
+            f"لحد <b>{window_end}</b> (بدلاً من 135 ج.م/شهر)\n"
         )
     else:
-        founder_line = "• 👑 <b>الباقة الشاملة Pro:</b> 150 ج.م/شهر\n"
+        founder_line = "• 👑 <b>الباقة الشاملة Pro:</b> 135 ج.م/شهر\n"
 
     text = (
         f"أهلاً بك يا <b>{clean_name}</b> 👋\n\n"
@@ -154,7 +154,7 @@ def send_failed_payment_email(user_id: str, email: str, display_name: str) -> bo
         "<strong>الباقات المتاحة الآن لاختيارك:</strong><br/>"
         "• 🤖 <strong>باقة الشات الذكي فقط:</strong> 100 ج.م/شهر (350 رسالة تحليلية + Vision AI + محفظة 15 سهماً + 5 مهام مجدولة).<br/>"
         "• 📡 <strong>باقة تليجرام VIP فقط:</strong> 100 ج.م/شهر (قنوات التنبيهات الفنية للبورصة المصرية EGX والسعودية TASI + بيانات الموقع الفورية).<br/>"
-        f"• 👑 <strong>الباقة الشاملة Pro:</strong> {pro_price} ج.م/شهر (تجمع الشات الذكي وقنوات VIP معاً{founder_note}؛ والأسعار العادية 150 ج.م شهرياً مع حفظ 50 / 100 ج.م للمؤسسين).",
+        f"• 👑 <strong>الباقة الشاملة Pro:</strong> {pro_price} ج.م/شهر (تجمع الشات الذكي وقنوات VIP معاً{founder_note}؛ والأسعار العادية 135 ج.م شهرياً مع حفظ 50 / 100 ج.م للمؤسسين).",
         f"إذا استمرت أي مشكلة، راسلنا فوراً عبر الدعم الفني على تليجرام (<a href='{TELEGRAM_SUPPORT_URL}' style='color:#2563eb;font-weight:bold;'>@egxbots_bot</a>) لمتابعة طلبك حتى يتم التفعيل.",
     ]
 

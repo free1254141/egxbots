@@ -34,7 +34,7 @@ export function applyFoundersOffer(config: any, offer: Offer | null) {
 
   const notExpired = !configEndsAt || new Date(configEndsAt).getTime() > Date.now();
   const isOpen = Boolean(offer.is_open && notExpired);
-  const regularPrice = Number(offer.regular_price_egp || 150);
+  const regularPrice = Number(offer.regular_price_egp || 135);
   const foundersPrice = Number(offer.price_egp || 100);
 
   const effectivePrice = isGrandfathered50
@@ -89,9 +89,9 @@ export function applyFoundersOffer(config: any, offer: Offer | null) {
         };
       }
       if (plan.id === "pro_6m") {
-        const backend6m = plan.amount_egp != null ? Number(plan.amount_egp) : 750;
+        const backend6m = plan.amount_egp != null ? Number(plan.amount_egp) : 675;
         const p6Amt = effectivePrice * 6;
-        const orig6m = Number(plan.discount?.original_amount_egp ?? (backend6m > p6Amt ? backend6m : 750));
+        const orig6m = Number(plan.discount?.original_amount_egp ?? (backend6m > p6Amt ? backend6m : 675));
         return {
           ...plan,
           amount_egp: hasSpecialRate ? p6Amt : backend6m,
@@ -109,9 +109,9 @@ export function applyFoundersOffer(config: any, offer: Offer | null) {
         };
       }
       if (plan.id === "pro_1y") {
-        const backend1y = plan.amount_egp != null ? Number(plan.amount_egp) : 1350;
+        const backend1y = plan.amount_egp != null ? Number(plan.amount_egp) : 1215;
         const p1yAmt = effectivePrice * 12;
-        const orig1y = Number(plan.discount?.original_amount_egp ?? (backend1y > p1yAmt ? backend1y : 1350));
+        const orig1y = Number(plan.discount?.original_amount_egp ?? (backend1y > p1yAmt ? backend1y : 1215));
         return {
           ...plan,
           amount_egp: hasSpecialRate ? p1yAmt : backend1y,

@@ -93,6 +93,8 @@ def test_customer_standing_100_founder_annual_and_portfolio():
 
     with (
         patch("api.payment_common.eligibility_scope", _noop_scope),
+        patch("api.payment_common.is_user_eligible_for_50_egp_renewal", return_value=False),
+        patch("api.payment_common.is_user_eligible_for_100_egp_renewal", side_effect=lambda uid: uid in ('user-hazem',)),
         patch("api.payment_common.plan_amount_egp", side_effect=_mock_price),
         patch("api.payment_common.GRANDFATHER_GRACE_DAYS", 14),
     ):
@@ -137,6 +139,8 @@ def test_customer_standing_50_founder_chat_only_vip_only_and_lapsed_free_pending
     })
     with (
         patch("api.payment_common.eligibility_scope", _noop_scope),
+        patch("api.payment_common.is_user_eligible_for_50_egp_renewal", side_effect=lambda uid: uid in ('user-50',)),
+        patch("api.payment_common.is_user_eligible_for_100_egp_renewal", side_effect=lambda uid: uid in ('user-lapsed',)),
         patch("api.payment_common.plan_amount_egp", side_effect=lambda _p, user_id=None, duration_months=None: 50.0 if duration_months is None else float(50 * duration_months)),
         patch("api.payment_common.GRANDFATHER_GRACE_DAYS", 14),
     ):
@@ -149,7 +153,9 @@ def test_customer_standing_50_founder_chat_only_vip_only_and_lapsed_free_pending
     })
     with (
         patch("api.payment_common.eligibility_scope", _noop_scope),
-        patch("api.payment_common.plan_amount_egp", return_value=150.0),
+        patch("api.payment_common.is_user_eligible_for_50_egp_renewal", side_effect=lambda uid: uid in ('user-50',)),
+        patch("api.payment_common.is_user_eligible_for_100_egp_renewal", side_effect=lambda uid: uid in ('user-lapsed',)),
+        patch("api.payment_common.plan_amount_egp", return_value=135.0),
     ):
         snap_chat = get_customer_standing("user-chat", sb=sb_chat)
     assert snap_chat and snap_chat.has_chat_pro is True and snap_chat.has_vip_channel is False
@@ -162,7 +168,9 @@ def test_customer_standing_50_founder_chat_only_vip_only_and_lapsed_free_pending
     })
     with (
         patch("api.payment_common.eligibility_scope", _noop_scope),
-        patch("api.payment_common.plan_amount_egp", return_value=150.0),
+        patch("api.payment_common.is_user_eligible_for_50_egp_renewal", side_effect=lambda uid: uid in ('user-50',)),
+        patch("api.payment_common.is_user_eligible_for_100_egp_renewal", side_effect=lambda uid: uid in ('user-lapsed',)),
+        patch("api.payment_common.plan_amount_egp", return_value=135.0),
     ):
         snap_vip = get_customer_standing("user-vip", sb=sb_vip)
     assert snap_vip and snap_vip.has_chat_pro is False and snap_vip.has_vip_channel is True
@@ -174,6 +182,8 @@ def test_customer_standing_50_founder_chat_only_vip_only_and_lapsed_free_pending
     })
     with (
         patch("api.payment_common.eligibility_scope", _noop_scope),
+        patch("api.payment_common.is_user_eligible_for_50_egp_renewal", side_effect=lambda uid: uid in ('user-50',)),
+        patch("api.payment_common.is_user_eligible_for_100_egp_renewal", side_effect=lambda uid: uid in ('user-lapsed',)),
         patch("api.payment_common.plan_amount_egp", side_effect=lambda _p, user_id=None, duration_months=None: 100.0 if duration_months is None else float(100 * duration_months)),
         patch("api.payment_common.GRANDFATHER_GRACE_DAYS", 14),
     ):
@@ -187,12 +197,15 @@ def test_customer_standing_50_founder_chat_only_vip_only_and_lapsed_free_pending
     sb_free = _FakeSB({})
     with (
         patch("api.payment_common.eligibility_scope", _noop_scope),
-        patch("api.payment_common.plan_amount_egp", return_value=150.0),
+        patch("api.payment_common.is_user_eligible_for_50_egp_renewal", side_effect=lambda uid: uid in ('user-50',)),
+        patch("api.payment_common.is_user_eligible_for_100_egp_renewal", side_effect=lambda uid: uid in ('user-lapsed',)),
+        patch("api.payment_common.plan_amount_egp", return_value=135.0),
     ):
         snap_free = get_customer_standing("user-free", sb=sb_free)
-    assert snap_free and snap_free.trial_available is True
+    assert snap_free and snap_free.trial_available is True and snap_free.founder_monthly_egp is None
     prompt_free = format_customer_standing_system_prompt(snapshot=snap_free, is_pro=False, remaining_quota=7, quota_limit=10, user_id="user-free")
     assert "التجربة المجانية 3 أيام متاحة له" in prompt_free
+    assert "Pro 135 ج.م/شهر (6 شهور 675 ج.م | سنة 1,215 ج.م)" in prompt_free
 
 
 def test_standing_privacy_group_unlinked_magicmock_and_leak_guard():

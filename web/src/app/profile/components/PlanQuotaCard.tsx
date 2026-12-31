@@ -567,8 +567,8 @@ export default function PlanQuotaCard({ refreshTrigger = 0, onQuotaLoaded, hideC
                 <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                 <span>
                   {isAr 
-                    ? "مهلة تجديد المؤسسين: تمنح 14 يوم سماح بعد تاريخ الانتهاء لتجديد اشتراكك بسعر المؤسسين المخفض مدى الحياة قبل تحويل الحساب للسعر الرسمي (150 ج.م)."
-                    : "Founding member renewal window: 14 days after expiry to renew at your locked founders rate for life before regular 150 EGP pricing applies."}
+                    ? "مهلة تجديد المؤسسين: تمنح 14 يوم سماح بعد تاريخ الانتهاء لتجديد اشتراكك بسعر المؤسسين المخفض مدى الحياة قبل تحويل الحساب للسعر الرسمي (135 ج.م)."
+                    : "Founding member renewal window: 14 days after expiry to renew at your locked founders rate for life before regular 135 EGP pricing applies."}
                 </span>
               </span>
               <Link 

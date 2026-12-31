@@ -277,19 +277,19 @@ export default function BillingTab() {
                         {/* Plan prices */}
                         <div className="border-4 border-black dark:border-white bg-white dark:bg-zinc-950 p-6 space-y-4 shadow-[6px_6px_0px_rgba(0,0,0,1)]">
                             <h3 className="text-sm font-black uppercase tracking-widest text-emerald-600">أسعار الباقات (ج.م)</h3>
-                            {foundersOffer && <p className="text-sm font-bold">عرض المؤسسين للباقة الشاملة: للمشتركين القدامى بـ 50 أو 100 ج.م يستمر سعرهم عند التجديد أو خلال مهلة سماح 14 يوماً بعد الانتهاء. السعر الرسمي 150 ج.م.</p>}
+                            {foundersOffer && <p className="text-sm font-bold">عرض المؤسسين للباقة الشاملة: للمشتركين القدامى بـ 50 أو 100 ج.م يستمر سعرهم عند التجديد أو خلال مهلة سماح 14 يوماً بعد الانتهاء. السعر الرسمي 135 ج.م.</p>}
                             <div className="grid sm:grid-cols-3 gap-4">
                                 <label>
                                     <span className={labelClass}>شهر واحد</span>
-                                    <input type="number" min="0" value={proPrice} disabled={foundersOffer} onChange={(e) => setProPrice(e.target.value)} placeholder="200" className={inputClass} dir="ltr" />
+                                    <input type="number" min="0" value={proPrice} disabled={foundersOffer} onChange={(e) => setProPrice(e.target.value)} placeholder="135" className={inputClass} dir="ltr" />
                                 </label>
                                 <label>
                                     <span className={labelClass}>6 شهور</span>
-                                    <input type="number" min="0" value={pro6mPrice} onChange={(e) => setPro6mPrice(e.target.value)} placeholder="1000" className={inputClass} dir="ltr" />
+                                    <input type="number" min="0" value={pro6mPrice} onChange={(e) => setPro6mPrice(e.target.value)} placeholder="675" className={inputClass} dir="ltr" />
                                 </label>
                                 <label>
                                     <span className={labelClass}>سنة</span>
-                                    <input type="number" min="0" value={pro1yPrice} onChange={(e) => setPro1yPrice(e.target.value)} placeholder="1850" className={inputClass} dir="ltr" />
+                                    <input type="number" min="0" value={pro1yPrice} onChange={(e) => setPro1yPrice(e.target.value)} placeholder="1215" className={inputClass} dir="ltr" />
                                 </label>
                             </div>
                         </div>

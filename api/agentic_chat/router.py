@@ -832,7 +832,7 @@ async def chat_stream_endpoint(
             status_code=403,
             content={
                 "error": "PRO_REQUIRED",
-                "detail": "تحليل صور المحفظة والشارت (Vision AI) متاح لمشتركي باقة الشات الذكي (100 ج.م) أو الباقة الشاملة Pro (150 ج.م).",
+                "detail": "تحليل صور المحفظة والشارت (Vision AI) متاح لمشتركي باقة الشات الذكي (100 ج.م) أو الباقة الشاملة Pro (135 ج.م).",
             },
         )
 

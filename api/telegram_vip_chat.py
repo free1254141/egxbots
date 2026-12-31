@@ -365,7 +365,7 @@ def _pro_offer_state() -> Tuple[int, bool]:
         from api.payment_common import current_pro_offer_copy
         return current_pro_offer_copy()
     except Exception:
-        return 150, False
+        return 135, False
 
 
 def _limit_reached_alert_text() -> str:
@@ -607,7 +607,7 @@ def build_pricing_dialog_html(
             f"💎 <b>قيمة الاشتراك والباقات المتاحة:</b>\n"
             f"• <b>شات الذكاء الاصطناعي فقط (AI Chat Pro):</b> 100 ج.م/شهر\n"
             f"• <b>رادار وقناة تليجرام VIP فقط:</b> 100 ج.م/شهر\n"
-            f"• <b>الباقة الشاملة Pro:</b> <b>{price} ج.م شهرياً</b> (وفر 50 ج.م مقارنة بالباقتين منفصلتين — متاح أيضاً 6 شهور بـ 750 ج.م، سنة بـ 1,350 ج.م، ومدى الحياة بـ 2,250 ج.م).\n"
+            f"• <b>الباقة الشاملة Pro:</b> <b>{price} ج.م شهرياً</b> (وفر 65 ج.م مقارنة بالباقتين منفصلتين — متاح أيضاً 6 شهور بـ 675 ج.م، سنة بـ 1,215 ج.م، ومدى الحياة بـ 2,250 ج.م).\n"
             "• <b>الدفع المعتمد:</b> إلكترونياً وفورياً عبر بوابة <b>EasyKash</b> الرسمية فقط (بطاقات بنكية محلية ودولية، محافظ إلكترونية، أو فوري).\n\n"
         )
     )
@@ -2511,7 +2511,7 @@ def handle_vip_chat_update(data: Dict[str, Any], bot_token: str) -> bool:
                     bot_token=bot_token,
                     chat_id=chat_id,
                     text=(
-                        "🔒 <b>التقارير اليومية المجدولة متاحة لمشتركي باقة الشات الذكي (100 ج.م) أو الباقة الشاملة Pro (150 ج.م).</b>\n"
+                        "🔒 <b>التقارير اليومية المجدولة متاحة لمشتركي باقة الشات الذكي (100 ج.م) أو الباقة الشاملة Pro (135 ج.م).</b>\n"
                         "يمكنك الترقية خلال دقيقة من صفحة الأسعار:"
                     ),
                     message_thread_id=thread_id,

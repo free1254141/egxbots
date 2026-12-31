@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse
 
 from api import stock_ai
 from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
-from api.payment_common import is_payments_enabled
+from api.payment_common import is_payments_enabled, normalize_checkout_mobile as _normalize_checkout_mobile
 from api.perf_utils import (
     BoundedTTLCache,
     SingleFlight,
@@ -4127,7 +4127,7 @@ def _apply_founders_offer(config: Dict[str, Any], offer: Optional[Dict[str, Any]
     end_dt = _parse_dt(ends_at)
     not_expired = end_dt is None or end_dt > datetime.now(timezone.utc)
     is_open = bool(offer.get("is_open") and not_expired)
-    reg_price = int(round(float(offer.get("regular_price_egp") or 150)))
+    reg_price = int(round(float(offer.get("regular_price_egp") or 135)))
     fnd_price = int(round(float(offer.get("price_egp") or 100)))
     eff_price = 50 if is_gf50 else (100 if is_gf100 else (fnd_price if is_open else reg_price))
     has_special = is_gf50 or is_gf100 or is_open
@@ -4166,9 +4166,9 @@ def _apply_founders_offer(config: Dict[str, Any], offer: Optional[Dict[str, Any]
                 }
             )
         elif pid == "pro_6m":
-            b6 = int(p["amount_egp"]) if p.get("amount_egp") is not None else 750
+            b6 = int(p["amount_egp"]) if p.get("amount_egp") is not None else 675
             p6_amt = eff_price * 6
-            orig6 = int((p.get("discount") or {}).get("original_amount_egp") or (b6 if b6 > p6_amt else 750))
+            orig6 = int((p.get("discount") or {}).get("original_amount_egp") or (b6 if b6 > p6_amt else 675))
             new_plans.append(
                 {
                     **p,
@@ -4189,9 +4189,9 @@ def _apply_founders_offer(config: Dict[str, Any], offer: Optional[Dict[str, Any]
                 }
             )
         elif pid == "pro_1y":
-            b1y = int(p["amount_egp"]) if p.get("amount_egp") is not None else 1350
+            b1y = int(p["amount_egp"]) if p.get("amount_egp") is not None else 1215
             p1y_amt = eff_price * 12
-            orig1y = int((p.get("discount") or {}).get("original_amount_egp") or (b1y if b1y > p1y_amt else 1350))
+            orig1y = int((p.get("discount") or {}).get("original_amount_egp") or (b1y if b1y > p1y_amt else 1215))
             new_plans.append(
                 {
                     **p,
@@ -4308,16 +4308,6 @@ def validate_payment_promo(request: Request, code: str = Query(default=""), trac
     return JSONResponse({"valid": True, "code": aff["code"], "name": aff.get("name"), "discount_percent": float(aff.get("discount_percent") or 0)}, headers=_PRIVATE_NO_STORE)
 
 
-def _normalize_checkout_mobile(raw_mobile: str) -> str:
-    mobile = re.sub(r"[\s\-()]", "", (raw_mobile or "").strip())
-    if mobile.startswith("00"):
-        mobile = "+" + mobile[2:]
-    m_eg = re.match(r"^\+?20(?:20)?0?(1[0125]\d{8})$", mobile)
-    if m_eg:
-        return f"0{m_eg.group(1)}"
-    return re.sub(r"^\+(966|971|965|974|973|968|962|961)\1", r"+\1", mobile)
-
-
 @router.post("/api/payment/easykash/create")
 async def create_easykash_order(request: Request):
     if not is_payments_enabled():
@@ -4327,6 +4317,9 @@ async def create_easykash_order(request: Request):
         return JSONResponse({"detail": "Unauthorized"}, status_code=401, headers=_PRIVATE_NO_STORE)
 
     uid = viewer["user_id"]
+    expected_owner = request.headers.get("x-egxbots-checkout-owner")
+    if expected_owner and expected_owner != str(uid):
+        return JSONResponse({"detail": "Account changed"}, status_code=403, headers=_PRIVATE_NO_STORE)
     try:
         body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
     except ValueError:
@@ -4334,10 +4327,8 @@ async def create_easykash_order(request: Request):
     if not isinstance(body, dict):
         body = {}
 
-    mobile = _normalize_checkout_mobile(str(body.get("mobile") or ""))
-    is_eg = bool(re.match(r"^01[0125]\d{8}$", mobile))
-    is_intl = bool(re.match(r"^\+[1-9]\d{6,14}$", mobile)) or (not mobile.startswith("0") and bool(re.match(r"^[1-9]\d{6,14}$", mobile)))
-    if not is_eg and not is_intl:
+    mobile = _normalize_checkout_mobile(body.get("mobile"))
+    if not mobile:
         return JSONResponse({"detail": "أدخل رقم موبايل صحيح (مصري 01XXXXXXXXX أو دولي بمفتاح الدولة مثل +9665XXXXXXXX)"}, status_code=400, headers=_PRIVATE_NO_STORE)
 
     from api.easykash_payments import _normalize_checkout_market, create_checkout
@@ -4356,13 +4347,6 @@ async def create_easykash_order(request: Request):
                 raise ValueError("non-integer")
         except Exception:
             return JSONResponse({"detail": "اختر مدة اشتراك صحيحة بين 1 و 12 شهراً"}, status_code=400, headers=_PRIVATE_NO_STORE)
-
-    sb = get_primary_supabase()
-    if sb is not None:
-        try:
-            sb.table("profiles").update({"whatsapp_number": mobile, "updated_at": datetime.now(timezone.utc).isoformat()}).eq("id", uid).execute()
-        except Exception:
-            pass
 
     meta = _get_user_meta(extract_jwt_token(request), uid)
     display_name = (meta.get("name") or "EGX Bots user")[:100]

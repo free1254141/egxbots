@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { normalizeCheckoutMobile } from "@/lib/checkout-phone";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -8,26 +9,20 @@ export async function POST(req: NextRequest) {
   const auth = await createSupabaseServerClient(req);
   const { data: { user } } = await auth.auth.getUser();
   if (!user) return NextResponse.json({ detail: "Unauthorized" }, { status: 401 });
+  const expectedOwner = req.headers.get("x-egxbots-checkout-owner");
+  if (expectedOwner && expectedOwner !== user.id) {
+    return NextResponse.json({ detail: "Account changed" }, {
+      status: 403, headers: { "Cache-Control": "private, no-store, max-age=0" },
+    });
+  }
   const { data: { session } } = await auth.auth.getSession();
   if (!session?.access_token) return NextResponse.json({ detail: "Unauthorized" }, { status: 401 });
   const body = await req.json().catch(() => ({}));
-  const rawMobile = String(body?.mobile || "").trim().replace(/[\s\-()]/g, "");
-  // Accept Egyptian numbers (01XXXXXXXXX or +201XXXXXXXXX -> normalize to 01XXXXXXXXX)
-  // as well as international GCC/global E.164 numbers (+CCXXXXXXXXX).
-  let mobile = rawMobile.startsWith("00") ? `+${rawMobile.slice(2)}` : rawMobile;
-  if (/^\+?20(?:20)?0?(1[0125]\d{8})$/.test(mobile)) {
-    mobile = `0${mobile.replace(/^\+?20(?:20)?0?/, "")}`;
-  }
-  // Collapse accidentally duplicated GCC dial prefixes (e.g. +9669665... -> +9665...)
-  mobile = mobile.replace(/^\+(966|971|965|974|973|968|962|961)\1/, "+$1");
-  const isEgyptianMobile = /^01[0125]\d{8}$/.test(mobile);
-  const isInternationalMobile =
-    (/^\+[1-9]\d{6,14}$/.test(mobile)) ||
-    (!mobile.startsWith("0") && /^[1-9]\d{6,14}$/.test(mobile));
-  if (!isEgyptianMobile && !isInternationalMobile) {
+  const mobile = normalizeCheckoutMobile(body?.mobile);
+  if (!mobile) {
     return NextResponse.json(
       { detail: "أدخل رقم موبايل صحيح (مصري 01XXXXXXXXX أو دولي بمفتاح الدولة مثل +9665XXXXXXXX)" },
-      { status: 400 }
+      { status: 400, headers: { "Cache-Control": "private, no-store, max-age=0" } }
     );
   }
   const promoCode = typeof body?.promo_code === "string" ? body.promo_code.trim().toUpperCase().slice(0, 32) : "";
@@ -44,16 +39,6 @@ export async function POST(req: NextRequest) {
       );
     }
     durationMonths = parsed;
-  }
-
-  // Save/update phone number in profiles so the user never has to enter it again
-  try {
-    await auth
-      .from("profiles")
-      .update({ whatsapp_number: mobile, updated_at: new Date().toISOString() })
-      .eq("id", user.id);
-  } catch (err) {
-    console.error("Failed to update profile whatsapp_number:", err);
   }
 
   try {

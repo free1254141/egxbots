@@ -6,10 +6,33 @@ import hmac
 from unittest.mock import MagicMock, patch
 
 from api.easykash_payments import _direct_pay_payload, _hosted_checkout_url, _verify_callback, create_checkout, payment_config
-from api.payment_common import plan_amount_egp, pro_discount, pro_regular_amount_egp
+from api.payment_common import normalize_checkout_mobile, plan_amount_egp, pro_discount, pro_regular_amount_egp
 
 
 class EasyKashPayloadTests(unittest.TestCase):
+    def test_phone_normalization_handles_egyptian_local_and_pasted_codes(self):
+        for mobile in ("01012345678", "٠١٠١٢٣٤٥٦٧٨", "۰۱۰۱۲۳۴۵۶۷۸",
+                       "+٢٠ (٠١٠) ١٢٣-٤٥٦٧٨", "00201012345678", "+20201012345678"):
+            with self.subTest(mobile=mobile):
+                self.assertEqual(normalize_checkout_mobile(mobile), "01012345678")
+        self.assertEqual(normalize_checkout_mobile("+٩٦٦٥١٢٣٤٥٦٧٨"), "+966512345678")
+        for mobile in (None, 1012345678, "+201312345678", "201312345678",
+                       "01312345678", "+201012345678 ext 4"):
+            with self.subTest(mobile=mobile):
+                self.assertEqual(normalize_checkout_mobile(mobile), "")
+
+    def test_egx_full_bundle_standard_rate_and_duration_rounding(self):
+        settings = {"pro_price_egp": 135, "founders_regular_price_egp": 135,
+                    "pro_6m_price_egp": 675, "pro_1y_price_egp": 1215,
+                    "founders_offer_enabled": True}
+        with patch("api.payment_common.billing_settings", return_value=settings), \
+             patch("api.payment_common.founders_offer_is_open", return_value=False):
+            self.assertEqual(pro_regular_amount_egp(), 135)
+            self.assertEqual([plan_amount_egp("pro", duration_months=i) for i in range(1, 13)],
+                             [135, 257, 365, 473, 581, 675, 770, 864, 959, 1053, 1134, 1215])
+            self.assertEqual(plan_amount_egp("pro_6m"), 675)
+            self.assertEqual(plan_amount_egp("pro_1y"), 1215)
+
     def test_hosted_url_is_canonicalized_and_strictly_validated(self):
         self.assertEqual(
             _hosted_checkout_url("https://easykash.net//DirectPayV1/ZVW5119"),
@@ -723,7 +746,7 @@ class SplitPlanCheckoutAndEntitlementTests(unittest.TestCase):
         self.assertEqual(pro_lim["name"], "pro")
         self.assertEqual(pro_lim["chat_messages_per_month"], 350)
         self.assertEqual(pro_lim["signal_delay_days"], 0)
-        self.assertEqual(pro_lim["price_egp"], 150)
+        self.assertEqual(pro_lim["price_egp"], 135)
 
     def test_vip_only_cannot_unlock_chat_automations_portfolio_or_vision(self):
         from datetime import datetime, timezone, timedelta

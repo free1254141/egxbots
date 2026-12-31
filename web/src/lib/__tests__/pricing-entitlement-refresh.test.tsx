@@ -11,6 +11,7 @@ let mockUser: { id: string } | null = { id: "test-user" };
 let mockSession: { user: { id: string }; access_token: string } | null | undefined;
 let mockAuthLoading = false;
 const mockPush = jest.fn();
+const mockReadPhone = jest.fn();
 
 jest.mock("../../contexts/AuthContext", () => ({
   useAuth: () => ({
@@ -29,7 +30,7 @@ jest.mock("next/navigation", () => ({
 jest.mock("@/lib/supabase/browser", () => ({
   createSupabaseBrowserClient: () => ({
     auth: { getSession: async () => ({ data: { session: null } }) },
-    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }) }),
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: () => mockReadPhone() }) }) }),
   }),
 }));
 
@@ -37,6 +38,7 @@ describe("pricing entitlement refresh", () => {
   const originalFetch = global.fetch;
 
   beforeEach(() => {
+    mockReadPhone.mockReset().mockResolvedValue({ data: null });
     resetHfBrowserClientForTests();
     jest.spyOn(window, "scrollTo").mockImplementation(() => {});
   });
@@ -117,7 +119,7 @@ describe("pricing entitlement refresh", () => {
     global.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/api/payment/")) return { ok: true, json: async () => ({ enabled: true, plans: [
-        {id: "pro", amount_egp: 150, days: 30}, {id: "chat_only", amount_egp: 100, days: 30},
+        {id: "pro", amount_egp: 135, days: 30}, {id: "chat_only", amount_egp: 100, days: 30},
         {id: "vip_only", amount_egp: 100, days: 30},
       ] }) } as Response;
       if (url.includes("/api/user/quota")) return { ok: true, json: async () => ({ok: true, plan: {is_pro: false}}) } as Response;
@@ -177,7 +179,7 @@ describe("pricing entitlement refresh", () => {
         return { ok: true, json: async () => ({
           enabled: true,
           plans: [
-            { id: "pro", amount_egp: 150, days: 30 },
+            { id: "pro", amount_egp: 135, days: 30 },
             { id: "chat_only", amount_egp: 100, days: 30 },
             { id: "vip_only", amount_egp: 100, days: 30 },
           ],
@@ -194,13 +196,13 @@ describe("pricing entitlement refresh", () => {
     expect(within(region).getByText("ARTORO Chat")).not.toBeNull();
     expect(within(region).getByText("VIP Telegram")).not.toBeNull();
     expect(within(region).getAllByText(/^100\b/)).toHaveLength(2);
-    expect(within(region).getByText(/^150\b/)).not.toBeNull();
+    expect(within(region).getByText(/^135\b/)).not.toBeNull();
     expect(within(region).getByRole("link").getAttribute("href")).toBe("#pricing-duration-navbar");
     expect((global.fetch as jest.Mock).mock.calls.some(([url]) => String(url).includes("/easykash/create"))).toBe(false);
   });
 
   const pricingPlans = [
-    { id: "pro", amount_egp: 150, days: 30 },
+    { id: "pro", amount_egp: 135, days: 30 },
     { id: "chat_only", amount_egp: 100, days: 30 },
     { id: "vip_only", amount_egp: 100, days: 30 },
   ];
@@ -222,7 +224,7 @@ describe("pricing entitlement refresh", () => {
         return { ok: true, json: async () => ({ valid: true, code: "PARTNER10", name: "Partner", discount_percent: 10 }) } as Response;
       }
       if (url.includes("/easykash/create")) {
-        return { ok: false, json: async () => ({ detail: "Offline fixture" }) } as Response;
+        return { ok: false, status: 400, json: async () => ({ detail: "Offline fixture" }) } as Response;
       }
       if (url === "/api/subscription/trial") {
         const expiresAt = new Date(Date.now() + 3 * 86_400_000).toISOString();
@@ -253,19 +255,53 @@ describe("pricing entitlement refresh", () => {
     fireEvent.click(within(guide).getByRole("button", { name: "Review ARTORO Chat for 1 Month, 100 EGP" }));
     await screen.findByText("ARTORO Chat · 1 Month · 100 EGP");
     expect(orderRequests()).toHaveLength(0);
-    fireEvent.change(screen.getByLabelText("Mobile Number"), { target: { value: "1012345678" } });
+    fireEvent.change(screen.getByLabelText("Mobile Number"), { target: { value: "٠١٠١٢٣٤٥٦٧٨" } });
     fireEvent.click(screen.getByRole("button", { name: /Proceed to Secure Checkout/ }));
     await waitFor(() => expect(orderRequests()).toHaveLength(1));
+    expect(orderRequests()[0][1].headers).toMatchObject({
+      Authorization: "Bearer synthetic-test-user", "x-egxbots-checkout-owner": "test-user",
+    });
     expect(JSON.parse(orderRequests()[0][1].body)).toEqual({
       plan_id: "chat_only", duration_months: 1, market: "egx", mobile: "01012345678", promo_code: "",
     });
-    expect(tracking().slice(1)).toEqual(["checkout_review", "easykash_continue"].map(action => ({
-      feature: "trial_journey", action, stage: "expired", market: "egx", plan: "chat_only", duration_months: 1,
-    })));
+    expect(tracking().slice(1)).toEqual([
+      ...["checkout_review", "easykash_continue"].map(action => ({
+        feature: "trial_journey", action, stage: "expired", market: "egx", plan: "chat_only", duration_months: 1,
+      })),
+      { feature: "checkout", action: "checkout_blocked", reason: "rejected", market: "egx", plan: "chat_only", duration_months: 1 },
+    ]);
     unmount();
     render(<PricingClient />);
     await screen.findByRole("region", { name: "Your Pro trial ended" });
     expect(tracking().filter(event => event.action === "pricing_view")).toHaveLength(1);
+  });
+
+  it("keeps manual edits over a late saved phone and clears private inputs on account changes", async () => {
+    let finish!: (response: unknown) => void;
+    mockReadPhone.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    window.history.replaceState(null, "", "/pricing?plan=chat_only&months=1&from=trial_expired_inline");
+    const request = mockTrialPricing({}, {
+      plan: { trial_expires_at: new Date(Date.now() - 3600000).toISOString(), is_trial: false },
+    });
+    const { rerender } = render(<PricingClient />);
+    const guide = await screen.findByRole("region", { name: "Your Pro trial ended" });
+    fireEvent.click(within(guide).getByRole("button", { name: /Review ARTORO Chat/ }));
+    const field = await screen.findByLabelText("Mobile Number") as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "۰۱۰۱۲۳۴۵۶۷۸" } });
+    await act(async () => { finish({ data: { whatsapp_number: "+201112345678" } }); });
+    expect(field.value).toBe("01012345678");
+    mockUser = { id: "another-customer" };
+    rerender(<PricingClient />);
+    const next = await screen.findByLabelText("Mobile Number") as HTMLInputElement;
+    expect(next.value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: /Proceed to Secure Checkout/ }));
+    expect(next.getAttribute("aria-invalid")).toBe("true");
+    expect(document.activeElement).toBe(next);
+    const events = request.mock.calls.filter(([url]) => url === "/api/analytics/events")
+      .map(([, init]) => JSON.parse(init.body).metadata);
+    expect(events.some(e => e.reason === "missing_mobile")).toBe(true);
+    expect(JSON.stringify(events)).not.toContain("12345678");
+    expect(request.mock.calls.some(([url]) => String(url).includes("/easykash/create"))).toBe(false);
   });
 
   it("respects a requested duration and the configured Full Bundle founder and referral pricing", async () => {
@@ -345,7 +381,7 @@ describe("pricing entitlement refresh", () => {
       finishFirstQuota({ ok: true, json: async () => ({ plan: { is_trial: false, trial_expires_at: past } }) } as Response);
     });
     const comparison = await screen.findByRole("region", { name: "Compare plans at a glance" });
-    expect(within(comparison).getByText(/^150\b/)).toBeTruthy();
+    expect(within(comparison).getByText(/^135\b/)).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Your Pro trial ended" })).toBeNull();
     expect((global.fetch as jest.Mock).mock.calls.some(([url]) => url === "/api/analytics/events")).toBe(false);
   });

@@ -193,7 +193,7 @@ def test_stock_tool_neither_relabels_nor_quantifies_the_raw_break_as_return(sour
     assert rows["FWRY"]["change_pct"] == -.39
 
 
-def test_cold_perf_utils_import_does_not_cycle_into_rights_context():
+def test_cold_perf_utils_import_does_not_cycle_into_rights_context(tmp_path):
     """Production imports perf_utils before agentic_chat's router; test fresh interpreter."""
     import os
     import subprocess
@@ -209,7 +209,15 @@ def test_cold_perf_utils_import_does_not_cycle_into_rights_context():
         "SUPABASE_KEY": dummy,
         "SUPABASE_SERVICE_ROLE_KEY": dummy,
         "DEEPSEEK_API_KEY": "qa-only",
+        "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),
+        "TEMP": str(tmp_path),
+        "TMP": str(tmp_path),
     }
+    # Windows DLL loading needs these OS paths. Inherit no app secrets.
+    for key in ("SystemRoot", "WINDIR"):
+        if os.name == "nt" and key in os.environ:
+            env[key] = os.environ[key]
     script = """
 import socket
 def deny(*args, **kwargs):

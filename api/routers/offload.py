@@ -1826,6 +1826,21 @@ async def api_analytics_events(request: Request):
     raw_metadata = body.get("metadata")
     session_id = (str(body.get("session_id") or "")[:100]) or None
     metadata = _clean_metadata(raw_metadata)
+    if isinstance(raw_metadata, dict) and raw_metadata.get("feature") == "checkout":
+        action, reason = raw_metadata.get("action"), raw_metadata.get("reason")
+        market, plan, months = raw_metadata.get("market"), raw_metadata.get("plan"), raw_metadata.get("duration_months")
+        if (event_name != "feature_use" or path != "/pricing"
+                or action not in ("checkout_review", "easykash_continue", "checkout_blocked")
+                or market not in ("egx", "tasi", "uae", "qatar")
+                or plan not in ("pro", "pro_6m", "pro_1y", "chat_only", "vip_only", "lifetime")
+                or type(months) is not int or not 1 <= months <= 12
+                or (action == "checkout_blocked" and reason not in (
+                    "missing_mobile", "invalid_mobile", "session", "rejected", "provider", "network", "redirect"))):
+            return JSONResponse({"ok": False}, status_code=400)
+        session_id = None
+        metadata = {"feature": "checkout", "action": action, "market": market, "plan": plan, "duration_months": months}
+        if action == "checkout_blocked":
+            metadata["reason"] = reason
     if isinstance(raw_metadata, dict) and raw_metadata.get("action") == "first_reply_visible":
         # This new client-reported metric stays off unless explicitly enabled on the server, too.
         if os.getenv("TRIAL_VISIBLE_REPLY_TELEMETRY_ENABLED") != "1":

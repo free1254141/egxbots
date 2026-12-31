@@ -46,7 +46,7 @@ def _safe_pro_price() -> int:
         price, _ = current_pro_offer_copy()
         return int(round(float(price)))
     except Exception:
-        return 150
+        return 135
 
 
 def send_renewal_reminder_email(
@@ -89,10 +89,10 @@ def send_renewal_reminder_email(
     else:
         subject = f"⏳ تذكير: ينتهي اشتراكك في الباقة الشاملة EGX BOTS Pro {time_str} ({end_date[:10]})"
         if is_eligible_50:
-            perk = f"💡 <strong>حماية المؤسسين (50 ج.م):</strong> سعرك محفوظ مدى الحياة على الباقة الشاملة بـ <strong>50 ج.م شهرياً</strong> (بدلاً من 150 ج.م)، أو 250 ج.م/6 شهور، أو 450 ج.م/سنة عند التجديد خلال مهلة السماح ({GRANDFATHER_GRACE_DAYS} يوم)."
+            perk = f"💡 <strong>حماية المؤسسين (50 ج.م):</strong> سعرك محفوظ مدى الحياة على الباقة الشاملة بـ <strong>50 ج.م شهرياً</strong> (بدلاً من 135 ج.م)، أو 300 ج.م/6 شهور، أو 600 ج.م/سنة عند التجديد خلال مهلة السماح ({GRANDFATHER_GRACE_DAYS} يوم)."
             cta_text = "تجديد الباقة الشاملة وتثبيت السعر (50 ج.م)"
         elif is_eligible_100:
-            perk = f"💡 <strong>حماية المؤسسين (100 ج.م):</strong> سعرك محفوظ مدى الحياة على الباقة الشاملة بـ <strong>100 ج.م شهرياً</strong> (بدلاً من 150 ج.م)، أو 500 ج.م/6 شهور، أو 900 ج.م/سنة عند التجديد خلال مهلة السماح ({GRANDFATHER_GRACE_DAYS} يوم)."
+            perk = f"💡 <strong>حماية المؤسسين (100 ج.م):</strong> سعرك محفوظ مدى الحياة على الباقة الشاملة بـ <strong>100 ج.م شهرياً</strong> (بدلاً من 135 ج.م)، أو 600 ج.م/6 شهور، أو 1,200 ج.م/سنة عند التجديد خلال مهلة السماح ({GRANDFATHER_GRACE_DAYS} يوم)."
             cta_text = "تجديد الباقة الشاملة وتثبيت السعر (100 ج.م)"
         else:
             perk = _build_tiers_summary_html(pro_price, None)
@@ -139,7 +139,7 @@ def send_expired_reactivation_email(
         subject = "⚠️ انتهت صلاحية باقة الشات الذكي — أعد التفعيل بـ 100 ج.م/شهر | EGX BOTS"
         paragraphs = [
             f"نحيطك علماً بأن اشتراكك في <strong>باقة الشات الذكي</strong> قد انتهى مؤخراً <strong>(بتاريخ {end_date[:10]})</strong>.",
-            "يمكنك إعادة التفعيل فوراً عبر بوابة EasyKash بـ <strong>100 ج.م/شهر</strong> (350 رسالة تحليلية + Vision AI + محفظة 15 سهماً + 5 مهام مجدولة)، أو اختيار الباقة الشاملة Pro بـ <strong>150 ج.م/شهر</strong> لضم قنوات تليجرام VIP.",
+            "يمكنك إعادة التفعيل فوراً عبر بوابة EasyKash بـ <strong>100 ج.م/شهر</strong> (350 رسالة تحليلية + Vision AI + محفظة 15 سهماً + 5 مهام مجدولة)، أو اختيار الباقة الشاملة Pro بـ <strong>135 ج.م/شهر</strong> لضم قنوات تليجرام VIP.",
         ]
         cta_text = "إعادة تفعيل باقة الشات الذكي (100 ج.م)"
         cta_url = f"{APP_URL}/pricing?plan=chat_only"
@@ -147,18 +147,18 @@ def send_expired_reactivation_email(
         subject = "⚠️ انتهت صلاحية باقة تليجرام VIP — أعد التفعيل بـ 100 ج.م/شهر | EGX BOTS"
         paragraphs = [
             f"نحيطك علماً بأن اشتراكك في <strong>باقة تليجرام VIP</strong> قد انتهى مؤخراً <strong>(بتاريخ {end_date[:10]})</strong>.",
-            "يمكنك إعادة التفعيل فوراً عبر بوابة EasyKash بـ <strong>100 ج.م/شهر</strong> للعودة إلى قنوات EGX + TASI الفورية، أو الترقية للباقة الشاملة Pro بـ <strong>150 ج.م/شهر</strong>.",
+            "يمكنك إعادة التفعيل فوراً عبر بوابة EasyKash بـ <strong>100 ج.م/شهر</strong> للعودة إلى قنوات EGX + TASI الفورية، أو الترقية للباقة الشاملة Pro بـ <strong>135 ج.م/شهر</strong>.",
         ]
         cta_text = "إعادة تفعيل باقة تليجرام VIP (100 ج.م)"
         cta_url = f"{APP_URL}/pricing?plan=vip_only"
     else:
         if is_eligible_50:
             subject = f"⚠️ تنبيه: انتهت صلاحية اشتراكك في EGX BOTS Pro - مهلة {GRANDFATHER_GRACE_DAYS} يوم لتثبيت السعر بـ 50 ج.م"
-            perk = f"💡 <strong>مهلة سماح {GRANDFATHER_GRACE_DAYS} يوم (حماية المؤسسين):</strong> لأنك من المشتركين المؤهلين لسعر المؤسسين، أمامك مهلة {GRANDFATHER_GRACE_DAYS} يوم لإعادة تفعيل الباقة الشاملة والاحتفاظ بسعر <strong>50 ج.م شهرياً مدى الحياة</strong> (بدلاً من 150 ج.م، مع توفر 6 شهور بـ 250 ج.م والسنوية بـ 450 ج.م)."
+            perk = f"💡 <strong>مهلة سماح {GRANDFATHER_GRACE_DAYS} يوم (حماية المؤسسين):</strong> لأنك من المشتركين المؤهلين لسعر المؤسسين، أمامك مهلة {GRANDFATHER_GRACE_DAYS} يوم لإعادة تفعيل الباقة الشاملة والاحتفاظ بسعر <strong>50 ج.م شهرياً مدى الحياة</strong> (بدلاً من 135 ج.م، مع توفر 6 شهور بـ 300 ج.م والسنوية بـ 600 ج.م)."
             cta_text = "إعادة التفعيل خلال مهلة السماح (50 ج.م)"
         elif is_eligible_100:
             subject = f"⚠️ تنبيه: انتهت صلاحية اشتراكك في EGX BOTS Pro - مهلة {GRANDFATHER_GRACE_DAYS} يوم لتثبيت السعر بـ 100 ج.م"
-            perk = f"💡 <strong>مهلة سماح {GRANDFATHER_GRACE_DAYS} يوم (حماية المؤسسين):</strong> لأنك من المشتركين المؤهلين لسعر المؤسسين، يمكنك إعادة تفعيل الباقة الشاملة والاحتفاظ بسعر <strong>100 ج.م شهرياً مدى الحياة</strong> (بدلاً من 150 ج.م، مع توفر 6 شهور بـ 500 ج.م والسنوية بـ 900 ج.م)."
+            perk = f"💡 <strong>مهلة سماح {GRANDFATHER_GRACE_DAYS} يوم (حماية المؤسسين):</strong> لأنك من المشتركين المؤهلين لسعر المؤسسين، يمكنك إعادة تفعيل الباقة الشاملة والاحتفاظ بسعر <strong>100 ج.م شهرياً مدى الحياة</strong> (بدلاً من 135 ج.م، مع توفر 6 شهور بـ 600 ج.م والسنوية بـ 1,200 ج.م)."
             cta_text = "إعادة التفعيل خلال مهلة السماح (100 ج.م)"
         else:
             subject = "⚠️ انتهت صلاحية اشتراكك في EGX BOTS Pro — باقات تبدأ من 100 ج.م/شهر"

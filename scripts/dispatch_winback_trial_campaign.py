@@ -140,7 +140,7 @@ html_template = """
           <strong style="color: #10b981;">💡 بعد انتهاء التجربة — باقات مرنة تناسب احتياجك:</strong><br/>
           • <strong>باقة الشات الذكي فقط:</strong> 100 ج.م/شهر (10 ر.س)<br/>
           • <strong>باقة تليجرام VIP فقط:</strong> 100 ج.م/شهر (10 ر.س)<br/>
-          • <strong>الباقة الشاملة Pro:</strong> 150 ج.م/شهر (15 ر.س) تجمع الاثنين معاً بتوفير 50 ج.م — عبر بوابة <strong>EasyKash</strong> المعتمدة لمصر والدول العربية (مع 3D Secure).
+          • <strong>الباقة الشاملة Pro:</strong> 135 ج.م/شهر (14 ر.س) تجمع الاثنين معاً بتوفير 65 ج.م — عبر بوابة <strong>EasyKash</strong> المعتمدة لمصر والدول العربية (مع 3D Secure).
         </div>
 
         <!-- Primary CTA Button -->

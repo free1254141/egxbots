@@ -5,10 +5,36 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from decimal import Decimal, ROUND_HALF_UP
 import os
+import re
 import time
 from datetime import datetime, timezone, timedelta
 
 from api.stock_ai import _init_supabase, supabase
+
+_CHECKOUT_ASCII_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+_CHECKOUT_EG_DIAL = re.compile(r"\+?20(?:20)?0?(1[0125][0-9]{8})")
+_CHECKOUT_EG_LOCAL = re.compile(r"01[0125][0-9]{8}")
+_CHECKOUT_INTL = re.compile(r"\+?[1-9][0-9]{6,14}")
+_CHECKOUT_GCC_REPEAT = re.compile(r"^\+(966|971|965|974|973|968|962|961)\1")
+
+
+def normalize_checkout_mobile(raw_mobile: object) -> str:
+    """Return checked ASCII payment phone or empty string. Never log its value."""
+    if not isinstance(raw_mobile, str):
+        return ""
+    mobile = re.sub(r"[\s\-()]", "", raw_mobile.translate(_CHECKOUT_ASCII_DIGITS))
+    if mobile.startswith("00"):
+        mobile = "+" + mobile[2:]
+    egypt = _CHECKOUT_EG_DIAL.fullmatch(mobile)
+    if egypt:
+        return "0" + egypt.group(1)
+    if _CHECKOUT_EG_LOCAL.fullmatch(mobile):
+        return mobile
+    if mobile.startswith("+20") or re.fullmatch(r"20[0-9]{10,13}", mobile):
+        return ""
+    mobile = _CHECKOUT_GCC_REPEAT.sub(r"+\1", mobile)
+    return mobile if _CHECKOUT_INTL.fullmatch(mobile) else ""
+
 
 _SETTINGS_CACHE_SECONDS = 15
 _settings_cache: dict = {"fetched_at": 0.0, "row": None}
@@ -274,7 +300,7 @@ def is_user_eligible_for_100_egp_renewal(user_id: str | None) -> bool:
     Rules:
     1. User joined under founders offer (tracked in founders_offer_members or approved non-coupon 100 EGP Pro orders).
     2. User is currently active, OR lapsed within the founder renewal window (14 days).
-    3. If lapsed beyond that window, eligibility is forfeited (reverts to regular 150 EGP once offer ends).
+    3. If lapsed beyond that window, eligibility is forfeited (reverts to regular 135 EGP once offer ends).
     """
     if not user_id or user_id == "ba9c27e8-f62d-452f-8a29-dc77fd092207":
         return False
@@ -496,13 +522,13 @@ def plan_amount_egp(plan_id: str, user_id: str | None = None, duration_months: i
         if settings.get("founders_offer_enabled"):
             if founders_offer_is_open():
                 return float(settings.get("founders_price_egp") or settings.get("pro_price_egp") or 100.0)
-            return float(settings.get("founders_regular_price_egp") or 150.0)
+            return float(settings.get("founders_regular_price_egp") or 135.0)
         if settings.get("pro_price_egp") is not None:
             return float(settings["pro_price_egp"])
-        return _env_price("PRO_PRICE_EGP", 150.0)
+        return _env_price("PRO_PRICE_EGP", 135.0)
     if plan == "pro_6m":
         settings = billing_settings()
-        base_6m = float(settings["pro_6m_price_egp"]) if settings.get("pro_6m_price_egp") is not None else _env_price("PRO_6M_PRICE_EGP", 750)
+        base_6m = float(settings["pro_6m_price_egp"]) if settings.get("pro_6m_price_egp") is not None else _env_price("PRO_6M_PRICE_EGP", 675)
         is_founder_50 = bool(user_id and is_user_eligible_for_50_egp_renewal(user_id))
         is_founder_100 = bool(user_id and not is_founder_50 and is_user_eligible_for_100_egp_renewal(user_id))
         if is_founder_50 or is_founder_100 or (settings.get("founders_offer_enabled") and founders_offer_is_open()):
@@ -510,7 +536,7 @@ def plan_amount_egp(plan_id: str, user_id: str | None = None, duration_months: i
         return base_6m
     if plan == "pro_1y":
         settings = billing_settings()
-        base_1y = float(settings["pro_1y_price_egp"]) if settings.get("pro_1y_price_egp") is not None else _env_price("PRO_1Y_PRICE_EGP", 1350)
+        base_1y = float(settings["pro_1y_price_egp"]) if settings.get("pro_1y_price_egp") is not None else _env_price("PRO_1Y_PRICE_EGP", 1215)
         is_founder_50 = bool(user_id and is_user_eligible_for_50_egp_renewal(user_id))
         is_founder_100 = bool(user_id and not is_founder_50 and is_user_eligible_for_100_egp_renewal(user_id))
         if is_founder_50 or is_founder_100 or (settings.get("founders_offer_enabled") and founders_offer_is_open()):
@@ -521,7 +547,7 @@ def plan_amount_egp(plan_id: str, user_id: str | None = None, duration_months: i
         if settings.get("lifetime_price_egp") is not None:
             return float(settings["lifetime_price_egp"])
         return _env_price("LIFETIME_PRICE_EGP", 2250)
-    return _env_price("PRO_PRICE_EGP", 150.0)
+    return _env_price("PRO_PRICE_EGP", 135.0)
 
 
 def pro_regular_amount_egp() -> float:
@@ -531,17 +557,17 @@ def pro_regular_amount_egp() -> float:
         return float(settings["founders_regular_price_egp"])
     if settings.get("pro_price_egp") is not None:
         return float(settings["pro_price_egp"])
-    return _env_price("PRO_REGULAR_PRICE_EGP", _env_price("PRO_PRICE_EGP", 150.0))
+    return _env_price("PRO_REGULAR_PRICE_EGP", _env_price("PRO_PRICE_EGP", 135.0))
 
 
 def current_pro_offer_copy() -> tuple[int, bool]:
-    """Return (current_pro_price_egp, founders_is_open), failing closed to (150, False)."""
+    """Return (current_pro_price_egp, founders_is_open), failing closed to (135, False)."""
     try:
         is_open = bool(founders_offer_is_open())
         price = int(round(plan_amount_egp("pro")))
         return price, is_open
     except Exception:
-        return 150, False
+        return 135, False
 
 
 def format_pro_cta_sentence(is_html: bool = True) -> str:

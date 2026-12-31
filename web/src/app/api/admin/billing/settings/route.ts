@@ -87,7 +87,7 @@ export async function POST(request: Request) {
       const { data: current, error: currentError } = await supabase.from("local_billing_settings")
         .select("pro_price_egp").eq("id", 1).maybeSingle();
       if (currentError) return NextResponse.json({ error: currentError.message }, { status: 500 });
-      const regularPrice = Number(patch.pro_price_egp ?? current?.pro_price_egp ?? process.env.PRO_PRICE_EGP ?? 200);
+      const regularPrice = Number(patch.pro_price_egp ?? current?.pro_price_egp ?? process.env.PRO_PRICE_EGP ?? 135);
       if (!Number.isFinite(regularPrice) || Number(patch.discount_price_egp) >= regularPrice) {
         return NextResponse.json({ error: "Discount price must be below the regular monthly price" }, { status: 400 });
       }

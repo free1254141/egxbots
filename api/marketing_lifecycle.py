@@ -463,7 +463,7 @@ def _resolve_user_pro_offer(user_id: Optional[str] = None) -> tuple[int, Optiona
         pro_price, _ = current_pro_offer_copy()
         return int(round(float(pro_price))), None, None
     except Exception:
-        return 150, None, None
+        return 135, None, None
 
 
 def _build_tiers_summary_html(pro_price: int, founder_tier: Optional[int] = None, lock_deadline: Optional[str] = None) -> str:
@@ -480,12 +480,12 @@ def _build_tiers_summary_html(pro_price: int, founder_tier: Optional[int] = None
         six_m = 300 if founder_tier == 50 else 600
         one_y = 600 if founder_tier == 50 else 1200
         deadline_line = (
-            f"• ⏳ السعر ده محفوظ ليك لحد <strong>{lock_deadline}</strong> — بعده يرجع السعر الرسمي 150 ج.م/شهر.<br>"
+            f"• ⏳ السعر ده محفوظ ليك لحد <strong>{lock_deadline}</strong> — بعده يرجع السعر الرسمي 135 ج.م/شهر.<br>"
             if lock_deadline
             else ""
         )
         return (
-            f"<strong>🔒 سعرك محفوظ كمؤسس في الباقة الشاملة ({founder_tier} ج.م/شهر بدلاً من 150 ج.م):</strong><br>"
+            f"<strong>🔒 سعرك محفوظ كمؤسس في الباقة الشاملة ({founder_tier} ج.م/شهر بدلاً من 135 ج.م):</strong><br>"
             f"{deadline_line}"
             f"• <strong>الباقة الشاملة Pro:</strong> {founder_tier} ج.م/شهر — أو باقة 6 شهور بـ <strong>{six_m:,} ج.م</strong> / السنوية بـ <strong>{one_y:,} ج.م</strong> (سعر ثابت بدون خصم مدة إضافي).<br>"
             "• <strong>تشمل كل شيء معاً:</strong> 350 رسالة تحليلية شهرياً مع ARTORO + تحليل صور الشارت والمحفظة (Vision AI) + محفظة 15 سهماً + 5 مهام مجدولة يومياً + قنوات تليجرام VIP (EGX + TASI).<br>"
@@ -497,7 +497,7 @@ def _build_tiers_summary_html(pro_price: int, founder_tier: Optional[int] = None
         "<strong>اختر الباقة المناسبة لاستخدامك الآن:</strong><br>"
         "• 🤖 <strong>باقة الشات الذكي فقط: 100 ج.م/شهر</strong> — 350 رسالة تحليلية شهرياً مع ARTORO + تحليل صور الشارت والمحفظة (Vision AI) + محفظة 15 سهماً + 5 مهام مجدولة يومياً.<br>"
         "• 📡 <strong>باقة تليجرام VIP فقط: 100 ج.م/شهر</strong> — قنوات التنبيهات الفنية الفورية للبورصة المصرية (EGX) والسوق السعودي (TASI) + بيانات الموقع بدون تأخير.<br>"
-        f"• 👑 <strong>الباقة الشاملة Pro (الأفضل قيمة): {pro_price} ج.م/شهر</strong> — تجمع الشات الذكي + قنوات تليجرام VIP معاً بتوفير 50 ج.م (ومتاح أيضاً باقة 6 شهور بـ <strong>750 ج.م</strong> والسنوية بـ <strong>1,350 ج.م</strong>).<br>"
+        f"• 👑 <strong>الباقة الشاملة Pro (الأفضل قيمة): {pro_price} ج.م/شهر</strong> — تجمع الشات الذكي + قنوات تليجرام VIP معاً بتوفير 65 ج.م (ومتاح أيضاً باقة 6 شهور بـ <strong>675 ج.م</strong> والسنوية بـ <strong>1,215 ج.م</strong>).<br>"
         f"{duration_line}"
         f"{payment_line}"
     )
@@ -581,7 +581,7 @@ def process_abandoned_checkouts() -> int:
                         "<strong>ما تشمله باقة الشات الذكي (100 ج.م شهرياً):</strong><br>"
                         "• <strong>350 رسالة تحليلية شهرياً</strong> مع مساعد التحليل الفني ARTORO + تحليل صور الشارت والمحفظة (Vision AI).<br>"
                         "• <strong>متابعة محفظة حتى 15 سهماً</strong> + <strong>5 مهام مجدولة يومياً</strong> + إعادة توازن المحفظة + بيانات الموقع بدون تأخير.<br>"
-                        f"• <em>ملاحظة:</em> يمكنك أيضاً اختيار <strong>الباقة الشاملة Pro ({pro_price} ج.م/شهر)</strong> لضم قنوات تليجرام VIP (EGX + TASI) مع الشات الذكي بتوفير 50 ج.م.",
+                        f"• <em>ملاحظة:</em> يمكنك أيضاً اختيار <strong>الباقة الشاملة Pro ({pro_price} ج.م/شهر)</strong> لضم قنوات تليجرام VIP (EGX + TASI) مع الشات الذكي بتوفير 65 ج.م.",
                         "💳 لإتمام الاشتراك بأمان، ادخل على صفحة التسعير وأكمل الدفع عبر بوابة <strong>EasyKash</strong> (بطاقات بنكية محلية ودولية مع 3D Secure، محافظ إلكترونية، أو فوري).",
                     ]
                     cta_text = "استكمال اشتراك الشات الذكي (100 ج.م/شهر)"

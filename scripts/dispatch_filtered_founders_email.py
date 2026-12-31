@@ -89,7 +89,7 @@ candidates.sort(key=lambda x: x['history_count'])
 batch = candidates[:50]
 print(f'Total candidates selected: {len(batch)} (all 0-1 previous emails, 0 in last 48h)')
 
-subject = "⏳ عرض المؤسسين: ثبّت الباقة الشاملة EGX BOTS PRO بـ 100 ج.م مدى الحياة (بدلاً من 150 ج.م)"
+subject = "⏳ عرض المؤسسين: ثبّت الباقة الشاملة EGX BOTS PRO بـ 100 ج.م مدى الحياة (بدلاً من 135 ج.م)"
 
 html_template = """
 <!DOCTYPE html>
@@ -104,7 +104,7 @@ html_template = """
     <tr>
       <td style="padding: 24px; text-align: center; background-color: #18181b; border-bottom: 2px solid #27272a;">
         <span style="display: inline-block; padding: 4px 12px; background-color: #f59e0b; color: #000000; font-weight: 900; font-size: 11px; border-radius: 9999px; text-transform: uppercase;">عرض المؤسسين · الباقة الشاملة</span>
-        <h1 style="color: #ffffff; font-size: 22px; font-weight: 900; margin: 12px 0 0 0;">ثبّت الباقة الشاملة بـ 100 ج.م مدى الحياة (بدلاً من 150 ج.م) 👑</h1>
+        <h1 style="color: #ffffff; font-size: 22px; font-weight: 900; margin: 12px 0 0 0;">ثبّت الباقة الشاملة بـ 100 ج.م مدى الحياة (بدلاً من 135 ج.م) 👑</h1>
       </td>
     </tr>
 
@@ -112,7 +112,7 @@ html_template = """
     <tr>
       <td style="padding: 24px; line-height: 1.7; font-size: 14px; color: #d4d4d8;">
         <p style="margin-top: 0;">أهلاً بك صديقنا،</p>
-        <p>مع فصل باقات المنصة إلى <strong>باقة الشات الذكي فقط (100 ج.م)</strong> و<strong>باقة تليجرام VIP فقط (100 ج.م)</strong>، و<strong>الباقة الشاملة Pro بـ 150 ج.م شهرياً</strong>، نمنحك فرصة تثبيت <strong>الباقة الشاملة كاملة بـ <strong style="color: #10b981; font-size: 16px;">100 ج.م فقط شهرياً</strong> (بدلاً من 150 ج.م)</strong> ضمن باقة المؤسسين.</p>
+        <p>مع فصل باقات المنصة إلى <strong>باقة الشات الذكي فقط (100 ج.م)</strong> و<strong>باقة تليجرام VIP فقط (100 ج.م)</strong>، و<strong>الباقة الشاملة Pro بـ 135 ج.م شهرياً</strong>، نمنحك فرصة تثبيت <strong>الباقة الشاملة كاملة بـ <strong style="color: #10b981; font-size: 16px;">100 ج.م فقط شهرياً</strong> (بدلاً من 135 ج.م)</strong> ضمن باقة المؤسسين.</p>
         
         <div style="background-color: #18181b; border-right: 4px solid #10b981; padding: 14px 18px; border-radius: 8px; margin: 20px 0;">
           <h3 style="color: #ffffff; margin: 0 0 6px 0; font-size: 14px;">🔒 ميزة تثبيت السعر مدى الحياة (مهلة 72 ساعة):</h3>

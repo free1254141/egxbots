@@ -65,13 +65,13 @@ def send_founders_final_48h_email(
     hours_left: int,
     is_trial_or_warm: bool = False,
 ) -> bool:
-    """Sends the final 48-hour scarcity email before monthly Full Bundle Pro returns from 100 EGP to 150 EGP."""
+    """Sends the final 48-hour scarcity email before monthly Full Bundle Pro returns from 100 EGP to 135 EGP."""
     if is_user_unsubscribed(user_id, email) or has_recent_message(user_id, MESSAGE_TYPE, cooldown_days=14):
         return False
 
     hrs_display = max(1, min(48, int(round(hours_left))))
     time_badge = "أقل من 24 ساعة" if hrs_display <= 24 else f"{hrs_display} ساعة فقط"
-    subject = f"⏳ باقي {time_badge}: آخر فرصة لتثبيت الباقة الشاملة EGX BOTS Pro بـ 100 ج.م بدلاً من 150 ج.م"
+    subject = f"⏳ باقي {time_badge}: آخر فرصة لتثبيت الباقة الشاملة EGX BOTS Pro بـ 100 ج.م بدلاً من 135 ج.م"
     greeting = f"أهلاً {display_name} 👋"
 
     intro = (
@@ -83,16 +83,16 @@ def send_founders_final_48h_email(
     paragraphs = [
         intro,
         f"⏰ <strong>يتبقى {time_badge} فقط:</strong><br/>"
-        "ينتهي تثبيت <strong>الباقة الشاملة Pro بـ 100 ج.م شهرياً</strong> وتستمر الباقة الشاملة بالسعر الرسمي <strong>(150 ج.م شهرياً)</strong>، بينما تتاح باقة الشات الذكي فقط بـ <strong>100 ج.م</strong> وباقة تليجرام VIP فقط بـ <strong>100 ج.م</strong>.",
+        "ينتهي تثبيت <strong>الباقة الشاملة Pro بـ 100 ج.م شهرياً</strong> وتستمر الباقة الشاملة بالسعر الرسمي <strong>(135 ج.م شهرياً)</strong>، بينما تتاح باقة الشات الذكي فقط بـ <strong>100 ج.م</strong> وباقة تليجرام VIP فقط بـ <strong>100 ج.م</strong>.",
         "🔒 <strong>ميزة تثبيت السعر مدى الحياة (Grandfather Lock):</strong><br/>"
-        "كل من يفعّل <strong>الباقة الشاملة Pro</strong> ضمن العرض يحتفظ بسعر <strong>100 ج.م شهرياً مدى الحياة</strong> عند التجديد (بدلاً من 150 ج.م)، مع كافة المزايا معاً:<br/>"
+        "كل من يفعّل <strong>الباقة الشاملة Pro</strong> ضمن العرض يحتفظ بسعر <strong>100 ج.م شهرياً مدى الحياة</strong> عند التجديد (بدلاً من 135 ج.م)، مع كافة المزايا معاً:<br/>"
         "• <strong>قراءات المدى القصير والمتوسط واللحظي (Short & Medium Swings)</strong> بدون حجب أو تأخير.<br/>"
         "• <strong>قنوات تليجرام VIP الفورية (EGX + TASI)</strong> ورادار السيولة الذكية والاختراقات لحظة بلحظة.<br/>"
         "• <strong>350 رسالة تحليلية شهرياً</strong> مع ARTORO، ومستويات الدعم والمقاومة، ورفع لقطات المحفظة والشارت (Vision AI) مع محفظة 15 سهماً.",
         "💡 <em>تفعيل فوري وآمن عبر بوابة EasyKash المعتمدة (بطاقات بنكية محلية ودولية مع 3D Secure، محافظ إلكترونية، أو فوري).</em>",
     ]
 
-    cta_text = "🔥 ثبّت الباقة الشاملة بـ 100 ج.م الآن (بدلاً من 150 ج.م)"
+    cta_text = "🔥 ثبّت الباقة الشاملة بـ 100 ج.م الآن (بدلاً من 135 ج.م)"
     cta_url = f"{APP_URL}/pricing?plan=pro&from=final_48h"
     message_id = str(uuid.uuid4())
 

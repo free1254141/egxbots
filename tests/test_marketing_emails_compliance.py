@@ -121,18 +121,18 @@ class _FakeMarketingDB:
 
 
 def test_tiers_summary_html_regular_and_founders():
-    regular = ml._build_tiers_summary_html(150, None)
-    for snippet in ("100 ج.م", "150 ج.م", "750 ج.م", "1,350 ج.م", "25%", "EasyKash", "3D Secure"):
+    regular = ml._build_tiers_summary_html(135, None)
+    for snippet in ("100 ج.م", "135 ج.م", "675 ج.م", "1,215 ج.م", "25%", "EasyKash", "3D Secure"):
         assert snippet in regular
     _assert_clean_copy(regular)
 
     founder_50 = ml._build_tiers_summary_html(50, 50)
-    for snippet in ("50 ج.م/شهر", "300 ج.م", "600 ج.م", "150 ج.م", "سعر ثابت بدون خصم مدة إضافي", "EasyKash"):
+    for snippet in ("50 ج.م/شهر", "300 ج.م", "600 ج.م", "135 ج.م", "سعر ثابت بدون خصم مدة إضافي", "EasyKash"):
         assert snippet in founder_50
     _assert_clean_copy(founder_50)
 
     founder_100 = ml._build_tiers_summary_html(100, 100)
-    for snippet in ("100 ج.م/شهر", "600 ج.م", "1,200 ج.م", "150 ج.م", "سعر ثابت بدون خصم مدة إضافي", "EasyKash"):
+    for snippet in ("100 ج.م/شهر", "600 ج.م", "1,200 ج.م", "135 ج.م", "سعر ثابت بدون خصم مدة إضافي", "EasyKash"):
         assert snippet in founder_100
     _assert_clean_copy(founder_100)
 
@@ -156,7 +156,7 @@ def test_abandoned_checkout_tailored_and_skips_active_split_tiers():
         return True
 
     def fake_offer(uid):
-        return (50, 50, "2027-01-15") if uid == "u-pro" else (150, None, None)
+        return (50, 50, "2027-01-15") if uid == "u-pro" else (135, None, None)
 
     with (
         patch.object(ml, "supabase", fake_db),
@@ -261,7 +261,7 @@ def test_failed_payment_recovery_is_easykash_only_and_compliant():
 
     with (
         patch.object(failed_recovery, "is_user_unsubscribed", return_value=False),
-        patch.object(failed_recovery, "_resolve_user_pro_offer", return_value=(150, None, None)),
+        patch.object(failed_recovery, "_resolve_user_pro_offer", return_value=(135, None, None)),
         patch.object(failed_recovery, "send_resend_email", side_effect=fake_email),
         patch.object(failed_recovery, "record_marketing_message") as mock_rec,
         patch.dict("os.environ", {"ARTORO_AI_BOT": "123:abc"}, clear=False),
@@ -276,13 +276,13 @@ def test_failed_payment_recovery_is_easykash_only_and_compliant():
     for payload in (subj + html, sent_tg[0]):
         assert "EasyKash" in payload
         assert "3D Secure" in payload
-        assert "100 ج.م" in payload and "150 ج.م" in payload
+        assert "100 ج.م" in payload and "135 ج.م" in payload
         _assert_clean_copy(payload)
     assert mock_rec.call_args.kwargs["metadata"]["campaign"] == "failed_payment_support_easykash"
 
 
 def test_daily_report_dispatch_promo_copy():
-    with patch("api.payment_common.current_pro_offer_copy", return_value=(150, False)):
+    with patch("api.payment_common.current_pro_offer_copy", return_value=(135, False)):
         offer = daily_report_dispatch._offer_html()
         html = daily_report_dispatch.build_email_html(
             {
@@ -302,12 +302,12 @@ def test_daily_report_dispatch_promo_copy():
             "https://egxbots.com",
         )
     for text in (offer, html):
-        assert "100 ج.م" in text and "150 ج.م" in text
+        assert "100 ج.م" in text and "135 ج.م" in text
         assert "EasyKash" in text
         _assert_clean_copy(text)
 
 
-def test_founders_and_signup_email_jobs_respect_50_100_150_matrix():
+def test_founders_and_signup_email_jobs_respect_50_100_135_matrix():
     captured = []
 
     def fake_send(email, subject, html, out=None):
@@ -317,7 +317,7 @@ def test_founders_and_signup_email_jobs_respect_50_100_150_matrix():
     with (
         patch.object(founders_emails, "is_user_unsubscribed", return_value=False),
         patch.object(founders_emails, "has_recent_message", return_value=False),
-        patch.object(founders_emails, "_safe_pro_price", return_value=150),
+        patch.object(founders_emails, "_safe_pro_price", return_value=135),
         patch.object(founders_emails, "send_resend_email", side_effect=fake_send),
         patch.object(founders_emails, "record_marketing_message"),
     ):
@@ -350,13 +350,13 @@ def test_founders_and_signup_email_jobs_respect_50_100_150_matrix():
     ):
         assert final_48h.send_founders_final_48h_email("u48", "u48@x.com", "نادر", 12, True)
 
-    with patch.object(new_signups, "_resolve_user_pro_offer", return_value=(150, None, None)):
+    with patch.object(new_signups, "_resolve_user_pro_offer", return_value=(135, None, None)):
         subj, html = new_signups.build_email("u_new", "new@x.com", "زياد")
         captured.append((subj, html))
 
-    assert "50 ج.م" in captured[0][1] and "250 ج.م" in captured[0][1] and "450 ج.م" in captured[0][1]
-    assert "50 ج.م" in captured[1][0] and "250 ج.م" in captured[1][1] and "450 ج.م" in captured[1][1]
-    assert "100 ج.م" in captured[2][1] and "500 ج.م" in captured[2][1] and "900 ج.م" in captured[2][1]
+    assert "50 ج.م" in captured[0][1] and "300 ج.م" in captured[0][1] and "600 ج.م" in captured[0][1]
+    assert "50 ج.م" in captured[1][0] and "300 ج.م" in captured[1][1] and "600 ج.م" in captured[1][1]
+    assert "100 ج.م" in captured[2][1] and "600 ج.م" in captured[2][1] and "1,200 ج.م" in captured[2][1]
     assert "الشات الذكي" in captured[3][0] and "100 ج.م" in captured[3][1]
     assert "تليجرام VIP" in captured[4][0] and "100 ج.م" in captured[4][1]
     for subj, html in captured:
@@ -372,7 +372,7 @@ def test_static_campaign_dispatch_scripts_are_compliant():
         text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
         _assert_clean_copy(text)
         assert "100 ج.م" in text
-        assert "150 ج.م" in text
+        assert "135 ج.م" in text
         assert "EasyKash" in text
         assert "FRA" in text
 
@@ -414,7 +414,7 @@ def test_personalized_trial_expiring_fast_nudge_portfolio_teaser_and_winback():
         patch.object(ml, "is_user_unsubscribed", return_value=False),
         patch.object(ml, "get_daily_sent_count", return_value=5),
         patch.object(ml, "get_user_email", side_effect=lambda uid: f"{uid}@example.com"),
-        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None, None)),
+        patch.object(ml, "_resolve_user_pro_offer", return_value=(135, None, None)),
         patch.object(ml, "_fetch_user_journey_highlights", return_value=sample_hl),
         patch.object(ml, "send_resend_email", side_effect=fake_send),
         patch.object(ml, "record_marketing_message"),
@@ -443,7 +443,7 @@ def test_personalized_trial_expiring_fast_nudge_portfolio_teaser_and_winback():
         patch.object(ml, "is_user_unsubscribed", return_value=False),
         patch.object(ml, "get_daily_sent_count", return_value=5),
         patch.object(ml, "get_user_email", return_value="u-pos@example.com"),
-        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None, None)),
+        patch.object(ml, "_resolve_user_pro_offer", return_value=(135, None, None)),
         patch.object(ml, "_fetch_user_journey_highlights", return_value=sample_hl),
         patch.object(ml, "send_resend_email", side_effect=fake_send),
         patch.object(ml, "record_marketing_message"),
@@ -459,12 +459,12 @@ def test_personalized_trial_expiring_fast_nudge_portfolio_teaser_and_winback():
     for _e, s, h in sent_items:
         _assert_clean_copy(s + h)
 
-    # All 3 high-intent winback campaign cohorts must pass compliance & Founder 50/100/150 checks
+    # All 3 high-intent winback campaign cohorts must pass compliance & Founder 50/100/135 checks
     for cohort, p_price, f_tier in (
         ("churned_pro", 50, 50),
         ("churned_pro", 100, 100),
-        ("portfolio_or_vision", 150, None),
-        ("power_chat", 150, None),
+        ("portfolio_or_vision", 135, None),
+        ("power_chat", 135, None),
     ):
         subj, body_html, tg_html = winback_job.build_winback_email_copy(
             cohort=cohort,
@@ -512,7 +512,7 @@ def test_highlights_filters_unverified_chat_words_and_fast_nudge_tg_idempotency(
         patch.object(ml, "is_user_unsubscribed", return_value=False),
         patch.object(ml, "get_daily_sent_count", return_value=0),
         patch.object(ml, "get_user_email", return_value="u-tg@example.com"),
-        patch.object(ml, "_resolve_user_pro_offer", return_value=(150, None, None)),
+        patch.object(ml, "_resolve_user_pro_offer", return_value=(135, None, None)),
         patch.object(ml, "_send_telegram_onboarding_nudge", return_value=True),
         patch.object(ml, "send_resend_email", return_value=False),
         patch.object(ml, "record_marketing_message", side_effect=lambda *args, **kwargs: recorded.append((args, kwargs))),

@@ -285,7 +285,7 @@ function classifyPaidCohort(params: {
   ) {
     return "50_EGP";
   }
-  if (firstAmount >= 150) {
+  if (firstAmount >= 135) {
     return "REGULAR";
   }
   if (params.subPlanId === "lifetime" || params.subPlanId === "pro_lifetime") {

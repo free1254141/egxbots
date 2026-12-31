@@ -866,17 +866,21 @@ def _build_user_billing_context_line(
     if not user_id:
         return base_line
     try:
-        from api.payment_common import GRANDFATHER_GRACE_DAYS, eligibility_scope, plan_amount_egp
+        from api.payment_common import (
+            GRANDFATHER_GRACE_DAYS, eligibility_scope, plan_amount_egp,
+            is_user_eligible_for_50_egp_renewal, is_user_eligible_for_100_egp_renewal,
+        )
 
         with eligibility_scope():
             monthly = int(round(float(plan_amount_egp("pro", user_id=user_id))))
-            if 0 < monthly < 150:
+            if (is_user_eligible_for_50_egp_renewal(user_id)
+                    or is_user_eligible_for_100_egp_renewal(user_id)):
                 price_6m = int(round(float(plan_amount_egp("pro", user_id=user_id, duration_months=6))))
                 price_1y = int(round(float(plan_amount_egp("pro", user_id=user_id, duration_months=12))))
                 base_line += (
                     f" تسعير التجديد الخاص بهذا الحساب (عضو مؤسس مؤهّل): الباقة الشاملة Pro بسعر {monthly:,} ج.م/شهر، "
                     f"و6 شهور بـ {price_6m:,} ج.م، وسنة كاملة بـ {price_1y:,} ج.م "
-                    "(معدل ثابت محفوظ للمؤسسين بدلاً من السعر الرسمي 150 ج.م/شهر و1,350 ج.م/سنة، "
+                    "(معدل ثابت محفوظ للمؤسسين بدلاً من السعر الرسمي 135 ج.م/شهر و1,215 ج.م/سنة، "
                     f"مع مهلة تجديد {int(GRANDFATHER_GRACE_DAYS)} يوماً بعد الانتهاء). "
                     "عند سؤال المستخدم عن الاشتراك أو التجديد أو العرض السنوي، اذكر له تسعير المؤسس الخاص بحسابه بوضوح مع رابط [صفحة الأسعار والاشتراك](/pricing)."
                 )

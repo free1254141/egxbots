@@ -45,6 +45,23 @@ export async function POST(request: NextRequest) {
     const rawMetadata = body?.metadata;
     let sessionId = String(body?.session_id || "").slice(0, 100) || null;
     let metadata = cleanMetadata(rawMetadata);
+    if (rawMetadata?.feature === "checkout") {
+      const { action, market, plan, duration_months: months, reason } = rawMetadata;
+      if (
+        eventName !== "feature_use" || path !== "/pricing" ||
+        !["checkout_review", "easykash_continue", "checkout_blocked"].includes(action) ||
+        !["egx", "tasi", "uae", "qatar"].includes(market) ||
+        !["pro", "pro_6m", "pro_1y", "chat_only", "vip_only", "lifetime"].includes(plan) ||
+        !Number.isInteger(months) || months < 1 || months > 12 ||
+        (action === "checkout_blocked" &&
+          !["missing_mobile", "invalid_mobile", "session", "rejected", "provider", "network", "redirect"].includes(reason))
+      ) {
+        return NextResponse.json({ ok: false }, { status: 400 });
+      }
+      sessionId = null;
+      metadata = { feature: "checkout", action, market, plan, duration_months: months };
+      if (action === "checkout_blocked") metadata.reason = reason;
+    }
     if (rawMetadata?.action === "first_reply_visible") {
       if (process.env.TRIAL_VISIBLE_REPLY_TELEMETRY_ENABLED !== "1") {
         return NextResponse.json({ ok: false, disabled: true }, { status: 202 });

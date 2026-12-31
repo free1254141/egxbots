@@ -472,18 +472,18 @@ def test_saib_cross_market_collision_is_egx_usd_not_tasi():
 
 
 def test_support_ai_pricing_and_vip_tech_screener_fast_track():
-    """Verify support AI quotes 100/150 EGP tiers (never stale 200 EGP) and vip_tech_screener hits 60m TTL."""
+    """Verify support AI quotes 100/135 EGP tiers (never stale 200 EGP) and vip_tech_screener hits 60m TTL."""
     from api.agentic_chat.analysis_cache import _EOD_SCAN_CACHE_KEYS, build_analysis_cache_key
     from api.support_ai_agent import SUPPORT_SYSTEM_PROMPT, tool_explain_founders_policy
 
     policy = tool_explain_founders_policy()
     assert "200 ج.م" not in SUPPORT_SYSTEM_PROMPT
     assert "200 EGP" not in str(policy) and "200 ج.م" not in str(policy)
-    for token in ("100 ج.م", "150 ج.م", "750 ج.م", "1,350 ج.م", "2,250 ج.م", "https://egxbots.com/pricing"):
+    for token in ("100 ج.م", "135 ج.م", "675 ج.م", "1,215 ج.م", "2,250 ج.م", "https://egxbots.com/pricing"):
         assert token in SUPPORT_SYSTEM_PROMPT
     assert policy["current_pricing"]["chat_only"]["egp"].startswith("100")
     assert policy["current_pricing"]["vip_only"]["egp"].startswith("100")
-    assert policy["current_pricing"]["pro_full_bundle_monthly"]["egp"].startswith("150")
+    assert policy["current_pricing"]["pro_full_bundle_monthly"]["egp"].startswith("135")
 
     assert "vip_tech_screener" in _EOD_SCAN_CACHE_KEYS
     assert build_analysis_cache_key("أفضل الأسهم فنياً اليوم حسب المسح الفني والمؤشرات") == "vip_tech_screener"

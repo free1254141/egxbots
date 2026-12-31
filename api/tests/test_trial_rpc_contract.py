@@ -90,6 +90,12 @@ class RPCContractTests(TestCase):
         invite.assert_called_once_with("fixture",expiry)
         welcome.assert_not_called()
 
+    def test_checkout_normalizes_local_and_international_arabic_digits(self):
+        for value in ("٠١٠١٢٣٤٥٦٧٨", "۰۱۰۱۲۳۴۵۶۷۸", "٠٠٢٠ ١٠١٢٣٤٥٦٧٨", "+20-10١٢٣٤٥٦٧٨"):
+            with self.subTest(value=value):
+                self.assertEqual(routes._normalize_checkout_mobile(value), "01012345678")
+        self.assertEqual(routes._normalize_checkout_mobile("+٩٦٦٥٠١٢٣٤٥٦٧"), "+966501234567")
+
     def test_malformed_request_json_returns_private_400(self):
         for path in ("/api/subscription/trial","/api/payment/easykash/create"):
             with self.subTest(path=path), patch.object(routes,"get_primary_supabase",return_value=Mock()), patch.object(routes,"is_payments_enabled",return_value=True):

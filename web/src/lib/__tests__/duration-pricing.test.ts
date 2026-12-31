@@ -6,6 +6,11 @@ import {
 import { computeCheckoutPricing, toCheckoutChargeEgp, toDisplayAmount } from "../saudi-pricing";
 
 describe("1-12 month progressive duration pricing schedule", () => {
+  it("quotes the 135 EGP bundle with the same half-up rounding as checkout", () => {
+    expect(Array.from({ length: 12 }, (_, i) => computeDurationPlanPricing(135, i + 1).totalEgp))
+      .toEqual([135, 257, 365, 473, 581, 675, 770, 864, 959, 1053, 1134, 1215]);
+  });
+
   it("computes exact multiples of 5 EGP for 50, 100, and 150 monthly bases with strictly increasing discounts", () => {
     const expectedPro = [150, 285, 405, 525, 645, 750, 855, 960, 1065, 1170, 1260, 1350];
     const expected100 = [100, 190, 270, 350, 430, 500, 570, 640, 710, 780, 840, 900];

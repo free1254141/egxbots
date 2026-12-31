@@ -24,6 +24,8 @@ def test_billing_context_includes_100_egp_founder_pricing():
 
     with (
         patch("api.payment_common.eligibility_scope", _noop_scope),
+        patch("api.payment_common.is_user_eligible_for_50_egp_renewal", return_value=False),
+        patch("api.payment_common.is_user_eligible_for_100_egp_renewal", side_effect=lambda uid: uid in ('founder-100',)),
         patch("api.payment_common.plan_amount_egp", side_effect=_mock_price),
         patch("api.payment_common.GRANDFATHER_GRACE_DAYS", 14),
     ):
@@ -46,6 +48,8 @@ def test_billing_context_includes_50_egp_founder_pricing():
 
     with (
         patch("api.payment_common.eligibility_scope", _noop_scope),
+        patch("api.payment_common.is_user_eligible_for_50_egp_renewal", side_effect=lambda uid: uid in ('founder-50',)),
+        patch("api.payment_common.is_user_eligible_for_100_egp_renewal", return_value=False),
         patch("api.payment_common.plan_amount_egp", side_effect=_mock_price),
         patch("api.payment_common.GRANDFATHER_GRACE_DAYS", 14),
     ):
@@ -58,16 +62,19 @@ def test_billing_context_includes_50_egp_founder_pricing():
 
 def test_billing_context_omits_founder_pricing_for_regular_user():
     def _mock_price(plan_id: str, user_id: str | None = None, duration_months: int | None = None) -> float:
-        return 150.0
+        return 135.0
 
     with (
         patch("api.payment_common.eligibility_scope", _noop_scope),
+        patch("api.payment_common.is_user_eligible_for_50_egp_renewal", return_value=False),
+        patch("api.payment_common.is_user_eligible_for_100_egp_renewal", return_value=False),
         patch("api.payment_common.plan_amount_egp", side_effect=_mock_price),
     ):
         line = _build_user_billing_context_line("regular-user", False, 8, 10)
 
     assert "عضو مؤسس مؤهّل" not in line
     assert "باقة مجانية (Free)" in line
+    assert "135 ج.م/شهر" not in line  # Regular pricing must not appear as a founder tier.
     assert "المتبقي حالياً=8 رسالة" in line
 
 
@@ -78,6 +85,8 @@ def test_billing_context_fails_open_when_user_id_missing_or_billing_raises():
 
     with (
         patch("api.payment_common.eligibility_scope", _noop_scope),
+        patch("api.payment_common.is_user_eligible_for_50_egp_renewal", return_value=False),
+        patch("api.payment_common.is_user_eligible_for_100_egp_renewal", return_value=False),
         patch("api.payment_common.plan_amount_egp", side_effect=RuntimeError("db down")),
     ):
         line_err = _build_user_billing_context_line("user-err", True, 300, 350)

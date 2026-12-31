@@ -11427,7 +11427,7 @@ def _sync_manage_automations(
     if not is_pro:
         return {
             "status": "pro_required",
-            "message": "ميزة الأتمتة اليومية المجدولة متاحة لمشتركي باقة الشات الذكي (100 ج.م) أو الباقة الشاملة Pro (150 ج.م). يمكنك الترقية عبر https://egxbots.com/pricing",
+            "message": "ميزة الأتمتة اليومية المجدولة متاحة لمشتركي باقة الشات الذكي (100 ج.م) أو الباقة الشاملة Pro (135 ج.م). يمكنك الترقية عبر https://egxbots.com/pricing",
         }
 
     tg_chat_id: Optional[str] = None

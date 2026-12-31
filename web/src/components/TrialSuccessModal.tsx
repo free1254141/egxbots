@@ -20,6 +20,7 @@ export default function TrialSuccessModal() {
   const { language } = useLanguage();
   const isAr = language === "ar";
   const [success, setSuccess] = useState<{ owner: string; trial: TrialSuccessEventDetail } | null>(null);
+  const [stock, setStock] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
   const owner = user?.id;
   useEffect(() => {
@@ -27,6 +28,7 @@ export default function TrialSuccessModal() {
     if (!owner) return;
     const show = (event: Event) => {
       const trial = (event as CustomEvent<TrialSuccessEventDetail>).detail || {};
+      setStock("");
       setSuccess({ owner, trial });
     };
     window.addEventListener(TRIAL_SUCCESS_EVENT, show);
@@ -49,8 +51,14 @@ export default function TrialSuccessModal() {
     : null;
   const startDraft = (portfolio: boolean) => {
     const prompts = portfolio ? ONBOARDING_PORTFOLIO_DRAFT : ONBOARDING_STOCK_DRAFT;
+    const symbol = stock.trim();
+    const prompt = !portfolio && symbol
+      ? (isAr
+        ? `حلل سهم ${symbol} واشرح الدعم والمقاومة واذكر تاريخ البيانات.`
+        : `Analyze ${symbol}, explain support and resistance and include the data date.`)
+      : isAr ? prompts.ar : prompts.en;
     close();
-    openOnboardingChatDraft({ prompt: isAr ? prompts.ar : prompts.en, returnToPortfolio: portfolio });
+    openOnboardingChatDraft({ prompt, returnToPortfolio: portfolio });
   };
 
   return (
@@ -77,12 +85,18 @@ export default function TrialSuccessModal() {
           {isAr ? `التجربة متاحة لحد ${deadline} بتوقيت القاهرة.` : `Your trial is available until ${deadline}, Cairo time.`}
         </p>}
         <p className="mt-3 text-sm leading-6 text-zinc-600 dark:text-zinc-300">
-          {isAr ? "اختار سؤالًا وعدّله في ARTORO قبل ما تبعته." : "Choose a question and edit it in ARTORO before sending."}
+          {isAr ? "اختار سهم أو راجع محفظتك. هنجهّز سؤالك في الشات، راجعه واضغط إرسال." : "Choose a stock or your portfolio. Review the draft in ARTORO and tap Send."}
         </p>
         <div className="mt-4 grid gap-2">
+          <label className="grid gap-1 text-sm font-bold">
+            {isAr ? "اسم السهم أو رمزه (اختياري)" : "Stock name or ticker (optional)"}
+            <input type="text" maxLength={48} value={stock} onChange={e => setStock(e.target.value)}
+              placeholder={isAr ? "مثلاً فوري أو FWRY" : "e.g. FWRY"} dir="auto" autoComplete="off"
+              className="min-h-11 rounded-lg border-2 border-zinc-500 bg-transparent px-3 text-base" />
+          </label>
           <button type="button" onClick={() => startDraft(false)} className="auth-primary gap-2">
             <Bot className="h-5 w-5" aria-hidden="true" />
-            {isAr ? "افهم تحليل سهم" : "Understand a stock"}
+            {stock.trim() ? (isAr ? "جهّز سؤال التحليل في الشات" : "Draft a stock question") : (isAr ? "افهم تحليل سهم" : "Understand a stock")}
           </button>
           <button type="button" onClick={() => startDraft(true)} className="auth-secondary gap-2">
             <BriefcaseBusiness className="h-5 w-5" aria-hidden="true" />

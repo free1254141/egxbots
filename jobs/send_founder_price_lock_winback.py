@@ -110,7 +110,7 @@ def build_email(name: str, price: int, window_end: str) -> tuple:
     paragraphs = [
         "أنت من أوائل المؤسسين اللي بنوا EGX BOTS من أول يوم، وباقي نحتفظ بوعودنا ليك.",
         f"<strong>سعرك المحفوظ {price} ج.م/شهر على الباقة الشاملة Pro</strong> متاح ليك دلوقتي، "
-        f"وهيفضل محفوظ لحد <strong>{window_end}</strong>. بعد التاريخ ده يرجع السعر الرسمي 150 ج.م/شهر.",
+        f"وهيفضل محفوظ لحد <strong>{window_end}</strong>. بعد التاريخ ده يرجع السعر الرسمي 135 ج.م/شهر.",
         "كل حاجة بتاعتك زي ما هي: إشارات فورية، روبوتات التداول، أدوات Pro، والشات الذكي.",
     ]
     return subject, paragraphs
@@ -121,7 +121,7 @@ def build_telegram_text(name: str, price: int, window_end: str) -> str:
     return (
         f"أهلاً يا <b>{clean}</b> 👑\n\n"
         f"سعرك كمؤسس <b>{price} ج.م/شهر</b> على الباقة الشاملة Pro لسه محفوظ ليك "
-        f"لحد <b>{window_end}</b>، وبعدها يرجع السعر الرسمي 150 ج.م/شهر.\n\n"
+        f"لحد <b>{window_end}</b>، وبعدها يرجع السعر الرسمي 135 ج.م/شهر.\n\n"
         f"جدّد من نفس الموقع: {APP_URL}/pricing\n"
         f"أي مساعدة: {TELEGRAM_SUPPORT_URL}\n"
         "⚠️ <i>المنصة أدوات تحليل فني وإحصائي (SaaS) لأغراض البحث الشخصي فقط.</i>"
