@@ -478,10 +478,21 @@ class DisclosureRunBudget:
         if self.daily is not None:
             try:
                 # Check a known exhausted daily budget before creating a claim.
+                # The normal live path needs a read, a proposal and an
+                # independent verifier. Don't strand a new source at the cap.
+                first = self.source_claim is not None and self.source_claim.owned is None
+                minimum_calls = 3 if first else 1
+                # For admission only. Keep real debits and reconciliation per call.
+                # Extra tool turns, provider failures and timeouts can still defer.
+                headroom = 0
+                if first:
+                    pages = self.source_claim.document["pages"]
+                    page_bytes = len(json.dumps(pages, ensure_ascii=False).encode("utf-8"))
+                    headroom = amount + 2 * page_bytes + payload["max_tokens"] + 2048
                 self.daily.check_available(amount)
                 if self.source_claim is not None:
                     self.source_claim.claim()
-                self._daily_reservation = self.daily.reserve(amount)
+                self._daily_reservation = self.daily.reserve(amount, minimum_calls=minimum_calls, headroom=headroom)
             except BudgetExhausted as error:
                 self.paid_claim_error = str(error)
                 raise
@@ -1138,14 +1149,14 @@ class DisclosureDailyBudget:
         self.snapshot = clean
         return row, clean
 
-    def _fits(self, data, amount):
+    def _fits(self, data, amount, minimum_calls, headroom):
         # Use monotonic elapsed time to prevent a run started just before
         # Cairo midnight from attributing new requests to the previous day.
         estimate = self.checked_at + timedelta(seconds=max(0, self.budget.clock() - self.budget.started))
         if estimate.astimezone(self.cairo).date().isoformat() != self.day:
             raise BudgetExhausted("paid_day_rolled_over")
-        if (data["calls"] >= min(data["max_calls"], self.budget.max_calls)
-                or data["reserved_tokens"] + amount > min(data["max_tokens"], self.budget.max_tokens)):
+        if (data["calls"] + minimum_calls > min(data["max_calls"], self.budget.max_calls)
+                or data["reserved_tokens"] + amount + headroom > min(data["max_tokens"], self.budget.max_tokens)):
             raise BudgetExhausted("paid_day_budget_exhausted")
 
     def check_available(self, amount):
@@ -1158,13 +1169,13 @@ class DisclosureDailyBudget:
         # A concurrent worker may have reconciled a pessimistic debit. Do not
         # reject a smaller remaining request from an obsolete cached balance.
 
-    def reserve(self, amount):
+    def reserve(self, amount, *, minimum_calls=1, headroom=0):
         from api.daily_recovery_state import replace_checkpoint
         token = uuid.uuid4().hex
         for _ in range(4):
             try:
                 row, data = self._read()
-                self._fits(data, amount)
+                self._fits(data, amount, minimum_calls, headroom)
                 data = {**data, "max_calls": min(data["max_calls"], self.budget.max_calls),
                         "max_tokens": min(data["max_tokens"], self.budget.max_tokens),
                         "calls": data["calls"] + 1, "reserved_tokens": data["reserved_tokens"] + amount,
@@ -1364,7 +1375,7 @@ def _claim_live_source_phase(client, day, checked_at):
             payload = {"cairo_day": day, "state": "source_v2", "attempts": data.get("attempts", 0) + 1,
                        "last_pass_at": checked_at.isoformat()}
             if replace_checkpoint(client, key, payload, expected=row) is not None:
-                return None
+                return payload["attempts"]
             # Lost CAS acknowledgment grants no new pass. If another worker
             # just acquired it the next read returns the normal cooldown.
         except Exception:
@@ -1398,6 +1409,18 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
         except Exception:
             return {**outcome, "status": "needs_review", "reason": "publish_failed", "_ledger_state": "publish_retry"}
 
+    def published_ids(identities):
+        # Scheduling hint only. Never infer that the PDF is unchanged here.
+        rows = {grounded_identifiers(key, "")[0]: key for key in identities}
+        known = set()
+        keys = list(rows)
+        for start in range(0, len(keys), 50):
+            batch = keys[start:start + 50]
+            result = (client.table("egx_disclosures").select("id")
+                      .in_("id", batch).limit(len(batch)).execute())
+            known.update(rows[r["id"]] for r in result.data or [] if r.get("id") in rows)
+        return known
+
     def process(entries, verified_retries):
         # Manual recovery uses the same deterministic announcement row ID as
         # live publication. A confirmed, unchanged recovered announcement must
@@ -1409,13 +1432,18 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
             result = (client.table("egx_disclosures")
                       .select("id,symbol,disclosure_date,title,source_url,metadata")
                       .in_("id", list(ids)).limit(len(ids)).execute())
-            for existing in result.data or []:
+            if not isinstance(result.data, list):
+                raise ValueError("invalid published disclosure lookup")
+            for existing in result.data:
                 entry = ids.get(existing.get("id"))
                 grounding = (existing.get("metadata") or {}).get("grounded_disclosure") or {}
                 if entry and grounding.get("status") == "verified":
                     published_sources[entry["announcement_id"]] = existing
                 if (entry and grounding.get("manual_review") is True
                         and grounding.get("status") == "verified"
+                        and existing.get("symbol") in (entry.get("allowed_symbols") or [])
+                        and grounding.get("isin") == entry.get("isin")
+                        and grounding.get("attachments") == entry.get("attachments")
                         and not grounding.get("manual_review_scope")
                         and isinstance(entry.get("attachments"), list)
                         and len(entry["attachments"]) == 1
@@ -1432,8 +1460,11 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
                         "row_id": existing["id"], "source_url": existing["source_url"],
                     }
         except Exception:
-            # No read proof means no skip. The existing guarded publish path remains.
-            known, published_sources = {}, {}
+            # Missing DB proof can mask a manual review or a previous successful
+            # publish. Keep the work eligible and spend nothing on this batch.
+            return [{"status": "needs_review", "reason": "budget_not_started",
+                     "diagnostic_code": "existing_disclosures_unavailable",
+                     "source_url": entry.get("source_url")} for entry in entries], budget.usage()
         pending = [entry for entry in entries if entry.get("announcement_id") not in known]
         remaining = iter(preview_manifest(pending, budget=budget, related_reader=related_reader, read=read_entry,
                                          publish_verified=publish, verified_retries=verified_retries,
@@ -1445,7 +1476,8 @@ def run_grounded_live(client, *, ledger_path=None, read_feed=None, utc_now=None,
 
     state = run_discovery_shadow(ledger, process, read_feed=read_feed or discover, utc_now=checked_at,
                                  prioritize_recent=True, reuse_publish_retry=True, live_multi_pass=True,
-                                 claim_live_phase=lambda: _claim_live_source_phase(client, cairo_day, checked_at))
+                                 claim_live_phase=lambda: _claim_live_source_phase(client, cairo_day, checked_at),
+                                 published_ids=published_ids)
     if budget.paid_claim_error:
         state["claim_reason"] = budget.paid_claim_error
     has_checked_work = state.get("reviewed", 0) > 0 or state.get("claim_reason") in {"source_pass_cooldown", "bounded_source_attempts_exhausted"}

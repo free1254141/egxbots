@@ -248,7 +248,7 @@ def _open_ledger(path):
 
 
 def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, prioritize_recent=False,
-                         reuse_publish_retry=False, live_multi_pass=False, claim_live_phase=None):
+                         reuse_publish_retry=False, live_multi_pass=False, claim_live_phase=None, published_ids=None):
     """Shadow retains its single paid pass. Live has bounded phase retries.
 
     The SQLite queue is a local work scheduler, not the authoritative paid
@@ -276,6 +276,16 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
     with closing(_open_ledger(path)) as db:
         with db:
             db.execute("BEGIN IMMEDIATE")
+            # Only new, durable live batches carry this marker. Never reclaim a
+            # legacy reservation of unknown origin or modify shadow reservations.
+            if live_multi_pass and claim_live_phase is not None:
+                cutoff = (checked_at - timedelta(minutes=30)).isoformat()
+                db.execute("""update disclosure_shadow_items set
+                    state=case when json_extract(outcome,'$.retry.reason')='publish_failed'
+                               then 'publish_retry' else 'queued' end,
+                    outcome=json_extract(outcome,'$.retry')
+                    where state='reserved' and json_valid(outcome)
+                    and json_extract(outcome,'$.live_v3_reserved_at') <= ?""", (cutoff,))
             # Do not send one PDF as an interpretation of a notice with other distinct,
             # potentially complementary documents. Same-file mirrors live separately.
             db.executemany(
@@ -310,6 +320,18 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
             )
             comparator = "<=" if live_multi_pass else "<"
             eligible = f"state = 'queued' or (state in ('source_unavailable','publish_retry') and coalesce(attempt_day, '') {comparator} ?)"
+            # A fresh SQLite ledger may contain a whole batch of already
+            # published items. Rank them last, without skipping evidence checks.
+            db.execute("create temp table known_live (id text primary key)")
+            if live_multi_pass and published_ids is not None:
+                fresh = [r[0] for r in db.execute("""select announcement_id from disclosure_shadow_items
+                    where state='queued' and attempt_day is null order by announcement_id desc limit 800""")]
+                if len(fresh) > 20:
+                    try:
+                        present = published_ids(fresh)
+                    except Exception:
+                        present = ()
+                    db.executemany("insert or ignore into known_live values (?)", [(k,) for k in present])
             # Reserve half the bounded daily batch for recent notices; use the
             # remaining slots for backlog. New filings cannot be starved by
             # old unavailable PDFs, and old filings still get a fair turn.
@@ -333,7 +355,7 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
                     select announcement_id, payload from disclosure_shadow_items
                     where ({eligible}) and json_extract(payload, '$.published_date') = ?
                       and announcement_id <> ?
-                    order by coalesce(attempt_day, ''), announcement_id desc
+                    order by announcement_id in (select id from known_live), coalesce(attempt_day, ''), announcement_id desc
                     limit 10
                 """, (day, day, delayed_id)).fetchall()
                 prior_rows = db.execute(f"""
@@ -341,7 +363,7 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
                     where ({eligible}) and json_extract(payload, '$.published_date') < ?
                       and json_extract(payload, '$.published_date') >= date(?, '-6 days')
                       and announcement_id <> ?
-                    order by json_extract(payload, '$.published_date') desc,
+                    order by announcement_id in (select id from known_live), json_extract(payload, '$.published_date') desc,
                              coalesce(attempt_day, ''), announcement_id desc
                     limit 10
                 """, (day, day, day, delayed_id)).fetchall()
@@ -364,7 +386,7 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
             older = db.execute(f"""
                 select announcement_id, payload from disclosure_shadow_items
                 where ({eligible}){exclude}
-                order by coalesce(attempt_day, ''), json_extract(payload, '$.published_date') asc, announcement_id
+                order by announcement_id in (select id from known_live), coalesce(attempt_day, ''), json_extract(payload, '$.published_date') asc, announcement_id
                 limit ?
             """, (day, *(identity for identity, _ in recent), 20 - len(recent))).fetchall()
             # Interleave rather than putting all old work at the end of the
@@ -396,6 +418,9 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
                             "queue_states": counts, "claim_reason": reason, **freshness}
                 if claim_live_phase is not None:
                     reason = claim_live_phase()
+                    if type(reason) is int and 1 <= reason <= 3:
+                        freshness["live_source_passes_today"] = reason
+                        reason = None
                     if reason:
                         return {"status": "shadow_daily_run_already_claimed", "discovered": len(records), "added": 0,
                                 "queue_states": counts, "claim_reason": reason, **freshness}
@@ -427,8 +452,13 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
                         continue
                     if isinstance(value, dict) and value.get("reason") == "publish_failed":
                         retries[identity] = value
-            db.executemany("update disclosure_shadow_items set state='reserved', attempt_day=? where announcement_id=?",
-                           [(day, identity) for identity, _ in candidates])
+            def reservation(identity):
+                if not live_multi_pass or claim_live_phase is None:
+                    return None
+                return json.dumps({"live_v3_reserved_at": checked_at.isoformat(), "retry": retries.get(identity)})
+            db.executemany("""update disclosure_shadow_items set state='reserved', attempt_day=?,
+                              outcome=coalesce(?,outcome) where announcement_id=?""",
+                           [(day, reservation(identity), identity) for identity, _ in candidates])
         entries = [json.loads(blob) for _, blob in candidates]
         outcomes, usage = process(entries, retries) if reuse_publish_retry else process(entries)
         # A crashed/unknown request stays reserved and must not be blindly sent again.
@@ -470,7 +500,7 @@ def run_discovery_shadow(path, process, *, read_feed=discover, utc_now=None, pri
                 "processed_published_today_count": sum(d == day for d in published_dates),
                 "paid_claim_released": free_pass,
                 **({"live_source_passes_today": db.execute("select attempts from disclosure_live_passes where cairo_day=?",
-                                                          (day,)).fetchone()[0]} if live_multi_pass else {}),
+                                                          (day,)).fetchone()[0]} if live_multi_pass and "live_source_passes_today" not in freshness else {}),
                 "verified": sum(x.get("status") == "verified" for x in outcomes), "usage": usage,
                 "outcomes": outcomes, "queue_states": dict(db.execute("select state, count(*) from disclosure_shadow_items group by state"))}
 

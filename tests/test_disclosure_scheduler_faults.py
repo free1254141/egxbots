@@ -294,6 +294,34 @@ class SchedulerFaults(incident.Incident):
         self.assertFalse(held[0]); self.assertEqual(held[2]["usage"]["calls"],0)
         self.assertEqual(held[2]["diagnostic_codes"],{"provider_response_unknown":1})
 
+    def test_unavailable_existing_disclosures_defer_without_payment(self):
+        real = ContractQuery.execute
+        def unavailable(query):
+            if query.name == "egx_disclosures":
+                raise RuntimeError("fixture lookup failure")
+            return real(query)
+        with patch.object(ContractQuery, "execute", unavailable):
+            ok, count, evidence, _ = self.wrapper()
+        self.assertFalse(ok)
+        self.assertEqual((count, self.model_calls, evidence["queue_states"]), (0, [], {"queued": 3}))
+        self.assertEqual(evidence["diagnostic_codes"], {"existing_disclosures_unavailable": 3})
+        self.clock += timedelta(hours=2)
+        self.assertEqual(self.wrapper()[1], 3)
+
+    def test_restart_prioritizes_unseen_work_over_twenty_known_rows(self):
+        rows = [dict(incident.entry(300013), announcement_id=f"egx:{n}") for n in range(310000,310040)]
+        def process(batch, retries):
+            seen.extend(row["announcement_id"] for row in batch)
+            return [{"status":"verified","_ledger_state":"published"} for _ in batch], {"calls":0}
+        seen = []
+        for i in range(2):
+            prior = set(seen)
+            r = feed.run_discovery_shadow(self.folder/f"reset-{i}.sqlite", process, read_feed=lambda:rows,
+                utc_now=NOW+timedelta(hours=2*i), prioritize_recent=True, reuse_publish_retry=True,
+                live_multi_pass=True, claim_live_phase=lambda:i+1, published_ids=lambda keys:prior)
+            self.assertEqual(r["live_source_passes_today"],i+1)
+        self.assertEqual(len(set(seen)),40)
+
     def test_concurrent_scheduler_stage_never_spends_twice(self):
         self.ids=[300013]
         entered=threading.Event(); release=threading.Event()

@@ -405,9 +405,39 @@ class Incident(unittest.TestCase):
         self.assertEqual(row["unmetered_calls"],len(row["outstanding"]))
         self.assertIn(token2,row["outstanding"])
 
+    def test_do_not_spend_last_two_calls_on_incomplete_source(self):
+        r=s.run_grounded_live(self.db,ledger_path=self.folder/"state.sqlite",
+            read_feed=lambda:[entry(300013),entry(299960)],utc_now=NOW,budget=s.DisclosureRunBudget(calls=5))
+        self.assertEqual((r["published"],r["usage"]["calls"],r["queue_states"]), (1,3,{"queued":1,"published":1}))
+        retry=self.run_job(300013,299960,dbfile="fresh.sqlite",when=NOW+timedelta(hours=2))
+        self.assertEqual((retry["usage"]["calls"],retry["live_source_passes_today"]),(0,2))
+        later=self.run_job(300013,299960,when=NOW+timedelta(days=1))
+        self.assertEqual((later["published"],later["usage"]["calls"]),(1,3))
+
+    def test_admission_checks_token_headroom_before_provider(self):
+        r=s.run_grounded_live(self.db,ledger_path=self.folder/"state.sqlite",
+            read_feed=lambda:[entry(300013)],utc_now=NOW,budget=s.DisclosureRunBudget(tokens=15000))
+        self.assertEqual((r["published"],r["usage"]["calls"],r["queue_states"]),(0,0,{"queued":1}))
+
+    def test_interrupted_batch_reclaims_only_after_cooldown(self):
+        with patch.object(s,"preview_manifest",side_effect=RuntimeError("before first read")):
+            with self.assertRaises(RuntimeError):
+                self.run_job(300013)
+        self.assertEqual(self.run_job(300013,when=NOW+timedelta(minutes=29))["queue_states"],{"reserved":1})
+        done=self.run_job(300013,when=NOW+timedelta(minutes=31))
+        self.assertEqual((done["published"],done["usage"]["calls"]),(1,3))
+
     def test_partial_paid_analysis_is_not_repeated_on_later_day(self):
-        first=s.run_grounded_live(self.db,ledger_path=self.folder/"partial.sqlite",
-            read_feed=lambda:[entry(300013)],utc_now=NOW,budget=s.DisclosureRunBudget(calls=1))
+        # Simulate a real interruption AFTER admission, not an impossible
+        # one-call configuration that should now defer before payment.
+        budget=s.DisclosureRunBudget(calls=3)
+        async def interrupted(*args):
+            reply=await self.provider(*args)
+            budget.deadline=budget.clock()
+            return reply
+        with patch.object(s,"_post_deepseek",interrupted):
+            first=s.run_grounded_live(self.db,ledger_path=self.folder/"partial.sqlite",
+                read_feed=lambda:[entry(300013)],utc_now=NOW,budget=budget)
         self.assertEqual(first["usage"]["calls"],1)
         self.assertEqual(first["outcome_reasons"],{"budget_deferred":1})
         self.assertEqual(first["diagnostic_codes"],{"partial_paid_review_required":1})
