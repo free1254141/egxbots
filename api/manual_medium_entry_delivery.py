@@ -41,13 +41,25 @@ def _confirmed_open_entry(client, pid, now):
     if claim.get("status") != "confirmed" or claim.get("plan_id") != pid:
         return None
     row_id = str(claim.get("row_id") or "")
-    if not re.fullmatch(r"[1-9][0-9]{0,18}", row_id) or int(row_id) > 2**63 - 1:
-        return None
+    # Production scan_results.id is UUID; older deployments/fixtures can
+    # still use a positive signed bigint. Preserve exact typed lookup and
+    # the independent read-back against the durable claim for both schemas.
+    if re.fullmatch(r"[1-9][0-9]{0,18}", row_id):
+        lookup_id = int(row_id)
+        if lookup_id > 2**63 - 1:
+            return None
+    else:
+        try:
+            if str(UUID(row_id)) != row_id:
+                return None
+        except (ValueError, TypeError, AttributeError):
+            return None
+        lookup_id = row_id
     batch = claim["batch_id"]
     if str(UUID(batch)) != batch or claim["proposed"]["batch_id"] != batch:
         return None
     rows = (client.table("scan_results").select(_ROW_COLUMNS)
-            .eq("id", int(row_id)).eq("batch_id", batch).eq("exchange", "EGX")
+            .eq("id", lookup_id).eq("batch_id", batch).eq("exchange", "EGX")
             .eq("status", "open").eq("signal", "BUY").eq("is_public", True)
             .limit(2).execute().data)
     if not isinstance(rows, list) or len(rows) != 1:

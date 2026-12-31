@@ -163,6 +163,48 @@ class ManualMediumEntryDeliveryTest(TestCase):
         self.assertEqual([again[key]["status"] for key in ("telegram", "android")], ["previous_attempt_recorded"]*2)
         self.assertEqual((len(self.tg), len(self.push)), (1, 1))
 
+    def test_production_uuid_exact_lookup_late_replay_and_once_only_channels(self):
+        row = self.db.scans[0]
+        claim = self.db.checkpoints[delivery.ATTEMPT_KEY + PLAN]["payload"]
+        uuid_id = "5aeb75f1-0e9b-441f-af11-cae8a578d4ca"
+        row["id"] = claim["row_id"] = uuid_id
+        range_only = {"activation_mode": "approved_range_only_v1", "technical_conditions_confirmed": False,
+                      "range_confirmed": True, "original_watch_session": "2026-12-29"}
+        row["rich_details"]["recommendation_source"].update(range_only)
+        claim["proposed"] = deepcopy(row)
+        # A delayed worker can recover an earlier confirmed entry but cannot
+        # use any different row or resend completed/ambiguous destinations.
+        later = NOW + timedelta(hours=2, minutes=5)
+        result = self.dispatch(now=later)
+        self.assertEqual(result["telegram"]["status"], "sent")
+        self.assertEqual(result["android"]["status"], "completed")
+        self.assertEqual(self.db.scan_queries, [{
+            "id": uuid_id, "batch_id": BATCH, "exchange": "EGX", "status": "open", "signal": "BUY", "is_public": True
+        }]*3)
+        for key in (delivery._VIP_KEY, delivery._ANDROID_KEY):
+            recorded = self.db.checkpoints[key + PLAN]["payload"]
+            self.assertEqual(recorded["row_id"], uuid_id)
+            self.assertEqual(recorded["status"], "done")
+        again = self.dispatch(now=later + timedelta(minutes=5))
+        self.assertEqual([again[k]["status"] for k in ("telegram", "android")], ["previous_attempt_recorded"]*2)
+        self.assertEqual((len(self.tg), len(self.push)), (1, 1))
+        self.assertEqual(self.dispatch(now=NOW + timedelta(hours=3, minutes=1))["status"],
+                         "fresh_open_entry_not_confirmed")
+
+    def test_noncanonical_or_wrong_uuid_and_bigint_overflow_never_deliver(self):
+        claim = self.db.checkpoints[delivery.ATTEMPT_KEY + PLAN]["payload"]
+        for bad in ("5AEB75F1-0E9B-441F-AF11-CAE8A578D4CA",
+                    "5aeb75f10e9b441faf11cae8a578d4ca", "{5aeb75f1-0e9b-441f-af11-cae8a578d4ca}",
+                    "5aeb75f1-0e9b-441f-af11-cae8a578d4ca,other", "0", "0172", "9223372036854775808"):
+            with self.subTest(bad=bad):
+                claim["row_id"] = bad
+                self.assertEqual(self.dispatch()["status"], "fresh_open_entry_not_confirmed")
+                self.assertFalse(self.db.scan_queries)
+        claim["row_id"] = "5aeb75f1-0e9b-441f-af11-cae8a578d4ca"
+        self.assertEqual(self.dispatch()["status"], "fresh_open_entry_not_confirmed")
+        self.assertEqual(len(self.db.scan_queries), 1)
+        self.assertFalse(self.tg or self.push)
+
     def test_never_uses_range_touch_unconfirmed_claim_or_history(self):
         entry = self.db.checkpoints[delivery.ATTEMPT_KEY + PLAN]["payload"]
         bank = deepcopy(entry)

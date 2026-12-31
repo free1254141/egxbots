@@ -156,6 +156,85 @@ class RetryIntegration(TestCase):
         self.telegram.assert_called_once()
         self.android.assert_called_once()
 
+    def test_production_uuid_confirmed_midday_worker_recovers_missing_delivery(self):
+        self.move(at("12:45:11"))
+        self.provider.return_value = points({"EFIH":25.11}, at("12:29:30"))
+        uuid_id = "5aeb75f1-0e9b-441f-af11-cae8a578d4ca"
+        original_rpc = self.db.rpc
+
+        def uuid_rpc(*args):
+            result = original_rpc(*args)
+            if self.db.scans:
+                self.db.scans[-1]["id"] = uuid_id
+            return result
+
+        self.db.rpc = uuid_rpc
+        dispatch = delivery.dispatch_confirmed_manual_medium_entry
+        actual_dispatch = dispatch.side_effect
+        # Simulate the earlier deployed delivery gate failing before either
+        # channel claim. The immutable confirmed UUID row is already real.
+        dispatch.side_effect = None
+        dispatch.return_value = {"status": "fresh_open_entry_not_confirmed"}
+        first = self.retry()
+        self.assertEqual(len(self.db.calls), 1)
+        self.assertEqual(self.db.scans[0]["id"], uuid_id)
+        claim = self.db.rows[ATTEMPT_KEY+planid("EFIH")]["payload"]
+        self.assertEqual(claim["row_id"], uuid_id)
+        self.assertEqual(claim["status"], "confirmed")
+        self.assertNotIn(delivery._VIP_KEY + planid("EFIH"), self.db.rows)
+        self.assertNotIn(delivery._ANDROID_KEY + planid("EFIH"), self.db.rows)
+        self.telegram.assert_not_called()
+        self.android.assert_not_called()
+
+        dispatch.side_effect = actual_dispatch
+        self.provider.return_value = {}
+        self.move(at("12:50:00"))
+        second = self.retry(first)
+        self.assertEqual(len(self.db.calls), 1)
+        self.assertEqual(len(self.db.scans), 1)
+        self.assertNotIn("EFIH", self.provider.call_args.args[0])
+        self.telegram.assert_called_once()
+        self.android.assert_called_once()
+
+        self.move(at("12:55:00"))
+        self.retry(second)
+        self.telegram.assert_called_once()
+        self.android.assert_called_once()
+        self.assertEqual(self.db.rows[delivery._VIP_KEY + planid("EFIH")]["payload"]["status"], "done")
+        self.assertEqual(self.db.rows[delivery._ANDROID_KEY + planid("EFIH")]["payload"]["status"], "done")
+
+        # The same persisted row's UUID must also be accepted by the actual
+        # management validator. The subsequent stop-only lifecycle must use
+        # the UUID as its exact DB update and lifecycle event identity.
+        from api.manual_medium_observed_lifecycle import load_observed_entry_claim
+        from api.manual_medium_observed_exit import _persist_point
+        from api.tests.test_egx_medium_live_trend import MemoryTable
+        from copy import deepcopy
+        rec = self.db.scans[0]
+        day, entry = load_observed_entry_claim(self.db, rec)
+        self.assertEqual((day, float(entry)), ("2026-12-31", 25.11))
+        rec["updated_at"] = rec["created_at"]
+        saved = deepcopy(rec)
+        management = SimpleNamespace(table=lambda _name: MemoryTable(saved))
+        # Same-session point after publication with a ratchet threshold passed.
+        proof = {"price": "28.00", "as_of": "2026-12-31T11:00:00+00:00"}
+        result = _persist_point(management, deepcopy(saved),
+                                {"status": "holding", "observation": proof},
+                                at("13:15:00"))
+        self.assertEqual(result["reason"], "verified_trend_levels_raised")
+        self.assertEqual(saved["status"], "open")
+        self.assertGreater(saved["target_price"], rec["target_price"])
+        self.assertGreater(saved["stop_loss"], rec["stop_loss"])
+        self.assertEqual(saved["id"], uuid_id)
+        stop_point = {"price": "24", "as_of": "2027-01-03T08:15:00+00:00"}
+        with mock.patch("api.recommendation_events.record_event", return_value={"id": "fake-event"}) as event:
+            closed = _persist_point(management, deepcopy(saved), {
+                "status": "verified_exit_point", "reason": "observed_stop_hit",
+                "observation": stop_point}, at("10:31:00", "2027-01-03"))
+        self.assertEqual(closed["status"], "closed_observed")
+        self.assertEqual(event.call_args.args[1], uuid_id)
+        self.assertEqual(saved["status"], "loss")
+
     def test_http_429_blocks_all_watch_lanes_until_next_session(self):
         def refuse(symbols, now, diagnostics):
             diagnostics["quote_error"] = "HTTP_429"
