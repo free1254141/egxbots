@@ -3522,7 +3522,9 @@ def verify_and_guard_reply(
                 continue
             scenario_lines.append(f"{label}: دخول {sc['entry']:g}، هدف {sc['target']:g}، وقف {sc['stop']:g}، مخاطر {sc['risk_pct']:.2f}%، عائد {sc['reward_pct']:.2f}%، R:R {sc['reward_to_risk']:.2f}.")
         rr_claim = re.compile(r"R\s*:\s*R|(?:عائد|العائد)\s*/\s*(?:مخاطر|المخاطر)|(?:نسبة\s+)?العائد\s+(?:إلى|مقابل)\s+المخاطر", re.I)
-        clauses = re.split(r"(?<=[؛.!؟،])\s+|\n", guarded)
+        # Keep each numbered scenario together. Decimal points and Arabic
+        # commas are part of its evidence, not independent assertions.
+        clauses = guarded.splitlines()
         def scenario_claim_wrong(clause):
             if not rr_claim.search(clause):
                 return False
@@ -3535,7 +3537,15 @@ def verify_and_guard_reply(
                         return False
             return True
         if scenario_lines and any(scenario_claim_wrong(ln) for ln in clauses):
-            guarded = "\n".join(ln for ln in clauses if not scenario_claim_wrong(ln)) + "\n\n" + "\n".join(scenario_lines)
+            retained = []
+            for line in clauses:
+                if scenario_claim_wrong(line):
+                    continue
+                marker = line.strip().rstrip(".)")
+                if marker.isdecimal() and line.strip() != marker:
+                    continue
+                retained.append(line)
+            guarded = "\n".join(retained).rstrip() + "\n\n" + "\n".join(scenario_lines)
             warnings.append("trade_scenario_basis_verified")
             block_cache = True
 

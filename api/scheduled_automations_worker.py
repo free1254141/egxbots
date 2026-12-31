@@ -2512,6 +2512,7 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
     _AUTO_METRICS_TLS.last_cached = False
     _AUTO_METRICS_TLS.last_cache_key = None
     _AUTO_METRICS_TLS.last_snapshot_payloads = []
+    _AUTO_METRICS_TLS.coverage_gaps = []
     _AUTO_METRICS_TLS.last_content_status = "unavailable"
     _AUTO_METRICS_TLS.last_content_engine = "notice"
 
@@ -2724,6 +2725,12 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
     if indicators_brief:
         user_content += f"\n\n{indicators_brief}"
 
+    levels, levels_complete = _render_scheduled_portfolio_levels(snap_payloads)
+    if levels:
+        user_content += ("\nهذا الملحق سيضاف تلقائياً للرد. استخدمه لتغطية كل مركز دون تكرار الجدول. "
+                         "اذكر الرموز الناقصة وسبب نقص الدليل. غياب توصية مفتوحة وحده لا يلغي الوقف الفني.\n" + levels)
+    user_content += ("\nقبل إنهاء التقرير طابق كل جزء من الطلب بالدليل. إن تعذر جزء اذكره في سطر بعنوان "
+                     "حدود التغطية مع السبب ثم اختم بسطر حالة التغطية المطلوب في التعليمات.")
     stock_cnt = sum(
         len(p.get("stocks") or [])
         for p in (snap_payloads if isinstance(snap_payloads, list) else [])
@@ -2791,12 +2798,24 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
             return "⚠️ تعذر التحقق من الاستشارة المجدولة؛ لم تُرسل نتيجة غير متحققة."
         # Canonicalize only an explicit, demonstrably mismatched ticker/name pair.
         grounded_answer = _guard_scheduled_stock_names(guarded, snap_payloads, target_exchange)
-        levels, levels_complete = _render_scheduled_portfolio_levels(snap_payloads)
         # Keep the model's response and append source-backed per-position values.
         # Neither a scope declaration nor the appendix can certify other missing parts.
         certified = bool(complete_possible and complete and indicators_brief
                          and grounded_answer == answer and levels_complete)
+        gaps = []
+        if not complete_possible:
+            gaps.append("بلغ التقرير حد الطول")
+        if not indicators_brief:
+            gaps.append("لقطة البيانات غير متاحة")
+        if not levels_complete:
+            gaps.append("مستويات ناقصة لبعض المراكز، راجع غير متاح في الجدول الفني")
+        if grounded_answer != answer:
+            gaps.append("تم تصحيح بيانات أثناء التحقق وتحتاج الخلاصة لمراجعة")
+        if not complete and "حدود التغطية" not in grounded_answer:
+            gaps.append("تعذر تأكيد استيفاء جميع البنود من الأدلة المتاحة")
+        _AUTO_METRICS_TLS.coverage_gaps = gaps
         guarded = grounded_answer + ("\n\n" + levels if levels else "")
+
         _AUTO_METRICS_TLS.last_content_status = "complete" if certified else "partial"
         _AUTO_METRICS_TLS.last_content_engine = engine
         if allow_cache and certified and snap_key:
@@ -3191,7 +3210,10 @@ def execute_single_automation(automation: Dict[str, Any], is_test: bool = False)
     if content_status not in ("complete", "partial", "unavailable"):
         content_status = "unavailable"
     if content_status == "partial" and content_engine != "scheduled_market_screen":
+        reasons = getattr(_AUTO_METRICS_TLS, "coverage_gaps", ())
         reply_text = "[تغطية جزئية للطلب]\n\n" + reply_text
+        if reasons:
+            reply_text += "\n\nحدود التغطية: " + "، ".join(reasons) + "."
 
     # 4b. Evaluate goals and surface stalled-goal review to the owner
     goal_review_note = ""
