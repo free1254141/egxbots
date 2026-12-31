@@ -116,7 +116,7 @@ function readCachedQuotaEntry(userId: string, now: number): CachedQuotaEntry | n
  */
 export async function fetchUserQuotaCached(
   userId?: string | null,
-  opts?: { force?: boolean }
+  opts?: { force?: boolean; accessToken?: string; signal?: AbortSignal }
 ): Promise<any | null> {
   if (!userId) return null;
   bindInvalidationListeners();
@@ -148,11 +148,15 @@ export async function fetchUserQuotaCached(
   // even while the HTTP response or its JSON body is pending. Obsolete flights
   // must not return stale data, repopulate caches, or untrack a newer flight.
   const requestPromise: Promise<any | null> = Promise.resolve().then(async () => {
-    const stillCurrent = () => inFlightRequests.get(userId) === requestPromise;
+    const stillCurrent = () => inFlightRequests.get(userId) === requestPromise && !opts?.signal?.aborted;
     try {
       if (!stillCurrent()) return null;
       // Bypass browser HTTP cache; use the scoped short-lived cache above.
-      const res = await hfAuthFetch("/api/user/quota", { cache: "no-store" }, { requireToken: true });
+      const res = await hfAuthFetch("/api/user/quota", {
+        cache: "no-store",
+        ...(opts?.accessToken ? { headers: { Authorization: `Bearer ${opts.accessToken}` } } : {}),
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      }, { requireToken: true });
       if (!res.ok || !stillCurrent()) return null;
       const data = await res.json();
       if (!stillCurrent()) return null;
@@ -179,7 +183,7 @@ export async function fetchUserQuotaCached(
     } catch {
       return null;
     } finally {
-      if (stillCurrent()) inFlightRequests.delete(userId);
+      if (inFlightRequests.get(userId) === requestPromise) inFlightRequests.delete(userId);
     }
   });
 

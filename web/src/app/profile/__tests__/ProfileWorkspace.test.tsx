@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import ProfilePage from "../page";
 import PortfolioTransactions from "../components/PortfolioTransactions";
 import { fetchUserQuotaCached } from "@/lib/user-quota-client";
@@ -56,6 +56,7 @@ jest.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({
     user: { id: "user-123", email: "trader@example.com", user_metadata: { full_name: "Test Trader" } },
     loading: false,
+    session: { user: { id: "user-123" }, access_token: "qa-token" },
   }),
 }));
 
@@ -148,7 +149,7 @@ const mockedFetchQuota = fetchUserQuotaCached as jest.Mock;
 describe("ProfilePage Workspace Tabs, Capability Isolation & Capped Lists", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    window.location.hash = "";
+    window.history.replaceState(null, "", "/profile");
     window.HTMLElement.prototype.scrollIntoView = jest.fn();
     mockMarketState = { isSaudi: false, isGccChatOnly: false, currencyLabel: "ج.م" };
     mockInviteState = {
@@ -175,6 +176,31 @@ describe("ProfilePage Workspace Tabs, Capability Isolation & Capped Lists", () =
         signals: { delay_days: 0, is_instant: true },
       },
     });
+  });
+
+  it("refreshes an owned quota after PAID without a merchant order id and waits for authoritative data", async () => {
+    jest.useFakeTimers();
+    try {
+      window.history.replaceState(null, "", "/profile?status=PAID&providerRefNum=qa-only");
+      const snapshot = (used: number) => ({
+        ok: true, plan: { id: "pro", is_pro: true },
+        quota: { chat_messages: { used, limit: 350, percent: 0 },
+          portfolio_stocks: { used: 0, limit: 15 } },
+      });
+      let forceCalls = 0;
+      mockedFetchQuota.mockImplementation(async (_uid, opts) =>
+        opts.force && opts.accessToken === "qa-token" && ++forceCalls >= 2
+          ? snapshot(0) : snapshot(261));
+      const { unmount } = render(<ProfilePage />);
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByText("261 / 350")).toBeTruthy();
+      await act(async () => { jest.advanceTimersByTime(17000); });
+      expect(screen.getByText("0 / 350")).toBeTruthy();
+      expect(mockedFetchQuota.mock.calls.filter(([, opts]) => opts.accessToken === "qa-token")).toHaveLength(2);
+      unmount();
+      await act(async () => { jest.advanceTimersByTime(60000); });
+      expect(forceCalls).toBe(2);
+    } finally { jest.useRealTimers(); }
   });
 
   it("renders Portfolio tab by default and switches tabs cleanly without stacking sections", async () => {

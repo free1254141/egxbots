@@ -56,7 +56,7 @@ const money = (v: number | null | undefined, digits = 0) => {
 
 export default function ProfilePage() {
   const router = useRouter();
-  const { user, loading } = useAuth();
+  const { user, session, loading } = useAuth();
   const { language } = useLanguage();
   const { isSaudi, isGccChatOnly, currencyLabel } = useMarket();
   const { watchlist, updateSymbol, removeSymbol } = useWatchlist();
@@ -81,6 +81,7 @@ export default function ProfilePage() {
   const [quotaData, setQuotaData] = useState<any>(null);
   const [automationsCount, setAutomationsCount] = useState<number | null>(null);
   const [showWelcomeModal, setShowWelcomeModal] = useState(false);
+  const [paymentReturn, setPaymentReturn] = useState(false);
   const [welcomeOrderId, setWelcomeOrderId] = useState<string | null>(null);
 
   const [editingSymbolId, setEditingSymbolId] = useState<string | null>(null);
@@ -95,9 +96,15 @@ export default function ProfilePage() {
     const payment = params.get("payment");
     const customerReference = params.get("customerReference") || params.get("order_id");
 
-    if (payment === "easykash" || payment === "success" || customerReference) {
-      setWelcomeOrderId(customerReference || null);
-      setShowWelcomeModal(true);
+    // The provider may return only status=PAID plus its own reference. The
+    // URL is a read-refresh hint, never evidence of an approved order.
+    const paidHint = params.get("status")?.trim().toUpperCase() === "PAID";
+    if (payment === "easykash" || payment === "success" || customerReference || paidHint) {
+      setPaymentReturn(true);
+      if (customerReference) {
+        setWelcomeOrderId(customerReference);
+        setShowWelcomeModal(true);
+      }
     }
   }, []);
 
@@ -108,6 +115,10 @@ export default function ProfilePage() {
       url.searchParams.delete("payment");
       url.searchParams.delete("customerReference");
       url.searchParams.delete("order_id");
+      if (url.searchParams.get("status")?.trim().toUpperCase() === "PAID") {
+        url.searchParams.delete("status");
+        url.searchParams.delete("providerRefNum");
+      }
       window.history.replaceState({}, "", url.pathname + (url.search ? url.search : ""));
     }
   };
@@ -174,6 +185,29 @@ export default function ProfilePage() {
       window.removeEventListener("egx:chat-quota-updated", onQuotaUpdate);
     };
   }, [userId, portfolioVersion]);
+
+  // A callback can settle after the browser returns; account for both that
+  // delay and HF's 15-second per-user quota cache. No payment or quota writes.
+  const paymentAccessToken = session?.user.id === userId ? session?.access_token : null;
+  useEffect(() => {
+    if (!paymentReturn || !userId || !paymentAccessToken) return;
+    const controller = new AbortController();
+    const refresh = async () => {
+      const json = await fetchUserQuotaCached(userId, {
+        force: true, accessToken: paymentAccessToken, signal: controller.signal,
+      });
+      if (!controller.signal.aborted && json?.ok) {
+        setQuotaData(json);
+        window.dispatchEvent(new CustomEvent("egx:payment-quota-refreshed", { detail: { userId } }));
+      }
+    };
+    void refresh();
+    const timers = [17000, 35000].map(delay => window.setTimeout(() => void refresh(), delay));
+    return () => {
+      controller.abort();
+      timers.forEach(timer => window.clearTimeout(timer));
+    };
+  }, [paymentReturn, userId, paymentAccessToken]);
 
   // Seed automations count lazily from sessionStorage (zero extra API calls when viewing Portfolio tab)
   useEffect(() => {

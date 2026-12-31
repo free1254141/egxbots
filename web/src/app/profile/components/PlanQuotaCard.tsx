@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { broadcastEntitlements } from "@/lib/entitlements";
-import { fetchUserQuotaCached } from "@/lib/user-quota-client";
+import { fetchUserQuotaCached, replacementUserQuota } from "@/lib/user-quota-client";
 import { hfAuthFetch } from "@/lib/hf-browser-client";
 import {
   Zap,
@@ -80,6 +80,8 @@ export default function PlanQuotaCard({ refreshTrigger = 0, onQuotaLoaded, hideC
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const lastReturnSyncRef = useRef<number>(0);
+  const ownerRef = useRef(userId);
+  ownerRef.current = userId;
 
   const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
     if (typeof window !== "undefined") {
@@ -112,7 +114,7 @@ export default function PlanQuotaCard({ refreshTrigger = 0, onQuotaLoaded, hideC
         : await hfAuthFetch("/api/user/quota", { cache: "no-store" }, { requireToken: true })
             .then((res) => (res.ok ? res.json() : null))
             .catch(() => null);
-      if (json?.ok) {
+      if (json?.ok && ownerRef.current === userId) {
         setData(json);
         onQuotaLoaded?.(json);
         if (!fromBroadcast && json.plan?.is_pro === true) {
@@ -152,12 +154,24 @@ export default function PlanQuotaCard({ refreshTrigger = 0, onQuotaLoaded, hideC
     };
     window.addEventListener("egx:entitlements-updated", handleUpdate);
     window.addEventListener("egx:chat-quota-updated", handleUpdate);
+    const handlePaymentReturnQuota = (event: Event) => {
+      if (!userId || (event as CustomEvent).detail?.userId !== userId) return;
+      void replacementUserQuota(userId).then(json => {
+        if (json?.ok && ownerRef.current === userId) {
+          setData(json);
+          setLoading(false);
+          onQuotaLoaded?.(json);
+        }
+      });
+    };
+    window.addEventListener("egx:payment-quota-refreshed", handlePaymentReturnQuota);
     window.addEventListener("storage", handleStorage);
     window.addEventListener("focus", handleReturnSync);
     document.addEventListener("visibilitychange", handleReturnSync);
     return () => {
       window.removeEventListener("egx:entitlements-updated", handleUpdate);
       window.removeEventListener("egx:chat-quota-updated", handleUpdate);
+      window.removeEventListener("egx:payment-quota-refreshed", handlePaymentReturnQuota);
       window.removeEventListener("storage", handleStorage);
       window.removeEventListener("focus", handleReturnSync);
       document.removeEventListener("visibilitychange", handleReturnSync);
