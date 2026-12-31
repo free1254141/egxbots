@@ -1,6 +1,6 @@
 # 📊 متابعة تكلفة الشات واستهلاك التوكن وزمن الرد (قبل وبعد التحديث)
 
-> **آخر تحديث تلقائي:** `2026-12-21 09:52 (توقيت القاهرة)`
+> **آخر تحديث تلقائي:** `2026-12-31 12:20 (توقيت القاهرة)`
 > **نقطة الفصل المرجعية (Update Cutoff):** `2026-11-17 21:11 القاهرة` (`2026-11-17T19:11:33 UTC` — كوميت `94105490` / HF `0fd31aad`)
 > **أداة التحديث الدوري (كل يومين):**
 > ```bash
@@ -22,26 +22,26 @@
 
 | المؤشر | قبل التحديث (`< 2026-11-17 21:11`) | بعد التحديث (`>= 2026-11-17 21:11`) | الفرق / الملاحظة |
 |---|---:|---:|---|
-| **النطاق الزمني (UTC)** | `2026-11-15T14:42:56` → `2026-11-17T18:01:02` | `2026-12-01T07:00:31` → `2026-12-21T07:36:03` | عينة: قبل 200 / بعد 1000 رد |
+| **النطاق الزمني (UTC)** | `2026-11-15T14:42:56` → `2026-11-17T18:01:02` | `2026-12-10T10:56:07` → `2026-12-31T10:15:49` | عينة: قبل 200 / بعد 1000 رد |
 | **إجمالي الردود** | 200 | 1000 | — |
-| **ردود VIP Cache (0 توكن)** | 9 (4.5%) | 47 (4.7%) | تزيد مع تكرار أسئلة اليوم |
-| **ردود LLM المباشرة** | 191 | 953 | — |
-| **متوسط زمن الرد (الكل)** | 17.00s (17,002 ms) | 11.98s (11,983 ms) | يشمل الكاش والمباشر |
-| **الوسيط / P90 (الكل)** | 14.87s (14,871 ms) / 29.09s (29,087 ms) | 11.16s (11,160 ms) / 18.31s (18,308 ms) | — |
-| **متوسط زمن الرد (LLM مباشر فقط)** | 17.47s (17,474 ms) | 12.42s (12,416 ms) | بدون احتساب الكاش |
-| **الوسيط / P90 (LLM مباشر)** | 14.98s (14,979 ms) / 28.92s (28,923 ms) | 11.41s (11,407 ms) / 18.53s (18,532 ms) | — |
-| **متوسط زمن الرد (VIP Cache)** | 7.04s (7,036 ms) | 3.20s (3,196 ms) | استجابة شبه فورية |
-| **متوسط طول الإجابة (حرف)** | 3,394 | 2,892 | تعكس ثراء المحتوى |
-| **متوسط توكن الإدخال/رد (مقدّر/مقاس)** | 11,236 | 40,530 | تشمل جولتي Round 0+1 |
-| **متوسط توكن الإخراج/رد (مقدّر/مقاس)** | 1,251 | 1,341 | — |
-| **متوسط التكلفة للرد** | \$0.00146 | \$0.00316 | *(تقديري للصفوف القديمة قبل `metadata.usage`)* |
-| **التكلفة لكل 1,000 رد** | **\$1.457** | **\$3.158** | تتجه للانخفاض مع VIP + Prefix Cache |
+| **ردود VIP Cache (0 توكن)** | 9 (4.5%) | 26 (2.6%) | تزيد مع تكرار أسئلة اليوم |
+| **ردود LLM المباشرة** | 191 | 974 | — |
+| **متوسط زمن الرد (الكل)** | 17.00s (17,002 ms) | 15.81s (15,808 ms) | يشمل الكاش والمباشر |
+| **الوسيط / P90 (الكل)** | 14.87s (14,871 ms) / 29.09s (29,087 ms) | 11.10s (11,102 ms) / 18.69s (18,688 ms) | — |
+| **متوسط زمن الرد (LLM مباشر فقط)** | 17.47s (17,474 ms) | 16.10s (16,100 ms) | بدون احتساب الكاش |
+| **الوسيط / P90 (LLM مباشر)** | 14.98s (14,979 ms) / 28.92s (28,923 ms) | 11.22s (11,222 ms) / 18.85s (18,854 ms) | — |
+| **متوسط زمن الرد (VIP Cache)** | 7.04s (7,036 ms) | 4.85s (4,846 ms) | استجابة شبه فورية |
+| **متوسط طول الإجابة (حرف)** | 3,394 | 2,537 | تعكس ثراء المحتوى |
+| **متوسط توكن الإدخال/رد (مقدّر/مقاس)** | 11,236 | 50,531 | تشمل جولتي Round 0+1 |
+| **متوسط توكن الإخراج/رد (مقدّر/مقاس)** | 1,251 | 1,245 | — |
+| **متوسط التكلفة للرد** | \$0.00146 | \$0.00397 | *(تقديري للصفوف القديمة قبل `metadata.usage`)* |
+| **التكلفة لكل 1,000 رد** | **\$1.457** | **\$3.969** | تتجه للانخفاض مع VIP + Prefix Cache |
 
 ### حالة القياس الفعلي الدقيق (`metadata.usage` من DeepSeek API)
-- **الصفوف المقاسة فعلياً (`metadata.usage`):** `994` رد (`947` رد LLM مباشر)
-- **متوسط التوكن المقاس/رد:** Prompt `40,708` | Output `1,349` | **Prefix Cache Hit:** `85.7%`
-- **متوسط التكلفة المقاسة/رد:** `$0.003173` (`~$3.173` لكل 1,000 رد | إجمالي العينة: `$3.1539` | أعلى رد: `$0.02493`)
-- **تدخلات الحارس الحتمي (`output_guard`):** `65` رد (`missing_stock_data`×10, `level_order_inverted_fixed`×8, `rsi_extreme_label_fixed`×8, `sharia_typo_fixed`×6, `stale_quote_note_injected`×5, `internal_field_leaked`×4, `ema_distance_sign_fixed:BONY`×3, `internal_field_leaked:open_count`×2, `ema_distance_sign_fixed:ARCC`×2, `internal_field_leaked:strong_accumulation`×2, `rotation_action_contradiction:ETRS`×2, `portfolio_levels_without_stock_evidence`×1, `ema_distance_sign_fixed:PHAR`×1, `internal_field_leaked:t1_reached`×1, `fv_denominator_swapped_fixed:ATQA`×1, `internal_field_leaked:fund_score`×1, `rsi_phrase_duplicate_fixed`×1, `fv_denominator_swapped_fixed:SWDY`×1, `ema_distance_sign_fixed:AREH`×1, `tool_name_leaked:get_stock`×1, `ema_distance_sign_fixed:ZMID`×1, `fv_denominator_swapped_fixed:VALU`×1, `ema_distance_sign_fixed:ORWE`×1, `ema_distance_sign_fixed:ATLC`×1, `ema_distance_sign_fixed:ORHD`×1, `excluded_stock_buy_conflict:CERA`×1, `excluded_stock_buy_conflict:EFIC`×1, `false_only_above_emas_fixed`×1, `internal_field_leaked:dividend_per_share`×1, `downtrend_stock_buy_conflict:POUL`×1, `internal_field_leaked:r_vol`×1)
+- **الصفوف المقاسة فعلياً (`metadata.usage`):** `987` رد (`961` رد LLM مباشر)
+- **متوسط التوكن المقاس/رد:** Prompt `51,050` | Output `1,248` | **Prefix Cache Hit:** `84.0%`
+- **متوسط التكلفة المقاسة/رد:** `$0.004006` (`~$4.006` لكل 1,000 رد | إجمالي العينة: `$3.9542` | أعلى رد: `$0.02399`)
+- **تدخلات الحارس الحتمي (`output_guard`):** `129` رد (`trade_scenario_basis_verified`×41, `rsi_extreme_label_fixed`×18, `stale_quote_note_injected`×12, `tool_validation_error`×11, `missing_stock_data`×10, `multi_stock_rr_basis_verified`×6, `internal_field_leaked`×3, `level_order_inverted_fixed`×3, `sharia_typo_fixed`×3, `ema_distance_sign_fixed:CAED`×2, `portfolio_levels_without_stock_evidence`×2, `ema_distance_sign_fixed:MEPA`×2, `rsi_phrase_duplicate_fixed`×2, `internal_field_leaked:t1_reached`×2, `internal_field_leaked:open_count`×2, `ema_distance_sign_fixed:ARCC`×2, `rotation_action_contradiction:ETRS`×2, `fv_denominator_swapped_fixed:EFID`×1, `internal_field_leaked:positions_count`×1, `ema_distance_sign_fixed:NIPH`×1, `ema_distance_sign_fixed:EFID`×1, `ema_distance_sign_fixed:ABUK`×1, `ema_distance_sign_fixed:FNAR`×1, `inconsistent_profit_claim_removed:RKAZ`×1, `pe_claim_without_payload:MASR`×1, `inconsistent_profit_claim_removed:MICH`×1, `open_strategy_scope_corrected`×1, `ema_distance_sign_fixed:BIOC`×1, `level_table_corrected:EASB:support_1`×1, `level_table_corrected:ARAB:resistance_1`×1, `ema_distance_sign_fixed:CSAG`×1, `ema_distance_sign_fixed:PHAR`×1, `fv_denominator_swapped_fixed:ATQA`×1, `ema_distance_sign_fixed:BONY`×1, `internal_field_leaked:fund_score`×1, `fv_denominator_swapped_fixed:SWDY`×1, `ema_distance_sign_fixed:AREH`×1, `tool_name_leaked:get_stock`×1, `ema_distance_sign_fixed:ZMID`×1, `fv_denominator_swapped_fixed:VALU`×1, `ema_distance_sign_fixed:ORWE`×1, `ema_distance_sign_fixed:ATLC`×1, `internal_field_leaked:strong_accumulation`×1, `ema_distance_sign_fixed:ORHD`×1)
 
 ### توزيع القنوات — قبل التحديث
 | القناة (`chat_source`) | العدد | نسبة VIP Cache | متوسط الزمن | P90 |
@@ -54,10 +54,10 @@
 ### توزيع القنوات — بعد التحديث
 | القناة (`chat_source`) | العدد | نسبة VIP Cache | متوسط الزمن | P90 |
 |---|---:|---:|---:|---:|
-| `web_chat` | 387 | 4.1% | 12.83s (12,834 ms) | 19.88s (19,875 ms) |
-| `scheduled_automation` | 345 | 3.8% | 11.55s (11,554 ms) | 15.98s (15,977 ms) |
-| `telegram_private` | 243 | 7.4% | 11.19s (11,190 ms) | 18.29s (18,291 ms) |
-| `telegram_topic` | 25 | 0.0% | 12.43s (12,428 ms) | 17.59s (17,590 ms) |
+| `web_chat` | 335 | 2.4% | 11.49s (11,488 ms) | 17.43s (17,427 ms) |
+| `telegram_private` | 324 | 2.2% | 15.79s (15,787 ms) | 18.54s (18,536 ms) |
+| `scheduled_automation` | 314 | 3.5% | 20.88s (20,881 ms) | 19.62s (19,623 ms) |
+| `telegram_topic` | 27 | 0.0% | 10.65s (10,646 ms) | 14.89s (14,893 ms) |
 
 ---
 
@@ -106,6 +106,7 @@
 | 2026-12-17 17:53 | 1000 | 5.4% | 12.42s (12,418 ms) | 12.97s (12,966 ms) | 996 | 85.8% | $0.00311 | $3.100 |
 | 2026-12-20 22:30 | 1000 | 5.1% | 12.04s (12,043 ms) | 12.53s (12,531 ms) | 995 | 85.8% | $0.00316 | $3.144 |
 | 2026-12-21 09:52 | 1000 | 4.7% | 11.98s (11,983 ms) | 12.42s (12,416 ms) | 994 | 85.7% | $0.00317 | $3.158 |
+| 2026-12-31 12:20 | 1000 | 2.6% | 15.81s (15,808 ms) | 16.10s (16,100 ms) | 987 | 84.0% | $0.00401 | $3.969 |
 <!-- SNAPSHOT_HISTORY_END -->
 
 ---
@@ -123,7 +124,6 @@
 *يُحفظ هذا القسم تلقائياً عند تشغيل `--update-doc`. اتبع [chat-audit SKILL](../.agent/skills/chat-audit/SKILL.md) لإضافة مراجعة جديدة دون حذف السجلات السابقة.*
 
 <!-- QUALITY_AUDIT_LOG_START -->
-
 ### 2026-12-29 14:01 Cairo | incremental audit
 38 replies after 2026-12-28T22:29:46.65265Z excluding 13 controlled turns. 22 Telegram, 3 web, 13 scheduled. Median 19.724s, p95 901.354s. 33 usage records, 2491305 tokens, $0.169664, 87% prefix, zero VIP hits. P1 scheduled generation deadline and overlapping message pairing. P2 ARCC dividend attribution, order book evidence and verified disclosure links. Six replies with corrections or freshness notes.
 
@@ -1204,24 +1204,3 @@
 6. **أولوية P2 — سؤال `"حلل سهم SHARIA"` (`#55`):** التأكد من عدم توليد زر/رابط عميق يرسل كلمة `SHARIA` كرمز سهم.
 7. **أولوية P3 — توسيع الحارس والاختصارات:** إضافة `upcoming_events` (ظهر في `#106`) و`r_vol` (ظهر في جدول `#14`) إلى `api/agentic_chat/output_guard.py`، وإضافة `"المتكاملة للأعمال الهندسية"` → `INEG` في `api/stock_aliases.py` لتفادي جولة `search_stocks` الإضافية (`43.1s` في `#37`).
 <!-- QUALITY_AUDIT_LOG_END -->
-
-## 29 ديسمبر 2026 — تضخم استهلاك ARTORO بعد تحديث حفظ السياق
-
-قراءة مؤشرات الاستخدام المسجلة في `ai_chat_messages.metadata.usage` حتى 15:13 القاهرة من دون قراءة محتوى المحادثات أو استدعاء نموذج المشروع. القيم مجمعة حسب قناة الرد ووجود `chat_state_v1`، وليست تقديرات من طول النص.
-
-| عينة | الردود | متوسط توكن الإدخال/رد | متوسط جولات LLM/رد | متوسط أحرف الذاكرة |
-|---|---:|---:|---:|---:|
-| 26 ديسمبر web_chat | 9 | 52,480 | 1.44 | 0 |
-| 28 ديسمبر web_chat مع الذاكرة | 44 | 118,838 | 3.68 | 566 (أقصى 1,090) |
-| 26 ديسمبر Telegram private | 15 | 56,513 | 1.87 | 0 |
-| 28 ديسمبر Telegram private مع الذاكرة | 21 | 96,192 | 3.00 | 424 |
-| 29 ديسمبر web_chat المتاح حتى الفحص | 23 | 105,300 | 3.35 | 179 |
-
-لا تثبت العلاقة الزمنية وحدها أن الذاكرة المتراكمة هي السبب؛ الحجم المحفوظ نفسه صغير. متوسط الإدخال لكل جولة في عينة الويب انخفض من نحو 36.4k إلى 32.3k، بينما زاد عدد الجولات. رفع `resolve_ongoing_task` عدداً من الجولات المتسلسلة، وتظل تعليمات النظام الكبيرة وقائمة الأدوات جزءاً من كل جولة تخطيط. تضخم إجمالي اليوم يشمل زيادة الردود أيضاً، وليس مجرد طول السياق. بطء 29 ديسمبر مسجل خصوصاً في Telegram private؛ لا يصح نسبته للتوكنات وحدها.
-
-### إصلاح معزول مختبر
-- إبقاء النوايا والذاكرة وقيود المستخدم والحقائق المالية وهيئة الأدوات والتحقق من الكتابة، من دون تغيير الموديل أو إدخال توجيه regex جديد. اختصار النثر القديم غير الملزم فقط في محلل المهمة، مع إبقاء الطلب الحالي والأدلة في المخطط الرئيسي.
-- نقل الوصف المتطابق للمعاملات المشتركة إلى تعليمات واحدة، وحذف قائمة الأدوات فقط من طلب الصياغة الذي لا يسمح باستدعاء أدوات؛ fallback محدود لو رفض المزود التاريخ المرتبط بالأدوات. إصلاح إعادة الصياغة لتستخدم الأدلة الموثقة الجديدة بدل الرسائل السابقة لها.
-- تسجيل `context_budget_v1` كقيم مجمعة: المرحلة، أحجام المكونات بالأحرف والبايت، أحجام الطلب الفعلية، زمن محاولة المزود، توكنات المزود ونسبة الكاش؛ لا تسجيل نص المستخدم أو محتوى الأدلة أو بيانات اعتماد.
-- إعادة سيناريو وهمي مطابق من خمس جولات وثلاث قراءات؛ جسم الطلب الفعلي محلياً 2,139,349 ← 1,878,649 بايت (−12.2%)؛ JSON UTF‑8 849,716 ← 748,152 (−12.0%)، صياغة الإجابة −25.3%، محلل المهمة −28.7%. هذه قياسات محلية لحجم الطلب السلكي، لا دليل على انخفاض توكن/تكلفة/زمن حقيقي بعد الإنتاج، ولا تُختزل جولات المراجعة قسراً. الاختبارات المعزولة لا تدفع أي تكلفة على موديل المشروع.
-- بعد النشر قارن أعداد الجولات والتوكن لكل مرحلة والرد والكاش والتكلفة وزمن الرد على نفس القناة وحالة الذاكرة، ولا تدّع بلوغ 52 ألف توكن قبل جمع قياسات إنتاج جديدة. تابع الإفصاحات من سجلات الجوب بعد الإغلاق، دون إعادة تشغيله.

@@ -254,9 +254,11 @@ export default function UsersTab() {
 
     // Clean Multi-Select Tabbed Chart Mode & Range (14d, 30d, 3 months / 90d, 6 months / 180d, or custom date range)
     const [selectedTabs, setSelectedTabs] = useState<ChartLayerKey[]>(["growth"]);
+    const [showRevenue, setShowRevenue] = useState(false);
     const hasTab = (key: ChartLayerKey) => selectedTabs.includes(key);
     const isAllTabs = selectedTabs.length === ALL_CHART_LAYERS.length;
     const toggleChartTab = (key: ChartLayerKey) => {
+        setShowRevenue(false);
         setSelectedTabs((prev) => {
             if (prev.includes(key)) {
                 return prev.length > 1 ? prev.filter((k) => k !== key) : prev;
@@ -265,6 +267,7 @@ export default function UsersTab() {
         });
     };
     const toggleAllTabs = () => {
+        setShowRevenue(false);
         setSelectedTabs((prev) => (prev.length === ALL_CHART_LAYERS.length ? ["growth"] : [...ALL_CHART_LAYERS]));
     };
     const [chartDays, setChartDays] = useState<14 | 30 | 90 | 180>(90);
@@ -471,6 +474,10 @@ export default function UsersTab() {
         endDate: customEndDate,
     });
     const isOnlyMonthly = selectedTabs.length === 1 && selectedTabs[0] === "monthly";
+    const revenueMode = isOnlyMonthly && showRevenue;
+    const grossTotal = monthlyChartData.reduce((sum, row) => sum + row.revenueEgp, 0);
+    const formatGross = (amount: number) => amount.toLocaleString("en-US", { maximumFractionDigits: 2 });
+    const currency = isAr ? "ج.م" : "EGP";
     const isOnlyChat = selectedTabs.length === 1 && selectedTabs[0] === "chat";
     const chatComplete = stats?.chatDataComplete ?? stats?.engagementDataComplete ?? true;
     const activeChartData = isOnlyChat
@@ -639,7 +646,8 @@ export default function UsersTab() {
                                     : hasTab("paid")
                                     ? (isAr ? "الاشتراكات المدفوعة (بوابة الدفع مقابل الكاش اليدوي)" : "Paid Subscriptions (Gateway vs Manual Cash)")
                                     : hasTab("monthly")
-                                    ? (isAr ? "المشتركين الجدد والتجديدات شهرياً" : "Monthly Subscribers & Renewals")
+                                    ? revenueMode ? (isAr ? "إجمالي المدفوعات الشهرية" : "Monthly Gross Payments")
+                                        : (isAr ? "المشتركين الجدد والتجديدات شهرياً" : "Monthly Subscribers & Renewals")
                                     : hasTab("chat")
                                     ? (isAr ? "مستخدمو الشات وعدد الأسئلة" : "Daily Chat Users & Questions")
                                     : (isAr ? "التوصيات الصادرة ومؤشر EGX 30" : "Signals Issued & EGX 30 Index")}
@@ -652,7 +660,8 @@ export default function UsersTab() {
                                     : hasTab("paid")
                                     ? (isAr ? "فصل واضح بدون تكرار: مدفوعات البوابة (EasyKash / Kashier) مقابل الكاش اليدوي (فودافون كاش / إنستاباي / تليجرام)." : "Mutually exclusive paid orders: Payment Gateway vs Manual Cash.")
                                     : hasTab("monthly")
-                                    ? (isAr ? "تفصيل شهري لعدد المشتركين المدفوعين لأول مرة مقابل عمليات التجديد وإجمالي اشتراكات الشهر." : "Monthly breakdown of first-time paid subscribers vs renewals and total monthly orders.")
+                                    ? revenueMode ? (isAr ? "كل بوابات الدفع والتحصيل اليدوي قبل خصم الرسوم، حسب تاريخ الطلب بتوقيت القاهرة." : "All gateways and manual payments before fees, by order date in Cairo.")
+                                        : (isAr ? "تفصيل شهري لعدد المشتركين المدفوعين لأول مرة مقابل عمليات التجديد وإجمالي اشتراكات الشهر." : "Monthly breakdown of first-time paid subscribers vs renewals and total monthly orders.")
                                     : hasTab("chat")
                                     ? (isAr ? "الأعمدة: إجمالي أسئلة المستخدمين يومياً • الخط: عدد مستخدمي الشات الفريدين كل يوم (بتوقيت القاهرة، مع استبعاد الأدمن)." : "Bars: daily user questions • Line: unique daily chat users (Cairo time, admin accounts excluded).")
                                     : hasTab("satisfaction")
@@ -862,6 +871,29 @@ export default function UsersTab() {
                             </>
                         )}
                         {hasTab("monthly") && (
+                            <div className="inline-flex border border-zinc-400 dark:border-zinc-600" role="group" aria-label={isAr ? "عرض الشهر" : "Monthly view"}>
+                                {[false, true].map((money) => (
+                                    <button
+                                        key={String(money)}
+                                        type="button"
+                                        aria-pressed={money === revenueMode}
+                                        onClick={() => {
+                                            setSelectedTabs(["monthly"]);
+                                            setShowRevenue(money);
+                                        }}
+                                        className="px-3 py-1.5 font-bold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-500/15 aria-pressed:bg-emerald-400 aria-pressed:text-black dark:aria-pressed:text-black"
+                                    >
+                                        {money ? (isAr ? "الإيرادات" : "Revenue") : (isAr ? "الاشتراكات" : "Subscriptions")}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                        {revenueMode && (
+                            <span className="text-emerald-700 dark:text-emerald-400">
+                                {isAr ? "إجمالي الفترة" : "Period total"} <bdi>{formatGross(grossTotal)} {currency}</bdi>
+                            </span>
+                        )}
+                        {hasTab("monthly") && !revenueMode && (
                             <>
                                 <span className="flex items-center gap-1.5 text-sky-600 dark:text-sky-400">
                                     <span className="w-3 h-3 bg-sky-500 inline-block" />
@@ -956,7 +988,7 @@ export default function UsersTab() {
                                 <ComposedChart
                                     data={activeChartData}
                                     margin={{
-                                        top: 10,
+                                        top: revenueMode ? 24 : 10,
                                         right: hasTab("market") && hasTab("chat") ? 24 : hasTab("market") || hasTab("chat") ? 16 : 12,
                                         left: -12,
                                         bottom: 0,
@@ -1008,6 +1040,7 @@ export default function UsersTab() {
                                         labelStyle={{ color: '#fbbf24', marginBottom: '4px' }}
                                         cursor={{ fill: 'rgba(255,255,255,0.06)' }}
                                         formatter={(value: any, name: any) => {
+                                            if (name === "revenueEgp") return [`${formatGross(Number(value))} ${currency}`, isAr ? "إجمالي المدفوعات" : "Gross payments"];
                                             if (name === "activeUsers") return [markPartial(value), isAr ? "المستخدمون النشطون" : "Active Users"];
                                             if (name === "gatewayPaidCount") return [value, isAr ? "اشتراك بوابة الدفع" : "Gateway Paid"];
                                             if (name === "cashPaidCount") return [value, isAr ? "اشتراك كاش يدوي" : "Manual Cash"];
@@ -1036,13 +1069,25 @@ export default function UsersTab() {
                                     {hasTab("paid") && (
                                         <Bar yAxisId="left" stackId="paid" dataKey="cashPaidCount" name="cashPaidCount" fill="#10b981" radius={[3, 3, 0, 0]} maxBarSize={28} isAnimationActive={false} />
                                     )}
-                                    {hasTab("monthly") && (
+                                    {revenueMode && (
+                                        <Bar
+                                            yAxisId="left"
+                                            dataKey="revenueEgp"
+                                            name="revenueEgp"
+                                            fill="#10b981"
+                                            radius={[4, 4, 0, 0]}
+                                            maxBarSize={56}
+                                            isAnimationActive={false}
+                                            label={{ position: "top", fill: "#059669", fontSize: 11, fontWeight: 700, formatter: (v: unknown) => formatGross(Number(v)) }}
+                                        />
+                                    )}
+                                    {hasTab("monthly") && !revenueMode && (
                                         <Bar yAxisId="left" stackId="monthly" dataKey="newSubscribers" name="newSubscribers" fill="#0ea5e9" radius={[0, 0, 0, 0]} maxBarSize={32} isAnimationActive={false} />
                                     )}
-                                    {hasTab("monthly") && (
+                                    {hasTab("monthly") && !revenueMode && (
                                         <Bar yAxisId="left" stackId="monthly" dataKey="renewals" name="renewals" fill="#14b8a6" radius={[3, 3, 0, 0]} maxBarSize={32} isAnimationActive={false} />
                                     )}
-                                    {hasTab("monthly") && (
+                                    {hasTab("monthly") && !revenueMode && (
                                         <Line yAxisId="left" type="monotone" dataKey="totalSubscribers" name="totalSubscribers" stroke="#f59e0b" strokeWidth={2.5} dot={{ r: 3, fill: '#f59e0b' }} activeDot={{ r: 5 }} isAnimationActive={false} />
                                     )}
                                     {hasTab("market") && (

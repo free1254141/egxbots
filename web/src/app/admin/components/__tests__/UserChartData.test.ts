@@ -142,3 +142,20 @@ it("attaches daily satisfaction series when satisfaction input is provided", () 
         npsAvg: null,
     });
 });
+
+it("sums gross payments across providers by Cairo month, including renewals", () => {
+    const orders = [
+        { user_id: "a", provider: "easykash", created_at: "2026-11-30T21:59:00Z", amount_egp: 100 },
+        { user_id: "a", provider: "easykash", created_at: "2026-11-30T22:00:00Z", amount_egp: "135.25" },
+        { user_id: "b", provider: "kashier", created_at: "2026-12-01T05:00:00Z", amount_egp: 150 },
+        { user_id: "c", provider: "vodafone_cash", created_at: "2026-12-01T06:00:00Z", amount_egp: 100 },
+        { user_id: "d", provider: "admin_telegram", created_at: "2026-12-02T09:00:00Z", amount_egp: 50 },
+    ];
+    expect(buildMonthlySubscribersAndRenewals(orders)).toMatchObject([
+        { date: "2026-11", revenueEgp: 100 },
+        { date: "2026-12", revenueEgp: 435.25, renewals: 1 },
+    ]);
+    expect(buildMonthlySubscribersAndRenewals(orders, {
+        startDate: "2026-12-01", endDate: "2026-12-01",
+    })).toMatchObject([{ date: "2026-12", revenueEgp: 385.25 }]);
+});
