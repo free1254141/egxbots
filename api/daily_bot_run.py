@@ -4241,16 +4241,17 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                         evaluation[field] += late[field]
                     _record_step('evaluate_recommendations', not (evaluation['blocked'] or evaluation['errors']), json.dumps(evaluation), evaluation['evaluated'])
 
-    async def _check_reviewed_pending_watches():
+    async def _check_reviewed_pending_watches(*, after_price_sync=False):
         # Public Medium delayed-point checks; short and fast remain separate.
         try:
             from api.manual_medium_watch_checks import audit_reviewed_watch_phase, review_enabled
-            from api.manual_medium_activate import lifecycle_ready, run_approved_intraday_activation, runtime_ready
+            from api.manual_medium_activate import (
+                fetch_reviewed_watch_quotes, lifecycle_ready, run_approved_intraday_activation, runtime_ready,
+            )
             shared_quote = None
             if phase in {"morning", "midday"}:
-                from api.scanner_alerts_engine import _fetch_egx_timestamped_quotes
-                shared_quote = _daily_medium_quote_cache(_fetch_egx_timestamped_quotes)
-            if lifecycle_ready() or phase in {"morning","midday"}:
+                shared_quote = _daily_medium_quote_cache(fetch_reviewed_watch_quotes)
+            if not after_price_sync and (lifecycle_ready() or phase in {"morning","midday"}):
                 from api.manual_medium_observed_exit import review_active_same_day_observed_watches
                 lifecycle=await asyncio.to_thread(review_active_same_day_observed_watches, stock_ai.supabase, phase,
                                                   quote_fetch=shared_quote,
@@ -4272,10 +4273,13 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                     for verdict in checked_active.values():
                         label = str(verdict.get("reason") or verdict.get("status") or "unknown")[:120]
                         verdict_counts[label] = verdict_counts.get(label, 0) + 1
+                    timing = "After price sync" if after_price_sync else "Initial"
+                    provider_error = activate.get("quote_error")
                     _append_step_log("manual_medium_intraday_activation", "success",
-                                     f"No presumed fills; {json.dumps(verdict_counts, ensure_ascii=False)}",
+                                     f"{timing}; no presumed fills; {json.dumps(verdict_counts, ensure_ascii=False)}"
+                                     + (f"; provider={provider_error}" if provider_error else ""),
                                      len(checked_active))
-            if not review_enabled():
+            if after_price_sync or not review_enabled():
                 return
             result = await asyncio.to_thread(
                 audit_reviewed_watch_phase, stock_ai.supabase, phase, job_run_id,
@@ -4297,7 +4301,7 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
     try:
         # Initial status insert
         _persist_job("running")
-        if phase in {"morning","midday"}:
+        if not dry_run and phase in {"morning","midday"}:
             await _check_reviewed_pending_watches()
         # 0. Inventory refresh is an independent early-UTC weekly job.
         # Close only reads its evidence; no late paid retry after consuming quota.
@@ -4391,6 +4395,11 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
             print("\n>>> STEP 1: Skipping price sync (--skip-sync).")
             if _stage_needed('sync_prices'):
                 _record_step("sync_prices", True, "Skipped", 0)
+
+        if not dry_run and not skip_sync and phase in {"morning", "midday"}:
+            # The opening snapshot can predate the first delayed print. Check
+            # again with a new phase cache; sync success is not quote proof.
+            await _check_reviewed_pending_watches(after_price_sync=True)
 
         if not dry_run and _stage_needed('critical_recommendation_prices'):
             _start_step('critical_recommendation_prices', 'Verify and repair open-recommendation quotes in a parallel bounded lane')
@@ -4622,7 +4631,7 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
             _persist_job(status)
             return {"status": status, "phase": phase, "job_run_id": job_run_id, **summarise_daily_steps(steps_log)}
 
-        if phase == "close":
+        if not dry_run and phase == "close":
             await _check_reviewed_pending_watches()
 
         # 3. Update open portfolio positions

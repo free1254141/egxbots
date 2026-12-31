@@ -6,8 +6,11 @@ runtime presentation/monitor gates can permit a publish RPC. No sends here.
 from datetime import date, datetime, timezone
 from uuid import UUID, uuid5
 import os
+import threading
+import time
 
 from api.daily_recovery_state import read_checkpoint, replace_checkpoint
+from api.egx_trading_calendar import is_egx_session
 from api.manual_medium import (
     CAIRO, MANUAL_MODEL_MARKER, SOURCE_VERSION, Policy, PLAN_KEY_PREFIX, CheckpointLedger,
     _budget_ok, _decimal, _project_watch_payload, _utc_stamp,
@@ -15,15 +18,68 @@ from api.manual_medium import (
 from api.manual_medium_intraday import (
     RANGE_MODE, RUN_PHASES, prepare_observed_admission, parse_observation, validated_intraday_rules,
 )
-from api.manual_medium_watch_checks import ATTEMPT_KEY
-from api.manual_medium_continuation import monitoring_groups, watch_ended
-from api.recommendation_policy import POLICY_VERSION
+from api.manual_medium_watch_checks import ATTEMPT_KEY, _reserve_terminal
+from api.manual_medium_continuation import monitoring_groups, terminal_reason, watch_ended
+from api.recommendation_policy import POLICY_VERSION, is_corporate_action_gap
 
 APPROVAL_KEY="manual_medium_intraday_approval_v1:"
 APPROVAL_SCHEMA="manual_medium_intraday_approval_v1"
 ONGOING_APPROVAL_KEY="manual_medium_ongoing_activation_v1:"
 ONGOING_APPROVAL_SCHEMA="manual_medium_ongoing_activation_v1"
 BATCH_NAMESPACE=UUID("a9666101-63fb-45af-88a9-4283c2fa318c")
+_ACTIVATION_LOCK = threading.Lock()
+_QUOTE_LOCK = threading.Lock()
+_QUOTE_CACHE_SECONDS = 25
+_QUOTE_MAX_SYMBOLS = 64  # Existing active lifecycle (50) plus pending plans (5).
+_QUOTE_SESSION = None
+_QUOTE_BACKOFF = None
+_QUOTE_CACHE = {}
+
+
+def intraday_activation_open(now):
+    local = _utc_stamp(now).astimezone(CAIRO)
+    return is_egx_session(local) and 615 <= local.hour * 60 + local.minute < 865
+
+
+def fetch_reviewed_watch_quotes(symbols, now, diagnostics):
+    """Coalesce nearby watch checks; revalidate observation age on each use."""
+    global _QUOTE_SESSION, _QUOTE_BACKOFF
+    requested = list(dict.fromkeys(symbols))
+    if not requested or len(requested) > _QUOTE_MAX_SYMBOLS:
+        return {}
+    session = _utc_stamp(now).astimezone(CAIRO).date()
+    with _QUOTE_LOCK:
+        if _QUOTE_SESSION is None or session > _QUOTE_SESSION:
+            _QUOTE_SESSION, _QUOTE_BACKOFF = session, None
+            _QUOTE_CACHE.clear()
+        if session != _QUOTE_SESSION:
+            return {}
+        if _QUOTE_BACKOFF:
+            diagnostics["quote_error"] = _QUOTE_BACKOFF
+            return {}
+        started = time.monotonic()
+        for symbol, (expires, _) in tuple(_QUOTE_CACHE.items()):
+            if expires <= started:
+                _QUOTE_CACHE.pop(symbol)
+        missing = [symbol for symbol in requested if symbol not in _QUOTE_CACHE]
+        if missing:
+            from api.scanner_alerts_engine import _fetch_egx_timestamped_quotes
+            rows = _fetch_egx_timestamped_quotes(missing, now, diagnostics)
+            error = diagnostics.get("quote_error")
+            if error in {"HTTP_401", "HTTP_403", "HTTP_429"}:
+                # Explicit provider refusal is not permission to keep polling.
+                _QUOTE_BACKOFF = error
+                _QUOTE_CACHE.clear()
+                return {}
+            if not isinstance(rows, dict):
+                raise ValueError("unrecognized_provider_payload")
+            if len(_QUOTE_CACHE) + len(missing) > _QUOTE_MAX_SYMBOLS:
+                retained = {symbol: _QUOTE_CACHE[symbol] for symbol in requested if symbol in _QUOTE_CACHE}
+                _QUOTE_CACHE.clear()
+                _QUOTE_CACHE.update(retained)
+            for symbol in missing:
+                _QUOTE_CACHE[symbol] = (started + _QUOTE_CACHE_SECONDS, rows.get(symbol))
+        return {symbol: _QUOTE_CACHE[symbol][1] for symbol in requested if _QUOTE_CACHE[symbol][1] is not None}
 
 def _range_review(payload,plan):
     """The original private owner's approved prices are the standing authority."""
@@ -183,7 +239,7 @@ def _reconcile(client,key,existing,status):
 def _publication_clock(clock, session):
     instant=_utc_stamp(clock())
     local=instant.astimezone(CAIRO)
-    if local.date().isoformat()!=session or not 615<=local.hour*60+local.minute<865:
+    if local.date().isoformat()!=session or not intraday_activation_open(instant):
         return None
     return instant
 
@@ -295,7 +351,19 @@ def _deliver_confirmed_entries(client,outcomes,clock):
             result["entry_delivery"]={"status":"delivery_unavailable"}
     return outcomes
 
-def run_approved_intraday_activation(client,phase,*,clock=None,quote_fetch=None,context_load=None,policy=None):
+def run_approved_intraday_activation(client,phase,*,clock=None,quote_fetch=None,context_load=None,policy=None,
+                                     record_terminal_observations=False):
+    """One in-process admission check; durable claims still fence other instances."""
+    if not _ACTIVATION_LOCK.acquire(blocking=False):
+        return {"status":"activation_already_running","plans":{}}
+    try:
+        return _run_approved_intraday_activation(client,phase,clock=clock,quote_fetch=quote_fetch,policy=policy,
+                                                record_terminal_observations=record_terminal_observations)
+    finally:
+        _ACTIVATION_LOCK.release()
+
+
+def _run_approved_intraday_activation(client,phase,*,clock,quote_fetch,policy,record_terminal_observations):
     """Server-only: double activation gates and exact approval; fail closed by default."""
     if not runtime_ready():
         return {"status":"disabled_pending_watches_only","plans":{}}
@@ -309,9 +377,7 @@ def run_approved_intraday_activation(client,phase,*,clock=None,quote_fetch=None,
     try:
         clock=clock or (lambda:datetime.now(timezone.utc))
         now=_utc_stamp(clock())
-        local=now.astimezone(CAIRO)
-        day=local.date().isoformat()
-        if not 615<=local.hour*60+local.minute<865:
+        if not intraday_activation_open(now):
             return {"status":"outside_observation_window","plans":{}}
         groups=monitoring_groups(client,now)
         ready={}
@@ -327,8 +393,7 @@ def run_approved_intraday_activation(client,phase,*,clock=None,quote_fetch=None,
         if not _budget_ok(policy):
             return {"status":"active_capacity_policy_unavailable","plans":{}}
         if quote_fetch is None:
-            from api.scanner_alerts_engine import _fetch_egx_timestamped_quotes
-            quote_fetch=_fetch_egx_timestamped_quotes
+            quote_fetch=fetch_reviewed_watch_quotes
         unclaimed=[]
         observed={}
         for pid,review in ready.items():
@@ -341,14 +406,27 @@ def run_approved_intraday_activation(client,phase,*,clock=None,quote_fetch=None,
                 unclaimed.append(review)
         if not unclaimed:
             return {"status":"checked","plans":_deliver_confirmed_entries(client,observed,clock)}
-        quotes=quote_fetch([r["plan"]["symbol"] for r in unclaimed],now,{})
+        diagnostics={}
+        quotes=quote_fetch([r["plan"]["symbol"] for r in unclaimed],now,diagnostics)
+        if not isinstance(quotes,dict):
+            raise ValueError("unrecognized_provider_payload")
         for review in unclaimed:
             p=review["plan"]
             q=quotes.get(p["symbol"]) or {}
             try:
                 fresh=parse_observation(p["symbol"],q,p["session"],clock())
                 if not _decimal(p["entry_trigger"])<=fresh.price<=_decimal(p["entry_ceiling"]):
-                    observed[p["id"]]={"status":"pending","reason":"last_price_outside_approved_range"}
+                    quote={**fresh.evidence(),"session":fresh.session,"in_approved_range":False}
+                    reason=terminal_reason(p,quote) if record_terminal_observations else None
+                    if reason and fresh.as_of >= review["approved_at"]:
+                        if is_corporate_action_gap(p["reference_close"],None,fresh.price):
+                            observed[p["id"]]={"status":"pending","reason":"price_basis_review_required"}
+                        elif _reserve_terminal(client,p,quote,reason,fresh.recorded_at):
+                            observed[p["id"]]={"status":"ended_without_entry","reason":reason}
+                        else:
+                            observed[p["id"]]={"status":"unknown","reason":"terminal_receipt_unconfirmed"}
+                    else:
+                        observed[p["id"]]={"status":"pending","reason":"last_price_outside_approved_range"}
                     continue
                 # Already approved range: no extra model-quality, breadth,
                 # liquidity score or technical confirmation requirements.
@@ -357,7 +435,8 @@ def run_approved_intraday_activation(client,phase,*,clock=None,quote_fetch=None,
                 observed[p["id"]]={"status":"pending","reason":"causal_quote_or_context_unavailable"}
             except Exception:
                 observed[p["id"]]={"status":"unknown","reason":"activation_transport_or_readback_unavailable"}
-        return {"status":"checked","plans":_deliver_confirmed_entries(client,observed,clock)}
+        return {"status":"checked","plans":_deliver_confirmed_entries(client,observed,clock),
+                **({"quote_error":str(diagnostics["quote_error"])[:80]} if diagnostics.get("quote_error") else {})}
     except Exception:
         return {"status":"activation_preflight_unavailable","plans":{}}
 

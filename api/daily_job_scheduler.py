@@ -813,13 +813,58 @@ def _run_pending_medium_watch_notifications_if_due(now_utc, enabled, last_slot):
     return slot.date().isoformat()
 
 
+def _run_periodic_medium_watch_activation_if_due(now_utc, enabled, active_days, midday_at, last_slot):
+    """One retry per five-minute observation slot, never a full market job."""
+    if not enabled:
+        return last_slot
+    slot = last_slot
+    try:
+        from api.manual_medium import CAIRO
+        from api.manual_medium_activate import intraday_activation_open, run_approved_intraday_activation, runtime_ready
+        local = now_utc.astimezone(CAIRO)
+        minute = local.hour * 60 + local.minute
+        # The initial daily phase owns 10:15. Start retries at 10:20.
+        if local.weekday() not in active_days or minute < 620 or not intraday_activation_open(now_utc):
+            return last_slot
+        slot = (local.date(), minute // 5)
+        if (last_slot is not None and slot <= last_slot) or not runtime_ready():
+            return last_slot
+        from api import stock_ai
+        stock_ai._init_supabase()
+        if not stock_ai.supabase:
+            return slot
+        phase = "midday" if minute >= _minutes(midday_at) else "morning"
+        result = run_approved_intraday_activation(
+            stock_ai.supabase, phase, record_terminal_observations=True,
+        )
+        summary = {}
+        for verdict in (result.get("plans") or {}).values():
+            label = verdict.get("reason") or verdict.get("status") or "unknown"
+            summary[label] = summary.get(label, 0) + 1
+        if summary or result.get("status") == "activation_preflight_unavailable":
+            print(f"[MANUAL_MEDIUM] Retry {local:%H:%M} Cairo: {result.get('status')} "
+                  f"{summary}; provider={result.get('quote_error') or '-'}")
+        return slot
+    except Exception as exc:
+        print(f"[MANUAL_MEDIUM] Periodic activation unavailable ({type(exc).__name__})")
+        # Even failures consume their slot; never turn the 15s wake into I/O polling.
+        return slot
+
+
 def _manual_watch_notification_worker():
     """Independent of long daily/marketing jobs, bound to the scheduler lifecycle."""
     last_slot = None
+    last_activation_slot = None
     while not _stop_event.is_set():
         with _scheduler_lock:
             enabled = _scheduler_state["enabled"]
-        last_slot = _run_pending_medium_watch_notifications_if_due(_now_utc(),enabled,last_slot)
+            active_days = tuple(_scheduler_state["active_days"])
+            midday_at = _scheduler_state["midday_run_time"]
+        now = _now_utc()
+        last_slot = _run_pending_medium_watch_notifications_if_due(now,enabled,last_slot)
+        last_activation_slot = _run_periodic_medium_watch_activation_if_due(
+            now, enabled, active_days, midday_at, last_activation_slot,
+        )
         _stop_event.wait(15)
 
 
