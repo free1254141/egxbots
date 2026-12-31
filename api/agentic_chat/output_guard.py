@@ -3544,6 +3544,9 @@ def verify_and_guard_reply(
                 marker = line.strip().rstrip(".)")
                 if marker.isdecimal() and line.strip() != marker:
                     continue
+                prefix, space, rest = line.lstrip().partition(" ")
+                if space and prefix.endswith((".", ")")) and prefix[:-1].isdecimal():
+                    line = line[:len(line) - len(line.lstrip())] + "• " + rest
                 retained.append(line)
             guarded = "\n".join(retained).rstrip() + "\n\n" + "\n".join(scenario_lines)
             warnings.append("trade_scenario_basis_verified")

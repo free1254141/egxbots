@@ -11,3 +11,4 @@ def test_repair_preserves_decimal_evidence_and_removes_empty_list_labels():
     assert "8.00" not in result["reply"]
     assert "0.18" in result["reply"] and "31.00" in result["reply"]
     assert "1." not in result["reply"].splitlines()
+    assert "3. المقاومة" not in result["reply"] and "المقاومة" in result["reply"]
