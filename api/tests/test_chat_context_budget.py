@@ -295,3 +295,204 @@ def test_history_keeps_latest_followup_and_bounds_real_omissions():
     older = pipeline._compact_history_content(too_long, is_recent=False)
     assert older.startswith("FWRY:") and older.endswith(end)
     assert len(older) <= 400
+
+
+def _read_args(*symbols, market="EGX"):
+    return {"symbols": list(symbols), "market": market, "is_contextual_followup": True}
+
+
+def _review_plan(name="get_stock", args=None, *, fresh=True, fields=None):
+    return {"requires_tools": True, "requires_rephrase": False, "tool_names": [name],
+            "read_calls": [{"name": name, "arguments": args or _read_args("COMI"),
+                            "fresh_read": fresh, "required_fields": fields or ["close"]}]}
+
+
+def test_review_direct_read_plan_strict_and_entitled():
+    from api.agentic_chat.context_budget import validated_review_read_plan
+    validate = lambda plan, schema=AGENTIC_TOOLS_SCHEMA: validated_review_read_plan(plan, schema)
+    plan = _review_plan()
+    assert json.loads(validate(plan)[0]["function"]["arguments"]) == _read_args("COMI")
+    malformed = [
+        _review_plan("manage_portfolio", {"operation": "buy", "symbol": "COMI"}),
+        _review_plan("get_recommendations", {"is_contextual_followup": True}),
+        _review_plan(args={"symbols": "COMI", "is_contextual_followup": True}),
+        _review_plan(args={"symbols": ["COMI"]}),
+        _review_plan(args={**_read_args("COMI"), "market": "INVALID"}),
+        _review_plan(args={**_read_args("COMI"), "operation": "buy"}),
+        _review_plan(args={**_read_args("COMI"), "is_contextual_followup": 1}),
+        {**plan, "read_calls": plan["read_calls"] * 2},
+        {**plan, "tool_names": ["get_stock", "manage_portfolio"]},
+        {**plan, "requires_tools": False},
+        {**plan, "read_calls": [None]},
+    ]
+    assert all(not validate(x) for x in malformed)
+    assert not validate(plan, [])
+
+
+def test_same_turn_read_receipt_reuses_only_exact_complete_original_evidence(monkeypatch):
+    from api.agentic_chat import context_budget as cb
+    args = _read_args("COMI")
+    row = {"symbol": "COMI", "close": 10.5, "date": "2026-12-30", "support_1": 10}
+    evidence = {"status": "success", "stocks": [row]}
+    prior = [{"role": "tool", "tool_call_id": "read-1", "content": json.dumps(evidence)}]
+    hint = {"required_fields": ["close", "support_1"], "fresh_read": False}
+    memo = cb.TurnReadReceipts()
+    monkeypatch.setattr(cb.time, "monotonic", lambda: 10)
+    memo.record("get_stock", args, "EGX", evidence, "read-1")
+    assert memo.reuse("get_stock", args, "EGX", hint, prior)["source_tool_call_id"] == "read-1"
+    assert not memo.reuse("get_stock", _read_args("HDBK"), "EGX", hint, prior)
+    assert not memo.reuse("get_stock", args, "TASI", hint, prior)
+    assert not memo.reuse("get_stock", args, "EGX", {**hint, "fresh_read": True}, prior)
+    assert not memo.reuse("get_stock", args, "EGX", {**hint, "required_fields": ["support_2"]}, prior)
+    assert not memo.reuse("get_stock", args, "EGX", hint, [])
+    assert not cb.TurnReadReceipts().reuse("get_stock", args, "EGX", hint, prior)
+    monkeypatch.setattr(cb.time, "monotonic", lambda: 41)
+    assert not memo.reuse("get_stock", args, "EGX", hint, prior)
+    for result in ({"status": "error"}, {**evidence, "warnings": ["partial"]},
+                   {"status": "success", "stocks": [{**row, "date": None}]},
+                   {"status": "success", "stocks": [{**row, "symbol": "HDBK"}]},
+                   {"status": "success", "stocks": [{**row, "close": None}]}):
+        memo = cb.TurnReadReceipts()
+        memo.record("get_stock", args, "EGX", result, "read-1")
+        assert not memo.reuse("get_stock", args, "EGX", hint, prior)
+
+
+def _review_efficiency_replay(monkeypatch, *, old_path=False, malformed=False, reuse=False, fresh=False, levels=False, protocol_reject=False):
+    message = "قارن السعر الحالي لسهمي COMI وHDBK" if not reuse and not levels else (
+        "هات الدعم الثاني لسهم COMI" if levels else "أكد سعر COMI من الدليل الحالي")
+    history = [{"role": "user", "content": "كنت سألتك عن سعر COMI"},
+               {"role": "assistant", "content": "هنراجع السعر من المصدر."}]
+    state = {"version": 1, "task": {"scope": "symbols", "task": message,
+                                    "source_symbols": ["COMI", "HDBK"] if not reuse and not levels else ["COMI"]}}
+    calls, dispatches = [], []
+    stage = 0
+    rejected = False
+    tool = "get_stock_levels" if levels else "get_stock"
+    args = _read_args("COMI" if reuse or levels else "HDBK")
+    field = "support_2" if levels else "close"
+    plan = _review_plan(tool, args, fresh=fresh or levels or not reuse, fields=[field])
+    if malformed:
+        plan["read_calls"][0]["arguments"] = {**args, "operation": "buy"}
+    client_cls = httpx.AsyncClient
+    final = "الدليل المؤرخ: تم إكمال المقارنة المطلوبة." if not reuse and not levels else "الدليل المؤرخ: تم التحقق من البيانات المطلوبة."
+
+    def mocked(request):
+        nonlocal stage, rejected
+        payload = json.loads(request.content)
+        calls.append((payload, len(request.content)))
+        if stage == 0:
+            result = {"content": "{}"}
+            stage = 1
+        elif stage == 1:
+            result = {"content": None, "tool_calls": [_tool_call("initial-stock", "get_stock", _read_args("COMI"))]}
+            stage = 2
+        elif stage == 2:
+            result = {"content": "تم جلب الدليل الأول؛ البيانات الأخرى ناقصة."}
+            stage = 3
+        elif stage == 3:
+            result = {"content": json.dumps(plan)}
+            stage = 4
+        elif protocol_reject and not rejected and "call_review_" in json.dumps(payload):
+            rejected = True
+            return httpx.Response(400, json={"error": {"message": "Invalid tool_call_id in submitted tool call history"}})
+        elif payload.get("tool_choice") == "required":
+            result = {"content": None, "tool_calls": [_tool_call("fallback-read", tool, args)]}
+        else:
+            result = {"content": final}
+            stage = 5
+        input_tokens = 40_000 if payload.get("tools") else 4000
+        return httpx.Response(200, json={"choices": [{"message": result, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": input_tokens, "completion_tokens": 30, "total_tokens": input_tokens + 30,
+                      "prompt_cache_hit_tokens": input_tokens // 2, "prompt_cache_miss_tokens": input_tokens // 2}})
+
+    async def dispatch(name, got_args, **kwargs):
+        assert name in ("get_stock", "get_stock_levels")
+        dispatches.append((name, deepcopy(got_args)))
+        row = {"symbol": got_args["symbols"][0], "close": 10.5, "date": "2026-12-30", "market": "EGX", "support_1": 10}
+        if name == "get_stock_levels":
+            row["support_2"] = 9
+        return {"status": "success", ("levels" if name == "get_stock_levels" else "stocks"): [row]}
+
+    monkeypatch.setattr(pipeline.httpx, "AsyncClient", lambda **kwargs: client_cls(transport=httpx.MockTransport(mocked), **kwargs))
+    monkeypatch.setattr(pipeline, "_get_deepseek_key", lambda: "fixture-only")
+    monkeypatch.setattr(pipeline, "dispatch_tool", dispatch)
+    monkeypatch.setattr(pipeline, "known_symbol_hints", lambda *args, **kwargs: [])
+    monkeypatch.setattr(pipeline, "build_analysis_cache_key", lambda *args, **kwargs: None)
+    monkeypatch.setattr(customer_standing, "get_customer_standing", lambda *args, **kwargs: None)
+    monkeypatch.setattr(customer_standing, "format_customer_standing_system_prompt", lambda *args, **kwargs: "")
+    if old_path:
+        monkeypatch.setattr(pipeline, "validated_review_read_plan", lambda *_: [])
+
+    async def run():
+        return [json.loads(ln[6:]) async for ln in pipeline.run_agentic_chat_stream(
+            message, history=history, session_state=state, market="EGX",
+        ) if ln.startswith("data: {")]
+
+    events = asyncio.run(run())
+    done = [e for e in events if e.get("type") == "done"][-1]
+    assert stage == 5, (stage, events)
+    return done, calls, dispatches
+
+
+def test_real_pipeline_review_direct_read_avoids_one_primary_planner_same_deliverable(monkeypatch):
+    with monkeypatch.context() as m:
+        old, old_calls, old_dispatch = _review_efficiency_replay(m, old_path=True)
+    with monkeypatch.context() as m:
+        new, new_calls, new_dispatch = _review_efficiency_replay(m)
+    assert old["reply"] == new["reply"]
+    assert old_dispatch == new_dispatch and len(new_dispatch) == 2
+    assert len(old_calls) == len(new_calls) + 1
+    assert new["usage"]["review_planner_calls_avoided"] == 1
+    assert old["usage"]["prompt_tokens"] - new["usage"]["prompt_tokens"] == 40_000
+    assert "effective_validated_read_calls" in new_calls[3][0]["messages"][0]["content"]
+    assert "HDBK" in json.dumps(new_calls[-1][0], ensure_ascii=False)
+    assert all("prompt_cache_miss_tokens" in a for a in new["usage"]["context_budget_v1"]["attempts"])
+    print("REPLAY old/new calls", len(old_calls), len(new_calls), "wire bytes",
+          sum(n for _, n in old_calls), sum(n for _, n in new_calls))
+
+
+def test_real_pipeline_malformed_review_plan_falls_back_without_mutation(monkeypatch):
+    done, calls, dispatches = _review_efficiency_replay(monkeypatch, malformed=True)
+    assert len(calls) == 6 and len(dispatches) == 2
+    assert any(payload.get("tool_choice") == "required" for payload, _ in calls)
+    assert not done["usage"].get("review_planner_calls_avoided")
+    assert dispatches[-1][1]["symbols"] == ["HDBK"]
+
+
+def test_real_pipeline_opt_in_exact_reuse_and_fresh_read(monkeypatch):
+    with monkeypatch.context() as m:
+        done, calls, dispatches = _review_efficiency_replay(m, reuse=True)
+    assert len(dispatches) == 1
+    assert done["usage"]["same_turn_read_reuses"] == 1
+    assert "initial-stock" in json.dumps(calls[-1][0], ensure_ascii=False)
+    with monkeypatch.context() as m:
+        done, _, dispatches = _review_efficiency_replay(m, reuse=True, fresh=True)
+    assert len(dispatches) == 2
+    assert not done["usage"].get("same_turn_read_reuses")
+
+
+def test_real_pipeline_review_missing_levels_are_not_deduplicated(monkeypatch):
+    done, _, dispatches = _review_efficiency_replay(monkeypatch, levels=True)
+    assert [name for name, _ in dispatches] == ["get_stock", "get_stock_levels"]
+    assert done["usage"]["review_planner_calls_avoided"] == 1
+
+
+def test_real_pipeline_provider_rejects_synthetic_history_old_path_once(monkeypatch):
+    done, calls, dispatches = _review_efficiency_replay(monkeypatch, protocol_reject=True)
+    assert len(calls) == 7 and len(dispatches) == 3
+    assert dispatches[1] == dispatches[2]
+    assert "call_review_" not in json.dumps(calls[-1][0])
+    assert "fallback-read" in json.dumps(calls[-1][0])
+    assert done["usage"]["review_history_fallbacks"] == 1
+    assert not done["usage"].get("review_planner_calls_avoided")
+    tool_messages = [m for m in calls[-1][0]["messages"] if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_messages] == ["initial-stock", "fallback-read"]
+    assert sum("HDBK" in m["content"] for m in tool_messages) == 1
+
+
+def test_provider_review_history_rejection_is_narrowly_scoped():
+    from api.agentic_chat.context_budget import rejects_direct_review_history
+    assert rejects_direct_review_history(httpx.Response(422, json={"error":{"message":"Invalid tool_call_id"}}))
+    for code, message in ((429, "Invalid tool_call_id"), (500, "Unknown tool_call_id"),
+                          (400, "Invalid model"), (422, "Context length exceeded")):
+        assert not rejects_direct_review_history(httpx.Response(code, json={"error":{"message":message}}))

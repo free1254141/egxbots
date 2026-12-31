@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import time
+from uuid import uuid4
 from typing import Any
 
 from httpx import AsyncClient as _HttpxAsyncClient, Headers
@@ -99,6 +101,209 @@ def needs_tool_history_catalog(response: Any) -> bool:
         and any(term in message for term in ("must be provided", "tools is required", "tools are required", "missing tools"))
         and any(term in message for term in ("tool call", "tool_call", "tool message"))
     )
+
+
+# Scope direct review proposals to public, side-effect-free directory/quote reads.
+# A missing or unsupported plan is never a reason to suppress regular planning.
+_REVIEW_READ_NAMES = frozenset({"get_stock", "get_stock_levels", "search_stocks"})
+_MEMO_READ_NAMES = frozenset({"get_stock", "get_stock_levels"})
+_MEMO_NUMERIC_FIELDS = frozenset({
+    "close", "support_1", "support_2", "resistance_1", "resistance_2",
+    "stop_loss", "target_1", "target_2", "entry_zone_low", "entry_zone_high",
+    "rsi_14", "r_vol", "ema_50", "ema_200",
+    "change_pct", "fair_value", "valuation_upside_pct", "fund_score",
+})
+_REVIEW_READ_TTL = 30.0
+# Shortcut only established codes; an explicitly different/new exchange is left
+# to the full planner and the normal runtime registry, never coerced to EGX.
+_REVIEW_MARKETS = frozenset({"EGX", "TASI", "TADAWUL", "QSE", "DFM", "ADX", "KSE", "MSX", "BHB"})
+
+
+def rejects_direct_review_history(response: Any) -> bool:
+    """A bounded compatibility fallback, not a retry on generic 4xx/payments."""
+    if response.status_code not in (400, 422):
+        return False
+    try:
+        error = str(response.json().get("error", {}).get("message") or "").casefold()[:1000]
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return needs_tool_history_catalog(response) or (
+        any(term in error for term in ("tool_call_id", "tool call id", "tool-call id", "tool call history"))
+        and any(term in error for term in ("invalid", "unsupported", "unknown", "rejected", "mismatch"))
+    )
+
+
+def review_read_catalog(active_schema: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give the reviewer the actual small allowed argument contracts."""
+    return [tool["function"] for tool in active_schema
+            if tool.get("type") == "function"
+            and tool.get("function", {}).get("name") in _REVIEW_READ_NAMES]
+
+
+def _matches_read_schema(value: Any, schema: dict[str, Any]) -> bool:
+    """Strict subset of JSON Schema for the three live read contracts.
+
+    Unknown schema keywords or types fail back to the normal planner rather
+    than guessing what an expanded tool contract means.
+    """
+    if not set(schema) <= {"type", "description", "enum", "properties", "required", "items"}:
+        return False
+    kind = schema.get("type")
+    if kind == "object":
+        props = schema.get("properties", {})
+        return (type(value) is dict and set(schema.get("required", [])) <= set(value)
+                and set(value) <= set(props)
+                and all(_matches_read_schema(v, props[k]) for k, v in value.items()))
+    if kind == "array":
+        return (type(value) is list and 1 <= len(value) <= 25
+                and all(_matches_read_schema(v, schema.get("items", {})) for v in value))
+    if kind == "string":
+        ok = type(value) is str and 0 < len(value) <= 160 and bool(value.strip())
+    elif kind == "boolean":
+        ok = type(value) is bool
+    else:
+        return False
+    return ok and ("enum" not in schema or value in schema["enum"])
+
+
+def validated_review_read_plan(verdict: Any, active_schema: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Translate an explicit complete *model* read plan, never infer intent.
+
+    All suggested calls must be supported, in the currently entitled schema,
+    and fully validated. Mixed, incomplete, unknown or malformed proposals
+    go back to the existing primary planner. No write or portfolio operation
+    is accepted here, even if the reviewer returns it.
+    """
+    if not isinstance(verdict, dict) or verdict.get("requires_tools") is not True:
+        return []
+    proposed, requested = verdict.get("read_calls"), verdict.get("tool_names")
+    if (type(proposed) is not list or not 1 <= len(proposed) <= 4
+            or type(requested) is not list or not requested
+            or not all(type(name) is str for name in requested)):
+        return []
+    catalog = {fn["name"]: fn for fn in review_read_catalog(active_schema)}
+    output, seen = [], set()
+    for call in proposed:
+        if (type(call) is not dict or not {"name", "arguments"} <= set(call)
+                or not set(call) <= {"name", "arguments", "required_fields", "fresh_read"}):
+            return []
+        name, args = call["name"], call["arguments"]
+        if type(name) is not str or name not in catalog or not _matches_read_schema(args, catalog[name]["parameters"]):
+            return []
+        if "market" in args and args["market"] not in _REVIEW_MARKETS:
+            return []
+        fields, fresh = call.get("required_fields", []), call.get("fresh_read", True)
+        if (type(fields) is not list or len(fields) > 16
+                or any(type(field) is not str or not field or len(field) > 64 for field in fields)
+                or type(fresh) is not bool):
+            return []
+        packed = json.dumps(args, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        sig = (name, packed)
+        if len(packed) > 4000 or sig in seen:
+            return []
+        seen.add(sig)
+        output.append({
+            "id": "call_review_" + uuid4().hex,
+            "type": "function",
+            "function": {"name": name, "arguments": packed},
+            "required_fields": fields,
+            "fresh_read": fresh,
+        })
+    if set(requested) != {item["function"]["name"] for item in output}:
+        return []
+    return output
+
+
+class TurnReadReceipts:
+    """Bounded same-turn metadata; the original validated tool evidence stays in context.
+
+    A reviewer may reuse exact prior arguments only when it explicitly asks
+    for existing numeric fields, not a fresh observation. Failed, incomplete,
+    expired or different-market reads can always execute again. Never caches
+    account or mutation tools and never survives the current customer turn.
+    """
+    def __init__(self) -> None:
+        self.receipts: list[dict[str, Any]] = []
+        self._memo: dict[tuple[str, str, str], tuple[float, str, frozenset[str]]] = {}
+
+    @staticmethod
+    def _key(name: str, args: dict[str, Any], market: str) -> tuple[str, str, str]:
+        return name, market, json.dumps(args, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+    def record(self, name: str, args: dict[str, Any], market: str, result: Any, call_id: Any) -> None:
+        if name not in _REVIEW_READ_NAMES or type(args) is not dict:
+            return
+        if len(self.receipts) >= 16:
+            return
+        if not isinstance(result, dict):
+            return
+        packed = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
+        if len(packed) > 1200:
+            return
+        status = str(result.get("status") or "unknown")[:80]
+        rows = result.get("stocks" if name == "get_stock" else "levels" if name == "get_stock_levels" else "matches")
+        rows = rows if isinstance(rows, list) else []
+        row_symbols = [str(row.get("symbol"))[:40] for row in rows[:25]
+                       if isinstance(row, dict) and row.get("symbol")]
+        self.receipts.append({"tool": name, "args": args.copy(), "default_market": market,
+                              "status": status, "returned_symbols": row_symbols,
+                              "rows": len(rows), "warnings_present": bool(result.get("warnings")),
+                              "suggested_matches_present": bool(result.get("suggested_matches"))})
+        if (name not in _MEMO_READ_NAMES or status != "success" or not rows
+                or result.get("warnings") or result.get("suggested_matches")
+                or type(call_id) is not str or not call_id):
+            return
+        requested = args.get("symbols")
+        if (not isinstance(requested, list) or not 1 <= len(requested) == len(rows) <= 25
+                or any(type(sym) is not str for sym in requested)
+                or len(set(requested)) != len(rows)
+                or set(requested) != set(row_symbols)):
+            # Ambiguous aliases, merged or partial results remain re-readable.
+            return
+        available = set(_MEMO_NUMERIC_FIELDS)
+        for row in rows:
+            if (not isinstance(row, dict) or row.get("status") not in (None, "success", "ok")
+                    or not any(row.get(field) for field in ("date", "price_date", "price_as_of", "levels_date"))
+                    or row.get("suggested_matches")
+                    or type(row.get("close")) not in (int, float) or row["close"] <= 0):
+                return
+            available.intersection_update(
+                key for key in _MEMO_NUMERIC_FIELDS
+                if type(row.get(key)) in (int, float) and math.isfinite(row[key])
+            )
+        if "close" not in available:
+            return
+        self._memo[self._key(name, args, market)] = (time.monotonic() + _REVIEW_READ_TTL, call_id, frozenset(available))
+
+    def render(self) -> str:
+        selected = []
+        for receipt in self.receipts:
+            trial = json.dumps([*selected, receipt], ensure_ascii=False, separators=(",", ":"))
+            if len(trial) > 2000:
+                break
+            selected.append(receipt)
+        return json.dumps({"effective_validated_read_calls": selected,
+                           "omitted": len(self.receipts) - len(selected)}, ensure_ascii=False, separators=(",", ":"))
+
+    def reuse(self, name: str, args: dict[str, Any], market: str, plan: dict[str, Any],
+              messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+        required = plan.get("required_fields")
+        if (name not in _MEMO_READ_NAMES or plan.get("fresh_read") is not False
+                or not isinstance(required, list) or not required
+                or not all(type(field) is str for field in required)):
+            return None
+        previous = self._memo.get(self._key(name, args, market))
+        if not previous:
+            return None
+        expires, call_id, available = previous
+        if (time.monotonic() >= expires or not set(required) <= available
+                or not any(m.get("role") == "tool" and m.get("tool_call_id") == call_id for m in messages)):
+            return None
+        return {
+            "status": "already_included_in_verified_read",
+            "source_tool_call_id": call_id,
+            "note": "The exact same validated same-turn read and required numeric fields are already in that tool result. Use that original dated evidence; this is not a later observation.",
+        }
 
 
 def _size(value: Any) -> tuple[int, int]:
@@ -203,7 +408,7 @@ class PromptRequestMetrics:
                         if response is not None and response.status_code == 200:
                             usage = response.json().get("usage")
                             if isinstance(usage, dict):
-                                for name in ("prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens"):
+                                for name in ("prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
                                     if type(usage.get(name)) is int and usage[name] >= 0:
                                         row[name] = usage[name]
                         request = getattr(response, "request", None)
