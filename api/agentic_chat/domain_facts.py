@@ -42,10 +42,113 @@ def profitability_basis(net_income: Any, revenue: Any, eps: Any, margin_pct: Any
         "conflicts": conflicts,
         "status": "conflicting" if conflicts else "no_detected_conflict",
         "note_ar": (
-            "صافي الربح والإيرادات يعطيان هامشاً حسابياً مختلفاً عن الهامش المعلن أو إشارة EPS. "
-            "الفترات وأساس القوائم غير مؤكدة؛ اعرض القيم منفصلة ولا تجزم بربحية أو خسارة الشركة حالياً."
+            "؛ ".join(
+                note for key, note in (
+                    ("net_income_vs_eps", "إشارة صافي الربح تختلف عن إشارة ربحية السهم EPS"),
+                    ("net_income_revenue_vs_reported_margin", "الهامش المحسوب من صافي الربح والإيرادات يختلف عن الهامش المعلن"),
+                ) if key in conflicts
+            ) + ". الفترات وأساس القوائم غير مؤكدة؛ اعرض القيم منفصلة ولا تجزم بربحية أو خسارة الشركة حالياً."
             if conflicts else None
         ),
+    }
+
+
+# Each recorded holding belongs to exactly one group. Watchlist items are excluded
+# by the caller; coincident prices, invalid data and corporate-action ambiguity
+# are never silently assigned to a directional group.
+def portfolio_ma_buckets(positions: List[Dict[str, Any]]) -> Dict[str, Any]:
+    labels = {
+        "above_both": "فوق EMA50 وEMA200",
+        "above50_below200": "فوق EMA50 وتحت EMA200",
+        "below50_above200": "تحت EMA50 وفوق EMA200",
+        "below_both": "تحت EMA50 وEMA200",
+        "at_boundary": "عند أحد المتوسطين",
+        "unknown": "غير قابل للتصنيف من البيانات المتاحة",
+    }
+    groups = {key: [] for key in labels}
+    dates = set()
+    for p in positions:
+        price, e50, e200 = map(_to_float, (p.get("last_price", p.get("close")), p.get("ema_50"), p.get("ema_200")))
+        day = str(p.get("price_as_of") or p.get("date") or "")[:10]
+        ind_day = str(p.get("ema_as_of") or p.get("date") or "")[:10]
+        if day:
+            dates.add(day)
+        if (any(n is None or n <= 0 for n in (price, e50, e200))
+                or p.get("indicator_price_basis_verified") is False
+                or p.get("profit_comparable") is False
+                or not day or not ind_day or day != ind_day):
+            key = "unknown"
+        elif price == e50 or price == e200:
+            key = "at_boundary"
+        elif price > e50:
+            key = "above_both" if price > e200 else "above50_below200"
+        else:
+            key = "below50_above200" if price > e200 else "below_both"
+        groups[key].append(str(p.get("symbol") or "غير معروف"))
+    buckets = {key: {"count": len(syms), "symbols": syms} for key, syms in groups.items()}
+    lines = [f"{labels[k]}: {len(v)}" + (f" ({'، '.join(v)})" if v else "")
+             for k, v in groups.items()]
+    return {
+        "positions_count": len(positions), "buckets": buckets,
+        "price_dates": sorted(dates),
+        "summary_ar": f"توزيع مراكز المحفظة المسجلة ({len(positions)} مركزاً): " + "؛ ".join(lines)
+            + ". مقارنة أحدث سعر وكل متوسط من نفس تاريخ القراءة لكل مركز؛ ليست بالضرورة لقطة لحظية موحدة.",
+    }
+
+
+def technical_scan_scope(rows: List[Dict[str, Any]] | int, results: List[Dict[str, Any]],
+                         preset: str, sharia_only: bool) -> Dict[str, Any]:
+    candidate_count = rows if isinstance(rows, int) else len(rows)
+    dates = sorted({str(r["date"])[:10] for r in results if r.get("date")})
+    return {
+        "preset": preset, "sharia_requested": sharia_only,
+        "candidate_rows": candidate_count, "returned_stocks": len(results), "dates": dates,
+        "whole_market_verified": False,
+        "note_ar": f"نتائج مسح محدد ({len(results)} سهم معروض من {candidate_count} صف مرشح)، "
+            "وليست تعداداً كاملاً للسوق أو ترتيباً لكل أسهمه أو تجميعاً قطاعياً. "
+            "تُراعى الفلاتر وتواريخ كل قراءة؛ لا يستنتج من غياب السهم أنها لم تحقق الشرط.",
+    }
+
+
+def sector_volume_snapshot(rows: List[Dict[str, Any]], date: str) -> Optional[Dict[str, Any]]:
+    """Rank reported positive share volume in ONE atomic captured cohort, never net flows."""
+    if not rows:
+        return None
+    latest = max((str(r.get("captured_at") or "") for r in rows), default="")
+    if not latest or latest[:10] != str(date)[:10]:
+        return None
+    cohort = [r for r in rows if r.get("captured_at") == latest]
+    # Daily producer inserts an entire <=500-row batch. Fail closed on a
+    # truncated, duplicated or otherwise ambiguous latest timestamp.
+    symbols = [str(r.get("symbol") or "").strip().upper() for r in cohort]
+    if len(cohort) > 500 or not all(symbols) or len(set(symbols)) != len(symbols):
+        return None
+    totals: Dict[str, float] = {}
+    positive, unclassified = 0, 0
+    for row in cohort:
+        vol = _to_float(row.get("volume"))
+        if vol is None or vol <= 0:
+            continue
+        positive += 1
+        sector = str(row.get("sector") or "").strip()
+        if not sector or sector.casefold() in {"speculative sector", "unknown", "n/a", "none", "-", "غير مصنف"}:
+            unclassified += 1
+            continue
+        totals[sector] = totals.get(sector, 0.0) + vol
+    if not totals:
+        return None
+    ranked = sorted(totals.items(), key=lambda p: (-p[1],p[0]))
+    maximum = ranked[0][1]
+    leaders = [name for name, vol in ranked if vol == maximum]
+    return {
+        "captured_at": latest, "observed_symbols": len(cohort), "positive_volume_symbols": positive,
+        "unclassified_positive_volume_symbols": unclassified, "whole_market_verified": False,
+        "metric": "reported_share_volume",
+        "leaders": leaders, "leader_volume": maximum,
+        "top_sectors": [{"sector": name, "reported_share_volume": vol} for name, vol in ranked[:5]],
+        "note_ar": "ترتيب بالكمية المتداولة المسجلة (عدد الوحدات لا قيمة التداول ولا تدفق سيولة)، "
+            f"ضمن لقطة القطاعات {latest} فقط: {len(cohort)} رمزاً، {positive} بحجم موجب، "
+            f"{unclassified} منها دون قطاع موثق؛ بيانات المصدر قد تكون غير مكتملة وليست تغطية سوق كاملة.",
     }
 
 

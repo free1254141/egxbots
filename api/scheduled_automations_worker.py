@@ -1187,6 +1187,7 @@ def _build_automation_snapshot_context(
     from api.agentic_chat.domain_facts import (
         classify_company_profitability,
         format_ordered_levels_ar,
+        portfolio_ma_buckets, technical_scan_scope,
     )
     try:
         from api.agentic_chat.market_registry import (
@@ -1699,7 +1700,9 @@ def _build_automation_snapshot_context(
             if scenario["status"] == "success":
                 extra.append(f"سيناريو حسابي من السعر {close_f:g} إلى {res1:g} بوقف {stp:g}: عائد/مخاطرة {scenario['reward_to_risk']:.2f}؛ وليس من الدعم")
             if basis["conflicts"]:
-                extra.append(f"هامش حسابي من صافي الربح/الإيرادات: {basis['implied_net_margin_pct']}%؛ {basis['note_ar']}")
+                calculated_margin = basis["implied_net_margin_pct"]
+                extra.append((f"هامش حسابي من صافي الربح/الإيرادات: {calculated_margin}%؛ "
+                              if calculated_margin is not None else "") + basis["note_ar"])
             if prof.automation_badge_ar:
                 extra.append(prof.automation_badge_ar)
             computed_fv: Optional[float] = None
@@ -2201,16 +2204,34 @@ def _build_automation_snapshot_context(
                             + ("؛ بلا قراءة: " + "، ".join(missing) if missing else "؛ جميع الرموز لها قراءة.")
                             + " لا تعتبر غياب القراءة دليلاً على غياب المصائد.")
 
+    snapshot_stock_rows = list(snapshot_stocks_by_sym.values())
+    scope = technical_scan_scope(snapshot_stock_rows, snapshot_stock_rows, "scheduled_snapshot", False)
     grounded_payloads = (
-        [{"stocks": list(snapshot_stocks_by_sym.values())}] if snapshot_stocks_by_sym else []
+        [{"stocks": snapshot_stock_rows, "scan_scope": scope}] if snapshot_stock_rows else []
     )
+    if snapshot_stock_rows:
+        sections.append(scope["note_ar"] + " لا يتوفر تجميع قطاعي كامل من هذه العينة.")
     named_symbols = snapshot_stocks_by_sym.keys() | strategy_symbols
     stock_names = {symbol: name_map[symbol] for symbol in sorted(named_symbols)
                    if name_map.get(symbol) and name_map[symbol] != symbol}
     if stock_names:
         grounded_payloads.append({"scheduled_stock_names": stock_names})
     if raw_port_positions or watch_rows:
+        # A position without a verified indicator pair is counted as unknown,
+        # never silently dropped. Do not assert complete-account coverage
+        # when the scheduled portfolio read hit its limit.
+        ma_rows = [
+            {**(snapshot_stocks_by_sym.get(p[0]) or {}), "symbol": p[0]}
+            if portfolio_exchanges.get(p[0]) == {eff_mkt} else {"symbol": p[0]}
+            for p in raw_port_positions
+        ]
+        ma_summary = portfolio_ma_buckets(ma_rows)
+        if portfolio_read_limit_reached:
+            ma_summary["summary_ar"] += " حدّ قراءة المحفظة مُستنفد؛ التوزيع للسجلات المسترجعة فقط."
+        if raw_port_positions:
+            sections.append(ma_summary["summary_ar"])
         grounded_payloads.append({"scheduled_portfolio": {
+            "portfolio_ma_buckets": ma_summary,
             "positions": [{"symbol": p[0], "quantity": p[3],
                            "levels_in_market": portfolio_exchanges.get(p[0]) == {eff_mkt},
                            "close": (snapshot_stocks_by_sym.get(p[0]) or {}).get("close"),

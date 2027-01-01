@@ -4398,6 +4398,13 @@ async def _run_agentic_chat_stream_impl(
                             result["stocks"] = [row for row in result["stocks"] if isinstance(row, dict)
                                                 and row.get("symbol") and row["symbol"] not in excluded]
                             result["count"] = len(result["stocks"])
+                            if isinstance(result.get("scan_scope"), dict):
+                                from api.agentic_chat.domain_facts import technical_scan_scope
+                                original_scope = result["scan_scope"]
+                                result["scan_scope"] = technical_scan_scope(
+                                    int(original_scope.get("candidate_rows") or 0), result["stocks"],
+                                    str(original_scope.get("preset") or ""), bool(original_scope.get("sharia_requested")),
+                                )
                 t_tools = time.time() - t_tools_start
                 usage_acc["llm_ms"] = int(usage_acc.get("llm_ms") or 0) + int(t_turn1 * 1000)
                 usage_acc["tool_ms"] = int(usage_acc.get("tool_ms") or 0) + int(t_tools * 1000)

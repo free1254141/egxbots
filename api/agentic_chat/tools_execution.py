@@ -34,6 +34,7 @@ from api.sharia_stocks import SHARIA_SET, is_sharia_compliant
 from api.egx_canonical_names import CANONICAL_EGX_STOCK_NAMES
 from api.agentic_chat.intraday_volume import get_exchange_session_state, resolve_intraday_r_vol
 from api.agentic_chat.rights_issue_evidence import apply_rights_price_context, rights_price_contexts
+from api.agentic_chat.domain_facts import portfolio_ma_buckets, technical_scan_scope, sector_volume_snapshot, profitability_basis
 from api.agentic_chat.deterministic_calc import (
     determine_rsi_label,
     calculate_stop_loss,
@@ -5003,6 +5004,9 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
             "date": m_date,
             "breadth": breadth or None,
             "breadth_summary": _summarize_breadth(breadth),
+            "breadth_scope_ar": "الاتساع والترتيب داخل السجلات الفنية/الأسعار المتاحة فقط؛ التغطية الكاملة وتاريخ موحد لكل سجل غير متحققين.",
+            "market_movers_scope_ar": "الأسهم الأعلى والأدنى في بيانات الأداة فقط؛ لا ترتيب كامل لكل السوق.",
+            "sector_activity_note_ar": "لا يتوفر تجميع قطاعي موثق من هذه الأداة.",
             "top_gainers": top_gainers,
             "top_losers": top_losers,
         }
@@ -5122,22 +5126,29 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
         top_losers = payload.get("top_losers") or []
 
     breadth = None
+    breadth_source = "stock_technical_indicators"
     if b_date:
         try:
             res_b = (
                 sb.from_("stock_technical_indicators")
-                .select("change_pct")
+                .select("symbol,change_pct")
                 .eq("exchange", "EGX")
                 .eq("date", b_date)
                 .not_.is_("change_pct", "null")
                 .limit(350)
                 .execute()
             )
-            vals = [
-                float(r["change_pct"])
-                for r in (res_b.data or [])
-                if isinstance(r, dict) and r.get("change_pct") is not None
-            ]
+            observations: Dict[str, Set[float]] = {}
+            for row in res_b.data or []:
+                sym = str(row.get("symbol") or "").strip().upper()
+                try:
+                    value = float(row["change_pct"])
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue
+                if sym and math.isfinite(value):
+                    observations.setdefault(sym, set()).add(value)
+            # Conflicting duplicate observations do not get multiple votes.
+            vals = [next(iter(v)) for v in observations.values() if len(v) == 1]
             if vals:
                 breadth = {
                     "advancing": sum(1 for v in vals if v > 0),
@@ -5149,6 +5160,7 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
             breadth = None
     if not breadth and payload_matches_snapshot:
         breadth = payload.get("breadth")
+        breadth_source = "market_cache"
 
     # A raw price-basis break is not a member of the ranked change list.
     # Breadth remains the stored indicator cohort and explicitly uses raw signs.
@@ -5159,6 +5171,21 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
         top_gainers = [r for r in top_gainers if r.get("symbol") not in rights_contexts]
         top_losers = [r for r in top_losers if r.get("symbol") not in rights_contexts]
 
+    # Daily heatmap writer inserts exact-time atomic batches, max 500 rows.
+    # One bounded projection retrieves the latest batch plus a sentinel row;
+    # on partial/unavailable data, do not invent sector activity.
+    sector_activity = None
+    if b_date:
+        try:
+            heat = (sb.from_("market_heatmap")
+                    .select("symbol,sector,volume,captured_at")
+                    .eq("exchange", "EGX").eq("source", "daily_job")
+                    .gte("captured_at", f"{str(b_date)[:10]}T00:00:00Z")
+                    .lte("captured_at", f"{str(b_date)[:10]}T23:59:59.999Z")
+                    .order("captured_at", desc=True).limit(501).execute())
+            sector_activity = sector_volume_snapshot(heat.data or [], str(b_date))
+        except Exception:
+            pass
     res = {
         "status": "success",
         "market": "EGX (البورصة المصرية)",
@@ -5189,6 +5216,14 @@ def _sync_get_market(market: Optional[str] = None) -> Dict[str, Any]:
         "breadth_date": b_date,
         "breadth": breadth,
         "breadth_summary": _summarize_breadth(breadth),
+        "breadth_scope_ar": (
+            f"اتساع العينة {'المخزنة في ملخص السوق' if breadth_source == 'market_cache' else 'من المؤشرات الفنية'} "
+            f"ليوم {b_date}، {breadth.get('total_stocks', 'عدد غير مثبت') if isinstance(breadth, dict) else 'لا تعداد متاح'} رمزاً؛ "
+            "إشارات تغير خام من السجلات المتاحة فقط، وليس تعداداً كاملاً للسوق أو تسوية لحقوق الاكتتاب."
+        ),
+        "market_movers_scope_ar": "الأعلى والأدنى في سجلات العينة الفنية المتاحة فقط؛ لا رتبة على مستوى كل السوق.",
+        "sector_activity": sector_activity,
+        "sector_activity_note_ar": (sector_activity or {}).get("note_ar") or "لا يتوفر تجميع قطاعي موثق من هذه القراءة.",
         "top_gainers": top_gainers,
         "top_losers": top_losers,
         **({
@@ -5831,6 +5866,7 @@ def _sync_get_technical_scan(
             "currency": currency,
             "preset": preset,
             "stocks": results,
+            "scan_scope": technical_scan_scope(rows, results, preset, sharia_only),
         }
         if used_computed:
             out["data_source"] = "computed_from_ohlcv"
@@ -5978,6 +6014,7 @@ def _sync_get_technical_scan(
         "currency": currency,
         "preset": preset,
         "stocks": results,
+        "scan_scope": technical_scan_scope(rows, results, preset, sharia_only),
         **({"corporate_action_price_contexts": list(rights_contexts.values())} if rights_contexts else {}),
     }
     if egx_scan_fallback_note:
@@ -8877,6 +8914,11 @@ def _build_portfolio_view_payload(
             "last_price": last_price,
             "change_pct": change_pct,
             "price_as_of": quote_date,
+            "ema_as_of": t_row.get("date") or (str(t_row["updated_at"])[:10] if t_row.get("updated_at") else None),
+            "profitability_basis": profitability_basis(
+                f_ni, norm_fd.get("revenue", norm_fd.get("total_revenue")), f_eps,
+                norm_fd.get("net_margin_pct", norm_fd.get("netMargin"))
+            ),
             "net_income": f_ni,
             "book_value_per_share": f_bvps,
             "market_value": round(market_value, 2) if market_value is not None else None,
@@ -9097,6 +9139,7 @@ def _build_portfolio_view_payload(
         ),
         "positions_count": len(enriched),
         "positions": enriched,
+        "portfolio_ma_buckets": portfolio_ma_buckets(enriched),
         "watchlist_count": len(watchlist_only),
         "watchlist_positions": watchlist_only,
         "cash_balance": round(cash, 2),

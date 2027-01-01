@@ -3113,6 +3113,7 @@ def _fix_multi_stock_ratio_claims(reply: str, payloads: List[Dict[str, Any]]) ->
     "بيانات ربحية غير متسقة" with no basis note in its payload). Verify
     each claim against the tool payload for the symbol named on the line.
     """
+    from api.agentic_chat.domain_facts import profitability_basis
     records: Dict[str, Dict[str, Any]] = {}
 
     def _visit(node: Any, depth: int) -> None:
@@ -3126,11 +3127,22 @@ def _fix_multi_stock_ratio_claims(reply: str, payloads: List[Dict[str, Any]]) ->
             return
         sym_raw = node.get("symbol")
         if isinstance(sym_raw, str) and sym_raw.strip() and (
-            node.get("close") is not None or node.get("composite_score") is not None
+            node.get("close") is not None or node.get("last_price") is not None
+            or node.get("composite_score") is not None or isinstance(node.get("profitability_basis"), dict)
         ):
             rec = records.setdefault(sym_raw.strip().upper(), {})
             sources = [node] + [v for v in node.values() if isinstance(v, dict)]
             for src in sources:
+                # Never synthesize conflicts from EPS and NI in different
+                # observations. Honor explicit provenance or derive from one row.
+                basis = src.get("profitability_basis")
+                if not isinstance(basis, dict) or not basis.get("conflicts"):
+                    basis = profitability_basis(
+                        src.get("net_income", src.get("netIncome")), src.get("revenue"),
+                        src.get("eps"), src.get("net_margin_pct", src.get("netMargin")),
+                    )
+                if basis.get("conflicts"):
+                    rec["profitability_conflict"] = True
                 for key in ("pe_ratio", "eps", "composite_score", "roe_basis_note_ar",
                             "ratio_anomaly_note_ar", "margin_basis_note_ar", "ratio_basis_notes_ar",
                             "net_margin_pct", "revenue", "net_income"):
@@ -3149,9 +3161,14 @@ def _fix_multi_stock_ratio_claims(reply: str, payloads: List[Dict[str, Any]]) ->
     out_lines: List[str] = []
     for line in reply.splitlines():
         syms = [s for s in records if re.search(rf"(?<![A-Za-z0-9]){re.escape(s)}(?![A-Za-z0-9])", line)]
+        # Only use an unnamed line as single-stock context where the
+        # statement itself refers to company earnings, not portfolio P/L.
+        if not syms and len(records) == 1 and re.search(r"(?:الشركة|ربحية|P\s*/\s*E)", line, re.I):
+            syms = list(records)
         if len(syms) == 1:
             sym = syms[0]
             rec = records[sym]
+            conflicted = rec.get("profitability_conflict") is True
             pe_m = _PE_CLAIM_RE.search(line)
             if pe_m:
                 stated = float(pe_m.group(1))
@@ -3165,8 +3182,9 @@ def _fix_multi_stock_ratio_claims(reply: str, payloads: List[Dict[str, Any]]) ->
                     eps_f = float(eps_v) if eps_v is not None else None
                 except (TypeError, ValueError):
                     eps_f = None
-                if actual_pe_f is None or actual_pe_f <= 0 or (eps_f is not None and eps_f <= 0):
-                    line = _PE_CLAIM_RE.sub("مكرر ربحية غير ذي معنى (ربحية سالبة أو غير متاحة)", line, count=1)
+                if conflicted or actual_pe_f is None or actual_pe_f <= 0 or (eps_f is not None and eps_f <= 0):
+                    replacement = "مكرر الربحية غير محسوم (تعارض بيانات الربحية)" if conflicted else "مكرر ربحية غير ذي معنى (ربحية سالبة أو غير متاحة)"
+                    line = _PE_CLAIM_RE.sub(replacement, line, count=1)
                     warnings.append(f"pe_claim_without_payload:{sym}")
                 elif abs(stated - actual_pe_f) / actual_pe_f > 0.15:
                     line = _PE_CLAIM_RE.sub(f"P/E {actual_pe_f:g}", line, count=1)
@@ -3180,7 +3198,7 @@ def _fix_multi_stock_ratio_claims(reply: str, payloads: List[Dict[str, Any]]) ->
                 if actual_score is not None and int(score_m.group(1)) != actual_score:
                     line = _SCORE_CLAIM_RE.sub(f"سكور {actual_score}", line, count=1)
                     warnings.append(f"score_claim_corrected:{sym}")
-            margin_supported = bool(
+            margin_supported = conflicted or bool(
                 rec.get("roe_basis_note_ar") or rec.get("ratio_anomaly_note_ar")
                 or rec.get("margin_basis_note_ar") or rec.get("ratio_basis_notes_ar")
             )
@@ -3191,11 +3209,156 @@ def _fix_multi_stock_ratio_claims(reply: str, payloads: List[Dict[str, Any]]) ->
                         margin_supported = True
                 except (KeyError, TypeError, ValueError):
                     pass
-            if _INCONSISTENT_PROFIT_RE.search(line) and not margin_supported:
-                line = _INCONSISTENT_PROFIT_RE.sub("بيانات ربحية موثقة في الأداة", line, count=1)
+            if conflicted:
+                # Only affirmative company-level summaries; keep explicit
+                # EPS observations and already-qualified conflict statements.
+                directional = re.compile(
+                    r"ربحية\s+(?:سلبية|سالبة|إيجابية|موجبة|مستقرة)"
+                    r"|(?:ال)?شركة\s+(?:خاسرة|رابحة|مربحة)"
+                    r"|(?:الشركة\s+)?تحقق\s+(?:خسائر|أرباحاً?|ارباحاً?)\s*(?:صافية)?"
+                    r"|بيانات ربحية موثقة في الأداة"
+                )
+                def replace_direction(m):
+                    before = line[max(0, m.start()-35):m.start()]
+                    if re.search(r"(?:لا يمكن الجزم|لا نستطيع الجزم|لا يعني|لا يثبت|ليس|ليست|غير مؤكدة|عدم)\s*(?:بأن|أن|أنها|بكون)?\s*$", before):
+                        return m.group()
+                    return "بيانات ربحية متعارضة (لا جزم بربحية أو خسارة الشركة)"
+                updated = directional.sub(replace_direction, line)
+                if updated != line:
+                    warnings.append(f"profitability_direction_unverified:{sym}")
+                    line = updated
+            elif _INCONSISTENT_PROFIT_RE.search(line) and not margin_supported:
+                line = _INCONSISTENT_PROFIT_RE.sub("لم يُثبت تعارض الربحية في بيانات الأداة", line, count=1)
                 warnings.append(f"inconsistent_profit_claim_removed:{sym}")
         out_lines.append(line)
     return "\n".join(out_lines), warnings
+
+
+# These output-only presentation checks do not infer intent, pick tools or
+# change market/risk policies. All corrections require actual scoped payloads.
+_MARKET_WIDE_RANK = re.compile(
+    r"(?:الأعلى|الأكثر\s+(?:ارتفاعاً?|صعوداً?|نشاطاً?|تداولاً?)|الأول|الأقوى|أعلى\s+ارتفاع)"
+    r"\s*(?:\([^)]*\)\s*)?(?:في|على مستوى)\s+(?:السوق\s+كله|السوق|البورصة)"
+)
+_SECTOR_SUPERLATIVE = re.compile(
+    r"(?:أنشط|أكثر|أقوى|أعلى)\s+(?:ال)?قطاع(?:ات)?\b|القطاع\s+(?:الأكثر نشاطاً?|الأنشط|الأقوى)"
+)
+# Both EMAs must be in the same aggregate clause; the patterns intentionally
+# exclude EMA20 triple comparisons and price-level / percentages.
+_E50 = r"EMA\s*50"
+_E200 = r"EMA\s*200"
+_MA_GROUPS = {
+    "above50_below200": rf"فوق\s+{_E50}\s*و\s*تحت\s+{_E200}",
+    "below50_above200": rf"تحت\s+{_E50}\s*و\s*فوق\s+{_E200}",
+    "above_both": rf"فوق\s+{_E50}\s*(?:و\s*{_E200}|/\s*200)",
+    "below_both": rf"تحت\s+{_E50}\s*(?:و\s*{_E200}|/\s*200)|تحت\s+المتوسطين",
+}
+_MA_COUNT = r"(?P<count>\d+)\s*(?:أسهم|اسهم|سهم(?:اً|ا)?|مراكز|مركز(?:اً|ا)?)?"
+
+
+def _fix_scoped_market_claims(reply: str, payloads: List[Dict[str, Any]]) -> Tuple[str, List[str]]:
+    markets = [p for p in payloads if isinstance(p, dict) and p.get("market_movers_scope_ar")]
+    scans = [p for p in payloads if isinstance(p, dict) and isinstance(p.get("scan_scope"), dict)]
+    if not markets and not scans:
+        return reply, []
+    warnings = []
+    lines = []
+    scope_used = False
+    for line in reply.splitlines():
+        def scope_rank(m):
+            before = line[max(0, m.start()-20):m.start()]
+            if re.search(r"(?:ليس|ليست|مش|لا يُعد|غير)\s*$", before):
+                return m.group()
+            return "من الأسهم البارزة في نتائج البيانات المعروضة"
+        changed = _MARKET_WIDE_RANK.sub(scope_rank, line)
+        if changed != line:
+            warnings.append("unverified_market_wide_rank_scoped")
+            scope_used = True
+        if _SECTOR_SUPERLATIVE.search(changed) and not re.search(r"(?:لا يتوفر|غير متاح|لا يمكن|لا توجد|لا أستطيع|لم يُثبت)", changed):
+            # Only replace the sector-ranking clause/heading, not surrounding
+            # per-stock analysis. Multiple market contexts cannot be mixed.
+            activity = (markets[0].get("sector_activity") if len(markets) == 1 else None)
+            scoped_correct = (isinstance(activity, dict) and activity.get("leaders")
+                              and all(str(leader) in changed for leader in activity["leaders"])
+                              and re.search(r"لقطة|العينة|القطاعات المصنفة", changed)
+                              and re.search(r"حجم|كمية|وحدات", changed)
+                              and not re.search(r"صافي (?:السيولة|التدفقات)|السوق كله|السوق بالكامل", changed))
+            if scoped_correct:
+                lines.append(changed)
+                continue
+            if isinstance(activity, dict) and activity.get("leaders") and activity.get("metric") == "reported_share_volume":
+                label = "، ".join(activity["leaders"])
+                replacement = (f"**أعلى حجم وحدات مسجل بين القطاعات المصنفة في اللقطة:** {label} "
+                    f"({activity['leader_volume']:,.0f} وحدة). {activity['note_ar']}")
+            else:
+                replacement = "**ترتيب القطاعات:** لا تتوفر في هذه القراءة بيانات قطاعية تكفي لتحديد القطاع الأنشط."
+            parts = re.split(r"(؛|(?<=[.!؟])\s+)", changed)
+            changed = "".join(replacement if _SECTOR_SUPERLATIVE.search(part) else part for part in parts)
+            warnings.append("unverified_sector_rank_replaced")
+            scope_used = True
+        # Any reported breadth number belongs to the specific reading, not
+        # the entire exchange. Attach the evidence scope, once, below.
+        if markets and re.search(r"\d", changed) and re.search(r"الصاعد[ةه]|الهابط[ةه]|صاعد[ةه]|هابط[ةه]|اتساع", changed):
+            scope_used = True
+        lines.append(changed)
+    if scope_used:
+        notes = list(dict.fromkeys(
+            [p["breadth_scope_ar"] for p in markets if p.get("breadth_scope_ar")]
+            + [p["market_movers_scope_ar"] for p in markets if p.get("market_movers_scope_ar")]
+            + [p["scan_scope"]["note_ar"] for p in scans if p["scan_scope"].get("note_ar")]
+        ))
+        for note in notes:
+            if note not in reply:
+                lines.append(f"_{note}_")
+        if notes:
+            warnings.append("market_observed_universe_disclosed")
+    return "\n".join(lines), list(dict.fromkeys(warnings))
+
+
+def _fix_portfolio_ma_counts(reply: str, payloads: List[Dict[str, Any]]) -> Tuple[str, List[str]]:
+    summaries = []
+    for p in payloads:
+        if not isinstance(p, dict):
+            continue
+        view = p.get("scheduled_portfolio") if isinstance(p.get("scheduled_portfolio"), dict) else p
+        bucket = view.get("portfolio_ma_buckets")
+        if isinstance(bucket, dict) and isinstance(bucket.get("buckets"), dict):
+            if bucket not in summaries:
+                summaries.append(bucket)
+    if len(summaries) != 1:
+        return reply, []
+    snapshot = summaries[0]
+    groups = snapshot["buckets"]
+    changes = []
+    result = []
+    for line in reply.splitlines():
+        new = line
+        for key, phrase in _MA_GROUPS.items():
+            facts = groups.get(key) or {}
+            expected = facts.get("count")
+            if not isinstance(expected, int):
+                continue
+            # Count before relation (e.g. 3 أسهم فوق EMA50 وEMA200),
+            # or right after the relation (e.g. تحت المتوسطين: 10 أسهم).
+            # Count in "الباقي (10 أسهم) تحت المتوسطين" is also covered.
+            patterns = [
+                rf"(?<![\w.]){_MA_COUNT}\s*\)?\s*[*_]*\s*(?:{phrase})",
+                rf"(?:{phrase})\s*(?:معاً|معا)?\s*[*_]*[:：=]\s*\(?{_MA_COUNT}",
+            ]
+            for pat in patterns:
+                def correct(match):
+                    if int(match["count"]) == expected:
+                        return match.group()
+                    changes.append(f"portfolio_ma_count_corrected:{key}")
+                    start, end = match.span("count")
+                    return match.group()[:start-match.start()] + str(expected) + match.group()[end-match.start():]
+                new = re.sub(pat, correct, new, flags=re.I)
+        result.append(new)
+    if changes:
+        # Preserve the rest of the model response, but explicitly distinguish
+        # all mutually-exclusive groups including undisclosed unknowns.
+        result.append(snapshot["summary_ar"])
+    return "\n".join(result), list(dict.fromkeys(changes))
 
 
 _SCORE_TABLE_HEADERS = {
@@ -4166,6 +4329,12 @@ def verify_and_guard_reply(
     guarded, ratio_warnings = _fix_multi_stock_ratio_claims(guarded, tool_payloads)
     if ratio_warnings:
         warnings.extend(ratio_warnings)
+        block_cache = True
+
+    guarded, scope_warnings = _fix_scoped_market_claims(guarded, tool_payloads)
+    guarded, ma_warnings = _fix_portfolio_ma_counts(guarded, tool_payloads)
+    if scope_warnings or ma_warnings:
+        warnings.extend(scope_warnings + ma_warnings)
         block_cache = True
 
     if checked_dividends and not has_any_upcoming_dividend and _PHANTOM_DIV_RE.search(guarded):
