@@ -34,6 +34,7 @@ import {
     CheckCircle2,
 } from "lucide-react";
 import { useState, useEffect } from "react";
+import { similarityHighlights } from "@/lib/historical-similarity";
 import { trackEvent } from "@/lib/gtm";
 import { toDisplayAmount } from "@/lib/saudi-pricing";
 import RecommendationsTable from "@/components/RecommendationsTable";
@@ -114,6 +115,11 @@ export default function LandingClient() {
     const [similarityUpdatedAt, setSimilarityUpdatedAt] = useState<string | null>(null);
     const [selectedSimStock, setSelectedSimStock] = useState<any>(null);
     const [simChartData, setSimChartData] = useState<any[]>([]);
+    const simSpan = Math.max(1, simChartData.length - 1);
+    const simOrigin = 900 / simSpan;
+    const simExtent = Math.max(5, ...simChartData.flatMap(row =>
+        Object.keys(row).filter(key => /^(M[0-9]+|Target|Avg)$/.test(key)).map(key => Math.abs(row[key]))));
+    const simY = (value: number) => 128 - value * 120 / simExtent;
     const [recentNews, setRecentNews] = useState<any[]>([]);
     const [gccDisclosures, setGccDisclosures] = useState<any[]>([]);
     const [gccDisclosuresLoading, setGccDisclosuresLoading] = useState(true);
@@ -211,10 +217,10 @@ export default function LandingClient() {
         setSelectedSimStock(null);
         setSimChartData([]);
         setSimilarityUpdatedAt(null);
-        fetchLandingCachedJson("similarity_6", "/api/scan/similarity/published?limit=6")
+        fetchLandingCachedJson("similarity_v3_6", "/api/scan/similarity/published?limit=6&method=3", 5 * 60 * 1000)
             .then(data => {
                 if (cancelled || !Array.isArray(data?.scans)) return;
-                const published = data.scans.filter((scan: any) =>
+                const published = similarityHighlights(data.scans, 6).filter((scan: any) =>
                     typeof scan?.symbol === "string" && scan.symbol.trim() && scan.stats,
                 );
                 if (published.length > 0) {
@@ -228,14 +234,15 @@ export default function LandingClient() {
                         wins: s.stats?.wins || 0,
                         losses: s.stats?.losses || 0,
                         profitFactor: s.stats?.profit_factor || 0,
-                        expectedValue: s.stats?.expected_value || 0,
+                        net: s.stats.net_average_return,
+                        forwardDays: data.forward_days || 20,
                         scan: s,
                     }));
                     setSimilarityScans(mapped);
                     setSelectedSimStock(mapped[0]);
                     setSimilarityUpdatedAt(data.updated_at);
                     if (mapped[0]?.scan) {
-                        const chartData = transformSimChart(mapped[0].scan, data.forward_days || 10);
+                        const chartData = transformSimChart(mapped[0].scan, mapped[0].forwardDays);
                         setSimChartData(chartData);
                     }
                 }
@@ -316,7 +323,7 @@ export default function LandingClient() {
                 if (daysMap[day]) daysMap[day]["Target"] = p.rel_change * 100;
             });
         }
-        scan.matches.slice(0, 5).forEach((m: any, mi: number) => {
+        scan.matches.forEach((m: any, mi: number) => {
             const key = `M${mi + 1}`;
             if (m.before_path) {
                 m.before_path.forEach((p: any, idx: number) => {
@@ -332,7 +339,7 @@ export default function LandingClient() {
         });
         for (let d = -9; d <= forwardDays; d++) {
             let sum = 0; let cnt = 0;
-            scan.matches.slice(0, 5).forEach((_m: any, mi: number) => {
+            scan.matches.forEach((_m: any, mi: number) => {
                 const key = `M${mi + 1}`;
                 if (daysMap[d][key] !== undefined) { sum += daysMap[d][key]; cnt++; }
             });
@@ -965,8 +972,8 @@ export default function LandingClient() {
                         </h2>
                         <p className="text-sm sm:text-base text-zinc-700 dark:text-zinc-300 max-w-2xl mx-auto font-bold leading-relaxed">
                             {isAr
-                                ? "يقوم المحرك بمسح التاريخ الكامل لكل سهم، يجد أكثر الأنماط تشابهاً باستخدام تشابه جيب التمام، ثم يتوقع المسارات المستقبلية بناءً على ما حدث إحصائياً في تلك التطابقات التاريخية."
-                                : "The engine scans each symbol's full price history, finds the most similar chart patterns via cosine similarity, then projects forward trajectories based on what statistically happened next."
+                                ? "بنقارن شكل السهم ومؤشراته بحالات سابقة. بنعرض هنا الأسهم اللي ليها 5 حالات مكتملة على الأقل ووسيط قيمة تداول 250 ألف جنيه أو أكثر في آخر 20 جلسة. نسبة الربح بتوصف الماضي ومش توقع للصفقة الجاية."
+                                : "Highlights require at least 5 completed historical cases and EGP 250,000 median turnover over 20 sessions. Historical win rates describe past outcomes and do not predict the next trade."
                             }
                         </p>
                     </div>
@@ -999,7 +1006,7 @@ export default function LandingClient() {
                                             key={stock.symbol}
                                              onClick={() => {
                                                  setSelectedSimStock(stock);
-                                                 if (stock.scan) setSimChartData(transformSimChart(stock.scan, 10));
+                                                 if (stock.scan) setSimChartData(transformSimChart(stock.scan, stock.forwardDays));
                                              }}
                                             className={`w-full text-left p-3.5 border-2 font-mono text-xs cursor-pointer transition-all duration-100 ${
                                                 isActive
@@ -1012,7 +1019,7 @@ export default function LandingClient() {
                                                 <span className={`text-[10px] font-black px-2 py-0.5 border-2 border-black dark:border-white ${
                                                     isActive ? "bg-black text-emerald-400" : "bg-emerald-100 dark:bg-emerald-900 text-emerald-700 dark:text-emerald-400"
                                                 }`}>
-                                                    {(stock.winRate * 100).toFixed(0)}% Win
+                                                    {(stock.winRate * 100).toFixed(0)}% {isAr ? "ربح تاريخي" : "historical wins"}
                                                 </span>
                                             </div>
                                             <div className="flex items-center justify-between">
@@ -1020,7 +1027,7 @@ export default function LandingClient() {
                                                     Avg Return: <span className="font-black text-emerald-600 dark:text-emerald-400">+{(stock.avgReturn * 100).toFixed(1)}%</span>
                                                 </span>
                                                 <span className={`text-[9px] ${isActive ? "text-black/60" : "text-zinc-400 dark:text-zinc-500"}`}>
-                                                    {stock.totalMatches} / 0
+                                                    <bdi>{stock.wins} / {stock.totalMatches}</bdi> {isAr ? "رابحة" : "wins"}
                                                 </span>
                                             </div>
                                         </button>
@@ -1040,10 +1047,10 @@ export default function LandingClient() {
                             {/* 4 stat cards */}
                             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                                 {[
-                                    { label: isAr ? "نسبة الربح" : "WIN RATE",       value: `${(selectedSimStock.winRate * 100).toFixed(1)}%`,          sub: `${selectedSimStock.wins || 0} Wins / ${selectedSimStock.losses || 0} Losses`, color: "text-emerald-600 dark:text-emerald-400", border: "border-emerald-500" },
-                                    { label: isAr ? "متوسط العائد" : "AVG RETURN",  value: `${(selectedSimStock.avgReturn * 100).toFixed(2)}%`,          sub: `Across ${selectedSimStock.totalMatches} matches`,    color: "text-emerald-600 dark:text-emerald-400", border: "border-emerald-500" },
+                                    { label: isAr ? "نسبة الربح" : "WIN RATE",       value: `${(selectedSimStock.winRate * 100).toFixed(1)}%`,          sub: isAr ? `${selectedSimStock.wins} رابحة من ${selectedSimStock.totalMatches}` : `${selectedSimStock.wins} of ${selectedSimStock.totalMatches} wins`, color: "text-emerald-600 dark:text-emerald-400", border: "border-emerald-500" },
+                                    { label: isAr ? "متوسط العائد الإجمالي" : "GROSS AVERAGE",  value: `${(selectedSimStock.avgReturn * 100).toFixed(2)}%`,          sub: `Across ${selectedSimStock.totalMatches} matches`,    color: "text-emerald-600 dark:text-emerald-400", border: "border-emerald-500" },
                                     { label: isAr ? "عامل الربح" : "PROFIT FACTOR", value: profitFactorLabel(selectedSimStock),                   sub: "Gross profit/loss ratio",                            color: "text-amber-600 dark:text-amber-400",   border: "border-amber-400" },
-                                    { label: isAr ? "القيمة المتوقعة" : "EXPECTED EDGE", value: `${(selectedSimStock.expectedValue * 100).toFixed(2)}%`, sub: "Expected yield per trade",                           color: selectedSimStock.expectedValue >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400", border: selectedSimStock.expectedValue >= 0 ? "border-emerald-500" : "border-red-500" },
+                                    { label: isAr ? "متوسط صافي المحاكاة" : "NET AVERAGE", value: selectedSimStock.net == null ? "—" : `${(selectedSimStock.net * 100).toFixed(2)}%`, sub: isAr ? "عمولة 0.18% لكل طرف وانزلاق إجمالي 0.5%" : "0.18% per side + 0.5% total slippage", color: selectedSimStock.net >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400" },
                                 ].map((stat) => (
                                     <div key={stat.label} className={`border-4 border-black dark:border-white p-4 bg-white dark:bg-zinc-950 dark:text-white shadow-[4px_4px_0px_rgba(0,0,0,1)] dark:shadow-[4px_4px_0px_rgba(255,255,255,1)]`}>
                                         <span className="font-mono text-[9px] uppercase tracking-widest block text-zinc-500 dark:text-zinc-400">{stat.label}</span>
@@ -1059,48 +1066,49 @@ export default function LandingClient() {
                                 <div className="border-b-4 border-black dark:border-white px-5 py-3 flex items-center gap-3 bg-zinc-100 dark:bg-zinc-900">
                                     <GitGraph className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                                     <span className="font-black text-sm uppercase tracking-wider text-black dark:text-white">
-                                        {egxSymbolLabel(selectedSimStock.symbol)} {isAr ? "مخطط مسارات الإسقاط" : "TRAJECTORY SPAGHETTI PLOT"}
+                                        {egxSymbolLabel(selectedSimStock.symbol)} {isAr ? "مسارات الإغلاق التاريخية" : "HISTORICAL CLOSES"}
                                     </span>
-                                    <span className="ml-auto font-mono text-[9px] text-zinc-400 dark:text-zinc-500 uppercase">T = {isAr ? "نقطة الدخول" : "Entry Point"}</span>
+                                    <span className="ml-auto font-mono text-[9px] text-zinc-400 dark:text-zinc-500 uppercase">T = {isAr ? "إغلاق المقارنة" : "Reference close"}</span>
                                 </div>
 
                                 <div className="p-5">
                                     {/* SVG Chart area */}
-                                    <div className="relative h-64 w-full border-2 border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900">
+                                    <div dir="ltr" className="relative h-64 w-full border-2 border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900">
                                         {/* Horizontal gridlines */}
                                         {[0,25,50,75,100].map(pct => (
                                             <div key={pct} className="absolute left-0 right-0 border-t border-dashed border-zinc-200 dark:border-zinc-800" style={{ top: `${pct}%` }} />
                                         ))}
                                         {/* Zero / baseline */}
-                                        <div className="absolute left-0 right-0 border-t-2 border-dashed border-amber-400/50" style={{ top: '55%' }} />
-                                        <span className="absolute right-1 font-mono text-[8px] text-amber-500" style={{ top: '53%' }}>0%</span>
+                                        <div className="absolute left-0 right-0 border-t-2 border-dashed border-amber-400/50" style={{ top: '50%' }} />
+                                        <span className="absolute right-1 font-mono text-[8px] text-amber-500" style={{ top: '48%' }}>0%</span>
                                         {/* T vertical marker */}
-                                        <div className="absolute top-0 bottom-0 border-l-2 border-dashed border-zinc-400/40" style={{ left: '47.5%' }}>
+                                        <div className="absolute top-0 bottom-0 border-l-2 border-dashed border-zinc-400/40" style={{ left: `${simOrigin}%` }}>
                                             <span className="absolute -top-0 -left-2.5 font-mono text-[8px] font-black text-zinc-500">T</span>
                                         </div>
                                         {/* Future tint */}
-                                        <div className="absolute top-0 bottom-0 bg-emerald-50/60 dark:bg-emerald-900/10" style={{ left: '47.5%', right: 0 }} />
+                                        <div className="absolute top-0 bottom-0 bg-emerald-50/60 dark:bg-emerald-900/10" style={{ left: `${simOrigin}%`, right: 0 }} />
 
                                         {/* SVG lines */}
                                         <svg className="absolute inset-0 w-full h-full" viewBox="0 0 600 256" preserveAspectRatio="none">
                                             {simChartData.length > 0 && (<>
-                                                {(["M1","M2","M3","M4","M5"] as const).map((key, ki) => {
+                                                {selectedSimStock.scan.matches.map((_: any, ki: number) => {
+                                                    const key = `M${ki + 1}`;
                                                     const colors = ["#3b82f6","#a855f7","#f97316","#06b6d4","#ec4899"];
                                                     const validPoints = simChartData.filter((d: any) => d[key] !== undefined && d[key] !== null);
                                                     if (validPoints.length < 2) return null;
                                                     const pts = validPoints.map((d: any, i: number) => {
-                                                        const x = (i / (validPoints.length - 1)) * 600;
-                                                        const y = 140 - (d[key] ?? 0) * 10;
+                                                        const x = ((d.day + 9) / simSpan) * 600;
+                                                        const y = simY(d[key] ?? 0);
                                                         return `${x.toFixed(1)},${Math.max(4, Math.min(252, y)).toFixed(1)}`;
                                                     }).join(" ");
-                                                    return <polyline key={key} points={pts} fill="none" stroke={colors[ki]} strokeWidth="1.2" opacity="0.4" strokeLinejoin="round" strokeLinecap="round" />;
+                                                    return <polyline key={key} points={pts} fill="none" stroke={colors[ki % colors.length]} strokeWidth="1.2" opacity="0.4" strokeLinejoin="round" strokeLinecap="round" />;
                                                 })}
                                                 {/* Average green line */}
                                                 {simChartData.filter((d: any) => d.Avg != null).length >= 2 && (
                                                     <polyline
                                                         points={simChartData.filter((d: any) => d.Avg != null).map((d: any, i: number, arr: any[]) => {
-                                                            const x = (i / (arr.length - 1)) * 600;
-                                                            const y = 140 - (d.Avg ?? 0) * 10;
+                                                            const x = ((d.day + 9) / simSpan) * 600;
+                                                            const y = simY(d.Avg ?? 0);
                                                             return `${x.toFixed(1)},${Math.max(4, Math.min(252, y)).toFixed(1)}`;
                                                         }).join(" ")}
                                                         fill="none" stroke="#10b981" strokeWidth="3" strokeLinejoin="round" strokeLinecap="round"
@@ -1110,8 +1118,8 @@ export default function LandingClient() {
                                                 {simChartData.filter((d: any) => d.Target != null).length >= 2 && (
                                                     <polyline
                                                         points={simChartData.filter((d: any) => d.Target != null).map((d: any, i: number, arr: any[]) => {
-                                                            const x = (i / (arr.length - 1)) * 600;
-                                                            const y = 140 - (d.Target ?? 0) * 10;
+                                                            const x = ((d.day + 9) / simSpan) * 600;
+                                                            const y = simY(d.Target ?? 0);
                                                             return `${x.toFixed(1)},${Math.max(4, Math.min(252, y)).toFixed(1)}`;
                                                         }).join(" ")}
                                                         fill="none" stroke="#f59e0b" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" strokeDasharray="8 4"
@@ -1121,23 +1129,22 @@ export default function LandingClient() {
                                         </svg>
 
                                         {/* Y labels */}
-                                        {["+10%","+5%","0%","-5%"].map((lbl,i) => (
-                                            <span key={i} className="absolute left-1 font-mono text-[7px] text-zinc-400" style={{ top: `${8 + i * 24}%` }}>{lbl}</span>
+                                        {[1,.5,-.5,-1].map(factor => (
+                                            <span key={factor} className="absolute left-1 font-mono text-[7px] text-zinc-400 -translate-y-1/2" style={{ top: `${simY(factor * simExtent) / 2.56}%` }}>{(factor * simExtent).toFixed(1)}%</span>
                                         ))}
                                     </div>
 
-                                    {/* X axis */}
-                                    <div className="flex justify-between mt-1 px-1">
-                                        {["T-9","T-7","T-5","T-3","T-1","T","T+2","T+4","T+6","T+8","T+10"].map(l => (
-                                            <span key={l} className={`font-mono text-[8px] ${l === "T" ? "text-black dark:text-white font-black" : "text-zinc-400"}`}>{l}</span>
+                                    <div dir="ltr" className="relative mt-1 h-4 mx-3">
+                                        {simChartData.filter(d => d.day === -9 || d.day % 5 === 0 || d.day === selectedSimStock.forwardDays).map(d => (
+                                            <span key={d.day} className="absolute -translate-x-1/2 font-mono text-[9px]" style={{ left: `${100 * (d.day + 9) / simSpan}%` }}>{d.day === 0 ? "T" : d.dayLabel}</span>
                                         ))}
                                     </div>
 
                                     {/* Legend */}
                                     <div className="flex flex-wrap gap-4 mt-3 font-mono text-[9px] uppercase text-zinc-500 dark:text-zinc-400">
                                         <span className="flex items-center gap-1.5"><span className="inline-block w-5 h-0.5 border-t-2 border-dashed border-amber-500"></span>{isAr ? "النمط الحالي" : "Current Pattern"}</span>
-                                        <span className="flex items-center gap-1.5"><span className="inline-block w-5 h-0.5 bg-emerald-500"></span>{isAr ? "متوسط المتوقع" : "Avg Projected"}</span>
-                                        <span className="flex items-center gap-1.5"><span className="inline-block w-5 h-0.5 bg-blue-500 opacity-50"></span>{isAr ? "التطابقات التاريخية" : "Historical Matches (×5)"}</span>
+                                        <span className="flex items-center gap-1.5"><span className="inline-block w-5 h-0.5 bg-emerald-500"></span>{isAr ? "متوسط الحالات المتاحة" : "Mean of available cases"}</span>
+                                        <span className="flex items-center gap-1.5"><span className="inline-block w-5 h-0.5 bg-blue-500 opacity-50"></span>{isAr ? "التطابقات التاريخية" : "Historical matches"}</span>
                                     </div>
                                 </div>
                             </div>

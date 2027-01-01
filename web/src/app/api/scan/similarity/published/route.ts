@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase/route-data";
 import { DAILY_CACHE_TAGS, dailyCacheHeaders } from "@/lib/cache/daily";
-import { prepareSimilarityReport, calculateSimilarityStats, marketRegimeAt, sectorFlowAt, type SimilarityMatch } from "@/lib/historical-similarity";
+import { similarityHighlights, prepareSimilarityReport, calculateSimilarityStats, marketRegimeAt, sectorFlowAt, type SimilarityMatch } from "@/lib/historical-similarity";
 
 export const runtime = "nodejs";
 export const revalidate = 86400;
@@ -72,9 +72,15 @@ export async function GET(req: Request) {
       const scan = report.scans.find(row => row.symbol === selectedSymbol);
       if (!scan) return NextResponse.json({ error: "Symbol not in current report" }, { status: 404, headers: { "Cache-Control": "no-store" } });
       // Query one sector only. Older cases with no heatmap record stay unknown.
-      const { data: heatRows } = await supabase.from("market_heatmap")
-        .select("symbol,cmf_20,captured_at").eq("exchange", "EGX").eq("sector", scan.sector)
-        .order("captured_at", { ascending: false }).limit(5000);
+      const heatRows: {symbol: string; cmf_20: number | null; captured_at: string}[] = [];
+      for (let start = 0; scan.sector !== "Other" && start < 5000; start += 1000) {
+        const { data: page, error: heatError } = await supabase.from("market_heatmap")
+          .select("symbol,cmf_20,captured_at").eq("exchange", "EGX").eq("sector", scan.sector)
+          .order("captured_at", { ascending: false }).order("symbol").range(start, start + 999);
+        if (heatError) { heatRows.length = 0; break; }
+        heatRows.push(...(page || []));
+        if (!page || page.length < 1000) break;
+      }
       const captures = new Map<string, { date: string; cmf: number; captured: string }>();
       // A capped response may cut through the oldest day. Do not classify that partial sector sample.
       const truncatedDay = heatRows?.length === 5000 ? String(heatRows.at(-1)?.captured_at).slice(0, 10) : null;
@@ -100,7 +106,7 @@ export async function GET(req: Request) {
     }
 
     if (requestedLimit > 0 && Array.isArray(scans)) {
-      scans = scans.slice(0, requestedLimit);
+      scans = similarityHighlights(scans, requestedLimit);
     }
 
     return NextResponse.json(

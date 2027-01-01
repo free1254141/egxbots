@@ -4744,23 +4744,24 @@ async def run_daily_job(dry_run: bool = False, model_filter: str = None, skip_sy
                     search_scope="same_symbol",
                     max_workers=min(4, max(2, _os.cpu_count() or 2))
                 )
-                if results:
-                    # Prune old similarity reports (older than 7 days) to prevent db bloat
-                    try:
-                        seven_days_ago = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)).isoformat()
-                        supabase.table("similarity_reports").delete().lt("updated_at", seven_days_ago).execute()
-                        print("[SIMILARITY] Pruned similarity reports older than 7 days.")
-                    except Exception as del_err:
-                        print(f"[SIMILARITY] Failed to prune old similarity reports: {del_err}")
+                if not results:
+                    raise ValueError("No eligible EGX similarity data. Previous report retained.")
+                published = publish_similarity_report({
+                    "name": f"Daily Similarity Scan - {dt.datetime.now().strftime('%Y-%m-%d %H:%M')}",
+                    "scans": results,
+                    "k": 10,
+                    "forward_days": 20,
+                    "target_return": 0.05,
+                    "stop_loss": -0.03
+                }, invalidate_web=False)
+                # Only prune bulky reports after publication and compact follow-up persistence.
+                try:
+                    seven_days_ago = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)).isoformat()
+                    supabase.table("similarity_reports").delete().lt("updated_at", seven_days_ago).execute()
+                    print("[SIMILARITY] Pruned similarity reports older than 7 days.")
+                except Exception as del_err:
+                    print(f"[SIMILARITY] Failed to prune old similarity reports: {del_err}")
 
-                    published = publish_similarity_report({
-                        "name": f"Daily Similarity Scan - {dt.datetime.now().strftime('%Y-%m-%d %H:%M')}",
-                        "scans": results,
-                        "k": 10,
-                        "forward_days": 20,
-                        "target_return": 0.05,
-                        "stop_loss": -0.03
-                    }, invalidate_web=False)
                 _record_step("historical_similarity", True, f"{len(results)} symbols scanned", len(results))
             except Exception as e:
                 _record_step("historical_similarity", False, str(e)[:200], 0)

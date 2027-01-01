@@ -12,6 +12,16 @@ def test_real_runner_completes_missing_close_stages_without_replaying_prices(mon
     from api import daily_bot_run as bot
     import api.stock_ai as stock
     from api import recommendation_freshness
+    # The continuation fixture must never dispatch, download or credit dividends.
+    monkeypatch.setitem(sys.modules, "jobs.daily_disclosures_sync", SimpleNamespace(
+        run_incremental_sync=lambda: {}, disclosure_step_result=lambda _: (True, "fixture", 0, {})))
+    monkeypatch.setitem(sys.modules, "api.jobs.telegram_subscription_reminders", SimpleNamespace(
+        run_subscription_reminders=lambda: {"status": "completed"}))
+    monkeypatch.setitem(sys.modules, "api.dividends_engine", SimpleNamespace(
+        sync_all_markets_dividends=lambda _: {}, process_portfolio_dividends=lambda _: {}))
+    monkeypatch.setattr("api.daily_report_dispatch.run_daily_report_dispatch", lambda _: {"status": "skipped"})
+    monkeypatch.setattr("api.trap_detector.sync_daily_traps_to_market_cache", lambda _: {"ok": True})
+    monkeypatch.setattr("api.signal_performance.sync_signal_performance_to_market_cache", lambda _: {})
     session = '2026-12-29'
     monkeypatch.setattr(recommendation_freshness, 'expected_session', lambda: session)
     job={'id':'interrupted-test','job_type':'daily_bot','status':'failed',
@@ -61,7 +71,10 @@ def test_real_runner_completes_missing_close_stages_without_replaying_prices(mon
     monkeypatch.setattr('api.news_sentiment_engine.process_exchange_news',lambda *args,**kwargs:(True,1))
     monkeypatch.setattr('api.corporate_actions_engine.process_exchange_corporate_actions',lambda *args,**kwargs:(True,1))
     monkeypatch.setattr('api.short_swings_daily.run_daily_short_swings',lambda **kwargs:{'success':True,'message':'done','count':1})
-    monkeypatch.setattr('api.historical_similarity.run_market_wide_similarity_scan',lambda **kwargs:[])
+    scans = [{"symbol": "COMI.EGX", "target_date": session}]
+    monkeypatch.setattr('api.historical_similarity.run_market_wide_similarity_scan',lambda **kwargs: scans)
+    publish = Mock(return_value={"id": "test-similarity", "scans": scans})
+    monkeypatch.setattr('api.historical_similarity.publish_similarity_report', publish)
     monkeypatch.setattr('api.hf_history_cache.should_rebase_snapshot',lambda *args,**kwargs:False)
     monkeypatch.setitem(sys.modules,'accumulation_scanner',SimpleNamespace(
         get_supabase=lambda:client, fetch_all_symbols=lambda _:[],fetch_recent_technicals=lambda *args:{},
@@ -83,6 +96,8 @@ def test_real_runner_completes_missing_close_stages_without_replaying_prices(mon
         assert latest[name]['status']=='success', (name,latest[name])
     assert latest['ml_scores_update']['coverage']=={'scope':'ml_scores','session':session,'success':1,'total':1}
     assert latest['generate_recommendations']['status']=='skipped'
+    publish.assert_called_once()
+    assert publish.call_args.args[0]["scans"] == scans
     reports.assert_called_once(); prices.assert_not_called(); buy_hold_mock.assert_called_once()
     # A parallel repair that finished before evaluation must not evaluate the
     # same unchanged recommendation again and inflate the aggregate count.

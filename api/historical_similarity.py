@@ -1,4 +1,6 @@
 import sys
+import time
+from decimal import Decimal
 # Force UTF-8 encoding on standard output and error to prevent UnicodeEncodeError under Windows console
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -13,7 +15,7 @@ import threading
 from functools import lru_cache
 import numpy as np
 import pandas as pd
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Any, Tuple, Optional, Set
 from api.stock_ai import add_technical_indicators, get_supabase_symbols
 import api.stock_ai as stock_ai
@@ -53,7 +55,7 @@ def load_symbol_prices_direct(symbol: str, limit: int = 1500) -> pd.DataFrame:
     """
     Directly query Supabase for a single symbol's daily prices.
     Bypasses the slow bulk exchange loader.
-    Loads up to `limit` most recent prices in a single query.
+    Pages below the PostgREST row cap.
     """
     stock_ai._init_supabase()
     client = stock_ai.supabase
@@ -73,24 +75,27 @@ def load_symbol_prices_direct(symbol: str, limit: int = 1500) -> pd.DataFrame:
         cached = cached.tail(limit).copy()
         cached.columns = [str(column).lower() for column in cached.columns]
         cached.index.name = "date"
-        return cached.ffill().bfill()
+        return cached
         
     all_data = []
     for attempt in range(2):
         try:
-            res = (
-                client.table("stock_prices")
-                .select("date,open,high,low,close,volume")
-                .eq("symbol", s)
-                .eq("exchange", e)
-                .order("date", desc=True)
-                .limit(limit if attempt == 0 else min(limit, 500))
-                .execute()
-            )
-            all_data = res.data or []
+            all_data = []
+            for offset in range(0, limit, 500):
+                size = min(500, limit - offset)
+                page = (client.table("stock_prices")
+                        .select("date,open,high,low,close,volume")
+                        .eq("symbol", s).eq("exchange", e)
+                        .order("date", desc=True).range(offset, offset + size - 1)
+                        .execute().data or [])
+                all_data.extend(page)
+                if len(page) < size:
+                    break
             break
         except Exception as query_err:
             if "57014" in str(query_err) or "timeout" in str(query_err).lower():
+                if attempt:
+                    raise
                 time.sleep(1.0)
                 continue
             raise
@@ -106,7 +111,6 @@ def load_symbol_prices_direct(symbol: str, limit: int = 1500) -> pd.DataFrame:
     df = df.set_index('date')
     df = df[~df.index.duplicated(keep='last')]
     df = df.sort_index()
-    df = df.ffill().bfill()
     return df
 
 def _load_saved_cases() -> List[Dict[str, Any]]:
@@ -222,7 +226,7 @@ def compute_similarity_features(df: pd.DataFrame, selected_features: List[str]) 
         DataFrame containing computed features, and the actual column list to use in comparison.
     """
     # 1. Calculate base technical indicators
-    df_ind = add_technical_indicators(df)
+    df_ind = add_technical_indicators(df, similarity_only=True)
     
     # 2. Extract selected features
     features = pd.DataFrame(index=df_ind.index)
@@ -300,6 +304,155 @@ def compute_similarity_features(df: pd.DataFrame, selected_features: List[str]) 
             
     return features, col_names
 
+# Same assumptions as the EGX optimizer (per side) and scanner (round trip).
+FEE_PER_SIDE = 0.0018
+ROUND_TRIP_SLIPPAGE = 0.005
+
+
+def net_return(gross):
+    return (1 + gross) * (1 - FEE_PER_SIDE) / (1 + FEE_PER_SIDE) - 1 - ROUND_TRIP_SLIPPAGE
+
+
+def _exit_bar(entry, bar, stop, target):
+    """Compare price levels as decimals. Open is known before intraday extremes."""
+    base = Decimal(str(entry))
+    floor = base * (1 + Decimal(str(stop))) if stop is not None else None
+    ceiling = base * (1 + Decimal(str(target))) if target is not None else None
+    opening = Decimal(str(bar["open"])) if "open" in bar else None
+    if opening is not None:
+        if floor is not None and opening <= floor:
+            return "stop", float(opening / base - 1), False
+        if ceiling is not None and opening >= ceiling:
+            # Do not credit unverified price improvement on a limit order.
+            return "target", target, False
+    hit_stop = floor is not None and Decimal(str(bar["low"])) <= floor
+    hit_target = ceiling is not None and Decimal(str(bar["high"])) >= ceiling
+    if hit_stop:
+        return "stop", stop, hit_target
+    if hit_target:
+        return "target", target, False
+    return None, None, False
+
+
+def _clean_prices(frame, as_of, sessions=None):
+    """Never impute a trade. Mark breaks before indicators or path extraction."""
+    df = frame.sort_index()
+    df = df[~df.index.duplicated(keep="last")]
+    if as_of is not None:
+        df = df.loc[:pd.Timestamp(as_of)]
+    if df.empty:
+        return df
+    cols = ["low", "high", "close", "volume"] + (["open"] if "open" in df else [])
+    vals = df[cols].apply(pd.to_numeric, errors="coerce")
+    ok = (np.isfinite(vals) & (vals > 0)).all(axis=1)
+    for field in ("open", "close"):
+        if field in vals:
+            ok &= vals[field].between(vals.low, vals.high)
+    df = vals.loc[ok].copy()
+    broken = df.index.to_series().diff().dt.days.gt(7) | df.close.pct_change().abs().gt(.30 + 1e-10)
+    broken |= pd.Series(np.flatnonzero(ok), index=df.index).diff().gt(1)
+    if sessions is not None and len(sessions):
+        # Missing stock observation on a broad-market trading date.
+        ranks = sessions.union(df.index).get_indexer(df.index)
+        broken |= pd.Series(ranks, index=df.index).diff().gt(1)
+    df["_segment"] = broken.cumsum()
+    return df
+
+
+def _eligible_features(df, selected):
+    # Reset long moving averages after a structural break. Do not standardize
+    # against invalid bars or use a synthetic start-up value as a signal.
+    parts = []
+    for _, part in df.groupby("_segment", sort=False):
+        if len(part) >= 20:
+            features, cols = compute_similarity_features(part, selected)
+            parts.append(features.iloc[19:].copy())
+    if not parts:
+        raise ValueError("Insufficient consecutive trading history")
+    return pd.concat(parts), cols
+
+
+FOLLOWUP_KEY = "egx_similarity_followups_v3"
+
+
+def evaluate_published_pick(frame, sessions, day, target=.05, stop=-.03):
+    """Freeze the actual pick. Entry is next session open, not the previous close."""
+    dates = sessions[sessions > pd.Timestamp(day)][:20]
+    result = {"sessions": 0, "hold": {}, "exit": None, "status": "pending"}
+    if not len(dates):
+        return result
+    if frame.empty:
+        return None  # no cache available: preserve earlier measurements
+    bars = frame.rename(columns=str.lower)
+    bars = _clean_prices(bars, dates[-1], sessions)
+    for i, date in enumerate(dates, 1):
+        if date not in bars.index or (i > 1 and bars.at[date, "_segment"] != segment):
+            result["status"] = "interrupted"
+            break
+        bar = bars.loc[date]
+        if i == 1:
+            entry = float(bar["open"])
+            segment = bar["_segment"]
+            result.update(entry_price=entry, entry_date=str(date.date()))
+        result["sessions"] = i
+        gross = float(bar["close"]) / entry - 1
+        if i in (5, 10, 20):
+            result["hold"][str(i)] = {"gross": gross, "net": net_return(gross), "date": str(date.date())}
+        if result["exit"] is None:
+            reason, value, ambiguous = _exit_bar(entry, bar, stop, target)
+            if i == 20 and not reason:
+                reason, value = "horizon", gross
+            if reason:
+                result["exit"] = {"day": i, "date": str(date.date()), "reason": reason,
+                                  "gross": value, "net": net_return(value), "ambiguous": ambiguous}
+        result["status"] = "complete" if i == 20 else "tracking"
+    return result
+
+
+def update_similarity_followups(client, published):
+    """Small rolling ledger independent of the heavy report retention period."""
+    previous = (client.table("market_cache").select("payload").eq("cache_key", FOLLOWUP_KEY)
+                .eq("country", "Egypt").limit(1).execute().data or [])
+    payload = previous[0]["payload"] if previous else {"cohorts": []}
+    scans = published["scans"]
+    as_of = max(s["target_date"] for s in scans)
+    cohorts = payload["cohorts"]
+    if not any(c["id"] == published["id"] for c in cohorts):
+        picks = [s["symbol"] for s in scans if s.get("highlight_eligible") and s["target_date"] == as_of][:6]
+        cohorts.append({"id": published["id"], "day": as_of, "symbols": picks, "version": 3,
+                        "target": published["target_return"], "stop": published["stop_loss"]})
+    sessions = stock_ai.cached_trading_sessions("EGX")
+    sessions = sessions[sessions <= pd.Timestamp(as_of)]
+    for cohort in cohorts[-260:]:
+        if not len(sessions) or sessions[0] > pd.Timestamp(cohort["day"]):
+            continue
+        results = cohort.setdefault("results", {})
+        for symbol in cohort["symbols"]:
+            prior = results.get(symbol, {})
+            if prior.get("status") == "complete":
+                continue
+            frame = stock_ai.get_cached_exchange_symbol_prices(symbol.split(".")[0], "EGX")
+            value = evaluate_published_pick(frame, sessions, cohort["day"], float(cohort["target"]), float(cohort["stop"]))
+            if value and value["sessions"] >= prior.get("sessions", 0):
+                results[symbol] = value
+    client.table("market_cache").upsert({
+        "cache_key": FOLLOWUP_KEY, "country": "Egypt",
+        "payload": {"cohorts": cohorts[-260:], "as_of": as_of},
+        "computed_at": datetime.now(timezone.utc).isoformat(),
+    }, on_conflict="cache_key,country").execute()
+
+
+def _rank(scan):
+    st = scan["stats"]
+    n = st["total_matches"]
+    # Lower Wilson bound prevents a single 1/1 outranking a larger sample.
+    p = st["wins"] / n if n else 0
+    z = 1.96
+    bound = ((p + z*z/(2*n) - z*math.sqrt((p*(1-p)+z*z/(4*n))/n)) /
+             (1+z*z/n)) if n else 0
+    return (not scan["highlight_eligible"], n < 5, -bound, -st["average_return"], scan["symbol"])
+
+
 def run_historical_similarity(
     symbol: str,
     target_date: Optional[str] = None,
@@ -311,6 +464,7 @@ def run_historical_similarity(
     exclusion_window: int = 20,
     search_scope: str = "same_symbol",
     min_similarity: float = MIN_SIMILARITY_SCORE,
+    sessions: Optional[pd.DatetimeIndex] = None,
 ) -> Dict[str, Any]:
     """
     Main matching and evaluation pipeline.
@@ -318,6 +472,8 @@ def run_historical_similarity(
     if not features_to_use:
         features_to_use = ["RSI", "BB_pB", "Close_to_SMA50", "Close_to_SMA200", "MACD_Norm", "R_VOL", "Return_5d", "ChartShape"]
         
+    if k < 1 or forward_days < 1:
+        raise ValueError("k and forward_days must be positive")
     # 1. Resolve Exchange & Clean Symbol
     sb_symbol = symbol
     sb_exchange = "US"
@@ -329,28 +485,21 @@ def run_historical_similarity(
             sb_exchange = "EGX"
 
     # 2. Fetch target stock historical prices
-    df_target = load_symbol_prices_direct(symbol)
-    
-    if df_target.empty or len(df_target) < 30:
-        raise ValueError(f"Insufficient historical data found for {symbol}. Loaded {len(df_target)} bars.")
-        
-    df_target_ind = add_technical_indicators(df_target)
-    
-    # 3. Resolve Target Date
-    if not target_date:
-        target_ts = df_target_ind.index[-1]
-    else:
-        target_ts = pd.to_datetime(target_date)
-        if target_ts not in df_target_ind.index:
-            nearest_idx = df_target_ind.index.get_indexer([target_ts], method='nearest')[0]
-            target_ts = df_target_ind.index[nearest_idx]
-            
-    target_close = float(df_target_ind.loc[target_ts, "Close"])
-    target_rsi = float(df_target_ind.loc[target_ts, "RSI"]) if "RSI" in df_target_ind.columns else 50.0
-    target_sma50 = float(df_target_ind.loc[target_ts, "SMA_50"]) if "SMA_50" in df_target_ind.columns else target_close
-    target_sma200 = float(df_target_ind.loc[target_ts, "SMA_200"]) if "SMA_200" in df_target_ind.columns else target_close
-    target_volume = float(df_target_ind.loc[target_ts, "Volume"])
-    
+    raw = load_symbol_prices_direct(symbol)
+    if sessions is None and sb_exchange == "EGX":
+        sessions = stock_ai.cached_trading_sessions("EGX")
+    df_target = _clean_prices(raw, target_date, sessions)
+    if len(df_target) < 30:
+        raise ValueError(f"Insufficient trading data for {symbol}")
+    target_ts = df_target.index[-1]
+    last_raw = raw.index.max() if not target_date else raw.index[raw.index <= pd.Timestamp(target_date)].max()
+    if target_ts != last_raw:
+        raise ValueError(f"Invalid latest bar for {symbol}")
+    target_segment = df_target[df_target._segment == df_target._segment.iloc[-1]]
+    if len(target_segment) < 20:
+        raise ValueError(f"Insufficient continuous trading for {symbol}")
+    df_target_ind = add_technical_indicators(target_segment)
+
     # 4. Build feature matrices
     search_data_list = []
     
@@ -371,15 +520,15 @@ def run_historical_similarity(
             
         for s_t in exch_symbols:
             try:
-                df_s = load_symbol_prices_direct(s_t)
-                if len(df_s) >= 40:
-                    feat_df, cols = compute_similarity_features(df_s, features_to_use)
+                df_s = df_target if s_t == symbol else _clean_prices(load_symbol_prices_direct(s_t), target_ts, sessions)
+                if s_t == symbol or len(df_s) >= 40:
+                    feat_df, cols = _eligible_features(df_s, features_to_use)
                     feat_df["symbol_source"] = s_t
                     search_data_list.append((s_t, df_s, feat_df, cols))
             except Exception:
                 continue
     else:
-        feat_df, cols = compute_similarity_features(df_target, features_to_use)
+        feat_df, cols = _eligible_features(df_target, features_to_use)
         feat_df["symbol_source"] = symbol
         search_data_list.append((symbol, df_target, feat_df, cols))
         
@@ -402,16 +551,11 @@ def run_historical_similarity(
     ]
     
     if target_rows.empty:
-        target_source_feats = combined_feats_clean[combined_feats_clean["symbol_source"] == symbol]
-        if target_source_feats.empty:
-            raise ValueError(f"Target symbol {symbol} has no valid features after filtering.")
-        nearest_valid_idx = target_source_feats.index.get_indexer([target_ts], method='nearest')[0]
-        target_ts = target_source_feats.index[nearest_valid_idx]
-        target_rows = target_source_feats.loc[[target_ts]]
+        raise ValueError(f"No valid features at {target_ts} for {symbol}")
 
     # Keep the displayed target metadata aligned with the date actually matched.
     target_close = float(df_target_ind.loc[target_ts, "Close"])
-    target_rsi = float(df_target_ind.loc[target_ts, "RSI"]) if "RSI" in df_target_ind.columns else 50.0
+    target_rsi = float(df_target_ind.loc[target_ts, "RSI"]) if "RSI" in df_target_ind.columns and pd.notna(df_target_ind.loc[target_ts, "RSI"]) else None
     target_sma50 = float(df_target_ind.loc[target_ts, "SMA_50"]) if "SMA_50" in df_target_ind.columns else target_close
     target_sma200 = float(df_target_ind.loc[target_ts, "SMA_200"]) if "SMA_200" in df_target_ind.columns else target_close
     target_volume = float(df_target_ind.loc[target_ts, "Volume"])
@@ -428,48 +572,19 @@ def run_historical_similarity(
     search_matrix_std = (search_matrix_raw - mean_vec) / std_vec
     
     # 7. Apply exclusion window (prevent target date from matching itself or nearby dates)
-    exclude_mask = []
-    target_symbol_lower = symbol.lower()
+    # Use observed sessions, not calendar days. Every candidate needs
+    # a full potential evaluation window as of the target.
+    cutoff = target_ts - pd.Timedelta(days=exclusion_window)
+    exclude_mask = np.zeros(len(combined_feats_clean), dtype=bool)
+    for source, prices, _, _ in search_data_list:
+        if len(prices) > forward_days:
+            exclude_mask |= ((combined_feats_clean["symbol_source"].to_numpy() == source)
+                             & (combined_feats_clean.index < cutoff)
+                             & (combined_feats_clean.index <= prices.index[-forward_days - 1]))
 
-    for idx, row in combined_feats_clean.iterrows():
-        is_same_symbol = row["symbol_source"].lower() == target_symbol_lower
-        days_from_target = abs((idx - target_ts).days)
-        # Exclude target date ± exclusion_window days for the same symbol
-        if is_same_symbol and days_from_target <= exclusion_window:
-            exclude_mask.append(False)
-        else:
-            exclude_mask.append(True)
-            
-    exclude_mask = np.array(exclude_mask)
     search_matrix_filtered = search_matrix_std[exclude_mask]
     filtered_index_df = combined_feats_clean[exclude_mask]
     
-    if len(search_matrix_filtered) == 0:
-        return sanitize_json_floats({
-            "symbol": symbol,
-            "target_date": target_ts.strftime("%Y-%m-%d"),
-            "target_values": {
-                "close": target_close,
-                "rsi": target_rsi,
-                "sma50": target_sma50,
-                "sma200": target_sma200,
-                "volume": target_volume
-            },
-            "matches": [],
-            "stats": {
-                "win_rate": 0.0,
-                "average_return": 0.0,
-                "profit_factor": 0.0,
-                "profit_factor_unbounded": False,
-                "expected_value": 0.0,
-                "total_matches": 0,
-                "observed_matches": 0,
-                "horizon_stats": {},
-                "wins": 0,
-                "losses": 0
-            }
-        })
-        
     # 8. Compute Cosine Similarity
     target_norm = np.linalg.norm(target_vector_std)
     if target_norm == 0.0:
@@ -534,7 +649,7 @@ def run_historical_similarity(
     price_dfs = {item[0]: item[1] for item in search_data_list}
     
     # Target price path
-    target_hist_df = price_dfs[symbol]
+    target_hist_df = target_segment
     target_hist_before = target_hist_df[target_hist_df.index <= target_ts].tail(10)
     target_hist_path = []
     if not target_hist_before.empty:
@@ -550,7 +665,8 @@ def run_historical_similarity(
         match_symbol = row["symbol_source"]
         similarity_score = float(row["similarity"])
         
-        match_price_df = price_dfs[match_symbol]
+        source = price_dfs[match_symbol]
+        match_price_df = source[source._segment == source.at[match_ts, "_segment"]]
         
         # 10-day history path leading to match
         match_before_df = match_price_df[match_price_df.index <= match_ts].tail(10)
@@ -565,7 +681,8 @@ def run_historical_similarity(
                 })
                 
         # Forward path
-        match_after_df = match_price_df[(match_price_df.index > match_ts) & (match_price_df.index <= target_ts)].head(forward_days)
+        end = min(target_ts, match_ts + pd.Timedelta(days=2 * forward_days + 5))
+        match_after_df = match_price_df[(match_price_df.index > match_ts) & (match_price_df.index <= end)].head(forward_days)
         
         forward_path = []
         outcome = "open"
@@ -575,6 +692,7 @@ def run_historical_similarity(
         exit_date = None
         exit_day_index = None
         exit_reason = "incomplete"
+        ambiguous = False
         
         if not match_before_df.empty and not match_after_df.empty:
             entry_price = float(match_before_df.iloc[-1]["close"])
@@ -599,27 +717,22 @@ def run_historical_similarity(
                 })
                 
                 if outcome == "open":
-                    if stop_loss is not None and ret_low <= stop_loss:
-                        outcome = "loss"
+                    reason, realized, ambiguous = _exit_bar(entry_price, r_val, stop_loss, target_return)
+                    if reason:
+                        exit_reason = reason
+                        final_ret = realized
+                        outcome = "loss" if reason == "stop" else "win"
                         exit_date = dt_idx.strftime("%Y-%m-%d")
                         exit_day_index = idx_after + 1
-                        final_ret = stop_loss
-                        exit_reason = "stop"
-                    elif target_return is not None and ret_high >= target_return:
-                        outcome = "win"
-                        exit_date = dt_idx.strftime("%Y-%m-%d")
-                        exit_day_index = idx_after + 1
-                        final_ret = target_return
-                        exit_reason = "target"
-                        
+
             if outcome == "open" and len(forward_path) >= forward_days:
                 final_ret = forward_path[forward_days - 1]["return"]
-                outcome = "win" if final_ret >= 0 else "loss"
+                outcome = "win" if final_ret > 0 else "loss" if final_ret < 0 else "flat"
                 exit_date = forward_path[forward_days - 1]["date"]
                 exit_day_index = forward_days
                 exit_reason = "horizon_positive" if final_ret > 0 else "horizon_negative" if final_ret < 0 else "horizon_flat"
 
-        is_completed = outcome in {"win", "loss"}
+        is_completed = outcome in {"win", "loss", "flat"}
         if is_completed:
             completed_matches += 1
 
@@ -640,6 +753,9 @@ def run_historical_similarity(
             "entry_price": float(match_before_df.iloc[-1]["close"]) if not match_before_df.empty else 0.0,
             "outcome": outcome if is_completed else "incomplete",
             "final_return": float(final_ret) if is_completed else None,
+            "net_return": net_return(final_ret) if is_completed else None,
+            "ambiguous_bar": ambiguous,
+            "path_interrupted": len(forward_path) < forward_days,
             "mfe": float(mfe),
             "mae": float(mae),
             "exit_date": exit_date,
@@ -685,10 +801,15 @@ def run_historical_similarity(
             "worst_return": min(sorted_returns) if count else 0.0,
         }
     
+    # Restrict highlights, not the research universe, for thinly traded stocks.
+    turnover = float((target_segment.close * target_segment.volume).tail(20).median())
     res = {
+        "highlight_eligible": total_matches >= 5 and turnover >= 250_000,
+        "median_turnover_20": turnover,
         "symbol": symbol,
         "target_date": target_ts.strftime("%Y-%m-%d"),
-        "method_version": 2,
+        "method_version": 3,
+        "cost_model": {"fee_per_side": FEE_PER_SIDE, "round_trip_slippage": ROUND_TRIP_SLIPPAGE},
         "minimum_similarity": min_similarity,
         "features": features_to_use,
         "target_values": {
@@ -709,6 +830,9 @@ def run_historical_similarity(
             "total_matches": int(total_matches),
             "observed_matches": int(observed_matches),
             "horizon_stats": horizon_stats,
+            "flat": int(total_matches - wins - losses),
+            "net_average_return": net_return(average_return) if total_matches else None,
+            "net_wins": sum(1 for m in matches if (m["net_return"] or 0) > 0),
             "wins": int(wins),
             "losses": int(losses)
         }
@@ -873,6 +997,14 @@ def run_market_wide_similarity_scan(
     scanned_count = 0
     failed_count = 0
     
+    sessions = stock_ai.cached_trading_sessions("EGX")
+    if not len(sessions):
+        # A manual market-wide run may not have the daily snapshot yet.
+        stock_ai._get_exchange_bulk_data("EGX")
+        sessions = stock_ai.cached_trading_sessions("EGX")
+    if not len(sessions):
+        raise ValueError("No market session history available for EGX scan")
+
     def scan_one(sym):
         nonlocal scanned_count, failed_count
         try:
@@ -885,7 +1017,7 @@ def run_market_wide_similarity_scan(
                 stop_loss=stop_loss,
                 features_to_use=features_to_use,
                 exclusion_window=20,
-                search_scope=search_scope
+                search_scope=search_scope, sessions=sessions
             )
             scanned_count += 1
             
@@ -924,12 +1056,11 @@ def run_market_wide_similarity_scan(
             if completed % 10 == 0:
                 print(f"   Progress: {completed}/{total} ({round(completed/total*100, 1)}%) - Found: {len(results)}")
     
-    # Sort results by win rate desc, then average return desc
-    results.sort(key=lambda x: (
-        x["stats"].get("win_rate", 0), 
-        x["stats"].get("average_return", 0)
-    ), reverse=True)
-    
+    as_of = max((s["target_date"] for s in results), default=None)
+    if len(sessions):
+        as_of = max(as_of or "", sessions[-1].strftime("%Y-%m-%d"))
+    results = sorted((s for s in results if s["target_date"] == as_of), key=_rank)
+
     print(f"✅ Scan completed!")
     print(f"   Total scanned: {scanned_count}")
     print(f"   Failed: {failed_count}")
@@ -1025,6 +1156,9 @@ def publish_similarity_report(report_data: Dict[str, Any], *, invalidate_web: bo
         
         raw_scans = report_data.get("scans", [])
         filtered_scans = _filter_report_scans(raw_scans)
+        if not filtered_scans or any(s.get("method_version") != 3 for s in filtered_scans):
+            raise ValueError("Recalculate a valid v3 report before publication")
+        filtered_scans.sort(key=_rank)
 
         report = {
             "name": report_data.get("name", "Market Similarity Report"),
@@ -1042,6 +1176,7 @@ def publish_similarity_report(report_data: Dict[str, Any], *, invalidate_web: bo
         if response.data:
             published_report = response.data[0]
             print(f"✅ Report published to Supabase (ID: {published_report.get('id')})")
+            update_similarity_followups(supabase, {**report, "id": published_report["id"], "scans": filtered_scans})
             if invalidate_web:
                 # Manual publication must also refresh the shared Vercel generation.
                 # The daily run handles its full invalidation once at completion.

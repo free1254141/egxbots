@@ -258,6 +258,7 @@ async def get_historical_results(
         formatted_results = []
         for i, scan in enumerate(scans):
             stats = scan.get('stats', {})
+            best = max(scan.get('matches') or [], key=lambda m: m.get('similarity', 0), default=None)
             formatted_results.append({
                 "rank": i + 1,
                 "symbol": scan.get('symbol'),
@@ -267,10 +268,10 @@ async def get_historical_results(
                 "total_matches": stats.get('total_matches', 0),
                 "wins": stats.get('wins', 0),
                 "losses": stats.get('losses', 0),
-                "profit_factor": round(stats.get('profit_factor', 0), 4),
+                "profit_factor": round(stats['profit_factor'], 4) if stats.get('profit_factor') is not None else None,
                 "best_match": {
-                    "similarity": round(max([m.get('similarity', 0) for m in scan.get('matches', [])], default=0), 4),
-                    "return": round(max([m.get('final_return', 0) for m in scan.get('matches', [])], default=0), 4)
+                    "similarity": round(best.get('similarity', 0), 4),
+                    "return": round(best['final_return'], 4) if best.get('final_return') is not None else None
                 } if scan.get('matches') else None
             })
         

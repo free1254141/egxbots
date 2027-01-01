@@ -2,6 +2,7 @@ export const MIN_SIMILARITY = 0.8;
 export type SimilarityPoint = { date: string; close: number; rel_change?: number; day?: number; return?: number };
 export type SimilarityMatch = {
   symbol: string; date: string; similarity: number; outcome: string; final_return: number | null;
+  net_return?: number | null; ambiguous_bar?: boolean; path_interrupted?: boolean;
   mfe: number; mae: number; exit_date?: string | null; exit_reason?: string;
   before_path: SimilarityPoint[]; forward_path: SimilarityPoint[];
   market_context?: string | null; sector_context?: string | null;
@@ -12,6 +13,7 @@ export type HorizonStats = {
   lower_quartile: number | null; upper_quartile: number | null;
 };
 export type SimilarityStats = {
+  net_average_return?: number | null; ambiguous_count?: number; interrupted_count?: number;
   total_matches: number; observed_matches: number; wins: number; losses: number; flat: number;
   win_rate: number | null; average_return: number | null; median_return: number | null;
   profit_factor: number | null; win_interval: [number, number] | null;
@@ -47,6 +49,7 @@ export function wilsonInterval(wins: number, total: number): [number, number] | 
 }
 export function calculateSimilarityStats(matches: SimilarityMatch[], forwardDays: number, target: number, stop: number): SimilarityStats {
   const completed = matches.filter(m => ["win", "loss", "flat"].includes(m.outcome) && finite(m.final_return));
+  const net = completed.map(m => m.net_return).filter(finite);
   const returns = completed.map(m => m.final_return as number);
   const wins = returns.filter(r => r > 0).length, losses = returns.filter(r => r < 0).length;
   const gains = returns.reduce((sum, r) => sum + Math.max(0, r), 0);
@@ -71,6 +74,9 @@ export function calculateSimilarityStats(matches: SimilarityMatch[], forwardDays
     };
   }
   return {
+    net_average_return: net.length && net.length === completed.length ? net.reduce((a, b) => a + b, 0) / net.length : null,
+    ambiguous_count: matches.filter(m => m.ambiguous_bar).length,
+    interrupted_count: matches.filter(m => m.path_interrupted).length,
     total_matches: completed.length, observed_matches: matches.length, wins, losses, flat: completed.length - wins - losses,
     win_rate: completed.length ? wins / completed.length : null,
     average_return: returns.length ? returns.reduce((a, b) => a + b, 0) / returns.length : null,
@@ -96,11 +102,15 @@ export function prepareSimilarityReport(raw: any, minimum = MIN_SIMILARITY): Sim
     seen.add(scan.symbol);
     if (/^EGX\d/i.test(scan.symbol)) { excluded.indices++; continue; }
     const date = Date.parse(scan.target_date);
-    if (!Number.isFinite(date) || (reportDay != null && (reportDay - date) / 86400000 > 5)) { excluded.stale++; continue; }
+    if (!Number.isFinite(date) || (reportDay != null && reportDay !== date) || scan.target_values?.volume === 0) { excluded.stale++; continue; }
     const original: SimilarityMatch[] = Array.isArray(scan.matches) ? scan.matches : [];
     const matches: SimilarityMatch[] = [];
     for (const candidate of [...original].sort((a, b) => b.similarity - a.similarity)) {
       if (!finite(candidate.similarity) || candidate.similarity < minimum || candidate.date >= scan.target_date) continue;
+      const days = [0, ...(candidate.forward_path || []).map((p, i) => p.day ?? i+1)];
+      const dates = [candidate.date, ...(candidate.forward_path || []).map(p => p.date)].map(d => Date.parse(d));
+      if (dates.some((d, i) => !Number.isFinite(d) || d > date || (i > 0 && (days[i] <= days[i-1] || days[i] > forward_days || d <= dates[i-1] || d - dates[i-1] > (2 * (days[i] - days[i-1]) + 5) * 86400000))) ||
+        dates[dates.length - 1] - dates[0] > (2 * forward_days + 5) * 86400000) continue;
       // Legacy reports spaced cases in calendar days; enforce non-overlapping forward sessions as well.
       if (matches.some(accepted => accepted.date === candidate.date ||
         (accepted.date < candidate.date && accepted.forward_path.some(point => point.date >= candidate.date)) ||
@@ -135,4 +145,9 @@ export function sectorFlowAt(rows: Array<{ date: string; cmf: number }>, date: s
   const last = available.at(-1);
   if (!last || Date.parse(date) - Date.parse(last.date) > 5 * 86400000) return null;
   return last.cmf < -.05 ? "outflow" : last.cmf > .05 ? "inflow" : "balanced";
+}
+
+export function similarityHighlights(scans: any[], limit: number) {
+  const latest = scans.map(s => s.target_date).sort().at(-1);
+  return scans.filter(s => s.highlight_eligible === true && s.target_date === latest && s.stats?.total_matches >= 5).slice(0, limit);
 }

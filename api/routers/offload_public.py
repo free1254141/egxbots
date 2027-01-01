@@ -1967,6 +1967,7 @@ def _wilson_interval(wins: int, total: int) -> Optional[List[float]]:
 def _calc_sim_stats(matches: List[Dict[str, Any]], forward_days: int, target: float, stop: float) -> Dict[str, Any]:
     completed = [m for m in matches if m.get("outcome") in ("win", "loss", "flat") and _finite(m.get("final_return")) is not None]
     returns = [float(m["final_return"]) for m in completed]
+    net = [float(m["net_return"]) for m in completed if _finite(m.get("net_return")) is not None]
     wins = sum(1 for r in returns if r > 0)
     losses = sum(1 for r in returns if r < 0)
     gains = sum(max(0.0, r) for r in returns)
@@ -2008,6 +2009,9 @@ def _calc_sim_stats(matches: List[Dict[str, Any]], forward_days: int, target: fl
         "flat": len(completed) - wins - losses,
         "win_rate": wins / len(completed) if completed else None,
         "average_return": sum(returns) / len(returns) if returns else None,
+        "net_average_return": sum(net) / len(net) if net and len(net) == len(returns) else None,
+        "ambiguous_count": sum(1 for m in matches if m.get("ambiguous_bar")),
+        "interrupted_count": sum(1 for m in matches if m.get("path_interrupted")),
         "median_return": _quantile(returns, 0.5),
         "profit_factor": (gains / loss_sum) if loss_sum else None,
         "win_interval": _wilson_interval(wins, len(completed)),
@@ -2040,7 +2044,7 @@ def _prepare_similarity_report(raw: Dict[str, Any], minimum: float = 0.8) -> Dic
         if not td:
             excluded["stale"] += 1
             continue
-        if report_dt and (report_dt - datetime.strptime(td, "%Y-%m-%d")).days > 5:
+        if (report_dt and td != as_of) or (scan.get("target_values") or {}).get("volume") == 0:
             excluded["stale"] += 1
             continue
         orig = scan.get("matches") if isinstance(scan.get("matches"), list) else []
@@ -2051,6 +2055,15 @@ def _prepare_similarity_report(raw: Dict[str, Any], minimum: float = 0.8) -> Dic
             if sim is None or sim < minimum or cdate >= td:
                 continue
             cfwd = cand.get("forward_path") or []
+            points = [cdate] + [str(pt.get("date") or "") for pt in cfwd]
+            if not all(_valid_iso_date(d) for d in points) or points[-1] > td:
+                continue
+            dates = [datetime.fromisoformat(d) for d in points]
+            days = [0] + [_num(pt.get("day"), i) for i, pt in enumerate(cfwd, 1)]
+            if any(not days[i-1] < days[i] <= fwd_days or
+                   not 0 < (dates[i] - dates[i-1]).days <= 2 * (days[i] - days[i-1]) + 5
+                   for i in range(1, len(days))) or (dates[-1] - dates[0]).days > 2 * fwd_days + 5:
+                continue
             overlaps = False
             for acc in accepted:
                 adate = str(acc.get("date") or "")
@@ -2188,7 +2201,16 @@ async def api_scan_similarity_published(request: Request):
             return JSONResponse({"error": "Symbol not in current report"}, status_code=404, headers={"Cache-Control": "no-store"})
         scan_copy = {**scan}
         sb = get_primary_supabase()
-        heat_rows = getattr(sb.table("market_heatmap").select("symbol,cmf_20,captured_at").eq("exchange", "EGX").eq("sector", scan_copy["sector"]).order("captured_at", desc=True).limit(5000).execute(), "data", None) or [] if sb else []
+        heat_rows = []
+        if sb and scan_copy["sector"] != "Other":
+            for offset in range(0, 5000, 1000):
+                page = (sb.table("market_heatmap").select("symbol,cmf_20,captured_at")
+                        .eq("exchange", "EGX").eq("sector", scan_copy["sector"])
+                        .order("captured_at", desc=True).order("symbol")
+                        .range(offset, offset + 999).execute().data or [])
+                heat_rows.extend(page)
+                if len(page) < 1000:
+                    break
         trunc_day = str(heat_rows[-1].get("captured_at"))[:10] if len(heat_rows) == 5000 else None
         captures: Dict[str, Dict[str, Any]] = {}
         for row in heat_rows:
@@ -2222,7 +2244,9 @@ async def api_scan_similarity_published(request: Request):
         return JSONResponse({**report, "scans": [scan_copy]}, headers=_daily_headers("daily-market-data"))
 
     if req_limit > 0 and isinstance(scans, list):
-        scans = scans[:req_limit]
+        latest = max((s.get("target_date", "") for s in scans), default="")
+        scans = [s for s in scans if s.get("highlight_eligible") is True
+                 and s.get("target_date") == latest and s.get("stats", {}).get("total_matches", 0) >= 5][:req_limit]
     return JSONResponse(
         {
             "id": raw.get("id"),

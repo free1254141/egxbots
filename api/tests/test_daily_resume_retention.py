@@ -31,7 +31,8 @@ def test_resume_does_not_replace_successful_stages_with_calendar_skips(monkeypat
               'recommendation_telegram_retries', 'refresh_market_status_for_gate',
               'generate_recommendations', 'short_swings_daily', 'historical_similarity',
               'weekly_performance_report', 'refresh_market_status', 'accumulation_scan',
-              'cache_revalidation', 'daily_market_outlook', 'daily_social_reports')
+              'cache_revalidation', 'daily_market_outlook', 'daily_social_reports',
+              'egx_disclosures', 'traps_sync', 'dividends_sync')
     original = [{'step': name, 'status': 'success', 'count': 1} for name in stages]
     original.append({'step': 'sync_prices', 'status': 'failed', 'continuation_attempt': 1,
                      'details': 'No current prices'})
@@ -59,6 +60,9 @@ def test_resume_does_not_replace_successful_stages_with_calendar_skips(monkeypat
     monkeypatch.setattr(bot, 'get_smart_sync', sync)
     short = Mock(side_effect=AssertionError('Confirmed short lifecycle must not repeat'))
     monkeypatch.setattr('api.short_swings_daily.run_daily_short_swings', short)
+    monkeypatch.setattr("api.manual_medium_watch_checks.audit_reviewed_watch_phase",
+                        lambda *args, **kwargs: {"status": "no_approved_pending_watches"})
+    monkeypatch.setattr("api.signal_performance.sync_signal_performance_to_market_cache", lambda _: {})
     asyncio.run(bot.run_daily_job(skip_sync=True, trigger='manual', resume_job_id=job['id']))
     assert json.loads(job['steps']) == original
     sync.assert_not_called()

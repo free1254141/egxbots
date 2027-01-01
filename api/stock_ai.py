@@ -1143,6 +1143,21 @@ def clear_exchange_bulk_cache(exchange: Optional[str] = None) -> None:
             _EXCHANGE_BULK_CACHE.clear()
 
 
+def cached_trading_sessions(exchange: str) -> pd.DatetimeIndex:
+    """Observed exchange dates from the daily snapshot, without extra database calls."""
+    from collections import Counter
+    with _GLOBAL_LOAD_LOCK:
+        entries = list(_EXCHANGE_BULK_CACHE.items())
+    for key, item in reversed(entries):
+        frames = item.get("data") or {}
+        if not key.startswith(exchange + "_") or time.time() - item.get("ts", 0) > 7200 or len(frames) < 10:
+            continue
+        counts = Counter(day for frame in frames.values() if isinstance(frame, pd.DataFrame)
+                         for day in frame.index.unique())
+        return pd.DatetimeIndex(sorted(d for d, n in counts.items() if n >= 10))
+    return pd.DatetimeIndex([])
+
+
 def get_cached_exchange_symbol_prices(
     symbol: str,
     exchange: str,
@@ -2638,7 +2653,7 @@ def get_company_fundamentals(
     return _ret({}, {"fetchedAt": now_ts, "status": "error", "source": src, "servedFrom": "error"})
 
 
-def add_technical_indicators(df: pd.DataFrame) -> pd.DataFrame:
+def add_technical_indicators(df: pd.DataFrame, *, similarity_only: bool = False) -> pd.DataFrame:
     # Normalize column names expected from EODHD
     # EODHD typically returns: open, high, low, close, adjusted_close, volume
     cols = {c.lower(): c for c in df.columns}
@@ -2698,6 +2713,8 @@ def add_technical_indicators(df: pd.DataFrame) -> pd.DataFrame:
 
     out["VOL_SMA20"] = out["Volume"].rolling(window=20, min_periods=1).mean()
     out["R_VOL"] = (out["Volume"] / out["VOL_SMA20"].replace(0.0, np.nan)).fillna(0.0)
+    if similarity_only:
+        return out
     out["volume_ma_ratio"] = out["R_VOL"]
 
     if "High" in out.columns and "Low" in out.columns:
