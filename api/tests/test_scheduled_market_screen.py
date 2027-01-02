@@ -415,8 +415,12 @@ def test_narrative_route_preserves_grounding_and_combined_response_usage(monkeyp
     assert worker._AUTO_METRICS_TLS.last_usage["llm_rounds"] == 2
     assert worker._AUTO_METRICS_TLS.last_usage["total_tokens"] == 1170
     assert worker._generate_ai_consultation(question, "QA", user_id="route-qa") == "ملخص السوق"
-    assert len(requests) == 2
-    assert worker._AUTO_METRICS_TLS.last_usage["total_tokens"] == 0
+    # Narrative plans are not cached: a one-off misroute must not stick and
+    # downgrade a later screen request, so the planner runs again while the
+    # vetted snapshot reply itself is still served from cache.
+    assert len(requests) == 3
+    # Only the planner call is billed on the cached second run.
+    assert worker._AUTO_METRICS_TLS.last_usage["total_tokens"] == 585
 
 
 
@@ -431,3 +435,27 @@ def test_transient_unsupported_or_invalid_plan_is_not_cached(monkeypatch, _basel
     first = worker._generate_ai_consultation(PROMPT, "QA", user_id="route-retry")
     assert "تعذر إكمال" in first
     assert worker._generate_ai_consultation(PROMPT, "QA", user_id="route-retry") == "verified typed result"
+
+
+def test_catalog_symbols_without_any_prices_leave_coverage_denominator():
+    from api.agentic_chat.session_screen import screen_market_stocks
+    sb = _data()
+    # Rebuild with one stale catalog row that has no price observation at all.
+    days = session_days("EGX", 25, now=NOW)
+    tables = {"stocks": [], "stock_prices": []}
+    for symbol in ("COMI", "ETEL", "TMGH", "EAST", "BONY"):
+        tables["stocks"].append(dict(symbol=symbol, exchange="EGX", is_active=True))
+        for day in days:
+            tables["stock_prices"].append(dict(
+                symbol=symbol, exchange="EGX", date=day,
+                close=4.0 if symbol == "BONY" else 10.0,
+                updated_at=day + "T17:00:00+00:00", volume=10))
+    tables["stocks"].append(dict(symbol="STALE", exchange="EGX", is_active=True))
+    sb = SimpleNamespace(from_=lambda name: Query(tables[name]))
+    result = screen_market_stocks(sb, "EGX", sessions=25, direction="below",
+                                  limit=100, now=NOW, export_all=True)
+    assert result["catalog_symbols"] == 6
+    assert result["eligible_priced_symbols"] == 5
+    assert result["no_price_data_symbols"] == 1
+    assert result["eligible_missing_history"] == 0
+    assert result["coverage_complete"] is True

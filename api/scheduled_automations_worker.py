@@ -2518,7 +2518,10 @@ def _choose_scheduled_report_route(
         plan = parse_scheduled_route(choices[0])
         # Do not turn a one-off unsupported decision into a 24h outage.
         # Non-tool, malformed, truncated and transport failures never reach this cache.
-        if cache is not None and plan[0] in ("market_screen", "narrative"):
+        # Cache only the deterministic screen plan. A one-off narrative
+        # misroute must not stick for the cache TTL and silently downgrade a
+        # screen request to a sampled narrative report on later runs.
+        if cache is not None and plan[0] == "market_screen":
             cache.set(key, plan)
         return plan
     except Exception as exc:
@@ -2835,7 +2838,22 @@ def _generate_ai_consultation(prompt: str, user_name: str, user_id: str = "") ->
         if not complete and "حدود التغطية" not in grounded_answer:
             gaps.append("تعذر تأكيد استيفاء جميع البنود من الأدلة المتاحة")
         _AUTO_METRICS_TLS.coverage_gaps = gaps
-        guarded = grounded_answer + ("\n\n" + levels if levels else "")
+        # Deterministic price-basis label: stored closes are the last completed
+        # session, never intraday quotes. The model may drop the date tags, so
+        # the header is added by code, not left to the narrative.
+        basis_dates = sorted({
+            str(stock.get("date") or "")[:10]
+            for payload in (snap_payloads or []) if isinstance(payload, dict)
+            for stock in (payload.get("stocks") or []) if isinstance(stock, dict)
+            and str(stock.get("date") or "")[:10]
+        })
+        basis_header = ""
+        if basis_dates and "أساس الأسعار" not in grounded_answer:
+            basis_header = (
+                f"📌 أساس الأسعار في هذا التقرير: آخر إغلاق مكتمل بتاريخ {basis_dates[-1]}، "
+                "وليست أسعاراً لحظية أثناء الجلسة.\n\n"
+            )
+        guarded = basis_header + grounded_answer + ("\n\n" + levels if levels else "")
 
         _AUTO_METRICS_TLS.last_content_status = "complete" if certified else "partial"
         _AUTO_METRICS_TLS.last_content_engine = engine

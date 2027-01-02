@@ -98,6 +98,7 @@ FILES_TO_SYNC = [
     "api/market_status_gate.py",
     "api/manual_medium.py",
     "api/manual_medium_admin.py",
+    "api/admin_telegram_message.py",
     "api/manual_medium_service.py",
     "api/manual_medium_intraday.py",
     "api/manual_medium_activate.py",

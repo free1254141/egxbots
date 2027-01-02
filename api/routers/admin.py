@@ -100,6 +100,9 @@ router = APIRouter(
 from api.manual_medium_admin import bind_manual_medium_admin
 bind_manual_medium_admin(router)
 
+from api.admin_telegram_message import bind_admin_telegram_message
+bind_admin_telegram_message(router)
+
 
 def _chunks(items: list, size: int):
     """Yield successive n-sized chunks from items."""

@@ -1,6 +1,7 @@
 "use client";
 
 import MobileConversation from "./MobileConversation";
+import TelegramUserMessagePanel from "./TelegramUserMessagePanel";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import {
@@ -531,6 +532,8 @@ export default function SupportTab() {
     const activeSession = sessions.find((s) => s.session_id === selectedSessionId);
 
     return (
+        <>
+        <TelegramUserMessagePanel />
         <div className={isFullscreen
             ? "fixed inset-0 z-[100] bg-white dark:bg-black flex flex-col overflow-hidden m-0 w-full h-dvh min-w-0"
             : "w-full h-[75dvh] min-h-[480px] md:h-[800px] md:min-h-[650px] border-4 border-black dark:border-white shadow-[8px_8px_0px_rgba(0,0,0,1)] dark:shadow-[8px_8px_0px_rgba(255,255,255,1)] flex flex-col overflow-hidden bg-white dark:bg-zinc-950 text-black dark:text-white"
@@ -1094,5 +1097,6 @@ export default function SupportTab() {
                 </div>
             )}
         </div>
+        </>
     );
 }

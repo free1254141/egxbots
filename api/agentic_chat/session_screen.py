@@ -284,6 +284,23 @@ def screen_market_stocks(sb, market: str, *, sessions=25, min_score=None, direct
                 "message": "Bounded price query truncated; no complete market screen.",
                 "matches": [], "coverage_complete": False}
     bars, invalid = validated_closes(hist, market, days, allowed=set(stocks))
+    # Catalog rows with no price observation at all in the window are stale
+    # catalog entries, not a coverage failure of the traded universe. Count
+    # them separately so the denominator reflects symbols the market priced.
+    day_set = set(days)
+    priced_symbols = {str(r.get("symbol") or "").upper() for r in hist
+                      if str(r.get("exchange") or "").upper() == market
+                      and str(r.get("date") or "") in day_set} & set(stocks)
+    no_price_data = set(eligible) - priced_symbols
+    rows_by_symbol: dict[str, int] = {}
+    zero_volume_rows: dict[str, int] = {}
+    for r in hist:
+        sym = str(r.get("symbol") or "").upper()
+        if sym not in priced_symbols or str(r.get("date") or "") not in day_set:
+            continue
+        rows_by_symbol[sym] = rows_by_symbol.get(sym, 0) + 1
+        if positive(r.get("volume")) is None:
+            zero_volume_rows[sym] = zero_volume_rows.get(sym, 0) + 1
     matches = []
     complete_symbols = {sym for sym, obs in bars.items() if sym not in invalid and set(obs) == set(days)}
     for sym in sorted(complete_symbols & set(eligible)):
@@ -338,7 +355,8 @@ def screen_market_stocks(sb, market: str, *, sessions=25, min_score=None, direct
     else:
         matches.sort(key=lambda row: (-(row["financial_score"] or 0), row["gap_pct"], row["symbol"]))
     eligible_complete = len(complete_symbols & set(eligible))
-    full_coverage = (not financial or len(observed_fundamentals) == len(stocks)) and eligible_complete == len(eligible)
+    eligible_priced = len(set(eligible) & priced_symbols)
+    full_coverage = (not financial or len(observed_fundamentals) == len(stocks)) and eligible_complete == eligible_priced
     return {
         "status": "success" if eligible_complete or full_coverage else "no_data", "market": market,
         "screen_kind": "moving_average_fundamental_screen", "as_of": days[-1], "first_session": days[0], "sessions": sessions,
@@ -357,7 +375,14 @@ def screen_market_stocks(sb, market: str, *, sessions=25, min_score=None, direct
         "coverage_scope": "eligible_financial_symbols_only_prices" if restricted else "active_market_prices",
         "valid_latest_symbols": sum(days[-1] in r for sym,r in bars.items() if sym not in invalid),
         "complete_history_symbols": len(complete_symbols), "eligible_complete_history": eligible_complete,
-        "eligible_missing_history": len(eligible) - eligible_complete,
+        "eligible_missing_history": eligible_priced - eligible_complete,
+        "catalog_symbols": len(stocks), "priced_symbols": len(priced_symbols),
+        "eligible_priced_symbols": eligible_priced,
+        "no_price_data_symbols": len(no_price_data),
+        "zero_volume_symbols": sum(1 for sym in set(eligible) & priced_symbols
+                                   if sym not in complete_symbols and zero_volume_rows.get(sym)),
+        "missing_row_symbols": sum(1 for sym in set(eligible) & priced_symbols
+                                   if sym not in complete_symbols and rows_by_symbol.get(sym, 0) < len(days)),
         "coverage_complete": full_coverage,
         "total_matches": len(matches), "returned_matches": min(len(matches), limit),
         "truncated": len(matches) > limit, "matches": matches[:limit],
