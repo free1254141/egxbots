@@ -24,7 +24,8 @@ import pytz
 from api.agentic_chat.prompts import AGENTIC_SYSTEM_PROMPT
 from api.agentic_chat.tools_schema import AGENTIC_TOOLS_SCHEMA
 from api.agentic_chat.context_budget import (
-    PromptRequestMetrics, TurnReadReceipts, answer_only_request, compact_tool_request,
+    PromptRequestMetrics, TurnReadReceipts, answer_only_request, budget_tool_result_content,
+    compact_tool_request, dedupe_exact_read_calls, extend_round_budget,
     needs_tool_history_catalog, rejects_direct_review_history, review_read_catalog, validated_review_read_plan,
 )
 from api.agentic_chat.tools_execution import (
@@ -1790,11 +1791,11 @@ def _append_tool_results(
                 visuals_data,
                 acc_fallback_rows=acc_fallback_rows,
             )
-            content_str = json.dumps(
+            content_str = budget_tool_result_content(json.dumps(
                 _strip_ui_only_fields_for_llm(result),
                 ensure_ascii=False,
                 separators=(",", ":"),
-            )
+            ))
 
         formatted_messages.append({
             "role": "tool",
@@ -3791,7 +3792,7 @@ async def _run_agentic_chat_stream_impl(
                         force_completion_tools = True
                         completion_required_tool_names = checkpoint["names"]
                         repair_review_replan = True
-                        max_rounds = max(max_rounds, round_count + 2)
+                        max_rounds = extend_round_budget(max_rounds, round_count, 2)
                         continue
                     direct_history_checkpoint = None
                     if resp.status_code != 200:
@@ -3952,7 +3953,7 @@ async def _run_agentic_chat_stream_impl(
                             completion_retry_used = True
                             completion_rephrase_only = True
                             completion_read_only = True
-                            max_rounds = max(max_rounds, round_count + 1)
+                            max_rounds = extend_round_budget(max_rounds, round_count, 1)
                             formatted_messages.append({"role": "system", "content":
                                 "راجع مسودة الإجابة باستخدام الأدلة الموجودة فقط. صحح التناقض الذي اكتشفه المراجع: "
                                 + str(review.get("reason") or "")[:200]
@@ -3963,7 +3964,7 @@ async def _run_agentic_chat_stream_impl(
                                 for p in turn_tool_payloads:
                                     if isinstance(p, dict) and p.get("comparison_ready") is False:
                                         p["review_alternative_allowed"] = True
-                            max_rounds = max(max_rounds, round_count + 2)
+                            max_rounds = extend_round_budget(max_rounds, round_count, 2)
                             completion_retry_used = True
                             completion_read_only = partial_reads
                             force_completion_tools = True
@@ -4236,6 +4237,8 @@ async def _run_agentic_chat_stream_impl(
                     default_market=tool_default_mkt,
                 )
                 results_by_idx.update(search_short_circuits)
+                active_prepared_calls, exact_short_circuits = dedupe_exact_read_calls(active_prepared_calls)
+                results_by_idx.update(exact_short_circuits)
                 if task.get("scope") in ("alternatives", "symbols"):
                     for idx, name, args in active_prepared_calls:
                         if name in ("manage_portfolio", "optimize_portfolio"):
@@ -4645,7 +4648,7 @@ async def _run_agentic_chat_stream_impl(
                     completion_read_only = True
                     force_completion_tools = True
                     completion_required_tool_names = ["get_price_history", "get_market_sma_screen"]
-                    max_rounds = max(max_rounds, round_count + 1)
+                    max_rounds = extend_round_budget(max_rounds, round_count, 1)
                     formatted_messages.append({"role": "system", "content": (
                         "صحح معاملات أداة القراءة حسب طلب المستخدم والدليل من الأداة. "
                         "إذا كان يطلب متوسط N جلسات لرموز محددة استخدم get_price_history(last_sessions=N) "

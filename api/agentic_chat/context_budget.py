@@ -18,6 +18,83 @@ _SHARED_PARAMETERS = {
     "is_contextual_followup": _FOLLOWUP_PARAM_SCHEMA,
 }
 _MAX_MEASURED_ATTEMPTS = 16
+
+# Hard ceiling on planner/tool rounds in one customer turn. The base budget
+# is 3 rounds (plan+tools, draft, repair); completion/review/history
+# extensions may complete one repair path (tool round + synthesis) but
+# never chain into a second extension cycle.
+HARD_MAX_ROUNDS = 5
+# Per-tool-result character budget for the model context. Results above it
+# are compacted (long prose trimmed, long lists capped with an explicit
+# marker) instead of being resent whole on every later round.
+TOOL_RESULT_CHAR_BUDGET = 30_000
+
+
+def extend_round_budget(current: int, round_count: int, extra: int) -> int:
+    """Extend the round budget without ever exceeding the hard ceiling."""
+    return min(HARD_MAX_ROUNDS, max(current, round_count + extra))
+
+
+def _trim_for_budget(value: Any, *, depth: int = 0) -> Any:
+    if isinstance(value, str):
+        return value if len(value) <= 1500 else value[:1500] + "…[trimmed for context budget]"
+    if isinstance(value, list):
+        cap = 25 if depth <= 1 else 10
+        trimmed = [_trim_for_budget(item, depth=depth + 1) for item in value[:cap]]
+        if len(value) > cap:
+            trimmed.append({"_context_budget_note": f"{len(value) - cap} more items omitted from model context"})
+        return trimmed
+    if isinstance(value, dict):
+        return {key: _trim_for_budget(item, depth=depth + 1) for key, item in value.items()}
+    return value
+
+
+def budget_tool_result_content(content: str, *, limit: int = TOOL_RESULT_CHAR_BUDGET) -> str:
+    """Compact an oversized serialized tool result; small results pass through.
+
+    Numeric/symbol evidence fields are preserved; only long prose and long
+    lists shrink, and every omission is marked so the model never treats a
+    capped list as complete.
+    """
+    if len(content) <= limit:
+        return content
+    try:
+        parsed = json.loads(content)
+    except (ValueError, TypeError):
+        return content[:limit] + "…[trimmed for context budget]"
+    trimmed = _trim_for_budget(parsed)
+    out = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
+    if len(out) > limit:
+        out = json.dumps(_trim_for_budget(parsed, depth=2), ensure_ascii=False, separators=(",", ":"))
+    return out if len(out) <= limit else out[:limit] + "…[trimmed for context budget]"
+
+
+def dedupe_exact_read_calls(
+    prepared_calls: list[tuple[int, str, dict[str, Any]]],
+) -> tuple[list[tuple[int, str, dict[str, Any]]], dict[int, dict[str, Any]]]:
+    """Collapse exact duplicate read-only calls within one round.
+
+    The first call executes; later identical reads (same tool, same
+    arguments) get a short-circuit note pointing at it, so the evidence is
+    fetched and resent once. Mutations are never deduplicated.
+    """
+    seen: dict[tuple[str, str], int] = {}
+    active: list[tuple[int, str, dict[str, Any]]] = []
+    short_circuits: dict[int, dict[str, Any]] = {}
+    for idx, name, args in prepared_calls:
+        if not name.startswith(("get_", "search_", "calculate_")):
+            active.append((idx, name, args))
+            continue
+        key = (name, json.dumps(args, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+        if key in seen:
+            short_circuits[idx] = {
+                "status": "duplicate_read_in_round",
+                "note": "Identical read already executed in this round; use that result.",
+            }
+        else:
+            seen[key] = idx
+            active.append((idx, name, args))
+    return active, short_circuits
 _ANSWER_ONLY = {
     "role": "system",
     "content": (

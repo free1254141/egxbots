@@ -496,3 +496,25 @@ def test_provider_review_history_rejection_is_narrowly_scoped():
     for code, message in ((429, "Invalid tool_call_id"), (500, "Unknown tool_call_id"),
                           (400, "Invalid model"), (422, "Context length exceeded")):
         assert not rejects_direct_review_history(httpx.Response(code, json={"error":{"message":message}}))
+
+
+def test_round_budget_hard_ceiling_and_tool_result_budget():
+    from api.agentic_chat.context_budget import (
+        budget_tool_result_content, dedupe_exact_read_calls, extend_round_budget,
+    )
+    assert extend_round_budget(3, 2, 2) == 4
+    assert extend_round_budget(5, 5, 2) == 5
+    assert extend_round_budget(4, 4, 2) == 5
+    assert extend_round_budget(3, 1, 1) == 3
+    big = json.dumps({"stocks": [
+        {"symbol": f"S{i}", "close": i, "note": "x" * 3000} for i in range(60)]})
+    out = budget_tool_result_content(big)
+    assert len(out) <= 30_040 and "omitted" in out and '"close":0' in out
+    assert budget_tool_result_content('{"a":1}') == '{"a":1}'
+    active, short = dedupe_exact_read_calls([
+        (0, "get_stock", {"symbols": ["COMI"]}),
+        (1, "get_stock", {"symbols": ["COMI"]}),
+        (2, "manage_portfolio", {"op": "buy"}),
+        (3, "manage_portfolio", {"op": "buy"}),
+    ])
+    assert [call[0] for call in active] == [0, 2, 3] and list(short) == [1]
